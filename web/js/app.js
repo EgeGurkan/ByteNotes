@@ -56,6 +56,15 @@
 
   async function bootstrap() {
     await global.BN_STORAGE.init();
+    let webOAuthErr = null;
+    if (isPureWebMode && global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.consumeWebOAuthHashCallback === 'function') {
+      try {
+        const oauthRes = await global.BN_GOOGLE_SYNC.consumeWebOAuthHashCallback();
+        if (oauthRes && oauthRes.isPopup) return;
+      } catch (err) {
+        webOAuthErr = err;
+      }
+    }
     const state = global.BN_STORAGE.getState();
 
     global.BN_I18N.setLanguage(state.settings.language || 'en');
@@ -99,6 +108,9 @@
     }
     if (state.mode === 'sync' && state.google && state.google.accessToken) {
       runFullSync(false);
+    }
+    if (webOAuthErr) {
+      showMiniPopup(t('syncFailedTitle'), webOAuthErr.message || String(webOAuthErr), 'error');
     }
   }
 
@@ -2596,13 +2608,17 @@
       return;
     }
     if (step === 'google_sync') {
-      host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><div><h2 class="modal-title">${t('obGoogleConnect')}</h2><p class="modal-subtitle">${t('obGoogleClientHint')}</p></div></div><div class="modal-body"><div class="setting-card"><label class="setting-label">${t('obGoogleClientId')}</label><input id="obGoogleClientIdInput" class="bn-input mono" value="${global.BN_SEARCH.escapeHtml(state.google.clientId || '')}" placeholder="xxxx.apps.googleusercontent.com" /><label class="setting-label" style="margin-top:6px;">${t('obGoogleClientSecret')}</label><input id="obGoogleSecretInput" class="bn-input mono" type="password" value="${global.BN_SEARCH.escapeHtml(state.google.clientSecret || '')}" placeholder="GOCSPX-..." /><label class="setting-label" style="margin-top:6px;">${t('obAccessToken')}</label><input id="obGoogleTokenInput" class="bn-input mono" type="password" placeholder="ya29...." /><div id="obGoogleErr" class="setting-desc" style="color:var(--danger);"></div></div></div><div class="modal-footer"><button type="button" class="bn-btn" id="obBackBtn">${t('obBack')}</button><button type="button" class="bn-btn" id="obSkipSyncBtn">${t('obSkip')}</button><button type="button" class="bn-btn primary" id="obConnectSyncBtn">${t('obContinueSync')}</button></div></div>`;
+      const hintText = isPureWebMode ? t('obGoogleHintWeb') : t('obGoogleHintNative');
+      const liveUri = getLiveRedirectUri();
+      const webOrigin = (isPureWebMode && window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '';
+      host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><div><h2 class="modal-title">${t('obGoogleConnect')}</h2><p class="modal-subtitle">${hintText}</p></div></div><div class="modal-body"><div class="setting-card"><label class="setting-label">${t('obGoogleClientId')}</label><input id="obGoogleClientIdInput" class="bn-input mono" value="${global.BN_SEARCH.escapeHtml(state.google.clientId || '')}" placeholder="xxxx.apps.googleusercontent.com" />${isPureWebMode ? '' : `<label class="setting-label" style="margin-top:6px;">${t('obGoogleClientSecret')}</label><input id="obGoogleSecretInput" class="bn-input mono" type="password" value="${global.BN_SEARCH.escapeHtml(state.google.clientSecret || '')}" placeholder="GOCSPX-..." />`}${webOrigin ? `<div class="setting-desc" style="margin-top:6px;">Origin: <code>${global.BN_SEARCH.escapeHtml(webOrigin)}</code></div>` : ''}<div class="setting-desc" style="margin-top:4px;">Redirect URI: <code>${global.BN_SEARCH.escapeHtml(liveUri)}</code></div><label class="setting-label" style="margin-top:6px;">${t('obAccessToken')}</label><input id="obGoogleTokenInput" class="bn-input mono" type="password" placeholder="ya29...." /><div id="obGoogleErr" class="setting-desc" style="color:var(--danger);"></div></div></div><div class="modal-footer"><button type="button" class="bn-btn" id="obBackBtn">${t('obBack')}</button><button type="button" class="bn-btn" id="obSkipSyncBtn">${t('obSkip')}</button><button type="button" class="bn-btn primary" id="obConnectSyncBtn">${t('obContinueSync')}</button></div></div>`;
       $('obBackBtn').addEventListener('click', () => openOnboardingModal('choose'));
       $('obSkipSyncBtn').addEventListener('click', () => { state.mode = 'local'; state.onboarded = true; global.BN_STORAGE.persist(true); updateSyncStatusUI(); closeModal('onboardingModal'); });
       $('obConnectSyncBtn').addEventListener('click', async () => {
         $('obGoogleErr').textContent = '';
         try {
-          await global.BN_GOOGLE_SYNC.signIn($('obGoogleClientIdInput').value.trim(), $('obGoogleTokenInput').value.trim(), $('obGoogleSecretInput').value.trim());
+          const secEl = $('obGoogleSecretInput');
+          await global.BN_GOOGLE_SYNC.signIn($('obGoogleClientIdInput').value.trim(), $('obGoogleTokenInput').value.trim(), secEl ? secEl.value.trim() : '');
           state.mode = 'sync'; state.onboarded = true; global.BN_STORAGE.persist(true); closeModal('onboardingModal'); runFullSync(true);
         } catch (err) { $('obGoogleErr').textContent = err.message || String(err); }
       });
@@ -2878,17 +2894,19 @@
   }
 
   function getLiveRedirectUri() {
-    if (global.BN_BRIDGE.isDesktop) return 'http://127.0.0.1 (Loopback PKCE)';
-    if (global.BN_BRIDGE.isAndroid) return 'bytenotes://oauth/callback';
-    return (window.location.origin && window.location.origin !== 'null')
-      ? (window.location.origin + window.location.pathname)
-      : 'https://egegurkan.github.io/ByteNotes/';
+    if (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid) return 'http://127.0.0.1:51823/callback';
+    if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.getCanonicalWebRedirectUri === 'function') {
+      const webUri = global.BN_GOOGLE_SYNC.getCanonicalWebRedirectUri();
+      if (webUri) return webUri;
+    }
+    return 'https://egegurkan.github.io/ByteNotes/';
   }
 
   function renderSettingsSync(body) {
     const state = global.BN_STORAGE.getState(), s = state.settings, isSync = state.mode === 'sync', connected = !!state.google.accessToken;
     const lp = state.localProfile || { name: '', email: '' };
     const liveUri = getLiveRedirectUri();
+    const webOrigin = (isPureWebMode && window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '';
     const g = state.google;
     const displayName = g.name || lp.name || 'Google Account';
     const initials = displayName.slice(0, 2).toUpperCase();
@@ -2907,8 +2925,10 @@
           </div>
         </div>`
       : `<div style="display:flex;flex-direction:column;gap:8px;">
+          <div class="setting-desc">${isPureWebMode ? t('obGoogleHintWeb') : t('obGoogleHintNative')}</div>
           <div class="setting-row"><input id="syncClientIdInput" class="bn-input mono" style="flex:1;" placeholder="${t('obGoogleClientId')}" value="${global.BN_SEARCH.escapeHtml(g.clientId || '')}" /><button type="button" class="bn-btn primary sm" id="btnGoogleSignIn">${t('accountGoogleCta')}</button></div>
-          <input id="syncClientSecretInput" class="bn-input mono" type="password" placeholder="${t('obGoogleClientSecret')}" value="${global.BN_SEARCH.escapeHtml(g.clientSecret || '')}" />
+          ${isPureWebMode ? '' : `<input id="syncClientSecretInput" class="bn-input mono" type="password" placeholder="${t('obGoogleClientSecret')}" value="${global.BN_SEARCH.escapeHtml(g.clientSecret || '')}" />`}
+          ${webOrigin ? `<div><div class="setting-desc" style="margin-bottom:4px;">${t('accountOriginLabel')}</div><div class="uri-copy-row"><input id="liveOriginUriInput" class="bn-input mono" readonly value="${global.BN_SEARCH.escapeHtml(webOrigin)}" /><button type="button" class="bn-btn sm" id="btnCopyOriginUri">${t('accountCopyUri')}</button></div></div>` : ''}
           <div><div class="setting-desc" style="margin-bottom:4px;">${t('accountRedirectLabel')}</div><div class="uri-copy-row"><input id="liveRedirectUriInput" class="bn-input mono" readonly value="${global.BN_SEARCH.escapeHtml(liveUri)}" /><button type="button" class="bn-btn sm" id="btnCopyRedirectUri">${t('accountCopyUri')}</button></div></div>
         </div>`;
 
@@ -2935,9 +2955,10 @@
         else { state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); runFullSync(true); }
       }
     });
-    if ($('btnGoogleSignIn')) $('btnGoogleSignIn').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signIn($('syncClientIdInput').value.trim(), '', $('syncClientSecretInput').value.trim()); state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
+    if ($('btnGoogleSignIn')) $('btnGoogleSignIn').addEventListener('click', async () => { try { const secEl = $('syncClientSecretInput'); await global.BN_GOOGLE_SYNC.signIn($('syncClientIdInput').value.trim(), '', secEl ? secEl.value.trim() : ''); state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
     if ($('btnGoogleSwitch')) $('btnGoogleSwitch').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signIn(g.clientId, '', g.clientSecret, 'select_account consent'); state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
     if ($('btnGoogleSignOut')) $('btnGoogleSignOut').addEventListener('click', () => { global.BN_GOOGLE_SYNC.signOut(); updateSyncStatusUI(); renderSettingsSync(body); });
+    if ($('btnCopyOriginUri')) $('btnCopyOriginUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(webOrigin); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnCopyRedirectUri')) $('btnCopyRedirectUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(liveUri); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnSaveLocalProf')) $('btnSaveLocalProf').addEventListener('click', () => { state.localProfile = { name: $('localProfName').value.trim(), email: $('localProfEmail').value.trim() }; global.BN_STORAGE.persist(true); showMiniPopup(t('appName'), t('accountLocalSavedToast'), 'info'); });
     $('chkSyncAfterEdit').addEventListener('change', (e) => { s.syncAfterEdit = e.target.checked; global.BN_STORAGE.persist(); });

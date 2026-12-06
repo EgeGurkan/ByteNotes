@@ -1112,11 +1112,21 @@ public sealed class MainForm : Form
 
     private static int GetFreeLoopbackPort()
     {
-        var l = new TcpListener(IPAddress.Loopback, 0);
-        l.Start();
-        int port = ((IPEndPoint)l.LocalEndpoint).Port;
-        l.Stop();
-        return port;
+        try
+        {
+            var preferred = new TcpListener(IPAddress.Loopback, 51823);
+            preferred.Start();
+            preferred.Stop();
+            return 51823;
+        }
+        catch (SocketException)
+        {
+            var l = new TcpListener(IPAddress.Loopback, 0);
+            l.Start();
+            int port = ((IPEndPoint)l.LocalEndpoint).Port;
+            l.Stop();
+            return port;
+        }
     }
 
     private static string Base64UrlEncode(byte[] bytes) =>
@@ -1534,7 +1544,20 @@ public sealed class MainForm : Form
 
         try
         {
-            var ctx = await listener.GetContextAsync().WaitAsync(cts.Token);
+            HttpListenerContext? cbCtx = null;
+            while (true)
+            {
+                var nextCtx = await listener.GetContextAsync().WaitAsync(cts.Token);
+                var reqPath = nextCtx.Request.Url?.AbsolutePath ?? "/";
+                if (string.Equals(reqPath, "/callback", StringComparison.OrdinalIgnoreCase))
+                {
+                    cbCtx = nextCtx;
+                    break;
+                }
+                nextCtx.Response.StatusCode = 404;
+                nextCtx.Response.Close();
+            }
+            var ctx = cbCtx;
             var code = ctx.Request.QueryString["code"] ?? "";
             var err = ctx.Request.QueryString["error"] ?? "";
             var returnedState = ctx.Request.QueryString["state"] ?? "";

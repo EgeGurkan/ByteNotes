@@ -100,6 +100,9 @@ def run_tests() -> None:
         'dates-compact',
         'ctxPrint',
         'slashEmoji',
+        'startGoogleOAuthAndroid',
+        'getCanonicalWebRedirectUri',
+        'consumeWebOAuthHashCallback',
     ]:
         assert_true(required in html, f"Missing UI element/feature: {required}")
     assert_true("https://fonts.googleapis.com" not in html and "https://fonts.gstatic.com" not in html, "External font CDN links must not exist in standalone index.html")
@@ -165,7 +168,7 @@ def run_tests() -> None:
     prog_cs = (ROOT / "desktop" / "Program.cs").read_text(encoding="utf-8")
     assert_true("ByteNotes_SingleInstance_V2" in prog_cs, "Missing single-instance named pipe in Program.cs")
     main_java = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "MainActivity.java").read_text(encoding="utf-8")
-    assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java and "public void printNote(" in main_java, "Missing Android shareNote/showNotification/printNote bridge")
+    assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java and "public void printNote(" in main_java and "public void startGoogleOAuth(" in main_java, "Missing Android shareNote/showNotification/printNote/startGoogleOAuth bridge")
 
     print(f"[verify] ALL v3.3.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 

@@ -63,10 +63,19 @@
 
   function clearSessionTokens() {
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+    }
   }
 
   function clearSyncTempCache() {
     try { sessionStorage.removeItem(SESSION_SYNC_CACHE_KEY); } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
     if (isDesktop) {
       return invokeDesktop('clearSyncTempCache', {}).catch(() => ({ cleared: false }));
     }
@@ -92,6 +101,12 @@
   }
 
   async function loadPortableState() {
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
     if (isDesktop) {
       try {
         const data = await invokeDesktop('loadState', {});
@@ -123,6 +138,17 @@
           }
         } catch (_) {}
       }
+      if (parsed && isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.loadOAuthSession === 'function') {
+        try {
+          const tokRaw = global.ByteNotesAndroid.loadOAuthSession();
+          if (tokRaw) {
+            const tok = JSON.parse(tokRaw);
+            parsed.google = parsed.google || {};
+            if (tok && typeof tok.accessToken === 'string' && tok.accessToken) parsed.google.accessToken = tok.accessToken;
+            if (tok && typeof tok.tokenExpiry === 'number' && tok.tokenExpiry) parsed.google.tokenExpiry = tok.tokenExpiry;
+          }
+        } catch (_) {}
+      }
       return parsed;
     } catch (_) { return null; }
   }
@@ -150,6 +176,12 @@
         }
       } catch (_) {}
     }
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
     if (isDesktop) {
       // Desktop host encrypts google.accessToken & google.clientSecret via Windows DPAPI
       // and keeps synced cloud notes ONLY in volatile Temp\sync_display_cache (never Notes.xlsx)
@@ -161,6 +193,12 @@
   function windowAction(cmd) { if (isDesktop) invokeDesktop('windowAction', { cmd }).catch(() => {}); }
 
   function setBackdrop(bgStyle, theme) {
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
     if (isDesktop) {
       document.body.classList.toggle('native-acrylic', bgStyle === 'acrylic');
       invokeDesktop('setBackdrop', { bgStyle, theme }).catch(() => {});
@@ -179,6 +217,12 @@
   async function resetAllData() {
     try { localStorage.clear(); } catch (_) {}
     try { sessionStorage.clear(); } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
     if (isDesktop) {
       try { await invokeDesktop('resetAllData', {}); } catch (_) {}
     }
@@ -206,7 +250,13 @@
     }
     try { global.print(); return true; }
     catch (_) {
-      if (isDesktop) { invokeDesktop('showPrintDialog', {}).catch(() => {}); return true; }
+      if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
+    if (isDesktop) { invokeDesktop('showPrintDialog', {}).catch(() => {}); return true; }
       return false;
     }
   }
@@ -253,6 +303,12 @@
   async function showNotification(title, body) {
     const t = String(title || 'Byte Notes');
     const b = String(body || '');
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
     if (isDesktop) {
       try { await invokeDesktop('showNotification', { title: t, body: b }); return true; } catch (_) {}
     }
@@ -292,6 +348,12 @@
 
   async function httpFetch(url, options) {
     const opts = options || {};
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try {
+        const g = stateObj && stateObj.google;
+        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+      } catch (_) {}
+    }
     if (isDesktop) {
       return invokeDesktop('httpFetch', {
         url,
@@ -324,6 +386,43 @@
     return invokeDesktop('startGoogleOAuth', { clientId, scopes, clientSecret: clientSecret || '' });
   }
 
+  function startGoogleOAuthAndroid(clientId, scopes, clientSecret) {
+    return new Promise((resolve, reject) => {
+      if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.startGoogleOAuth !== 'function') {
+        reject(new Error('Android OAuth bridge unavailable.'));
+        return;
+      }
+      const id = 'aoauth_' + (reqSeq++);
+      const timer = setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error('Google sign-in timed out.'));
+        }
+      }, 210000);
+      pending.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val); },
+        reject: (err) => { clearTimeout(timer); reject(err); }
+      });
+      try {
+        global.ByteNotesAndroid.startGoogleOAuth(id, clientId, scopes, clientSecret || '');
+      } catch (err) {
+        if (pending.has(id)) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(err);
+        }
+      }
+    });
+  }
+
+  onHostEvent('androidOAuthResult', (data) => {
+    if (!data || !data.reqId || !pending.has(data.reqId)) return;
+    const { resolve, reject } = pending.get(data.reqId);
+    pending.delete(data.reqId);
+    if (data.ok && data.access_token) resolve({ access_token: data.access_token, expires_in: data.expires_in || 3500 });
+    else reject(new Error(data.error || 'Google OAuth failed.'));
+  });
+
   global.BN_BRIDGE = {
     isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
@@ -333,6 +432,6 @@
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetSetNote,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
-    startGoogleOAuthDesktop
+    startGoogleOAuthDesktop, startGoogleOAuthAndroid
   };
 })(window);

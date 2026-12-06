@@ -95,6 +95,58 @@
     return null;
   }
 
+  function getCanonicalWebRedirectUri() {
+    if (!global.location || global.location.protocol === 'file:' || !global.location.origin || global.location.origin === 'null') {
+      return '';
+    }
+    const rawPath = global.location.pathname || '/';
+    const cleanPath = rawPath.replace(/\/index\.html$/i, '/');
+    return global.location.origin + (cleanPath || '/');
+  }
+
+  async function consumeWebOAuthHashCallback() {
+    if ((global.BN_BRIDGE && (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid)) || !global.location) {
+      return { handled: false };
+    }
+    const h = global.location.hash || '';
+    if (!h || (!h.includes('access_token=') && !h.includes('error='))) {
+      return { handled: false };
+    }
+    if (global.opener && global.opener !== global) {
+      try {
+        global.opener.postMessage({ type: 'bn_oauth_callback', hash: h }, global.location.origin);
+        global.close();
+        return { handled: true, isPopup: true };
+      } catch (_) {}
+    }
+    const params = new URLSearchParams(h.slice(1));
+    try {
+      if (global.history && typeof global.history.replaceState === 'function') {
+        global.history.replaceState(null, '', (global.location.pathname || '/') + (global.location.search || ''));
+      } else {
+        global.location.hash = '';
+      }
+    } catch (_) {}
+    if (params.get('error')) {
+      storeExpectedOAuthState('');
+      throw new Error('Google OAuth error: ' + params.get('error'));
+    }
+    const returnedState = params.get('state') || '';
+    if (!validateOAuthState(returnedState)) {
+      throw new Error('OAuth state mismatch (CSRF protection triggered).');
+    }
+    const token = params.get('access_token');
+    if (!token) throw new Error('Google sign-in did not return an access token.');
+    const state = global.BN_STORAGE.getState();
+    state.google.accessToken = token;
+    state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
+    state.mode = 'sync';
+    state.onboarded = true;
+    global.BN_STORAGE.persist(true);
+    await fetchUserProfile();
+    return { handled: true, ok: true };
+  }
+
   async function signIn(clientId, directToken, clientSecret, promptMode) {
     const state = global.BN_STORAGE.getState();
     if (clientId) state.google.clientId = clientId.trim();
@@ -117,37 +169,75 @@
       await fetchUserProfile();
       return { ok: true };
     }
-    const redirectUri = global.location.origin + global.location.pathname;
+    if (global.BN_BRIDGE.isAndroid) {
+      const res = await global.BN_BRIDGE.startGoogleOAuthAndroid(state.google.clientId, SCOPES, state.google.clientSecret || '');
+      if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
+      state.google.accessToken = res.access_token;
+      state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
+      global.BN_STORAGE.persist(true);
+      await fetchUserProfile();
+      return { ok: true };
+    }
+    const redirectUri = getCanonicalWebRedirectUri();
+    if (!redirectUri) {
+      throw new Error('Google sign-in requires http:// or https:// (cannot run from file://). Open https://egegurkan.github.io/ByteNotes/ or use the Desktop/Android app.');
+    }
+    global.BN_STORAGE.persist(true);
     const promptParam = promptMode || 'select_account consent';
     const expectedState = generateOAuthState();
     storeExpectedOAuthState(expectedState);
     const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&state=' + encodeURIComponent(expectedState) + '&prompt=' + encodeURIComponent(promptParam);
+    const isMobileBrowser = /Android|iPhone|iPad|iPod|Mobile/i.test((global.navigator && global.navigator.userAgent) || '');
+    const popup = isMobileBrowser ? null : global.open(authUrl, 'bytenotes_google_oauth', 'width=520,height=640');
+    if (!popup) {
+      global.location.assign(authUrl);
+      return new Promise(() => {});
+    }
     return new Promise((resolve, reject) => {
-      const popup = global.open(authUrl, 'bytenotes_google_oauth', 'width=520,height=640');
-      if (!popup) { storeExpectedOAuthState(''); reject(new Error('Popup blocked. Allow popups or paste a direct Access Token.')); return; }
-      const timer = setInterval(async () => {
+      let settled = false;
+      let timer = 0;
+      function cleanup() {
+        if (timer) clearInterval(timer);
+        global.removeEventListener('message', onMsg);
+      }
+      async function finishHash(hashStr) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try { popup.close(); } catch (_) {}
+        const params = new URLSearchParams((hashStr || '').replace(/^#/, ''));
+        if (params.get('error')) {
+          storeExpectedOAuthState('');
+          reject(new Error('Google OAuth error: ' + params.get('error')));
+          return;
+        }
+        const returnedState = params.get('state') || '';
+        if (!returnedState || returnedState !== expectedState) {
+          storeExpectedOAuthState('');
+          reject(new Error('OAuth state mismatch (CSRF protection triggered).'));
+          return;
+        }
+        storeExpectedOAuthState('');
+        state.google.accessToken = params.get('access_token');
+        state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
+        global.BN_STORAGE.persist(true);
+        await fetchUserProfile();
+        resolve({ ok: true });
+      }
+      function onMsg(ev) {
+        if (ev.origin !== global.location.origin) return;
+        if (!ev.data || ev.data.type !== 'bn_oauth_callback' || typeof ev.data.hash !== 'string') return;
+        finishHash(ev.data.hash);
+      }
+      global.addEventListener('message', onMsg);
+      timer = setInterval(() => {
         try {
-          if (popup.closed) { clearInterval(timer); storeExpectedOAuthState(''); reject(new Error('Google sign-in popup was closed.')); return; }
+          if (popup.closed) {
+            if (!settled) { settled = true; cleanup(); storeExpectedOAuthState(''); reject(new Error('Google sign-in popup was closed.')); }
+            return;
+          }
           if (popup.location.hash && (popup.location.hash.includes('access_token=') || popup.location.hash.includes('error='))) {
-            const params = new URLSearchParams(popup.location.hash.slice(1));
-            clearInterval(timer); popup.close();
-            if (params.get('error')) {
-              storeExpectedOAuthState('');
-              reject(new Error('Google OAuth error: ' + params.get('error')));
-              return;
-            }
-            const returnedState = params.get('state') || '';
-            if (!returnedState || returnedState !== expectedState) {
-              storeExpectedOAuthState('');
-              reject(new Error('OAuth state mismatch (CSRF protection triggered).'));
-              return;
-            }
-            storeExpectedOAuthState('');
-            state.google.accessToken = params.get('access_token');
-            state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
-            global.BN_STORAGE.persist(true);
-            await fetchUserProfile();
-            resolve({ ok: true });
+            finishHash(popup.location.hash);
           }
         } catch (_) {}
       }, 350);
@@ -464,5 +554,5 @@
     return { ok: true, count: cloudNotes.length, settingsPulled };
   }
 
-  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);
