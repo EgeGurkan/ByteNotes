@@ -29,7 +29,9 @@
     if (ext === '.ps1' || title.endsWith('.ps1')) return 'ps1';
     if (ext === '.reg' || title.endsWith('.reg')) return 'reg';
     if (ext === '.json' || title.endsWith('.json')) return 'json';
+    if (ext === '.xml' || title.endsWith('.xml')) return 'xml';
     const head = String(text || '').trimStart().slice(0, 120);
+    if (/^<\?xml\b/i.test(head)) return 'xml';
     if (/^Windows Registry Editor Version/i.test(head)) return 'reg';
     if (/^@?echo\s+off/i.test(head)) return 'bat';
     return '';
@@ -72,6 +74,17 @@
         h = h.replace(/(:\s*)(-?\d+(?:\.\d+)?)/g, '$1<span class="syn-num">$2</span>');
         return h;
       }
+      if (lang === 'xml') {
+        let h = esc(line);
+        if (/^\s*&lt;!--/.test(h)) return `<span class="syn-com">${h}</span>`;
+        h = h.replace(/(&lt;!--.*?--&gt;)/g, '<span class="syn-com">$1</span>');
+        h = h.replace(/(&lt;\?[\s\S]*?\?&gt;)/g, '<span class="syn-sec">$1</span>');
+        h = h.replace(/(&lt;\/?[A-Za-z_][A-Za-z0-9_.:-]*)([\s\S]*?)(\/?&gt;)/g, (_, openTag, attrs, closeTag) => {
+          const styledAttrs = attrs.replace(/(\s+[A-Za-z_][A-Za-z0-9_.:-]*)(=)(&quot;[^&]*&quot;|&#39;[^&]*&#39;)/g, '<span class="syn-var">$1</span>$2<span class="syn-str">$3</span>');
+          return `<span class="syn-kw">${openTag}</span>${styledAttrs}<span class="syn-kw">${closeTag}</span>`;
+        });
+        return h;
+      }
       return esc(line);
     }).join('\n') + '\n';
   }
@@ -100,8 +113,20 @@
     textarea.addEventListener('keydown', handleKeyDown);
     textarea.addEventListener('keyup', handleCaretMove);
     textarea.addEventListener('click', handleCaretMove);
-    textarea.addEventListener('focus', () => { textarea.classList.add('custom-caret-active'); updateCaretPosition(); caretEl.classList.add('visible'); });
-    textarea.addEventListener('blur', () => { caretEl.classList.remove('visible'); setTimeout(closeSlashMenu, 140); });
+    textarea.addEventListener('mouseup', handleCaretMove);
+    textarea.addEventListener('scroll', () => {
+      if (mirror) { mirror.scrollLeft = textarea.scrollLeft; mirror.scrollTop = textarea.scrollTop; }
+      updateCaretPosition();
+    });
+    document.addEventListener('selectionchange', () => {
+      if (document.activeElement === textarea) updateCaretPosition();
+    });
+    textarea.addEventListener('focus', () => { updateCaretPosition(); });
+    textarea.addEventListener('blur', () => {
+      textarea.classList.remove('custom-caret-active');
+      caretEl.classList.remove('visible');
+      setTimeout(closeSlashMenu, 140);
+    });
 
     // Paste images directly onto canvas
     textarea.addEventListener('paste', (e) => {
@@ -225,27 +250,49 @@
   function jumpMatch(delta) { if (matchCount <= 0) return; activeMatchIdx = (activeMatchIdx + delta + matchCount) % matchCount; renderMirror(); scrollToActiveMatch(); }
   function scrollToActiveMatch() { const m = mirror.querySelector('mark.bn-hl.active'); if (m) m.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
 
+  function shouldUseNativeCaret() {
+    if (!textarea) return true;
+    const isCoarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    const isMobileLike = isCoarse || (global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || window.innerWidth <= 768;
+    const noWrap = document.body.classList.contains('no-word-wrap');
+    const syntaxOn = !!(editorStage && editorStage.classList.contains('syntax-active'));
+    const hasSelection = textarea.selectionStart !== textarea.selectionEnd;
+    const animOff = document.body.classList.contains('anim-off');
+    return isMobileLike || noWrap || syntaxOn || hasSelection || animOff;
+  }
+
   function measureCaretCoords(pos) {
     const probe = document.createElement('div');
     const cs = getComputedStyle(textarea);
-    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};tab-size:${cs.tabSize};`;
+    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};tab-size:${cs.tabSize};`;
     probe.textContent = textarea.value.slice(0, pos);
     const marker = document.createElement('span');
-    marker.textContent = '\u200b';
+    marker.textContent = '​';
     probe.appendChild(marker);
     fxLayer.appendChild(probe);
-    const coords = { x: marker.offsetLeft, y: marker.offsetTop, lh: parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.65 };
+    const coords = {
+      x: marker.offsetLeft - (textarea.scrollLeft || 0),
+      y: marker.offsetTop - (textarea.scrollTop || 0),
+      lh: parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.65
+    };
     fxLayer.removeChild(probe);
     return coords;
   }
 
   function updateCaretPosition() {
-    if (document.body.classList.contains('anim-off')) return;
+    if (!textarea || !caretEl) return;
+    if (shouldUseNativeCaret() || document.activeElement !== textarea) {
+      textarea.classList.remove('custom-caret-active');
+      caretEl.classList.remove('visible');
+      return;
+    }
+    textarea.classList.add('custom-caret-active');
     const coords = measureCaretCoords(textarea.selectionEnd || 0);
     const fontSize = parseFloat(getComputedStyle(textarea).fontSize) || 16;
     const h = Math.round(fontSize * 1.32);
     caretEl.style.height = h + 'px';
     caretEl.style.transform = `translate3d(${Math.round(coords.x)}px, ${Math.round(coords.y + Math.max(0, (coords.lh - h) / 2))}px, 0)`;
+    caretEl.classList.add('visible');
   }
 
   function triggerNewlineAnimation() {
@@ -351,6 +398,7 @@
       bar.className = 'media-toolbar';
       bar.innerHTML =
         `<button type="button" data-mact="front" title="${t('mediaBringFront')}">⤒</button>` +
+        `<button type="button" data-mact="back" title="${t('mediaSendBack')}">⤓</button>` +
         `<button type="button" data-mact="download" title="${t('mediaDownload')}">⬇</button>` +
         `<button type="button" class="del" data-mact="remove" title="${t('mediaRemove')}">✕</button>`;
       box.appendChild(bar);
@@ -365,6 +413,18 @@
         const maxZ = Math.max(1, ...items.map((x) => x.zIndex || 1));
         m.zIndex = maxZ + 1;
         box.style.zIndex = String(m.zIndex);
+        if (typeof onMediaUpdated === 'function') onMediaUpdated();
+      });
+      bar.querySelector('[data-mact="back"]').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const minZ = Math.min(...items.map((x) => x.zIndex || 1));
+        if (minZ <= 1) {
+          items.forEach((x) => { if (x.id !== m.id) x.zIndex = (x.zIndex || 1) + 1; });
+          m.zIndex = 1;
+        } else {
+          m.zIndex = minZ - 1;
+        }
+        renderMedia(note);
         if (typeof onMediaUpdated === 'function') onMediaUpdated();
       });
       bar.querySelector('[data-mact="download"]').addEventListener('click', (ev) => {
