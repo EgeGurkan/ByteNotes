@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v3.1 — Editor Canvas, Inline Tag Bar, Attachments, Syntax & Caret
+   Byte Notes v2.1 — Editor Canvas, Inline Tag Bar, Free Photos & Smooth Caret
    ========================================================================== */
 
 .editor-scroll {
@@ -41,10 +41,22 @@
   border-color: var(--canvas-border);
 }
 .note-tag-pill.origin-pill.cloud {
-  background: rgba(74, 222, 128, 0.16); color: #16a34a; border-color: rgba(74, 222, 128, 0.35);
+  background: rgba(21, 128, 61, 0.14); color: #15803d; border-color: rgba(21, 128, 61, 0.36);
 }
 .canvas-pane[data-bg="black"] .note-tag-pill.origin-pill.cloud,
-.canvas-pane[data-bg="acrylic"] .note-tag-pill.origin-pill.cloud { color: #4ade80; }
+.canvas-pane[data-bg="acrylic"] .note-tag-pill.origin-pill.cloud {
+  background: rgba(74, 222, 128, 0.18); color: #4ade80; border-color: rgba(74, 222, 128, 0.36);
+}
+[data-theme="light"] .canvas-pane[data-bg="acrylic"] .note-tag-pill.origin-pill.cloud,
+.canvas-pane[data-bg="white"] .note-tag-pill.origin-pill.cloud,
+.canvas-pane[data-bg="paper"] .note-tag-pill.origin-pill.cloud {
+  background: rgba(21, 128, 61, 0.14); color: #15803d; border-color: rgba(21, 128, 61, 0.38);
+}
+[data-theme="light"] .canvas-pane[data-bg="acrylic"] .note-tag-pill:not(.origin-pill),
+.canvas-pane[data-bg="white"] .note-tag-pill:not(.origin-pill),
+.canvas-pane[data-bg="paper"] .note-tag-pill:not(.origin-pill) {
+  background: rgba(29, 78, 216, 0.11); color: #1d4ed8; border-color: rgba(29, 78, 216, 0.30);
+}
 .note-tag-pill button {
   border: none; background: transparent; color: inherit; cursor: pointer;
   padding: 0 1px; font-size: 12px; line-height: 1; opacity: 0.72;
@@ -127,12 +139,12 @@ body.no-word-wrap .editor-textarea {
 .syn-var { color: #38bdf8; }
 .syn-num { color: #fbbf24; }
 .syn-sec { color: #f472b6; font-weight: 600; }
-.canvas-pane[data-bg="white"] .syn-kw, .canvas-pane[data-bg="paper"] .syn-kw { color: #7c3aed; }
-.canvas-pane[data-bg="white"] .syn-str, .canvas-pane[data-bg="paper"] .syn-str { color: #15803d; }
-.canvas-pane[data-bg="white"] .syn-com, .canvas-pane[data-bg="paper"] .syn-com { color: #64748b; }
-.canvas-pane[data-bg="white"] .syn-var, .canvas-pane[data-bg="paper"] .syn-var { color: #0284c7; }
-.canvas-pane[data-bg="white"] .syn-num, .canvas-pane[data-bg="paper"] .syn-num { color: #b45309; }
-.canvas-pane[data-bg="white"] .syn-sec, .canvas-pane[data-bg="paper"] .syn-sec { color: #be185d; }
+.canvas-pane[data-bg="white"] .syn-kw, .canvas-pane[data-bg="paper"] .syn-kw, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-kw { color: #7c3aed; }
+.canvas-pane[data-bg="white"] .syn-str, .canvas-pane[data-bg="paper"] .syn-str, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-str { color: #15803d; }
+.canvas-pane[data-bg="white"] .syn-com, .canvas-pane[data-bg="paper"] .syn-com, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-com { color: #475569; }
+.canvas-pane[data-bg="white"] .syn-var, .canvas-pane[data-bg="paper"] .syn-var, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-var { color: #0369a1; }
+.canvas-pane[data-bg="white"] .syn-num, .canvas-pane[data-bg="paper"] .syn-num, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-num { color: #b45309; }
+.canvas-pane[data-bg="white"] .syn-sec, .canvas-pane[data-bg="paper"] .syn-sec, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-sec { color: #be185d; }
 
 .editor-textarea {
   position: relative; z-index: 2; border: none; outline: none; resize: none; overflow: hidden;
@@ -160,7 +172,7 @@ body.anim-subtle .newline-soft-glow { display: none; }
 @keyframes bnNewlineShimmer { 0% { opacity: 0.85; transform: translateY(-10px) scaleX(0.06); } 45% { opacity: 0.72; transform: translateY(0px) scaleX(0.58); } 100% { opacity: 0; transform: translateY(1px) scaleX(1); } }
 @keyframes bnNewlineGlide { 0% { opacity: 0.55; transform: translateY(-9px); } 100% { opacity: 0; transform: translateY(0px); } }
 
-/* Free-Positioned Photo Layer */
+/* Free-Positioned Photo Layer (pointer-events: none on container so typing works freely!) */
 .note-media-layer {
   position: absolute; inset: 0; z-index: 8; pointer-events: none;
 }
@@ -213,3 +225,6 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .slash-item:hover, .slash-item.active { background: var(--accent-soft); color: var(--accent); }
 .slash-item code { font-family: var(--font-mono); font-size: 11px; opacity: 0.7; }
 @keyframes bnPopIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@media (max-width: 768px) {
+  .editor-scroll { padding-top: 56px; }
+}

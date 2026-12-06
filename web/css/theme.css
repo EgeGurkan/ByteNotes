@@ -63,27 +63,30 @@
 
 /* Light App Theme */
 [data-theme="light"] {
-  --shell-bg: rgba(236, 240, 246, 0.78);
-  --shell-bg-solid: #e9edf3;
-  --shell-border: rgba(15, 23, 42, 0.12);
+  --shell-bg: rgba(240, 244, 250, 0.84);
+  --shell-bg-solid: #eef2f7;
+  --shell-border: rgba(15, 23, 42, 0.14);
   --shell-shadow: 0 22px 54px rgba(15, 23, 42, 0.16);
-  --sidebar-text: rgba(18, 24, 34, 0.90);
-  --sidebar-muted: rgba(30, 41, 59, 0.56);
-  --sidebar-hover: rgba(15, 23, 42, 0.06);
-  --sidebar-active: rgba(15, 23, 42, 0.11);
+  --sidebar-text: #111827;
+  --sidebar-muted: rgba(30, 41, 59, 0.68);
+  --sidebar-hover: rgba(15, 23, 42, 0.07);
+  --sidebar-active: rgba(15, 23, 42, 0.12);
   --pill-bg: rgba(15, 23, 42, 0.07);
-  --pill-border: rgba(15, 23, 42, 0.08);
-  --pill-focus: rgba(255, 255, 255, 0.72);
-  --accent: #2563eb;
-  --accent-glow: rgba(37, 99, 235, 0.28);
-  --accent-soft: rgba(37, 99, 235, 0.12);
-  --modal-bg: rgba(248, 250, 252, 0.94);
+  --pill-border: rgba(15, 23, 42, 0.12);
+  --pill-focus: rgba(255, 255, 255, 0.85);
+  --accent: #1d4ed8;
+  --accent-glow: rgba(29, 78, 216, 0.28);
+  --accent-soft: rgba(29, 78, 216, 0.12);
+  --danger: #dc2626;
+  --success: #15803d;
+  --warn: #b45309;
+  --modal-bg: rgba(248, 250, 252, 0.96);
   --modal-card: rgba(15, 23, 42, 0.04);
-  --modal-border: rgba(15, 23, 42, 0.10);
+  --modal-border: rgba(15, 23, 42, 0.12);
   --modal-text: #0f172a;
-  --modal-muted: rgba(51, 65, 85, 0.68);
-  --input-bg: rgba(255, 255, 255, 0.85);
-  --input-border: rgba(15, 23, 42, 0.14);
+  --modal-muted: rgba(51, 65, 85, 0.74);
+  --input-bg: rgba(255, 255, 255, 0.90);
+  --input-border: rgba(15, 23, 42, 0.18);
 }
 
 /* Dark App Theme (explicit) */
@@ -147,12 +150,13 @@
 }
 
 [data-theme="light"] .canvas-pane[data-bg="acrylic"] {
-  --canvas-text: #161d29;
-  --canvas-muted: rgba(22, 29, 41, 0.54);
-  --canvas-border: rgba(255, 255, 255, 0.36);
-  --caret-color: #2563eb;
-  background: rgba(255, 255, 255, calc(var(--acrylic-opacity) * 0.45));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 4px 20px rgba(15, 23, 42, 0.08);
+  --canvas-bg: rgba(255, 255, 255, 0.72);
+  --canvas-text: #111827;
+  --canvas-muted: rgba(17, 24, 39, 0.62);
+  --canvas-border: rgba(15, 23, 42, 0.16);
+  --caret-color: #1d4ed8;
+  background: rgba(255, 255, 255, max(0.72, calc(var(--acrylic-opacity) * 0.85)));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 4px 20px rgba(15, 23, 42, 0.10);
 }
 
 /* Native Windows DWM Acrylic mode: make shell & canvas translucent so OS backdrop shines through */
@@ -163,18 +167,25 @@ body.native-acrylic .ambient-backdrop {
   display: none !important;
 }
 body.native-acrylic .app-shell {
-  background: rgba(24, 29, 36, 0.42);
+  background: rgba(24, 29, 36, 0.56);
 }
+[data-theme="light"] body.native-acrylic .app-shell,
 body.native-acrylic[data-theme="light"] .app-shell {
-  background: rgba(244, 247, 252, 0.52);
+  background: rgba(246, 249, 253, 0.80);
 }
 body.native-acrylic .canvas-pane[data-bg="acrylic"] {
-  background: rgba(22, 28, 36, 0.24);
+  background: rgba(22, 28, 36, 0.44);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+[data-theme="light"] body.native-acrylic .canvas-pane[data-bg="acrylic"],
 body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
-  background: rgba(255, 255, 255, 0.34);
+  --canvas-text: #111827;
+  --canvas-muted: rgba(17, 24, 39, 0.62);
+  --canvas-border: rgba(15, 23, 42, 0.16);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .canvas-pane[data-bg="black"] {
