@@ -19,7 +19,7 @@ def extract_i18n_keys(js_text: str, lang: str) -> set[str]:
     m = re.search(rf"\b{lang}:\s*\{{(.*?)\n\s*\}}", js_text, re.DOTALL)
     assert_true(m is not None, f"Could not find i18n block for '{lang}'")
     block = m.group(1)
-    return set(re.findall(r"^\s*([a-zA-Z0-9_]+)\s*:", block, re.MULTILINE))
+    return set(re.findall(r"(?:^|[,{\n])\s*([a-zA-Z0-9_]+)\s*:\s*(?:'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\")", block))
 
 
 def run_tests() -> None:

@@ -32,6 +32,16 @@ jobs:
       - name: Run automated verification suite
         run: python3 tests/verify_app.py
 
+      - name: Keep compiled standalone index.html synced on main
+        run: |
+          if [ -n "$(git status --porcelain index.html)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add index.html
+            git commit -m "Sync compiled standalone index.html [skip ci]"
+            git push
+          fi
+
       - name: Generate signing keystore for installable release APK
         run: |
           keytool -genkeypair -v \
