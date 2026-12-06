@@ -1,0 +1,13 @@
+dist/
+data/
+desktop/bin/
+desktop/obj/
+android/.gradle/
+android/app/build/
+android/build/
+android/app/release.keystore
+release_out/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
