@@ -1,0 +1,47 @@
+/* ==========================================================================
+   Byte Notes — Editor Canvas, Smooth Enter-Key Glide & Luminous Caret
+   ========================================================================== */
+
+.editor-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 52px 32px 64px 32px; display: flex; justify-content: center; transition: opacity var(--dur-fast) var(--ease-smooth); }
+.editor-scroll.note-switching { opacity: 0; transform: translateY(4px); }
+.editor-scroll::-webkit-scrollbar { width: 6px; }
+.editor-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 6px; }
+
+.editor-column { width: 100%; max-width: var(--canvas-max-width); display: flex; flex-direction: column; gap: 8px; min-height: 100%; }
+.note-title-input { width: 100%; border: none; outline: none; background: transparent; color: var(--canvas-text); font-family: var(--canvas-font); font-size: calc(var(--canvas-font-size) * 1.62); font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; padding: 2px 0 6px 0; user-select: text; }
+.note-title-input::placeholder { color: var(--canvas-muted); opacity: 0.65; }
+
+.editor-body-wrap { position: relative; display: flex; align-items: flex-start; flex: 1; min-height: 60vh; }
+.hex-gutter { display: none; flex-direction: column; padding-top: 2px; padding-right: 14px; margin-right: 6px; border-right: 1px solid var(--canvas-border); font-family: var(--font-mono); font-size: 11px; line-height: calc(var(--canvas-font-size) * var(--canvas-line-height)); color: var(--canvas-muted); opacity: 0.55; text-align: right; user-select: none; flex-shrink: 0; }
+.editor-body-wrap.show-gutter .hex-gutter { display: flex; }
+
+.editor-stage { position: relative; flex: 1; min-width: 0; min-height: 60vh; }
+.editor-mirror, .editor-textarea { margin: 0; padding: 0; width: 100%; min-height: 60vh; font-family: var(--canvas-font); font-size: var(--canvas-font-size); line-height: var(--canvas-line-height); letter-spacing: normal; word-spacing: normal; white-space: pre-wrap; word-wrap: break-word; overflow-wrap: break-word; tab-size: 4; }
+.editor-mirror { position: absolute; inset: 0; pointer-events: none; color: transparent; z-index: 1; overflow: hidden; }
+.editor-mirror mark.bn-hl { background: var(--hl-bg); color: transparent; border-radius: 3px; box-shadow: 0 0 0 1px var(--hl-border); }
+.editor-mirror mark.bn-hl.active { background: var(--hl-active-bg); box-shadow: 0 0 0 1.5px #f97316; }
+
+.editor-textarea { position: relative; z-index: 2; border: none; outline: none; resize: none; overflow: hidden; background: transparent; color: var(--canvas-text); caret-color: var(--caret-color); user-select: text; }
+.editor-textarea::placeholder { color: var(--canvas-muted); opacity: 0.58; }
+body:not(.anim-off) .editor-textarea.custom-caret-active { caret-color: transparent; }
+
+.bn-caret { position: absolute; top: 0; left: 0; width: 2px; height: 22px; border-radius: 2px; background: var(--caret-color); box-shadow: 0 0 10px var(--accent-glow); pointer-events: none; z-index: 4; opacity: 0; will-change: transform, opacity; transition: transform 115ms var(--ease-spring), opacity 140ms ease; }
+.bn-caret.visible { opacity: 1; animation: bnCaretBreathe 1.15s ease-in-out infinite; }
+.bn-caret.typing { animation: none; opacity: 1; }
+body.anim-off .bn-caret { display: none !important; }
+@keyframes bnCaretBreathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.22; } }
+
+.newline-fx-layer { position: absolute; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
+.newline-glide-wave { position: absolute; left: 0; right: 0; height: 2px; border-radius: 2px; background: linear-gradient(90deg, var(--caret-color) 0%, var(--accent-glow) 36%, transparent 82%); transform-origin: left center; animation: bnNewlineShimmer 520ms var(--ease-spring) forwards; }
+.newline-soft-glow { position: absolute; left: -8px; right: -8px; border-radius: 6px; background: linear-gradient(90deg, var(--accent-soft) 0%, transparent 72%); animation: bnNewlineGlide 420ms var(--ease-spring) forwards; }
+body.anim-subtle .newline-glide-wave { animation-duration: 280ms; opacity: 0.55; }
+body.anim-subtle .newline-soft-glow { display: none; }
+@keyframes bnNewlineShimmer { 0% { opacity: 0.85; transform: translateY(-10px) scaleX(0.06); } 45% { opacity: 0.72; transform: translateY(0px) scaleX(0.58); } 100% { opacity: 0; transform: translateY(1px) scaleX(1); } }
+@keyframes bnNewlineGlide { 0% { opacity: 0.55; transform: translateY(-9px); } 100% { opacity: 0; transform: translateY(0px); } }
+
+.slash-menu { position: absolute; z-index: 60; min-width: 210px; padding: 5px; border-radius: 10px; background: var(--modal-bg); border: 1px solid var(--modal-border); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34); backdrop-filter: blur(18px); display: none; flex-direction: column; gap: 2px; animation: bnPopIn 180ms var(--ease-spring); }
+.slash-menu.visible { display: flex; }
+.slash-item { display: flex; align-items: center; justify-content: space-between; padding: 7px 9px; border-radius: 7px; border: none; background: transparent; color: var(--modal-text); font-size: 12.5px; cursor: pointer; text-align: left; }
+.slash-item:hover, .slash-item.active { background: var(--accent-soft); color: var(--accent); }
+.slash-item code { font-family: var(--font-mono); font-size: 11px; opacity: 0.7; }
+@keyframes bnPopIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }

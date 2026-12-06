@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Byte Notes</title>
+  <!-- INLINE_CSS -->
+</head>
+<body class="anim-full">
+  <div class="ambient-backdrop" aria-hidden="true"></div>
+  <div id="syncPulseBar" class="sync-pulse-bar" aria-hidden="true"></div>
+
+  <div id="appShell" class="app-shell">
+    <!-- Subtle Zen-mode sidebar reveal button -->
+    <button id="zenRevealBtn" class="zen-reveal-btn" title="Toggle Sidebar (Ctrl+\)" aria-label="Toggle Sidebar">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+        <line x1="9" y1="4" x2="9" y2="20"></line>
+      </svg>
+    </button>
+
+    <!-- Arc-Style Frosted Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Notes Sidebar">
+      <div class="sidebar-topbar" id="sidebarDragArea">
+        <div class="window-dots">
+          <button id="btnWinClose" class="win-dot dot-close" title="Close"></button>
+          <button id="btnWinMin" class="win-dot dot-min" title="Minimize"></button>
+          <button id="btnWinMax" class="win-dot dot-max" title="Zen / Sidebar Toggle"></button>
+        </div>
+        <div class="topbar-actions">
+          <button id="btnPlugins" class="icon-btn" title="Plugins & Sync">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>
+            </svg>
+          </button>
+          <button id="btnNavBack" class="icon-btn" title="Back" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="19" y1="12" x2="5" y2="12"></line>
+              <polyline points="12 19 5 12 12 5"></polyline>
+            </svg>
+          </button>
+          <button id="btnNavForward" class="icon-btn" title="Forward" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+              <polyline points="12 5 19 12 12 19"></polyline>
+            </svg>
+          </button>
+          <button id="btnSyncNow" class="icon-btn" title="Sync Now">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+              <polyline points="21 3 21 9 15 9"></polyline>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Search Pill -->
+      <div class="search-pill">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7.5"></circle>
+          <line x1="20" y1="20" x2="16.4" y2="16.4"></line>
+        </svg>
+        <input id="sidebarSearchInput" type="text" placeholder="Search" autocomplete="off" spellcheck="false" />
+        <button id="btnSearchClear" class="search-clear-btn" aria-label="Clear">×</button>
+      </div>
+
+      <!-- Collapsible Folders + Notes -->
+      <div id="sidebarNotesList" class="sidebar-scroll"></div>
+
+      <!-- Bottom-Left Settings + Sync Status + 0xBN Micro-Badge -->
+      <div class="sidebar-footer">
+        <div class="footer-left">
+          <button id="btnSettings" class="icon-btn" title="Settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+            </svg>
+          </button>
+          <div id="syncStatusPill" class="sync-status-pill" title="Sync Status">
+            <span id="syncStatusDot" class="status-dot local"></span>
+            <span id="syncStatusLabel">Local</span>
+          </div>
+        </div>
+        <span id="byteBadge" class="byte-badge" title="Command Palette (Ctrl+K)">0xBN</span>
+      </div>
+    </aside>
+
+    <!-- Main Minimalist Writing Canvas -->
+    <main class="canvas-wrap">
+      <section id="canvasPane" class="canvas-pane" data-bg="white">
+        <div id="canvasTopbar" class="canvas-topbar">
+          <div class="canvas-topbar-left">
+            <button id="btnToggleSidebar" class="canvas-chip-btn" title="Toggle Sidebar (Ctrl+\)">◧</button>
+            <button id="btnNoteFolder" class="canvas-chip-btn" title="Folder">Personal</button>
+            <span id="activeProviderChip" class="provider-badge" style="display:none;"></span>
+          </div>
+          <div class="canvas-topbar-right">
+            <div id="editorSearchBar" class="editor-search-bar">
+              <span id="editorSearchCount">0/0</span>
+              <button id="btnMatchPrev" title="Previous match">▲</button>
+              <button id="btnMatchNext" title="Next match">▼</button>
+              <button id="btnMatchClose" title="Clear highlight">✕</button>
+            </div>
+            <button id="btnNotePin" class="canvas-chip-btn" title="Pin Note">☆</button>
+            <button id="btnNoteStyle" class="canvas-chip-btn" title="Note Style">Aa</button>
+            <button id="btnNoteSnapshot" class="canvas-chip-btn" title="Save Snapshot">⏱</button>
+            <button id="btnNoteDelete" class="canvas-chip-btn" title="Move to Trash">⌫</button>
+          </div>
+        </div>
+
+        <div id="editorScroll" class="editor-scroll">
+          <div class="editor-column">
+            <input id="noteTitleInput" class="note-title-input" type="text" placeholder="Untitled" autocomplete="off" />
+            <div id="editorBodyWrap" class="editor-body-wrap">
+              <div id="hexGutter" class="hex-gutter" aria-hidden="true"></div>
+              <div id="editorStage" class="editor-stage">
+                <div id="editorMirror" class="editor-mirror" aria-hidden="true"></div>
+                <div id="newlineFxLayer" class="newline-fx-layer" aria-hidden="true"></div>
+                <div id="bnCaret" class="bn-caret" aria-hidden="true"></div>
+                <textarea id="noteContentInput" class="editor-textarea" placeholder="Start writing... Type / for commands" spellcheck="false"></textarea>
+                <div id="slashMenu" class="slash-menu" role="menu"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="canvasTelemetry" class="canvas-telemetry" aria-hidden="true">
+          UTF-8 · 0 B · 1 ln · 0 w
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Hidden file input for 7-service imports -->
+  <input id="importFileInput" type="file" multiple style="display:none;" />
+
+  <!-- Onboarding Modal -->
+  <div id="onboardingModal" class="modal-backdrop"></div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop"></div>
+
+  <!-- Plugins Modal -->
+  <div id="pluginsModal" class="modal-backdrop"></div>
+
+  <!-- Command Palette Modal -->
+  <div id="commandModal" class="modal-backdrop"></div>
+
+  <!-- Confirm / Prompt Modal -->
+  <div id="confirmModal" class="modal-backdrop"></div>
+
+  <!-- Sync Error / Info Mini Popup -->
+  <div id="syncPopup" class="sync-popup" role="alert">
+    <div class="sync-popup-body">
+      <div>
+        <div id="syncPopupTitle" class="sync-popup-title">Sync Failed</div>
+        <div id="syncPopupMsg" class="sync-popup-msg"></div>
+      </div>
+      <button id="btnSyncPopupClose" class="sync-popup-close" aria-label="Close">×</button>
+    </div>
+    <div id="syncPopupProgress" class="sync-popup-progress"></div>
+  </div>
+
+  <!-- INLINE_JS -->
+</body>
+</html>
