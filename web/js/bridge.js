@@ -54,6 +54,26 @@
     });
   }
 
+  const SESSION_TOKEN_KEY = 'bytenotes_session_google_tokens';
+
+  function clearSessionTokens() {
+    try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
+  }
+
+  function sanitizeStateForLocalStorage(stateObj) {
+    try {
+      const clone = JSON.parse(JSON.stringify(stateObj));
+      if (clone && clone.google && typeof clone.google === 'object') {
+        clone.google.accessToken = '';
+        clone.google.tokenExpiry = 0;
+        clone.google.clientSecret = '';
+      }
+      return JSON.stringify(clone);
+    } catch (_) {
+      return '{}';
+    }
+  }
+
   async function loadPortableState() {
     if (isDesktop) {
       try {
@@ -63,15 +83,43 @@
     }
     try {
       const raw = localStorage.getItem('bytenotes_state_v1');
-      return raw ? JSON.parse(raw) : null;
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && !isDesktop && !isAndroid) {
+        try {
+          const tokRaw = sessionStorage.getItem(SESSION_TOKEN_KEY);
+          if (tokRaw) {
+            const tok = JSON.parse(tokRaw);
+            parsed.google = parsed.google || {};
+            if (tok && typeof tok.accessToken === 'string') parsed.google.accessToken = tok.accessToken;
+            if (tok && typeof tok.tokenExpiry === 'number') parsed.google.tokenExpiry = tok.tokenExpiry;
+          }
+        } catch (_) {}
+      }
+      return parsed;
     } catch (_) { return null; }
   }
 
   async function savePortableState(stateObj) {
-    const json = JSON.stringify(stateObj);
-    try { localStorage.setItem('bytenotes_state_v1', json); } catch (_) {}
+    // Never write raw OAuth accessToken, tokenExpiry, or clientSecret to localStorage
+    const sanitizedJson = sanitizeStateForLocalStorage(stateObj);
+    try { localStorage.setItem('bytenotes_state_v1', sanitizedJson); } catch (_) {}
+    if (!isDesktop && !isAndroid) {
+      try {
+        const g = stateObj && stateObj.google;
+        if (g && g.accessToken) {
+          sessionStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify({
+            accessToken: g.accessToken,
+            tokenExpiry: Number(g.tokenExpiry) || 0
+          }));
+        } else {
+          sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        }
+      } catch (_) {}
+    }
     if (isDesktop) {
-      try { await invokeDesktop('saveState', { json }); } catch (e) { console.warn('Desktop saveState error:', e); }
+      // Desktop host encrypts google.accessToken & google.clientSecret via Windows DPAPI
+      const fullJson = JSON.stringify(stateObj);
+      try { await invokeDesktop('saveState', { json: fullJson }); } catch (e) { console.warn('Desktop saveState error:', e); }
     }
   }
 
@@ -171,7 +219,7 @@
   }
 
   global.BN_BRIDGE = {
-    isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState,
+    isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,

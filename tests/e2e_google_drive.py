@@ -1,24 +1,38 @@
 #!/usr/bin/env python3
 """
-Byte Notes v2.2 — Private Google Drive v3 + Media Multipart + Sheets v4 + UserInfo E2E Test Suite
-Runs a local HTTP emulator mimicking Google Drive v3, Sheets v4, and OAuth UserInfo endpoints
-to verify Byte Notes' sync protocol end-to-end:
-  1. Private ByteNotes folder, ByteNotes/Media subfolder, and ByteNotes Sheet (ZERO public permissions).
-  2. Native note + tags + archived + free-positioned photo uploaded to ByteNotes/Media;
+Byte Notes v2.2 — Strict Owner-ACL & Negative Security E2E Test Suite
+Runs a local Drive v3 + Multipart Media + Sheets v4 + OAuth UserInfo HTTP emulator
+enforcing Bearer authentication (401) and strict Owner-Only ACLs (403):
+  1. Missing / invalid Bearer token -> HTTP 401 Unauthorized on all endpoints.
+  2. Another Google user ('attacker_other_user_token') trying to list, read, download media,
+     write, clear, or upload into owner's ByteNotes folder / Media / Sheet -> HTTP 403 Forbidden.
+  3. Private ByteNotes folder, ByteNotes/Media subfolder, and ByteNotes Sheet:
+     permissions_calls == 0, every created resource has owner == 'owner_user' and shared == False.
+  4. Native note + tags + archived + free-positioned photo uploaded to ByteNotes/Media;
      Sheet media_json stores driveFileId + coordinates and NEVER raw base64.
-  3. External-service note (obsidian) keeps content == "" in Sheet while preserving style metadata.
-  4. Local-only notes (isLocalOnly) and Compare tabs are NEVER uploaded to Sheet.
-  5. Drag-to-Local (pendingRemoteDeletes) removes the note from ByteNotes Sheet on sync.
+  5. External-service note (obsidian) keeps content == "" in Sheet while preserving style metadata.
+  6. Drag-to-Local (pendingRemoteDeletes) removes the note from ByteNotes Sheet on sync.
+  7. Static security audit: least-privilege drive.file-only scope (no auth/spreadsheets or bare auth/drive),
+     OAuth state CSRF protection in googleSync.js + MainForm.cs, localStorage token stripping + sessionStorage
+     in bridge.js, Windows DPAPI encryption in MainForm.cs, and https:// avatar validation in app.js.
 """
-import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import re
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
+
+OWNER_TOKEN = "owner_valid_token"
+ATTACKER_TOKEN = "attacker_other_user_token"
+TOKEN_OWNERS = {
+    OWNER_TOKEN: "owner_user",
+    ATTACKER_TOKEN: "attacker_user",
+}
 
 
 class DriveEmulatorState:
@@ -48,19 +62,54 @@ def make_handler(emu: DriveEmulatorState):
             self.end_headers()
             self.wfile.write(raw)
 
+        def _authenticate(self) -> str | None:
+            auth = self.headers.get("Authorization", "")
+            if not auth.startswith("Bearer "):
+                self._send_json(401, {"error": {"code": 401, "message": "Missing Bearer token"}})
+                return None
+            token = auth[7:].strip()
+            owner = TOKEN_OWNERS.get(token)
+            if not owner:
+                self._send_json(401, {"error": {"code": 401, "message": "Invalid Bearer token"}})
+                return None
+            return owner
+
+        def _require_owner(self, fid: str, caller: str) -> bool:
+            meta = emu.files.get(fid)
+            if not meta:
+                self._send_json(404, {"error": {"code": 404, "message": "File not found"}})
+                return False
+            if meta.get("owner") != caller and not meta.get("shared", False):
+                self._send_json(403, {"error": {"code": 403, "message": "Forbidden: file is private to owner"}})
+                return False
+            return True
+
         def do_GET(self):
+            caller = self._authenticate()
+            if not caller:
+                return
+
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
 
             if parsed.path == "/oauth2/v3/userinfo":
-                self._send_json(200, {"name": "Byte Test User", "email": "test@bytenotes.local", "picture": "https://example.invalid/avatar.png"})
+                email = "owner@bytenotes.local" if caller == "owner_user" else "attacker@evil.invalid"
+                self._send_json(200, {"name": caller, "email": email, "picture": "https://example.invalid/avatar.png"})
                 return
 
             if parsed.path == "/drive/v3/files":
                 q = qs.get("q", [""])[0]
+                # If querying inside a specific parent folder, verify caller owns that parent
+                for m in re.finditer(r"'([^']+)'\s+in\s+parents", q):
+                    parent_id = m.group(1)
+                    if parent_id in emu.files and emu.files[parent_id].get("owner") != caller:
+                        self._send_json(403, {"error": {"code": 403, "message": "Forbidden: cannot list another user's folder"}})
+                        return
                 matched = []
                 for fid, meta in emu.files.items():
-                    if f"name='{meta['name']}'" in q and meta["mimeType"] in q:
+                    if meta.get("owner") != caller:
+                        continue
+                    if not q or (f"name='{meta['name']}'" in q and meta["mimeType"] in q):
                         parents = meta.get("parents") or []
                         if "in parents" in q:
                             if any(f"'{p}' in parents" in q for p in parents):
@@ -72,6 +121,8 @@ def make_handler(emu: DriveEmulatorState):
 
             if parsed.path.startswith("/drive/v3/files/") and qs.get("alt") == ["media"]:
                 fid = parsed.path.split("/")[-1]
+                if not self._require_owner(fid, caller):
+                    return
                 data = emu.media_bytes.get(fid, b"")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
@@ -83,6 +134,8 @@ def make_handler(emu: DriveEmulatorState):
             if "/values/" in parsed.path:
                 parts = parsed.path.split("/")
                 sid = parts[3]
+                if not self._require_owner(sid, caller):
+                    return
                 rng = urllib.parse.unquote(parts[5])
                 tab = rng.split("!")[0]
                 rows = emu.sheets.get(sid, {}).get(tab, [])
@@ -92,6 +145,10 @@ def make_handler(emu: DriveEmulatorState):
             self._send_json(404, {"error": {"message": "Not found: " + self.path}})
 
         def do_POST(self):
+            caller = self._authenticate()
+            if not caller:
+                return
+
             parsed = urllib.parse.urlparse(self.path)
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b""
@@ -103,7 +160,12 @@ def make_handler(emu: DriveEmulatorState):
 
             if parsed.path == "/drive/v3/files":
                 meta = json.loads(raw.decode("utf-8"))
+                for parent_id in meta.get("parents") or []:
+                    if not self._require_owner(parent_id, caller):
+                        return
                 fid = emu.next_id("drv")
+                meta["owner"] = caller
+                meta["shared"] = False
                 emu.files[fid] = meta
                 if meta.get("mimeType") == "application/vnd.google-apps.spreadsheet":
                     emu.sheets[fid] = {"Notes": [], "Settings": []}
@@ -117,19 +179,29 @@ def make_handler(emu: DriveEmulatorState):
                 meta_part = parts[1].split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n")
                 bin_part = parts[2].split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n")
                 meta = json.loads(meta_part.decode("utf-8"))
+                for parent_id in meta.get("parents") or []:
+                    if not self._require_owner(parent_id, caller):
+                        return
                 fid = emu.next_id("media")
+                meta["owner"] = caller
+                meta["shared"] = False
                 emu.files[fid] = meta
                 emu.media_bytes[fid] = bin_part
                 self._send_json(200, {"id": fid, "name": meta.get("name", "")})
                 return
 
             if parsed.path.endswith(":batchUpdate"):
+                sid = parsed.path.split("/")[3].split(":")[0]
+                if not self._require_owner(sid, caller):
+                    return
                 self._send_json(200, {"replies": []})
                 return
 
             if parsed.path.endswith(":clear"):
                 parts = parsed.path.split("/")
                 sid = parts[3]
+                if not self._require_owner(sid, caller):
+                    return
                 tab = urllib.parse.unquote(parts[5]).split("!")[0]
                 emu.sheets.setdefault(sid, {})[tab] = []
                 self._send_json(200, {"clearedRange": tab})
@@ -138,11 +210,17 @@ def make_handler(emu: DriveEmulatorState):
             self._send_json(404, {"error": {"message": "POST not found: " + self.path}})
 
         def do_PUT(self):
+            caller = self._authenticate()
+            if not caller:
+                return
+
             parsed = urllib.parse.urlparse(self.path)
-            length = int(self.headers.get("Content-Length", "0"))
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
             parts = parsed.path.split("/")
             sid = parts[3]
+            if not self._require_owner(sid, caller):
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
             tab = urllib.parse.unquote(parts[5]).split("!")[0]
             emu.sheets.setdefault(sid, {})[tab] = body.get("values", [])
             self._send_json(200, {"updatedRows": len(body.get("values", []))})
@@ -150,16 +228,57 @@ def make_handler(emu: DriveEmulatorState):
     return Handler
 
 
-def req_json(url: str, method: str = "GET", body: bytes | None = None, headers: dict | None = None):
-    hdrs = {"Authorization": "Bearer test_token"}
+def req_raw(url: str, method: str = "GET", body: bytes | None = None, headers: dict | None = None, token: str | None = OWNER_TOKEN):
+    hdrs: dict[str, str] = {}
+    if token is not None:
+        hdrs["Authorization"] = f"Bearer {token}"
     if headers:
         hdrs.update(headers)
     r = urllib.request.Request(url, data=body, headers=hdrs, method=method)
-    with urllib.request.urlopen(r) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(r) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def req_json(url: str, method: str = "GET", body: bytes | None = None, headers: dict | None = None, token: str | None = OWNER_TOKEN):
+    status, data = req_raw(url, method=method, body=body, headers=headers, token=token)
+    assert 200 <= status < 300, f"Expected 2xx for {method} {url}, got HTTP {status}: {data!r}"
+    return json.loads(data.decode("utf-8"))
+
+
+def verify_static_security() -> None:
+    gs = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
+    bridge = (ROOT / "web" / "js" / "bridge.js").read_text(encoding="utf-8")
+    app = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    main_cs = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
+
+    # 1. Least-privilege drive.file scope ONLY (no auth/spreadsheets or bare auth/drive)
+    m = re.search(r"const SCOPES\s*=\s*\[(.*?)\]\.join", gs, re.DOTALL)
+    assert m, "SCOPES array not found in googleSync.js"
+    scopes_block = m.group(1)
+    assert "https://www.googleapis.com/auth/drive.file" in scopes_block, "drive.file scope missing!"
+    assert "auth/spreadsheets" not in scopes_block, "Over-privileged auth/spreadsheets scope must NOT be requested!"
+    assert not re.search(r"auth/drive['\"]", scopes_block), "Over-privileged bare auth/drive scope must NOT be requested!"
+    assert "/permissions" not in gs and "/permissions" not in main_cs, "Codebase must NEVER call /permissions!"
+
+    # 2. OAuth CSRF state nonce in Web + Desktop + Android callback
+    assert "generateOAuthState" in gs and "&state=" in gs and "returnedState !== expectedState" in gs, "Web OAuth CSRF state check missing!"
+    assert "expectedState" in main_cs and "&state=" in main_cs and "stateValid" in main_cs, "Desktop C# OAuth CSRF state check missing!"
+    assert "validateOAuthState" in app, "Android oauthCallback state validation missing!"
+
+    # 3. Secure token storage: strip tokens before localStorage, sessionStorage on Web, DPAPI on Desktop
+    assert "sanitizeStateForLocalStorage" in bridge and "SESSION_TOKEN_KEY" in bridge and "clearSessionTokens" in bridge, "bridge.js token stripping/sessionStorage missing!"
+    assert "ProtectedData.Protect" in main_cs and "ProtectedData.Unprotect" in main_cs and '"dpapi:"' in main_cs, "MainForm.cs DPAPI token encryption missing!"
+
+    # 4. Strict https:// avatar URL check
+    assert "g.picture.startsWith('https://')" in app, "app.js must validate g.picture starts with https://!"
 
 
 def run_e2e() -> None:
+    verify_static_security()
+
     emu = DriveEmulatorState()
     srv = HTTPServer(("127.0.0.1", 0), make_handler(emu))
     port = srv.server_address[1]
@@ -168,9 +287,9 @@ def run_e2e() -> None:
     t.start()
 
     try:
-        # 1. Verify UserInfo
+        # 1. Verify UserInfo with owner token
         prof = req_json(f"{base}/oauth2/v3/userinfo")
-        assert prof["email"] == "test@bytenotes.local"
+        assert prof["email"] == "owner@bytenotes.local"
 
         # 2. Create private ByteNotes folder -> Media subfolder -> ByteNotes Sheet
         folder = req_json(f"{base}/drive/v3/files", "POST", json.dumps({"name": "ByteNotes", "mimeType": "application/vnd.google-apps.folder"}).encode(), {"Content-Type": "application/json"})
@@ -189,10 +308,7 @@ def run_e2e() -> None:
         drive_file_id = up["id"]
         assert emu.media_bytes[drive_file_id] == sample_png
 
-        # 4. Write Notes!A1:R enforcing:
-        #    - Native note has full content + tags + archived + media_json (driveFileId, NO base64!)
-        #    - External Obsidian note has content == "" + style metadata
-        #    - Local-only note & Compare tab are excluded completely
+        # 4. Write Notes!A1:R (native + external obsidian note)
         headers = [
             "id", "title", "content", "folder", "bg_style", "font_family", "font_color", "font_size",
             "pinned", "source_provider", "source_external_id", "created_at", "updated_at", "deleted",
@@ -206,7 +322,25 @@ def run_e2e() -> None:
         ]
         req_json(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R?valueInputOption=RAW", "PUT", json.dumps({"values": rows}).encode(), {"Content-Type": "application/json"})
 
-        # 5. Pull back and verify privacy, photo binary restoration, and empty-content rule
+        # 5. NEGATIVE SECURITY TESTS: Missing / invalid token -> HTTP 401 Unauthorized
+        for bad_tok in (None, "invalid_garbage_token"):
+            assert req_raw(f"{base}/oauth2/v3/userinfo", token=bad_tok)[0] == 401
+            assert req_raw(f"{base}/drive/v3/files", token=bad_tok)[0] == 401
+            assert req_raw(f"{base}/drive/v3/files/{drive_file_id}?alt=media", token=bad_tok)[0] == 401
+            assert req_raw(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R", token=bad_tok)[0] == 401
+
+        # 6. NEGATIVE SECURITY TESTS: Different Google user (attacker) -> HTTP 403 Forbidden (or empty list)
+        q_folder = urllib.parse.quote(f"'{folder['id']}' in parents and trashed=false")
+        assert req_raw(f"{base}/drive/v3/files?q={q_folder}", token=ATTACKER_TOKEN)[0] == 403, "Attacker listed owner folder!"
+        attacker_list = req_json(f"{base}/drive/v3/files", token=ATTACKER_TOKEN)
+        assert attacker_list["files"] == [], "Attacker saw owner files in general listing!"
+        assert req_raw(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R", token=ATTACKER_TOKEN)[0] == 403, "Attacker read owner Sheet!"
+        assert req_raw(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R?valueInputOption=RAW", "PUT", json.dumps({"values": [["pwned"]]}).encode(), {"Content-Type": "application/json"}, token=ATTACKER_TOKEN)[0] == 403, "Attacker overwrote owner Sheet!"
+        assert req_raw(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R:clear", "POST", b"{}", {"Content-Type": "application/json"}, token=ATTACKER_TOKEN)[0] == 403, "Attacker cleared owner Sheet!"
+        assert req_raw(f"{base}/drive/v3/files/{drive_file_id}?alt=media", token=ATTACKER_TOKEN)[0] == 403, "Attacker downloaded owner Media!"
+        assert req_raw(f"{base}/drive/v3/files", "POST", json.dumps({"name": "evil.txt", "mimeType": "text/plain", "parents": [media_dir["id"]]}).encode(), {"Content-Type": "application/json"}, token=ATTACKER_TOKEN)[0] == 403, "Attacker injected file into owner Media!"
+
+        # 7. Owner pull back and verify privacy, photo binary restoration, and empty-content rule
         pulled = req_json(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R")["values"]
         assert len(pulled) == 3
         native_row = pulled[1]
@@ -214,20 +348,25 @@ def run_e2e() -> None:
         assert "data:image" not in native_row[15], "Raw base64 leaked into Sheet!"
         restored_media = json.loads(native_row[15])
         assert restored_media[0]["x"] == 42 and restored_media[0]["driveFileId"] == drive_file_id
-        with urllib.request.urlopen(urllib.request.Request(f"{base}/drive/v3/files/{drive_file_id}?alt=media", headers={"Authorization": "Bearer test_token"})) as mresp:
-            assert mresp.read() == sample_png
+        m_status, m_bytes = req_raw(f"{base}/drive/v3/files/{drive_file_id}?alt=media", token=OWNER_TOKEN)
+        assert m_status == 200 and m_bytes == sample_png
         assert obs_row[2] == "", "External service note content MUST be empty in Sheet!"
         assert obs_row[4] == "black" and obs_row[9] == "obsidian"
 
-        # 6. Simulate Drag-to-Local pendingRemoteDeletes (clear + rewrite without n_native)
+        # 8. Simulate Drag-to-Local pendingRemoteDeletes (clear + rewrite without n_native)
         req_json(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R:clear", "POST", b"{}", {"Content-Type": "application/json"})
         req_json(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R?valueInputOption=RAW", "PUT", json.dumps({"values": [headers, obs_row]}).encode(), {"Content-Type": "application/json"})
         after_del = req_json(f"{base}/v4/spreadsheets/{sheet['id']}/values/Notes!A1:R")["values"]
         assert len(after_del) == 2 and all(r[0] != "n_native" for r in after_del[1:])
 
-        # 7. Verify ZERO public permissions calls
+        # 9. Verify ZERO public permissions calls and strict owner/shared metadata on EVERY resource
         assert emu.permissions_calls == 0, "Drive data must remain strictly private!"
-        print("[e2e_google_drive] ALL PRIVATE DRIVE + MEDIA + SHEET E2E CHECKS PASSED")
+        assert len(emu.files) >= 4
+        for fid, fmeta in emu.files.items():
+            assert fmeta.get("owner") == "owner_user", f"Unexpected owner on {fid}: {fmeta}"
+            assert fmeta.get("shared") is False, f"File {fid} must not be shared!"
+
+        print("[e2e_google_drive] ALL OWNER-ACL (401/403), SECURITY AUDIT & PRIVATE DRIVE E2E CHECKS PASSED")
     finally:
         srv.shutdown()
 

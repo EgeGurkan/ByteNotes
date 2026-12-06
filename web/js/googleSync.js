@@ -12,9 +12,38 @@
     'openid',
     'email',
     'profile',
-    'https://www.googleapis.com/auth/drive.file',
-    'https://www.googleapis.com/auth/spreadsheets'
+    'https://www.googleapis.com/auth/drive.file'
   ].join(' ');
+  const OAUTH_STATE_KEY = 'bytenotes_oauth_state';
+  let pendingOAuthState = '';
+
+  function generateOAuthState() {
+    const bytes = new Uint8Array(16);
+    if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+      global.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function storeExpectedOAuthState(st) {
+    pendingOAuthState = st || '';
+    try {
+      if (st) sessionStorage.setItem(OAUTH_STATE_KEY, st);
+      else sessionStorage.removeItem(OAUTH_STATE_KEY);
+    } catch (_) {}
+  }
+
+  function validateOAuthState(returnedState) {
+    let expected = pendingOAuthState;
+    if (!expected) {
+      try { expected = sessionStorage.getItem(OAUTH_STATE_KEY) || ''; } catch (_) {}
+    }
+    storeExpectedOAuthState('');
+    if (!expected) return true;
+    return typeof returnedState === 'string' && returnedState.length >= 16 && returnedState === expected;
+  }
   const NOTES_HEADERS = [
     'id', 'title', 'content', 'folder',
     'bg_style', 'font_family', 'font_color', 'font_size',
@@ -90,16 +119,30 @@
     }
     const redirectUri = global.location.origin + global.location.pathname;
     const promptParam = promptMode || 'select_account consent';
-    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&prompt=' + encodeURIComponent(promptParam);
+    const expectedState = generateOAuthState();
+    storeExpectedOAuthState(expectedState);
+    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&state=' + encodeURIComponent(expectedState) + '&prompt=' + encodeURIComponent(promptParam);
     return new Promise((resolve, reject) => {
       const popup = global.open(authUrl, 'bytenotes_google_oauth', 'width=520,height=640');
-      if (!popup) { reject(new Error('Popup blocked. Allow popups or paste a direct Access Token.')); return; }
+      if (!popup) { storeExpectedOAuthState(''); reject(new Error('Popup blocked. Allow popups or paste a direct Access Token.')); return; }
       const timer = setInterval(async () => {
         try {
-          if (popup.closed) { clearInterval(timer); reject(new Error('Google sign-in popup was closed.')); return; }
-          if (popup.location.hash && popup.location.hash.includes('access_token=')) {
+          if (popup.closed) { clearInterval(timer); storeExpectedOAuthState(''); reject(new Error('Google sign-in popup was closed.')); return; }
+          if (popup.location.hash && (popup.location.hash.includes('access_token=') || popup.location.hash.includes('error='))) {
             const params = new URLSearchParams(popup.location.hash.slice(1));
             clearInterval(timer); popup.close();
+            if (params.get('error')) {
+              storeExpectedOAuthState('');
+              reject(new Error('Google OAuth error: ' + params.get('error')));
+              return;
+            }
+            const returnedState = params.get('state') || '';
+            if (!returnedState || returnedState !== expectedState) {
+              storeExpectedOAuthState('');
+              reject(new Error('OAuth state mismatch (CSRF protection triggered).'));
+              return;
+            }
+            storeExpectedOAuthState('');
             state.google.accessToken = params.get('access_token');
             state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
             global.BN_STORAGE.persist(true);
@@ -116,6 +159,10 @@
     state.google.accessToken = ''; state.google.tokenExpiry = 0;
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
     state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.spreadsheetId = '';
+    storeExpectedOAuthState('');
+    if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
+      global.BN_BRIDGE.clearSessionTokens();
+    }
     global.BN_STORAGE.persist(true);
   }
 
@@ -359,5 +406,5 @@
     return { ok: true, count: cloudNotes.length, settingsPulled };
   }
 
-  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);
