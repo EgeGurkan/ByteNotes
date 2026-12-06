@@ -55,7 +55,13 @@ jobs:
             -dname "CN=Byte Notes, OU=Byte, O=Byte Notes, L=Istanbul, S=TR, C=TR"
 
       - name: Build Release and Debug APKs
-        run: gradle -p android assembleRelease assembleDebug --no-daemon --stacktrace --console=plain
+        run: |
+          set -o pipefail
+          if ! gradle -p android assembleRelease assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee gradle_build.log; then
+            ERR=$(grep -E "(FAILURE:|What went wrong:|> |error:|Execution failed)" gradle_build.log | head -n 25 | tr '\n' ' ')
+            echo "::error title=GradleBuildFailure::$ERR"
+            exit 1
+          fi
 
       - name: Stage release artifacts
         run: |
