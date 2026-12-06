@@ -2,13 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -16,6 +18,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Win32;
 
 namespace ByteNotes;
 
@@ -23,6 +26,7 @@ public sealed class MainForm : Form
 {
     private const int HOTKEY_ID = 0xB7E1;
     private const int RESIZE_BORDER = 7;
+    private const string ProgId = "ByteNotes.File";
 
     private readonly WebView2 _webView = new();
     private readonly NotifyIcon _trayIcon = new();
@@ -32,15 +36,18 @@ public sealed class MainForm : Form
     private readonly ToolStripMenuItem _miSyncNow = new("Sync Now");
     private readonly ToolStripMenuItem _miSettings = new("Settings");
     private readonly ToolStripMenuItem _miExit = new("Exit");
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(25) };
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(35) };
+    private readonly CancellationTokenSource _pipeCts = new();
+    private readonly List<string> _pendingStartupFiles = new();
 
     private readonly string _dataDir;
     private readonly string _stateFile;
     private bool _trayEnabled = true;
     private bool _forceExit;
     private bool _hotkeyRegistered;
+    private bool _webReady;
 
-    public MainForm()
+    public MainForm(string[]? startupArgs = null)
     {
         Text = "Byte Notes";
         FormBorderStyle = FormBorderStyle.None;
@@ -54,7 +61,16 @@ public sealed class MainForm : Form
         Directory.CreateDirectory(_dataDir);
         _stateFile = Path.Combine(_dataDir, "bytenotes.json");
 
-        Icon = CreateAppIcon();
+        if (startupArgs != null)
+        {
+            foreach (var arg in startupArgs)
+            {
+                if (!string.IsNullOrWhiteSpace(arg) && File.Exists(arg))
+                    _pendingStartupFiles.Add(Path.GetFullPath(arg));
+            }
+        }
+
+        Icon = LoadEmbeddedIcon();
         SetupTray();
 
         _webView.Dock = DockStyle.Fill;
@@ -64,20 +80,16 @@ public sealed class MainForm : Form
         FormClosing += OnFormClosing;
     }
 
-    private static Icon CreateAppIcon()
+    private static Icon LoadEmbeddedIcon()
     {
-        using var bmp = new Bitmap(32, 32);
-        using var g = Graphics.FromImage(bmp);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(Color.Transparent);
-        using var bg = new SolidBrush(Color.FromArgb(26, 33, 44));
-        using var border = new Pen(Color.FromArgb(99, 179, 255), 2f);
-        g.FillEllipse(bg, 2, 2, 28, 28);
-        g.DrawEllipse(border, 2, 2, 28, 28);
-        using var font = new Font("Consolas", 9.5f, FontStyle.Bold);
-        using var fg = new SolidBrush(Color.FromArgb(232, 240, 252));
-        g.DrawString("0x", font, fg, 5f, 8f);
-        return Icon.FromHandle(bmp.GetHicon());
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            using var stream = asm.GetManifestResourceStream("ByteNotes.Assets.ByteNotes.ico");
+            if (stream != null) return new Icon(stream);
+        }
+        catch { }
+        return SystemIcons.Application;
     }
 
     private void SetupTray()
@@ -110,6 +122,7 @@ public sealed class MainForm : Form
     {
         ApplyRoundedCornersAndTheme(dark: true, acrylic: false);
         RegisterShortcut("Alt+Space");
+        StartSingleInstancePipeServer();
 
         var wv2Data = Path.Combine(_dataDir, "webview2");
         Directory.CreateDirectory(wv2Data);
@@ -129,6 +142,49 @@ public sealed class MainForm : Form
             wwwDir,
             CoreWebView2HostResourceAccessKind.Allow);
         _webView.CoreWebView2.Navigate("https://appassets.bytenotes.local/index.html");
+    }
+
+    private void StartSingleInstancePipeServer()
+    {
+        Task.Run(async () =>
+        {
+            while (!_pipeCts.Token.IsCancellationRequested)
+            {
+                try
+                {
+                    using var server = new NamedPipeServerStream(Program.PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    await server.WaitForConnectionAsync(_pipeCts.Token);
+                    using var reader = new StreamReader(server, Encoding.UTF8);
+                    var msg = await reader.ReadToEndAsync(_pipeCts.Token);
+                    BeginInvoke(() =>
+                    {
+                        ShowAndFocus();
+                        if (!string.IsNullOrWhiteSpace(msg) && msg != "__ACTIVATE__")
+                        {
+                            foreach (var line in msg.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            {
+                                OpenLocalFileInWeb(line);
+                            }
+                        }
+                    });
+                }
+                catch (OperationCanceledException) { break; }
+                catch { await Task.Delay(250); }
+            }
+        });
+    }
+
+    private void OpenLocalFileInWeb(string filePath)
+    {
+        try
+        {
+            var full = Path.GetFullPath(filePath);
+            if (!File.Exists(full)) return;
+            var content = File.ReadAllText(full, Encoding.UTF8);
+            if (_webReady) DispatchToWeb("openLocalFile", new { path = full, content });
+            else _pendingStartupFiles.Add(full);
+        }
+        catch { }
     }
 
     private static string LoadEmbeddedHtml()
@@ -179,16 +235,9 @@ public sealed class MainForm : Form
 
     private bool RegisterShortcut(string shortcut)
     {
-        if (_hotkeyRegistered)
-        {
-            NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
-            _hotkeyRegistered = false;
-        }
+        if (_hotkeyRegistered) { NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID); _hotkeyRegistered = false; }
         if (string.IsNullOrWhiteSpace(shortcut)) return false;
-
-        uint mods = NativeMethods.MOD_NOREPEAT;
-        uint vk = 0;
-
+        uint mods = NativeMethods.MOD_NOREPEAT, vk = 0;
         foreach (var part in shortcut.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var upper = part.ToUpperInvariant();
@@ -200,7 +249,6 @@ public sealed class MainForm : Form
             else if (Enum.TryParse<Keys>(part, true, out var key)) vk = (uint)key;
             else if (upper.Length == 1) vk = upper[0];
         }
-
         if (vk == 0) return false;
         _hotkeyRegistered = NativeMethods.RegisterHotKey(Handle, HOTKEY_ID, mods, vk);
         return _hotkeyRegistered;
@@ -228,6 +276,7 @@ public sealed class MainForm : Form
             Hide();
             return;
         }
+        _pipeCts.Cancel();
         if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
@@ -276,6 +325,64 @@ public sealed class MainForm : Form
         _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok, data, error }));
     }
 
+    private static List<string> GetRegisteredExtensions()
+    {
+        var result = new List<string>();
+        foreach (var ext in new[] { ".txt", ".json", ".bat", ".cmd", ".ps1", ".reg" })
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{ext}\OpenWithProgids");
+                if (key?.GetValue(ProgId) != null) result.Add(ext);
+            }
+            catch { }
+        }
+        return result;
+    }
+
+    private static void RegisterDefaultEditorExtensions(IEnumerable<string> extensions)
+    {
+        var exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "ByteNotes.exe");
+        using (var progKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ProgId}"))
+        {
+            progKey.SetValue("", "Byte Notes Document");
+            using var iconKey = progKey.CreateSubKey("DefaultIcon");
+            iconKey.SetValue("", $"\"{exePath}\",0");
+            using var cmdKey = progKey.CreateSubKey(@"shell\open\command");
+            cmdKey.SetValue("", $"\"{exePath}\" \"%1\"");
+        }
+        foreach (var raw in extensions)
+        {
+            var ext = raw.StartsWith('.') ? raw.ToLowerInvariant() : "." + raw.ToLowerInvariant();
+            using var extKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}");
+            extKey.SetValue("", ProgId);
+            using var owKey = extKey.CreateSubKey("OpenWithProgids");
+            owKey.SetValue(ProgId, "");
+        }
+        NativeMethods.SHChangeNotify(NativeMethods.SHCNE_ASSOCCHANGED, NativeMethods.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private static void UnregisterDefaultEditorExtensions(IEnumerable<string> extensions)
+    {
+        foreach (var raw in extensions)
+        {
+            var ext = raw.StartsWith('.') ? raw.ToLowerInvariant() : "." + raw.ToLowerInvariant();
+            try
+            {
+                using var extKey = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{ext}", writable: true);
+                if (extKey != null)
+                {
+                    if (string.Equals(extKey.GetValue("")?.ToString(), ProgId, StringComparison.OrdinalIgnoreCase))
+                        extKey.DeleteValue("", false);
+                    using var owKey = extKey.OpenSubKey("OpenWithProgids", writable: true);
+                    owKey?.DeleteValue(ProgId, false);
+                }
+            }
+            catch { }
+        }
+        NativeMethods.SHChangeNotify(NativeMethods.SHCNE_ASSOCCHANGED, NativeMethods.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+    }
+
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         string id = "";
@@ -289,6 +396,96 @@ public sealed class MainForm : Form
 
             switch (action)
             {
+                case "osDrop":
+                {
+                    var target = root.TryGetProperty("target", out var tp) ? tp.GetString() ?? "" : "";
+                    var jobId = root.TryGetProperty("jobId", out var jp) ? jp.GetString() ?? "" : "";
+                    if (e.AdditionalObjects != null)
+                    {
+                        foreach (var obj in e.AdditionalObjects)
+                        {
+                            if (obj is CoreWebView2File wvFile && !string.IsNullOrWhiteSpace(wvFile.Path))
+                            {
+                                var droppedPath = wvFile.Path;
+                                if (target.StartsWith("compare-", StringComparison.Ordinal) && Directory.Exists(droppedPath))
+                                {
+                                    var side = target.EndsWith("right", StringComparison.Ordinal) ? "right" : "left";
+                                    DispatchToWeb("osDropFolder", new { path = droppedPath, side, jobId });
+                                    break;
+                                }
+                                if (File.Exists(droppedPath))
+                                {
+                                    OpenLocalFileInWeb(droppedPath);
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                case "scanFolderWithSha256":
+                {
+                    var folder = payload.GetProperty("path").GetString() ?? "";
+                    if (!Directory.Exists(folder)) { SendBridgeReply(id, false, null, "Folder does not exist."); break; }
+                    var rootFull = Path.GetFullPath(folder);
+                    var textExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ".txt", ".md", ".json", ".js", ".ts", ".css", ".html", ".htm", ".xml", ".csv",
+                        ".yaml", ".yml", ".ini", ".cfg", ".bat", ".cmd", ".ps1", ".reg", ".py", ".cs", ".java", ".gradle", ".sh", ".log", ".sql"
+                    };
+                    var scanned = await Task.Run(() =>
+                    {
+                        var list = new List<object>();
+                        foreach (var file in Directory.EnumerateFiles(rootFull, "*.*", SearchOption.AllDirectories).Take(5000))
+                        {
+                            try
+                            {
+                                var fi = new FileInfo(file);
+                                using var fs = File.OpenRead(file);
+                                var hashBytes = SHA256.HashData(fs);
+                                var shaHex = Convert.ToHexString(hashBytes).ToLowerInvariant();
+                                var rel = Path.GetRelativePath(rootFull, file).Replace('\\', '/');
+                                list.Add(new
+                                {
+                                    relPath = rel,
+                                    fullPath = file,
+                                    size = fi.Length,
+                                    sha256 = shaHex,
+                                    isText = textExts.Contains(fi.Extension)
+                                });
+                            }
+                            catch { }
+                        }
+                        return list;
+                    });
+                    SendBridgeReply(id, true, new { files = scanned });
+                    break;
+                }
+                case "copyFileBridge":
+                {
+                    var srcPath = payload.GetProperty("srcPath").GetString() ?? "";
+                    var destPath = payload.GetProperty("destPath").GetString() ?? "";
+                    if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath)) { SendBridgeReply(id, false, null, "Source file missing."); break; }
+                    var destDir = Path.GetDirectoryName(destPath);
+                    if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+                    File.Copy(srcPath, destPath, overwrite: true);
+                    SendBridgeReply(id, true, new { copied = true });
+                    break;
+                }
+                case "readTextFileBridge":
+                {
+                    var fp = payload.GetProperty("path").GetString() ?? "";
+                    if (string.IsNullOrWhiteSpace(fp) || !File.Exists(fp)) { SendBridgeReply(id, false, null, "File missing."); break; }
+                    SendBridgeReply(id, true, new { content = await File.ReadAllTextAsync(fp, Encoding.UTF8) });
+                    break;
+                }
+                case "webReady":
+                {
+                    _webReady = true;
+                    foreach (var f in _pendingStartupFiles.ToList()) OpenLocalFileInWeb(f);
+                    _pendingStartupFiles.Clear();
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                }
                 case "loadState":
                 {
                     var json = File.Exists(_stateFile) ? await File.ReadAllTextAsync(_stateFile, Encoding.UTF8) : null;
@@ -297,8 +494,7 @@ public sealed class MainForm : Form
                 }
                 case "saveState":
                 {
-                    var json = payload.GetProperty("json").GetString() ?? "{}";
-                    await File.WriteAllTextAsync(_stateFile, json, Encoding.UTF8);
+                    await File.WriteAllTextAsync(_stateFile, payload.GetProperty("json").GetString() ?? "{}", Encoding.UTF8);
                     SendBridgeReply(id, true, new { saved = true });
                     break;
                 }
@@ -310,15 +506,8 @@ public sealed class MainForm : Form
                         NativeMethods.ReleaseCapture();
                         NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)NativeMethods.HTCAPTION, IntPtr.Zero);
                     }
-                    else if (cmd == "minimize")
-                    {
-                        if (_trayEnabled) Hide();
-                        else WindowState = FormWindowState.Minimized;
-                    }
-                    else if (cmd == "maximize")
-                    {
-                        WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-                    }
+                    else if (cmd == "minimize") { if (_trayEnabled) Hide(); else WindowState = FormWindowState.Minimized; }
+                    else if (cmd == "maximize") WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
                     else if (cmd == "close") Close();
                     else if (cmd == "hide") Hide();
                     else if (cmd.StartsWith("resize-", StringComparison.Ordinal))
@@ -372,6 +561,86 @@ public sealed class MainForm : Form
                 case "setHotkey":
                     SendBridgeReply(id, true, new { registered = RegisterShortcut(payload.GetProperty("shortcut").GetString() ?? "Alt+Space") });
                     break;
+                case "getDefaultEditorStatus":
+                    SendBridgeReply(id, true, new { registered = GetRegisteredExtensions() });
+                    break;
+                case "registerDefaultEditor":
+                {
+                    var exts = payload.GetProperty("extensions").EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+                    RegisterDefaultEditorExtensions(exts);
+                    SendBridgeReply(id, true, new { ok = true, registered = GetRegisteredExtensions() });
+                    break;
+                }
+                case "unregisterDefaultEditor":
+                {
+                    var exts = payload.GetProperty("extensions").EnumerateArray().Select(x => x.GetString() ?? "").Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+                    UnregisterDefaultEditorExtensions(exts);
+                    SendBridgeReply(id, true, new { ok = true, registered = GetRegisteredExtensions() });
+                    break;
+                }
+                case "openDefaultAppsSettings":
+                    Process.Start(new ProcessStartInfo("ms-settings:defaultapps") { UseShellExecute = true });
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                case "fileExistsAndRead":
+                {
+                    var fp = payload.GetProperty("path").GetString() ?? "";
+                    if (!string.IsNullOrWhiteSpace(fp) && File.Exists(fp))
+                        SendBridgeReply(id, true, new { exists = true, content = await File.ReadAllTextAsync(fp, Encoding.UTF8) });
+                    else
+                        SendBridgeReply(id, true, new { exists = false, content = "" });
+                    break;
+                }
+                case "saveLocalFile":
+                {
+                    var fp = payload.GetProperty("path").GetString() ?? "";
+                    var content = payload.GetProperty("content").GetString() ?? "";
+                    if (string.IsNullOrWhiteSpace(fp)) { SendBridgeReply(id, false, null, "Invalid path."); break; }
+                    await File.WriteAllTextAsync(fp, content, Encoding.UTF8);
+                    SendBridgeReply(id, true, new { saved = true });
+                    break;
+                }
+                case "runLocalScript":
+                {
+                    var fp = payload.GetProperty("path").GetString() ?? "";
+                    var mode = payload.GetProperty("mode").GetString() ?? "";
+                    if (string.IsNullOrWhiteSpace(fp) || !File.Exists(fp)) { SendBridgeReply(id, false, null, "File not found."); break; }
+                    if (mode == "powershell")
+                    {
+                        var ext = Path.GetExtension(fp).ToLowerInvariant();
+                        var psArgs = ext == ".ps1"
+                            ? $"-NoExit -ExecutionPolicy Bypass -File \"{fp}\""
+                            : $"-NoExit -Command \"& '{fp.Replace("'", "''")}'\"";
+                        Process.Start(new ProcessStartInfo("powershell.exe", psArgs) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(fp) ?? "" });
+                    }
+                    else if (mode == "cmd")
+                    {
+                        Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{fp}\"\"") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(fp) ?? "" });
+                    }
+                    else if (mode == "regedit")
+                    {
+                        Process.Start(new ProcessStartInfo("regedit.exe", $"\"{fp}\"") { UseShellExecute = true });
+                    }
+                    else if (mode == "reveal")
+                    {
+                        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fp}\"") { UseShellExecute = true });
+                    }
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                }
+                case "saveFileDialog":
+                {
+                    var filename = payload.TryGetProperty("filename", out var fn) ? fn.GetString() ?? "note.md" : "note.md";
+                    var content = payload.TryGetProperty("content", out var ct) ? ct.GetString() ?? "" : "";
+                    using var sfd = new SaveFileDialog { FileName = filename, Filter = "All Files (*.*)|*.*" };
+                    if (sfd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(sfd.FileName))
+                    {
+                        await File.WriteAllTextAsync(sfd.FileName, content, Encoding.UTF8);
+                        SendBridgeReply(id, true, new { saved = true, path = sfd.FileName });
+                    }
+                    else SendBridgeReply(id, true, new { saved = false });
+                    break;
+                }
                 case "pickFolder":
                 {
                     using var dlg = new FolderBrowserDialog { UseDescriptionForTitle = true, Description = "Select Sync Folder" };
@@ -409,7 +678,9 @@ public sealed class MainForm : Form
                 {
                     var url = payload.GetProperty("url").GetString() ?? "";
                     var method = payload.TryGetProperty("method", out var mp) ? mp.GetString() ?? "GET" : "GET";
+                    var respType = payload.TryGetProperty("responseType", out var rt) ? rt.GetString() ?? "text" : "text";
                     using var req = new HttpRequestMessage(new HttpMethod(method), url);
+
                     string contentType = "application/json";
                     if (payload.TryGetProperty("headers", out var hdrs) && hdrs.ValueKind == JsonValueKind.Object)
                     {
@@ -420,15 +691,38 @@ public sealed class MainForm : Form
                             else req.Headers.TryAddWithoutValidation(prop.Name, val);
                         }
                     }
-                    if (payload.TryGetProperty("body", out var bodyProp) && bodyProp.ValueKind == JsonValueKind.String)
+
+                    if (payload.TryGetProperty("bodyBase64", out var b64Prop) && b64Prop.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(b64Prop.GetString()))
+                    {
+                        var bytes = Convert.FromBase64String(b64Prop.GetString()!);
+                        var byteContent = new ByteArrayContent(bytes);
+                        byteContent.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+                        req.Content = byteContent;
+                    }
+                    else if (payload.TryGetProperty("body", out var bodyProp) && bodyProp.ValueKind == JsonValueKind.String)
+                    {
                         req.Content = new StringContent(bodyProp.GetString() ?? "", Encoding.UTF8, contentType);
+                    }
+
                     using var resp = await _http.SendAsync(req);
-                    SendBridgeReply(id, true, new { status = (int)resp.StatusCode, ok = resp.IsSuccessStatusCode, body = await resp.Content.ReadAsStringAsync() });
+                    if (respType == "base64")
+                    {
+                        var respBytes = await resp.Content.ReadAsByteArrayAsync();
+                        SendBridgeReply(id, true, new { status = (int)resp.StatusCode, ok = resp.IsSuccessStatusCode, body = Convert.ToBase64String(respBytes) });
+                    }
+                    else
+                    {
+                        var respBody = await resp.Content.ReadAsStringAsync();
+                        SendBridgeReply(id, true, new { status = (int)resp.StatusCode, ok = resp.IsSuccessStatusCode, body = respBody });
+                    }
                     break;
                 }
                 case "startGoogleOAuth":
                 {
-                    var tokenData = await RunLoopbackGoogleOAuthAsync(payload.GetProperty("clientId").GetString() ?? "", payload.GetProperty("scopes").GetString() ?? "");
+                    var clientId = payload.GetProperty("clientId").GetString() ?? "";
+                    var scopes = payload.GetProperty("scopes").GetString() ?? "";
+                    var clientSecret = payload.TryGetProperty("clientSecret", out var cs) ? cs.GetString() ?? "" : "";
+                    var tokenData = await RunLoopbackGoogleOAuthPkceAsync(clientId, scopes, clientSecret);
                     SendBridgeReply(id, true, tokenData);
                     break;
                 }
@@ -452,10 +746,19 @@ public sealed class MainForm : Form
         return port;
     }
 
-    private static async Task<object> RunLoopbackGoogleOAuthAsync(string clientId, string scopes)
+    private static string Base64UrlEncode(byte[] bytes) =>
+        Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+    private async Task<object> RunLoopbackGoogleOAuthPkceAsync(string clientId, string scopes, string clientSecret)
     {
         int port = GetFreeLoopbackPort();
         string redirectUri = $"http://127.0.0.1:{port}/callback";
+
+        var verifierBytes = new byte[32];
+        RandomNumberGenerator.Fill(verifierBytes);
+        string codeVerifier = Base64UrlEncode(verifierBytes);
+        string codeChallenge = Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)));
+
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         listener.Start();
@@ -464,9 +767,11 @@ public sealed class MainForm : Form
             "https://accounts.google.com/o/oauth2/v2/auth" +
             $"?client_id={Uri.EscapeDataString(clientId)}" +
             $"&redirect_uri={Uri.EscapeDataString(redirectUri)}" +
-            "&response_type=token" +
+            "&response_type=code" +
             $"&scope={Uri.EscapeDataString(scopes)}" +
-            "&prompt=consent";
+            $"&code_challenge={Uri.EscapeDataString(codeChallenge)}" +
+            "&code_challenge_method=S256" +
+            "&access_type=offline&prompt=consent";
 
         Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
 
@@ -475,35 +780,43 @@ public sealed class MainForm : Form
 
         try
         {
-            while (!cts.Token.IsCancellationRequested)
+            var ctx = await listener.GetContextAsync().WaitAsync(cts.Token);
+            var code = ctx.Request.QueryString["code"] ?? "";
+            var err = ctx.Request.QueryString["error"] ?? "";
+
+            string html = string.IsNullOrEmpty(code)
+                ? $"<html><body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;'><h3>Sign-in cancelled or failed ({WebUtility.HtmlEncode(err)}).</h3></body></html>"
+                : "<html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;'><h3>Signed in to Byte Notes! You may close this tab.</h3></body></html>";
+            var outBytes = Encoding.UTF8.GetBytes(html);
+            ctx.Response.ContentType = "text/html; charset=utf-8";
+            await ctx.Response.OutputStream.WriteAsync(outBytes, cts.Token);
+            ctx.Response.Close();
+            listener.Stop();
+
+            if (string.IsNullOrEmpty(code))
+                throw new InvalidOperationException("Google OAuth failed: " + (string.IsNullOrEmpty(err) ? "no authorization code returned." : err));
+
+            var form = new Dictionary<string, string>
             {
-                var ctx = await listener.GetContextAsync().WaitAsync(cts.Token);
-                if (ctx.Request.Url?.AbsolutePath == "/callback")
-                {
-                    const string bounceHtml =
-                        "<html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;'>" +
-                        "<h3>Completing Byte Notes sign-in...</h3>" +
-                        "<script>const p=new URLSearchParams(location.hash.slice(1));" +
-                        "fetch('/token?'+p.toString()).then(()=>{document.body.innerHTML='<h3>Signed in! You may close this tab.</h3>';});</script>" +
-                        "</body></html>";
-                    var bytes = Encoding.UTF8.GetBytes(bounceHtml);
-                    ctx.Response.ContentType = "text/html; charset=utf-8";
-                    await ctx.Response.OutputStream.WriteAsync(bytes, cts.Token);
-                    ctx.Response.Close();
-                }
-                else if (ctx.Request.Url?.AbsolutePath == "/token")
-                {
-                    var q = ctx.Request.QueryString;
-                    var token = q["access_token"] ?? "";
-                    var exp = q["expires_in"] ?? "3500";
-                    await ctx.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes("OK"), cts.Token);
-                    ctx.Response.Close();
-                    listener.Stop();
-                    if (string.IsNullOrEmpty(token)) throw new InvalidOperationException("Google OAuth returned no access token.");
-                    return new { access_token = token, expires_in = exp };
-                }
-            }
-            throw new TimeoutException("Google sign-in timed out after 3 minutes.");
+                ["client_id"] = clientId,
+                ["code"] = code,
+                ["code_verifier"] = codeVerifier,
+                ["redirect_uri"] = redirectUri,
+                ["grant_type"] = "authorization_code"
+            };
+            if (!string.IsNullOrWhiteSpace(clientSecret)) form["client_secret"] = clientSecret;
+
+            using var tokenResp = await _http.PostAsync("https://oauth2.googleapis.com/token", new FormUrlEncodedContent(form), cts.Token);
+            var tokenBody = await tokenResp.Content.ReadAsStringAsync(cts.Token);
+            if (!tokenResp.IsSuccessStatusCode)
+                throw new InvalidOperationException("Token exchange failed: " + tokenBody);
+
+            using var td = JsonDocument.Parse(tokenBody);
+            var accessToken = td.RootElement.TryGetProperty("access_token", out var at) ? at.GetString() ?? "" : "";
+            var expiresIn = td.RootElement.TryGetProperty("expires_in", out var ei) ? ei.GetInt32() : 3500;
+            if (string.IsNullOrEmpty(accessToken))
+                throw new InvalidOperationException("Token response missing access_token.");
+            return new { access_token = accessToken, expires_in = expiresIn };
         }
         catch (OperationCanceledException) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }
         catch (HttpListenerException) when (cts.IsCancellationRequested) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }

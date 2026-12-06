@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Byte Notes</title>
+  <!-- INLINE_FAVICON -->
   <!-- INLINE_CSS -->
 </head>
 <body class="anim-full">
@@ -11,21 +12,21 @@
   <div id="syncPulseBar" class="sync-pulse-bar" aria-hidden="true"></div>
 
   <div id="appShell" class="app-shell">
-    <!-- Subtle Zen-mode sidebar reveal button -->
+    <!-- Shown ONLY when sidebar is collapsed (never overlaps #btnToggleSidebar) -->
     <button id="zenRevealBtn" class="zen-reveal-btn" title="Toggle Sidebar (Ctrl+\)" aria-label="Toggle Sidebar">
-      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
         <line x1="9" y1="4" x2="9" y2="20"></line>
       </svg>
     </button>
 
-    <!-- Arc-Style Frosted Sidebar -->
+    <!-- Arc-Style Frosted Resizable Sidebar (collapses into compact Tabs mode when narrow) -->
     <aside id="sidebar" class="sidebar" aria-label="Notes Sidebar">
       <div class="sidebar-topbar" id="sidebarDragArea">
         <div class="window-dots">
           <button id="btnWinClose" class="win-dot dot-close" title="Close"></button>
+          <button id="btnWinMax" class="win-dot dot-max" title="Maximize"></button>
           <button id="btnWinMin" class="win-dot dot-min" title="Minimize"></button>
-          <button id="btnWinMax" class="win-dot dot-max" title="Zen / Sidebar Toggle"></button>
         </div>
         <div class="topbar-actions">
           <button id="btnPlugins" class="icon-btn" title="Plugins & Sync">
@@ -64,35 +65,39 @@
         <button id="btnSearchClear" class="search-clear-btn" aria-label="Clear">×</button>
       </div>
 
-      <!-- Collapsible Folders + Notes -->
+      <!-- Hierarchical Nested Groups + Notes + Archive (or Compact Vertical Tabs when narrow) -->
       <div id="sidebarNotesList" class="sidebar-scroll"></div>
 
-      <!-- Bottom-Left Settings + Sync Status + 0xBN Micro-Badge -->
+      <!-- Bottom Footer: Settings on Left, Passive Local/Sync Status on Right -->
       <div class="sidebar-footer">
-        <div class="footer-left">
-          <button id="btnSettings" class="icon-btn" title="Settings">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
-            </svg>
-          </button>
-          <div id="syncStatusPill" class="sync-status-pill" title="Sync Status">
-            <span id="syncStatusDot" class="status-dot local"></span>
-            <span id="syncStatusLabel">Local</span>
-          </div>
+        <button id="btnSettings" class="icon-btn" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+          </svg>
+        </button>
+        <div id="syncStatusPill" class="sync-status-pill" aria-live="polite">
+          <span id="syncStatusDot" class="status-dot local"></span>
+          <span id="syncStatusLabel">Local</span>
         </div>
-        <span id="byteBadge" class="byte-badge" title="Command Palette (Ctrl+K)">0xBN</span>
       </div>
     </aside>
+
+    <!-- Draggable Sidebar Resizer Handle -->
+    <div id="sidebarResizer" class="sidebar-resizer" title="Drag to resize sidebar"></div>
 
     <!-- Main Minimalist Writing Canvas -->
     <main class="canvas-wrap">
       <section id="canvasPane" class="canvas-pane" data-bg="white">
         <div id="canvasTopbar" class="canvas-topbar">
           <div class="canvas-topbar-left">
-            <button id="btnToggleSidebar" class="canvas-chip-btn" title="Toggle Sidebar (Ctrl+\)">◧</button>
-            <button id="btnNoteFolder" class="canvas-chip-btn" title="Folder">Personal</button>
-            <span id="activeProviderChip" class="provider-badge" style="display:none;"></span>
+            <button id="btnToggleSidebar" class="canvas-chip-btn" title="Toggle Sidebar (Ctrl+\)">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+                <line x1="9" y1="4" x2="9" y2="20"></line>
+              </svg>
+            </button>
+            <button id="btnNoteFolder" class="canvas-chip-btn" title="Group">Personal</button>
           </div>
           <div class="canvas-topbar-right">
             <div id="editorSearchBar" class="editor-search-bar">
@@ -101,28 +106,79 @@
               <button id="btnMatchNext" title="Next match">▼</button>
               <button id="btnMatchClose" title="Clear highlight">✕</button>
             </div>
-            <button id="btnNotePin" class="canvas-chip-btn" title="Pin Note">☆</button>
-            <button id="btnNoteStyle" class="canvas-chip-btn" title="Note Style">Aa</button>
-            <button id="btnNoteSnapshot" class="canvas-chip-btn" title="Save Snapshot">⏱</button>
-            <button id="btnNoteDelete" class="canvas-chip-btn" title="Move to Trash">⌫</button>
+            <button id="btnNotePin" class="canvas-chip-btn" title="Pin Note">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+              </svg>
+            </button>
+            <button id="btnNoteStyle" class="canvas-chip-btn" title="Style This Note">Aa</button>
+            <button id="btnInsertPhoto" class="canvas-chip-btn" title="Insert Photo">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                <circle cx="8.5" cy="9.5" r="1.5"></circle>
+                <polyline points="21 15 16 10 5 20"></polyline>
+              </svg>
+            </button>
+            <button id="btnNoteArchive" class="canvas-chip-btn" title="Archive Note">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="21 8 21 21 3 21 3 8"></polyline>
+                <rect x="1" y="3" width="22" height="5" rx="1"></rect>
+                <line x1="10" y1="12" x2="14" y2="12"></line>
+              </svg>
+            </button>
+            <div class="note-io-wrap">
+              <button id="btnNoteIo" class="canvas-chip-btn" title="Import / Export Note">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                </svg>
+              </button>
+              <div id="noteIoMenu" class="note-io-menu" role="menu"></div>
+            </div>
+            <button id="btnNoteDelete" class="canvas-chip-btn danger-chip" title="Move to Trash">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"></polyline>
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                <path d="M10 11v6"></path>
+                <path d="M14 11v6"></path>
+                <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+              </svg>
+            </button>
           </div>
         </div>
 
         <div id="editorScroll" class="editor-scroll">
           <div class="editor-column">
+            <!-- Web / GitHub Pages Cookie & Data-Loss Warning Banner (hidden on Desktop/Android & when signed in) -->
+            <div id="webCookieBanner" class="web-cookie-banner" role="status" style="display:none;">
+              <div class="web-cookie-banner-text">
+                <span class="web-cookie-icon">⚠</span>
+                <span id="webCookieBannerMsg"></span>
+              </div>
+              <div class="web-cookie-banner-actions">
+                <button id="btnWebCookieSignIn" type="button" class="bn-btn primary sm"></button>
+                <button id="btnWebCookieDismiss" type="button" class="web-cookie-close" aria-label="Dismiss">×</button>
+              </div>
+            </div>
             <input id="noteTitleInput" class="note-title-input" type="text" placeholder="Untitled" autocomplete="off" />
+            <!-- Inline Origin & Custom Tag Bar -->
+            <div id="noteTagBar" class="note-tag-bar"></div>
             <div id="editorBodyWrap" class="editor-body-wrap">
-              <div id="hexGutter" class="hex-gutter" aria-hidden="true"></div>
               <div id="editorStage" class="editor-stage">
                 <div id="editorMirror" class="editor-mirror" aria-hidden="true"></div>
                 <div id="newlineFxLayer" class="newline-fx-layer" aria-hidden="true"></div>
                 <div id="bnCaret" class="bn-caret" aria-hidden="true"></div>
                 <textarea id="noteContentInput" class="editor-textarea" placeholder="Start writing... Type / for commands" spellcheck="false"></textarea>
+                <div id="noteMediaLayer" class="note-media-layer"></div>
                 <div id="slashMenu" class="slash-menu" role="menu"></div>
               </div>
             </div>
           </div>
         </div>
+
+        <!-- Split-View Note & Folder Compare Workspace (Local-Only) -->
+        <div id="compareView" class="compare-view"></div>
 
         <div id="canvasTelemetry" class="canvas-telemetry" aria-hidden="true">
           UTF-8 · 0 B · 1 ln · 0 w
@@ -131,22 +187,18 @@
     </main>
   </div>
 
-  <!-- Hidden file input for 7-service imports -->
+  <!-- Hidden file inputs -->
   <input id="importFileInput" type="file" multiple style="display:none;" />
+  <input id="singleNoteImportInput" type="file" accept=".md,.txt,.html,.htm,.json,.bat,.cmd,.ps1,.reg" style="display:none;" />
+  <input id="photoFileInput" type="file" accept="image/*" multiple style="display:none;" />
 
-  <!-- Onboarding Modal -->
+  <!-- Frosted Context Menu (Notes & Groups) -->
+  <div id="contextMenu" class="context-menu" role="menu"></div>
+
+  <!-- Modals -->
   <div id="onboardingModal" class="modal-backdrop"></div>
-
-  <!-- Settings Modal -->
   <div id="settingsModal" class="modal-backdrop"></div>
-
-  <!-- Plugins Modal -->
   <div id="pluginsModal" class="modal-backdrop"></div>
-
-  <!-- Command Palette Modal -->
-  <div id="commandModal" class="modal-backdrop"></div>
-
-  <!-- Confirm / Prompt Modal -->
   <div id="confirmModal" class="modal-backdrop"></div>
 
   <!-- Sync Error / Info Mini Popup -->

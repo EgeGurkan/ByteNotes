@@ -6,9 +6,15 @@
   --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
   --font-serif: 'Newsreader', 'Georgia', 'Cambria', serif;
+
+  /* Spring & easing curves */
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-smooth: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-fast: 160ms; --dur-med: 280ms; --dur-slow: 420ms;
+  --dur-fast: 160ms;
+  --dur-med: 280ms;
+  --dur-slow: 420ms;
+
+  /* App chrome (Dark default, matches Menu.jpg Arc aesthetic) */
   --shell-bg: rgba(28, 33, 40, 0.72);
   --shell-bg-solid: #1e2228;
   --shell-border: rgba(255, 255, 255, 0.14);
@@ -23,7 +29,11 @@
   --accent: #63b3ff;
   --accent-glow: rgba(99, 179, 255, 0.35);
   --accent-soft: rgba(99, 179, 255, 0.16);
-  --danger: #ff6b72; --success: #4ade80; --warn: #fbbf24;
+  --danger: #ff6b72;
+  --success: #4ade80;
+  --warn: #fbbf24;
+
+  /* Modal & surface */
   --modal-bg: rgba(22, 26, 32, 0.90);
   --modal-card: rgba(255, 255, 255, 0.05);
   --modal-border: rgba(255, 255, 255, 0.12);
@@ -31,60 +41,164 @@
   --modal-muted: rgba(220, 228, 238, 0.62);
   --input-bg: rgba(0, 0, 0, 0.28);
   --input-border: rgba(255, 255, 255, 0.14);
-  --acrylic-blur: 28px; --acrylic-opacity: 0.62;
-  --canvas-bg: #ffffff; --canvas-text: #1b1f24; --canvas-muted: rgba(27, 31, 36, 0.46);
-  --canvas-border: rgba(0, 0, 0, 0.08); --canvas-font: var(--font-ui);
-  --canvas-font-size: 16px; --canvas-line-height: 1.72; --canvas-max-width: 780px;
+
+  /* Acrylic blur & opacity */
+  --acrylic-blur: 28px;
+  --acrylic-opacity: 0.62;
+
+  /* Active canvas styling (overridden dynamically by JS) */
+  --canvas-bg: #ffffff;
+  --canvas-text: #1b1f24;
+  --canvas-muted: rgba(27, 31, 36, 0.46);
+  --canvas-border: rgba(0, 0, 0, 0.08);
+  --canvas-font: var(--font-ui);
+  --canvas-font-size: 16px;
+  --canvas-line-height: 1.72;
+  --canvas-max-width: 780px;
   --caret-color: #2563eb;
-  --hl-bg: rgba(250, 204, 21, 0.36); --hl-active-bg: rgba(249, 115, 22, 0.48); --hl-border: rgba(234, 179, 8, 0.72);
+  --hl-bg: rgba(250, 204, 21, 0.36);
+  --hl-active-bg: rgba(249, 115, 22, 0.48);
+  --hl-border: rgba(234, 179, 8, 0.72);
 }
 
+/* Light App Theme */
 [data-theme="light"] {
-  --shell-bg: rgba(236, 240, 246, 0.78); --shell-bg-solid: #e9edf3;
-  --shell-border: rgba(15, 23, 42, 0.12); --shell-shadow: 0 22px 54px rgba(15, 23, 42, 0.16);
-  --sidebar-text: rgba(18, 24, 34, 0.90); --sidebar-muted: rgba(30, 41, 59, 0.56);
-  --sidebar-hover: rgba(15, 23, 42, 0.06); --sidebar-active: rgba(15, 23, 42, 0.11);
-  --pill-bg: rgba(15, 23, 42, 0.07); --pill-border: rgba(15, 23, 42, 0.08); --pill-focus: rgba(255, 255, 255, 0.72);
-  --accent: #2563eb; --accent-glow: rgba(37, 99, 235, 0.28); --accent-soft: rgba(37, 99, 235, 0.12);
-  --modal-bg: rgba(248, 250, 252, 0.94); --modal-card: rgba(15, 23, 42, 0.04);
-  --modal-border: rgba(15, 23, 42, 0.10); --modal-text: #0f172a; --modal-muted: rgba(51, 65, 85, 0.68);
-  --input-bg: rgba(255, 255, 255, 0.85); --input-border: rgba(15, 23, 42, 0.14);
-}
-[data-theme="dark"] { --shell-bg: rgba(28, 33, 40, 0.74); --shell-bg-solid: #1c2026; }
-[data-theme="oled"] {
-  --shell-bg: rgba(0, 0, 0, 0.92); --shell-bg-solid: #000000; --shell-border: rgba(255, 255, 255, 0.11);
-  --sidebar-text: #f3f4f6; --sidebar-muted: rgba(180, 190, 204, 0.56);
-  --sidebar-hover: rgba(255, 255, 255, 0.08); --sidebar-active: rgba(255, 255, 255, 0.14);
-  --pill-bg: rgba(255, 255, 255, 0.08); --modal-bg: rgba(6, 6, 8, 0.96);
-  --modal-card: rgba(255, 255, 255, 0.04); --modal-border: rgba(255, 255, 255, 0.10); --input-bg: #08090c;
+  --shell-bg: rgba(236, 240, 246, 0.78);
+  --shell-bg-solid: #e9edf3;
+  --shell-border: rgba(15, 23, 42, 0.12);
+  --shell-shadow: 0 22px 54px rgba(15, 23, 42, 0.16);
+  --sidebar-text: rgba(18, 24, 34, 0.90);
+  --sidebar-muted: rgba(30, 41, 59, 0.56);
+  --sidebar-hover: rgba(15, 23, 42, 0.06);
+  --sidebar-active: rgba(15, 23, 42, 0.11);
+  --pill-bg: rgba(15, 23, 42, 0.07);
+  --pill-border: rgba(15, 23, 42, 0.08);
+  --pill-focus: rgba(255, 255, 255, 0.72);
+  --accent: #2563eb;
+  --accent-glow: rgba(37, 99, 235, 0.28);
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --modal-bg: rgba(248, 250, 252, 0.94);
+  --modal-card: rgba(15, 23, 42, 0.04);
+  --modal-border: rgba(15, 23, 42, 0.10);
+  --modal-text: #0f172a;
+  --modal-muted: rgba(51, 65, 85, 0.68);
+  --input-bg: rgba(255, 255, 255, 0.85);
+  --input-border: rgba(15, 23, 42, 0.14);
 }
 
-.canvas-pane[data-bg="white"] { --canvas-bg: #ffffff; --canvas-text: #1b1f24; --canvas-muted: rgba(27, 31, 36, 0.44); --canvas-border: rgba(15, 23, 42, 0.08); --caret-color: #2563eb; background: #ffffff; }
-.canvas-pane[data-bg="paper"] { --canvas-bg: #faf6ee; --canvas-text: #2a241d; --canvas-muted: rgba(58, 48, 36, 0.48); --canvas-border: rgba(120, 96, 64, 0.14); --caret-color: #b45309; background-color: #faf6ee; background-image: radial-gradient(rgba(120, 96, 64, 0.045) 1px, transparent 0), linear-gradient(180deg, rgba(255, 252, 245, 0.65), rgba(244, 236, 222, 0.55)); background-size: 18px 18px, 100% 100%; }
+/* Dark App Theme (explicit) */
+[data-theme="dark"] {
+  --shell-bg: rgba(28, 33, 40, 0.74);
+  --shell-bg-solid: #1c2026;
+}
+
+/* OLED App Theme (#000000 pure black) */
+[data-theme="oled"] {
+  --shell-bg: rgba(0, 0, 0, 0.92);
+  --shell-bg-solid: #000000;
+  --shell-border: rgba(255, 255, 255, 0.11);
+  --sidebar-text: #f3f4f6;
+  --sidebar-muted: rgba(180, 190, 204, 0.56);
+  --sidebar-hover: rgba(255, 255, 255, 0.08);
+  --sidebar-active: rgba(255, 255, 255, 0.14);
+  --pill-bg: rgba(255, 255, 255, 0.08);
+  --modal-bg: rgba(6, 6, 8, 0.96);
+  --modal-card: rgba(255, 255, 255, 0.04);
+  --modal-border: rgba(255, 255, 255, 0.10);
+  --input-bg: #08090c;
+}
+
+/* ==========================================================================
+   Canvas Background Styles: white | paper | acrylic | black
+   ========================================================================== */
+
+.canvas-pane[data-bg="white"] {
+  --canvas-bg: #ffffff;
+  --canvas-text: #1b1f24;
+  --canvas-muted: rgba(27, 31, 36, 0.44);
+  --canvas-border: rgba(15, 23, 42, 0.08);
+  --caret-color: #2563eb;
+  background: #ffffff;
+}
+
+.canvas-pane[data-bg="paper"] {
+  --canvas-bg: #faf6ee;
+  --canvas-text: #2a241d;
+  --canvas-muted: rgba(58, 48, 36, 0.48);
+  --canvas-border: rgba(120, 96, 64, 0.14);
+  --caret-color: #b45309;
+  background-color: #faf6ee;
+  background-image:
+    radial-gradient(rgba(120, 96, 64, 0.045) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 252, 245, 0.65), rgba(244, 236, 222, 0.55));
+  background-size: 18px 18px, 100% 100%;
+}
 
 .canvas-pane[data-bg="acrylic"] {
-  --canvas-bg: rgba(255, 255, 255, 0.14); --canvas-text: #f3f6fb; --canvas-muted: rgba(235, 242, 252, 0.58);
-  --canvas-border: rgba(255, 255, 255, 0.18); --caret-color: #7cc4ff;
+  --canvas-bg: rgba(255, 255, 255, 0.14);
+  --canvas-text: #f3f6fb;
+  --canvas-muted: rgba(235, 242, 252, 0.58);
+  --canvas-border: rgba(255, 255, 255, 0.18);
+  --caret-color: #7cc4ff;
   background: rgba(38, 48, 62, calc(var(--acrylic-opacity) * 0.55));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 4px 24px rgba(0, 0, 0, 0.14);
   backdrop-filter: blur(var(--acrylic-blur)) saturate(160%);
   -webkit-backdrop-filter: blur(var(--acrylic-blur)) saturate(160%);
 }
+
 [data-theme="light"] .canvas-pane[data-bg="acrylic"] {
-  --canvas-text: #161d29; --canvas-muted: rgba(22, 29, 41, 0.54); --canvas-border: rgba(255, 255, 255, 0.36); --caret-color: #2563eb;
+  --canvas-text: #161d29;
+  --canvas-muted: rgba(22, 29, 41, 0.54);
+  --canvas-border: rgba(255, 255, 255, 0.36);
+  --caret-color: #2563eb;
   background: rgba(255, 255, 255, calc(var(--acrylic-opacity) * 0.45));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 4px 20px rgba(15, 23, 42, 0.08);
 }
 
-body.native-acrylic { background: transparent !important; }
-body.native-acrylic .ambient-backdrop { display: none !important; }
-body.native-acrylic .app-shell { background: rgba(24, 29, 36, 0.42); }
-body.native-acrylic[data-theme="light"] .app-shell { background: rgba(244, 247, 252, 0.52); }
-body.native-acrylic .canvas-pane[data-bg="acrylic"] { background: rgba(22, 28, 36, 0.24); backdrop-filter: none; -webkit-backdrop-filter: none; }
-body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] { background: rgba(255, 255, 255, 0.34); }
+/* Native Windows DWM Acrylic mode: make shell & canvas translucent so OS backdrop shines through */
+body.native-acrylic {
+  background: transparent !important;
+}
+body.native-acrylic .ambient-backdrop {
+  display: none !important;
+}
+body.native-acrylic .app-shell {
+  background: rgba(24, 29, 36, 0.42);
+}
+body.native-acrylic[data-theme="light"] .app-shell {
+  background: rgba(244, 247, 252, 0.52);
+}
+body.native-acrylic .canvas-pane[data-bg="acrylic"] {
+  background: rgba(22, 28, 36, 0.24);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
+  background: rgba(255, 255, 255, 0.34);
+}
 
-.canvas-pane[data-bg="black"] { --canvas-bg: #050608; --canvas-text: #e8edf4; --canvas-muted: rgba(206, 216, 230, 0.44); --canvas-border: rgba(255, 255, 255, 0.09); --caret-color: #63b3ff; background: #050608; }
-[data-theme="oled"] .canvas-pane[data-bg="black"] { background: #000000; }
+.canvas-pane[data-bg="black"] {
+  --canvas-bg: #050608;
+  --canvas-text: #e8edf4;
+  --canvas-muted: rgba(206, 216, 230, 0.44);
+  --canvas-border: rgba(255, 255, 255, 0.09);
+  --caret-color: #63b3ff;
+  background: #050608;
+}
 
-body.anim-subtle { --dur-fast: 110ms; --dur-med: 180ms; --dur-slow: 240ms; }
-body.anim-off, body.anim-off * { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+[data-theme="oled"] .canvas-pane[data-bg="black"] {
+  background: #000000;
+}
+
+/* Animation Intensity Modes */
+body.anim-subtle {
+  --dur-fast: 110ms;
+  --dur-med: 180ms;
+  --dur-slow: 240ms;
+}
+body.anim-off,
+body.anim-off * {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
