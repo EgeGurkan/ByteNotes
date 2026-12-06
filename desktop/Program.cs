@@ -23,7 +23,8 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(args));
+        var form = new MainForm(args);
+        Application.Run(form);
     }
 
     private static void ForwardArgsToPrimaryInstance(string[] args)
