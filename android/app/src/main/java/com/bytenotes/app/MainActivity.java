@@ -139,5 +139,19 @@ public class MainActivity extends AppCompatActivity {
         public void setStatusBarTheme(boolean dark) {
             setStatusBarAppearance(dark);
         }
+
+        @JavascriptInterface
+        public void shareNote(String title, String text) {
+            runOnUiThread(() -> {
+                try {
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType("text/plain");
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, title != null ? title : "Byte Notes");
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
+                    startActivity(Intent.createChooser(sendIntent, title != null ? title : "Share Note"));
+                } catch (Exception ignored) {
+                }
+            });
+        }
     }
 }
