@@ -41,9 +41,18 @@ public sealed class MainForm : Form
     private readonly CancellationTokenSource _pipeCts = new();
     private readonly List<string> _pendingStartupFiles = new();
 
-    private readonly string _dataDir;
-    private readonly string _stateFile;
+    private readonly string _appDataRoot;
+    private readonly string _settingsFile;
+    private readonly string _tempDir;
+    private readonly string _notesDir;
+    private readonly string _xlsxFile;
+    private readonly string _mediaDir;
+    private readonly string _attachmentsDir;
     private bool _trayEnabled = true;
+    private string _closeBehavior = "tray";      // "tray" | "exit"
+    private string _minimizeBehavior = "taskbar"; // "taskbar" | "tray"
+    private bool _startHiddenInTray;
+    private bool _allowVisible = true;
     private bool _forceExit;
     private bool _hotkeyRegistered;
     private bool _webReady;
@@ -58,16 +67,32 @@ public sealed class MainForm : Form
         BackColor = Color.FromArgb(24, 28, 34);
         DoubleBuffered = true;
 
-        _dataDir = Path.Combine(AppContext.BaseDirectory, "data");
-        Directory.CreateDirectory(_dataDir);
-        _stateFile = Path.Combine(_dataDir, "bytenotes.json");
+        _appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ByteNotes");
+        _settingsFile = Path.Combine(_appDataRoot, "Settings.json");
+        _tempDir = Path.Combine(_appDataRoot, "Temp");
+        _notesDir = Path.Combine(_appDataRoot, "Notes");
+        _xlsxFile = Path.Combine(_notesDir, "Notes.xlsx");
+        _mediaDir = Path.Combine(_notesDir, "Media");
+        _attachmentsDir = Path.Combine(_notesDir, "Attachments");
+        EnsureAppDataDirs();
 
         if (startupArgs != null)
         {
             foreach (var arg in startupArgs)
             {
-                if (!string.IsNullOrWhiteSpace(arg) && File.Exists(arg))
+                if (string.Equals(arg, "--tray", StringComparison.OrdinalIgnoreCase))
+                {
+                    _startHiddenInTray = true;
+                    _allowVisible = false;
+                }
+                else if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase))
+                {
+                    WindowState = FormWindowState.Minimized;
+                }
+                else if (!string.IsNullOrWhiteSpace(arg) && File.Exists(arg))
+                {
                     _pendingStartupFiles.Add(Path.GetFullPath(arg));
+                }
             }
         }
 
@@ -79,6 +104,31 @@ public sealed class MainForm : Form
 
         Load += async (_, _) => await InitializeAsync();
         FormClosing += OnFormClosing;
+        if (_startHiddenInTray)
+        {
+            _trayIcon.Visible = true;
+            _ = InitializeAsync();
+        }
+    }
+
+    private void EnsureAppDataDirs()
+    {
+        Directory.CreateDirectory(_appDataRoot);
+        Directory.CreateDirectory(_tempDir);
+        Directory.CreateDirectory(_notesDir);
+        Directory.CreateDirectory(_mediaDir);
+        Directory.CreateDirectory(_attachmentsDir);
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        if (!_allowVisible && value)
+        {
+            if (!IsHandleCreated) CreateHandle();
+            base.SetVisibleCore(false);
+            return;
+        }
+        base.SetVisibleCore(value);
     }
 
     private static Icon LoadEmbeddedIcon()
@@ -119,13 +169,17 @@ public sealed class MainForm : Form
         _trayIcon.DoubleClick += (_, _) => ToggleWindowVisibility();
     }
 
+    private bool _initialized;
+
     private async Task InitializeAsync()
     {
+        if (_initialized) return;
+        _initialized = true;
         ApplyRoundedCornersAndTheme(dark: true, acrylic: false);
         RegisterShortcut("Alt+Space");
         StartSingleInstancePipeServer();
 
-        var wv2Data = Path.Combine(_dataDir, "webview2");
+        var wv2Data = Path.Combine(_tempDir, "webview2");
         Directory.CreateDirectory(wv2Data);
         var env = await CoreWebView2Environment.CreateAsync(null, wv2Data);
         await _webView.EnsureCoreWebView2Async(env);
@@ -135,7 +189,7 @@ public sealed class MainForm : Form
         _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
 
         var html = LoadEmbeddedHtml();
-        var wwwDir = Path.Combine(_dataDir, "www");
+        var wwwDir = Path.Combine(_tempDir, "www");
         Directory.CreateDirectory(wwwDir);
         await File.WriteAllTextAsync(Path.Combine(wwwDir, "index.html"), html, Encoding.UTF8);
         _webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
@@ -175,13 +229,42 @@ public sealed class MainForm : Form
         });
     }
 
+    private static Encoding GetTurkishSafeWriteEncoding(string filePath)
+    {
+        var ext = Path.GetExtension(filePath).ToLowerInvariant();
+        if (ext == ".reg") return new UnicodeEncoding(bigEndian: false, byteOrderMark: true); // UTF-16 LE BOM
+        if (ext == ".ps1") return new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);      // UTF-8 BOM
+        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);                      // UTF-8 (bat/cmd/txt/json)
+    }
+
+    private static async Task WriteTurkishSafeFileAsync(string filePath, string content)
+    {
+        var ext = Path.GetExtension(filePath).ToLowerInvariant();
+        var normalized = (ext is ".reg" or ".bat" or ".cmd")
+            ? content.Replace("\r\n", "\n").Replace("\n", "\r\n")
+            : content;
+        await File.WriteAllTextAsync(filePath, normalized, GetTurkishSafeWriteEncoding(filePath));
+    }
+
+    private static string ReadTextSmartSync(string filePath)
+    {
+        using var reader = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
+    }
+
+    private static async Task<string> ReadTextSmartAsync(string filePath)
+    {
+        using var reader = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return await reader.ReadToEndAsync();
+    }
+
     private void OpenLocalFileInWeb(string filePath)
     {
         try
         {
             var full = Path.GetFullPath(filePath);
             if (!File.Exists(full)) return;
-            var content = File.ReadAllText(full, Encoding.UTF8);
+            var content = ReadTextSmartSync(full);
             if (_webReady) DispatchToWeb("openLocalFile", new { path = full, content });
             else _pendingStartupFiles.Add(full);
         }
@@ -263,6 +346,7 @@ public sealed class MainForm : Form
 
     private void ShowAndFocus()
     {
+        _allowVisible = true;
         Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
@@ -271,9 +355,10 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (!_forceExit && _trayEnabled && e.CloseReason == CloseReason.UserClosing)
+        if (!_forceExit && _closeBehavior == "tray" && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
+            _trayIcon.Visible = true;
             Hide();
             return;
         }
@@ -489,17 +574,47 @@ public sealed class MainForm : Form
                 }
                 case "loadState":
                 {
-                    var rawJson = File.Exists(_stateFile) ? await File.ReadAllTextAsync(_stateFile, Encoding.UTF8) : null;
-                    var json = rawJson != null ? UnprotectSecretsInStateJson(rawJson) : null;
+                    var json = await LoadAppDataStateAsync();
                     SendBridgeReply(id, true, new { json });
                     break;
                 }
                 case "saveState":
                 {
                     var rawJson = payload.GetProperty("json").GetString() ?? "{}";
-                    var protectedJson = ProtectSecretsInStateJson(rawJson);
-                    await File.WriteAllTextAsync(_stateFile, protectedJson, Encoding.UTF8);
+                    await SaveAppDataStateAsync(rawJson);
                     SendBridgeReply(id, true, new { saved = true });
+                    break;
+                }
+                case "resetAllData":
+                {
+                    RemoveStartupRegistry();
+                    try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
+                    try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
+                    try
+                    {
+                        if (Directory.Exists(_tempDir))
+                        {
+                            foreach (var f in Directory.GetFiles(_tempDir))
+                            {
+                                try { File.Delete(f); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                    EnsureAppDataDirs();
+                    SendBridgeReply(id, true, new { reset = true });
+                    break;
+                }
+                case "setDesktopBehaviors":
+                {
+                    _closeBehavior = payload.TryGetProperty("closeBehavior", out var cb) ? cb.GetString() ?? "tray" : _closeBehavior;
+                    _minimizeBehavior = payload.TryGetProperty("minimizeBehavior", out var mb) ? mb.GetString() ?? "taskbar" : _minimizeBehavior;
+                    _trayEnabled = _closeBehavior == "tray" || _minimizeBehavior == "tray";
+                    _trayIcon.Visible = _trayEnabled;
+                    bool launchOnStartup = payload.TryGetProperty("launchOnStartup", out var ls) && ls.GetBoolean();
+                    string startupMode = payload.TryGetProperty("startupMode", out var sm) ? sm.GetString() ?? "normal" : "normal";
+                    ApplyStartupRegistry(launchOnStartup, startupMode);
+                    SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
                 case "windowAction":
@@ -510,9 +625,17 @@ public sealed class MainForm : Form
                         NativeMethods.ReleaseCapture();
                         NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)NativeMethods.HTCAPTION, IntPtr.Zero);
                     }
-                    else if (cmd == "minimize") { if (_trayEnabled) Hide(); else WindowState = FormWindowState.Minimized; }
+                    else if (cmd == "minimize")
+                    {
+                        if (_minimizeBehavior == "tray") { _trayIcon.Visible = true; Hide(); }
+                        else WindowState = FormWindowState.Minimized;
+                    }
                     else if (cmd == "maximize") WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
-                    else if (cmd == "close") Close();
+                    else if (cmd == "close")
+                    {
+                        if (_closeBehavior == "exit") { _forceExit = true; }
+                        Close();
+                    }
                     else if (cmd == "hide") Hide();
                     else if (cmd.StartsWith("resize-", StringComparison.Ordinal))
                     {
@@ -590,7 +713,7 @@ public sealed class MainForm : Form
                 {
                     var fp = payload.GetProperty("path").GetString() ?? "";
                     if (!string.IsNullOrWhiteSpace(fp) && File.Exists(fp))
-                        SendBridgeReply(id, true, new { exists = true, content = await File.ReadAllTextAsync(fp, Encoding.UTF8) });
+                        SendBridgeReply(id, true, new { exists = true, content = await ReadTextSmartAsync(fp) });
                     else
                         SendBridgeReply(id, true, new { exists = false, content = "" });
                     break;
@@ -600,8 +723,25 @@ public sealed class MainForm : Form
                     var fp = payload.GetProperty("path").GetString() ?? "";
                     var content = payload.GetProperty("content").GetString() ?? "";
                     if (string.IsNullOrWhiteSpace(fp)) { SendBridgeReply(id, false, null, "Invalid path."); break; }
-                    await File.WriteAllTextAsync(fp, content, Encoding.UTF8);
+                    await WriteTurkishSafeFileAsync(fp, content);
                     SendBridgeReply(id, true, new { saved = true });
+                    break;
+                }
+                case "showNotification":
+                {
+                    var nTitle = payload.TryGetProperty("title", out var nt) ? nt.GetString() ?? "Byte Notes" : "Byte Notes";
+                    var nBody = payload.TryGetProperty("body", out var nb) ? nb.GetString() ?? "" : "";
+                    BeginInvoke(() =>
+                    {
+                        try
+                        {
+                            bool wasVis = _trayIcon.Visible;
+                            if (!wasVis) _trayIcon.Visible = true;
+                            _trayIcon.ShowBalloonTip(5000, nTitle, nBody, ToolTipIcon.Info);
+                        }
+                        catch { }
+                    });
+                    SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
                 case "runLocalScript":
@@ -619,7 +759,7 @@ public sealed class MainForm : Form
                     }
                     else if (mode == "cmd")
                     {
-                        Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{fp}\"\"") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(fp) ?? "" });
+                        Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"chcp 65001 >nul && \"{fp}\"\"") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(fp) ?? "" });
                     }
                     else if (mode == "regedit")
                     {
@@ -639,7 +779,7 @@ public sealed class MainForm : Form
                     using var sfd = new SaveFileDialog { FileName = filename, Filter = "All Files (*.*)|*.*" };
                     if (sfd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(sfd.FileName))
                     {
-                        await File.WriteAllTextAsync(sfd.FileName, content, Encoding.UTF8);
+                        await WriteTurkishSafeFileAsync(sfd.FileName, content);
                         SendBridgeReply(id, true, new { saved = true, path = sfd.FileName });
                     }
                     else SendBridgeReply(id, true, new { saved = false });
@@ -752,6 +892,279 @@ public sealed class MainForm : Form
 
     private static string Base64UrlEncode(byte[] bytes) =>
         Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+    private static void ApplyStartupRegistry(bool enabled, string startupMode)
+    {
+        try
+        {
+            using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+            if (runKey == null) return;
+            if (!enabled)
+            {
+                runKey.DeleteValue("ByteNotes", throwOnMissingValue: false);
+                return;
+            }
+            var exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "ByteNotes.exe");
+            var flag = startupMode == "tray" ? " --tray" : startupMode == "minimized" ? " --minimized" : "";
+            runKey.SetValue("ByteNotes", $"\"{exePath}\"{flag}");
+        }
+        catch { }
+    }
+
+    private static void RemoveStartupRegistry()
+    {
+        try
+        {
+            using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+            runKey?.DeleteValue("ByteNotes", throwOnMissingValue: false);
+        }
+        catch { }
+    }
+
+    private static string SafeFileName(string name)
+    {
+        var sb = new StringBuilder();
+        foreach (var ch in name)
+        {
+            sb.Append(Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch);
+        }
+        var s = sb.ToString().Trim();
+        return string.IsNullOrEmpty(s) ? "file.bin" : s;
+    }
+
+    private static string ExtFromMime(string mime) => mime.ToLowerInvariant() switch
+    {
+        "image/jpeg" => ".jpg",
+        "image/webp" => ".webp",
+        "image/gif" => ".gif",
+        "image/svg+xml" => ".svg",
+        _ => ".png"
+    };
+
+    private async Task SaveAppDataStateAsync(string rawJson)
+    {
+        EnsureAppDataDirs();
+        var node = JsonNode.Parse(rawJson);
+        if (node is not JsonObject root)
+        {
+            await File.WriteAllTextAsync(_settingsFile, ProtectSecretsInStateJson(rawJson), Encoding.UTF8);
+            return;
+        }
+
+        // Write Notes to %LOCALAPPDATA%\ByteNotes\Notes\Notes.xlsx (+ Media & Attachments binary folders)
+        var xlsxRows = new List<Dictionary<string, string>>();
+        if (root["notes"] is JsonArray notesArr)
+        {
+            foreach (var item in notesArr)
+            {
+                if (item is not JsonObject n) continue;
+                var mediaMeta = new JsonArray();
+                if (n["media"] is JsonArray mArr)
+                {
+                    foreach (var mItem in mArr)
+                    {
+                        if (mItem is not JsonObject m) continue;
+                        var mId = m["id"]?.GetValue<string>() ?? Guid.NewGuid().ToString("N");
+                        var mime = m["mimeType"]?.GetValue<string>() ?? "image/png";
+                        var fname = m["fileName"]?.GetValue<string>() ?? (SafeFileName(mId) + ExtFromMime(mime));
+                        var dataUrl = m["dataUrl"]?.GetValue<string>() ?? "";
+                        if (!string.IsNullOrEmpty(dataUrl))
+                        {
+                            int comma = dataUrl.IndexOf(',');
+                            if (comma >= 0)
+                            {
+                                try
+                                {
+                                    var bytes = Convert.FromBase64String(dataUrl.Substring(comma + 1));
+                                    await File.WriteAllBytesAsync(Path.Combine(_mediaDir, fname), bytes);
+                                }
+                                catch { }
+                            }
+                        }
+                        var clone = JsonNode.Parse(m.ToJsonString())!.AsObject();
+                        clone.Remove("dataUrl");
+                        clone["fileName"] = fname;
+                        mediaMeta.Add(clone);
+                    }
+                }
+
+                var attMeta = new JsonArray();
+                if (n["attachments"] is JsonArray aArr)
+                {
+                    foreach (var aItem in aArr)
+                    {
+                        if (aItem is not JsonObject a) continue;
+                        var aId = a["id"]?.GetValue<string>() ?? Guid.NewGuid().ToString("N");
+                        var origName = SafeFileName(a["name"]?.GetValue<string>() ?? "attachment.bin");
+                        var fname = a["fileName"]?.GetValue<string>() ?? (SafeFileName(aId) + "_" + origName);
+                        var dataUrl = a["dataUrl"]?.GetValue<string>() ?? "";
+                        if (!string.IsNullOrEmpty(dataUrl))
+                        {
+                            int comma = dataUrl.IndexOf(',');
+                            if (comma >= 0)
+                            {
+                                try
+                                {
+                                    var bytes = Convert.FromBase64String(dataUrl.Substring(comma + 1));
+                                    await File.WriteAllBytesAsync(Path.Combine(_attachmentsDir, fname), bytes);
+                                }
+                                catch { }
+                            }
+                        }
+                        var clone = JsonNode.Parse(a.ToJsonString())!.AsObject();
+                        clone.Remove("dataUrl");
+                        clone["fileName"] = fname;
+                        attMeta.Add(clone);
+                    }
+                }
+
+                string Str(string k) => n[k]?.ToString() ?? "";
+                bool BoolVal(string k) => n[k] != null && n[k]!.GetValueKind() == JsonValueKind.True;
+                bool isUnsavedLocal = !string.IsNullOrEmpty(Str("localFilePath")) && BoolVal("dirty");
+
+                xlsxRows.Add(new Dictionary<string, string>
+                {
+                    ["id"] = Str("id"),
+                    ["title"] = Str("title"),
+                    ["content"] = Str("content"),
+                    ["folder"] = Str("folder"),
+                    ["group_id"] = Str("groupId"),
+                    ["bg_style"] = Str("bgStyle"),
+                    ["font_family"] = Str("fontFamily"),
+                    ["font_color"] = Str("fontColor"),
+                    ["font_size"] = Str("fontSize"),
+                    ["pinned"] = BoolVal("pinned") ? "true" : "false",
+                    ["archived"] = BoolVal("archived") ? "true" : "false",
+                    ["tags"] = n["tags"]?.ToJsonString() ?? "[]",
+                    ["media"] = mediaMeta.ToJsonString(),
+                    ["attachments"] = attMeta.ToJsonString(),
+                    ["source_provider"] = Str("sourceProvider"),
+                    ["source_external_id"] = Str("sourceExternalId"),
+                    ["local_file_path"] = Str("localFilePath"),
+                    ["unsaved_local"] = isUnsavedLocal ? "true" : "false",
+                    ["created_at"] = Str("createdAt"),
+                    ["updated_at"] = Str("updatedAt"),
+                    ["deleted"] = BoolVal("deleted") ? "true" : "false"
+                });
+            }
+        }
+        XlsxWorkbook.WriteNotes(_xlsxFile, xlsxRows);
+
+        // Save Settings.json (without notes array, with DPAPI-protected tokens)
+        var settingsCopy = JsonNode.Parse(root.ToJsonString())!.AsObject();
+        settingsCopy.Remove("notes");
+        var protectedSettings = ProtectSecretsInStateJson(settingsCopy.ToJsonString());
+        await File.WriteAllTextAsync(_settingsFile, protectedSettings, Encoding.UTF8);
+    }
+
+    private async Task<string?> LoadAppDataStateAsync()
+    {
+        EnsureAppDataDirs();
+        // One-time migration from legacy <exeDir>\data\bytenotes.json if present
+        if (!File.Exists(_settingsFile))
+        {
+            var legacyFile = Path.Combine(AppContext.BaseDirectory, "data", "bytenotes.json");
+            if (File.Exists(legacyFile))
+            {
+                var legacyRaw = UnprotectSecretsInStateJson(await File.ReadAllTextAsync(legacyFile, Encoding.UTF8));
+                await SaveAppDataStateAsync(legacyRaw);
+                return legacyRaw;
+            }
+            return null;
+        }
+
+        var settingsRaw = UnprotectSecretsInStateJson(await File.ReadAllTextAsync(_settingsFile, Encoding.UTF8));
+        var root = JsonNode.Parse(settingsRaw)?.AsObject();
+        if (root == null) return settingsRaw;
+
+        if (File.Exists(_xlsxFile))
+        {
+            var rows = XlsxWorkbook.ReadNotes(_xlsxFile);
+            var notesArr = new JsonArray();
+            foreach (var r in rows)
+            {
+                string G(string k) => r.TryGetValue(k, out var v) ? v : "";
+                var mediaArr = new JsonArray();
+                try
+                {
+                    var parsedM = JsonNode.Parse(string.IsNullOrWhiteSpace(G("media")) ? "[]" : G("media"))?.AsArray();
+                    if (parsedM != null)
+                    {
+                        foreach (var mItem in parsedM)
+                        {
+                            if (mItem is not JsonObject m) continue;
+                            var fname = m["fileName"]?.GetValue<string>() ?? "";
+                            var mime = m["mimeType"]?.GetValue<string>() ?? "image/png";
+                            if (!string.IsNullOrEmpty(fname))
+                            {
+                                var fp = Path.Combine(_mediaDir, fname);
+                                if (File.Exists(fp))
+                                    m["dataUrl"] = $"data:{mime};base64,{Convert.ToBase64String(await File.ReadAllBytesAsync(fp))}";
+                            }
+                            mediaArr.Add(JsonNode.Parse(m.ToJsonString()));
+                        }
+                    }
+                }
+                catch { }
+
+                var attArr = new JsonArray();
+                try
+                {
+                    var parsedA = JsonNode.Parse(string.IsNullOrWhiteSpace(G("attachments")) ? "[]" : G("attachments"))?.AsArray();
+                    if (parsedA != null)
+                    {
+                        foreach (var aItem in parsedA)
+                        {
+                            if (aItem is not JsonObject a) continue;
+                            var fname = a["fileName"]?.GetValue<string>() ?? "";
+                            var mime = a["mimeType"]?.GetValue<string>() ?? "application/octet-stream";
+                            if (!string.IsNullOrEmpty(fname))
+                            {
+                                var fp = Path.Combine(_attachmentsDir, fname);
+                                if (File.Exists(fp))
+                                    a["dataUrl"] = $"data:{mime};base64,{Convert.ToBase64String(await File.ReadAllBytesAsync(fp))}";
+                            }
+                            attArr.Add(JsonNode.Parse(a.ToJsonString()));
+                        }
+                    }
+                }
+                catch { }
+
+                JsonNode tagsNode;
+                try { tagsNode = JsonNode.Parse(string.IsNullOrWhiteSpace(G("tags")) ? "[]" : G("tags")) ?? new JsonArray(); }
+                catch { tagsNode = new JsonArray(); }
+
+                var noteObj = new JsonObject
+                {
+                    ["id"] = G("id"),
+                    ["title"] = G("title"),
+                    ["content"] = G("content"),
+                    ["folder"] = string.IsNullOrEmpty(G("folder")) ? "Personal" : G("folder"),
+                    ["groupId"] = string.IsNullOrEmpty(G("group_id")) ? "grp_personal" : G("group_id"),
+                    ["bgStyle"] = string.IsNullOrEmpty(G("bg_style")) ? null : G("bg_style"),
+                    ["fontFamily"] = string.IsNullOrEmpty(G("font_family")) ? null : G("font_family"),
+                    ["fontColor"] = string.IsNullOrEmpty(G("font_color")) ? null : G("font_color"),
+                    ["fontSize"] = int.TryParse(G("font_size"), out var fs) ? fs : null,
+                    ["pinned"] = G("pinned") == "true",
+                    ["archived"] = G("archived") == "true",
+                    ["tags"] = tagsNode,
+                    ["media"] = mediaArr,
+                    ["attachments"] = attArr,
+                    ["sourceProvider"] = G("source_provider"),
+                    ["sourceExternalId"] = G("source_external_id"),
+                    ["localFilePath"] = G("local_file_path"),
+                    ["dirty"] = G("unsaved_local") == "true",
+                    ["isLocalOnly"] = !string.IsNullOrEmpty(G("local_file_path")),
+                    ["createdAt"] = G("created_at"),
+                    ["updatedAt"] = G("updated_at"),
+                    ["deleted"] = G("deleted") == "true"
+                };
+                notesArr.Add(noteObj);
+            }
+            root["notes"] = notesArr;
+        }
+        return root.ToJsonString();
+    }
 
     private static string ProtectSecretsInStateJson(string json)
     {
