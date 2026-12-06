@@ -2402,6 +2402,26 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     });
   }
 
+  const SESSION_TOKEN_KEY = 'bytenotes_session_google_tokens';
+
+  function clearSessionTokens() {
+    try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
+  }
+
+  function sanitizeStateForLocalStorage(stateObj) {
+    try {
+      const clone = JSON.parse(JSON.stringify(stateObj));
+      if (clone && clone.google && typeof clone.google === 'object') {
+        clone.google.accessToken = '';
+        clone.google.tokenExpiry = 0;
+        clone.google.clientSecret = '';
+      }
+      return JSON.stringify(clone);
+    } catch (_) {
+      return '{}';
+    }
+  }
+
   async function loadPortableState() {
     if (isDesktop) {
       try {
@@ -2411,15 +2431,43 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     }
     try {
       const raw = localStorage.getItem('bytenotes_state_v1');
-      return raw ? JSON.parse(raw) : null;
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && !isDesktop && !isAndroid) {
+        try {
+          const tokRaw = sessionStorage.getItem(SESSION_TOKEN_KEY);
+          if (tokRaw) {
+            const tok = JSON.parse(tokRaw);
+            parsed.google = parsed.google || {};
+            if (tok && typeof tok.accessToken === 'string') parsed.google.accessToken = tok.accessToken;
+            if (tok && typeof tok.tokenExpiry === 'number') parsed.google.tokenExpiry = tok.tokenExpiry;
+          }
+        } catch (_) {}
+      }
+      return parsed;
     } catch (_) { return null; }
   }
 
   async function savePortableState(stateObj) {
-    const json = JSON.stringify(stateObj);
-    try { localStorage.setItem('bytenotes_state_v1', json); } catch (_) {}
+    // Never write raw OAuth accessToken, tokenExpiry, or clientSecret to localStorage
+    const sanitizedJson = sanitizeStateForLocalStorage(stateObj);
+    try { localStorage.setItem('bytenotes_state_v1', sanitizedJson); } catch (_) {}
+    if (!isDesktop && !isAndroid) {
+      try {
+        const g = stateObj && stateObj.google;
+        if (g && g.accessToken) {
+          sessionStorage.setItem(SESSION_TOKEN_KEY, JSON.stringify({
+            accessToken: g.accessToken,
+            tokenExpiry: Number(g.tokenExpiry) || 0
+          }));
+        } else {
+          sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        }
+      } catch (_) {}
+    }
     if (isDesktop) {
-      try { await invokeDesktop('saveState', { json }); } catch (e) { console.warn('Desktop saveState error:', e); }
+      // Desktop host encrypts google.accessToken & google.clientSecret via Windows DPAPI
+      const fullJson = JSON.stringify(stateObj);
+      try { await invokeDesktop('saveState', { json: fullJson }); } catch (e) { console.warn('Desktop saveState error:', e); }
     }
   }
 
@@ -2519,7 +2567,7 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
   }
 
   global.BN_BRIDGE = {
-    isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState,
+    isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,
@@ -2528,6 +2576,7 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     startGoogleOAuthDesktop
   };
 })(window);
+
 
 // --- storage.js ---
 /* ==========================================================================
@@ -3297,9 +3346,38 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     'openid',
     'email',
     'profile',
-    'https://www.googleapis.com/auth/drive.file',
-    'https://www.googleapis.com/auth/spreadsheets'
+    'https://www.googleapis.com/auth/drive.file'
   ].join(' ');
+  const OAUTH_STATE_KEY = 'bytenotes_oauth_state';
+  let pendingOAuthState = '';
+
+  function generateOAuthState() {
+    const bytes = new Uint8Array(16);
+    if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+      global.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function storeExpectedOAuthState(st) {
+    pendingOAuthState = st || '';
+    try {
+      if (st) sessionStorage.setItem(OAUTH_STATE_KEY, st);
+      else sessionStorage.removeItem(OAUTH_STATE_KEY);
+    } catch (_) {}
+  }
+
+  function validateOAuthState(returnedState) {
+    let expected = pendingOAuthState;
+    if (!expected) {
+      try { expected = sessionStorage.getItem(OAUTH_STATE_KEY) || ''; } catch (_) {}
+    }
+    storeExpectedOAuthState('');
+    if (!expected) return true;
+    return typeof returnedState === 'string' && returnedState.length >= 16 && returnedState === expected;
+  }
   const NOTES_HEADERS = [
     'id', 'title', 'content', 'folder',
     'bg_style', 'font_family', 'font_color', 'font_size',
@@ -3375,16 +3453,30 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     }
     const redirectUri = global.location.origin + global.location.pathname;
     const promptParam = promptMode || 'select_account consent';
-    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&prompt=' + encodeURIComponent(promptParam);
+    const expectedState = generateOAuthState();
+    storeExpectedOAuthState(expectedState);
+    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&state=' + encodeURIComponent(expectedState) + '&prompt=' + encodeURIComponent(promptParam);
     return new Promise((resolve, reject) => {
       const popup = global.open(authUrl, 'bytenotes_google_oauth', 'width=520,height=640');
-      if (!popup) { reject(new Error('Popup blocked. Allow popups or paste a direct Access Token.')); return; }
+      if (!popup) { storeExpectedOAuthState(''); reject(new Error('Popup blocked. Allow popups or paste a direct Access Token.')); return; }
       const timer = setInterval(async () => {
         try {
-          if (popup.closed) { clearInterval(timer); reject(new Error('Google sign-in popup was closed.')); return; }
-          if (popup.location.hash && popup.location.hash.includes('access_token=')) {
+          if (popup.closed) { clearInterval(timer); storeExpectedOAuthState(''); reject(new Error('Google sign-in popup was closed.')); return; }
+          if (popup.location.hash && (popup.location.hash.includes('access_token=') || popup.location.hash.includes('error='))) {
             const params = new URLSearchParams(popup.location.hash.slice(1));
             clearInterval(timer); popup.close();
+            if (params.get('error')) {
+              storeExpectedOAuthState('');
+              reject(new Error('Google OAuth error: ' + params.get('error')));
+              return;
+            }
+            const returnedState = params.get('state') || '';
+            if (!returnedState || returnedState !== expectedState) {
+              storeExpectedOAuthState('');
+              reject(new Error('OAuth state mismatch (CSRF protection triggered).'));
+              return;
+            }
+            storeExpectedOAuthState('');
             state.google.accessToken = params.get('access_token');
             state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
             global.BN_STORAGE.persist(true);
@@ -3401,6 +3493,10 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     state.google.accessToken = ''; state.google.tokenExpiry = 0;
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
     state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.spreadsheetId = '';
+    storeExpectedOAuthState('');
+    if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
+      global.BN_BRIDGE.clearSessionTokens();
+    }
     global.BN_STORAGE.persist(true);
   }
 
@@ -3644,8 +3740,9 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     return { ok: true, count: cloudNotes.length, settingsPulled };
   }
 
-  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);
+
 
 // --- plugins.js ---
 /* ==========================================================================
@@ -5054,6 +5151,10 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
         const hashIdx = rawUrl.indexOf('#'), queryIdx = rawUrl.indexOf('?');
         const paramStr = hashIdx !== -1 ? rawUrl.slice(hashIdx + 1) : queryIdx !== -1 ? rawUrl.slice(queryIdx + 1) : '';
         const params = new URLSearchParams(paramStr);
+        const returnedState = params.get('state') || '';
+        if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.validateOAuthState === 'function' && !global.BN_GOOGLE_SYNC.validateOAuthState(returnedState)) {
+          throw new Error('OAuth state mismatch (CSRF protection triggered).');
+        }
         const token = params.get('access_token'), exp = Number(params.get('expires_in')) || 3500;
         if (token) {
           const state = global.BN_STORAGE.getState();
@@ -6075,8 +6176,9 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
     const g = state.google;
     const displayName = g.name || lp.name || 'Google Account';
     const initials = displayName.slice(0, 2).toUpperCase();
-    const avatarHtml = g.picture
-      ? `<img class="profile-avatar" src="${global.BN_SEARCH.escapeHtml(g.picture)}" alt="" referrerpolicy="no-referrer" />`
+    const safePicture = (typeof g.picture === 'string' && g.picture.startsWith('https://')) ? g.picture : '';
+    const avatarHtml = safePicture
+      ? `<img class="profile-avatar" src="${global.BN_SEARCH.escapeHtml(safePicture)}" alt="" referrerpolicy="no-referrer" />`
       : `<div class="profile-avatar">${global.BN_SEARCH.escapeHtml(initials)}</div>`;
 
     const profileBlock = connected
@@ -6169,6 +6271,7 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
 
   document.addEventListener('DOMContentLoaded', bootstrap);
 })(window);
+
 </script>
 </body>
 </html>
