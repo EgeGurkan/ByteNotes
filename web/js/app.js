@@ -5,11 +5,24 @@
   'use strict';
 
   const FONT_PRESETS = [
-    { label: 'Inter / UI Sans', value: "'Inter', 'Segoe UI Variable Text', 'Segoe UI', sans-serif" },
-    { label: 'JetBrains Mono', value: "'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace" },
-    { label: 'Cascadia Code', value: "'Cascadia Code', 'Fira Code', monospace" },
-    { label: 'Newsreader / Serif', value: "'Newsreader', 'Georgia', serif" },
+    { label: 'Aptos', value: "'Aptos', 'Inter', 'Segoe UI', sans-serif" },
+    { label: 'Caveat (El Yazısı)', value: "'Caveat', 'Segoe Script', cursive" },
+    { label: 'Inter', value: "'Inter', 'Segoe UI', sans-serif" },
+    { label: 'Plus Jakarta Sans', value: "'Plus Jakarta Sans', 'Segoe UI', sans-serif" },
+    { label: 'JetBrains Mono', value: "'JetBrains Mono', 'Consolas', monospace" },
+    { label: 'Newsreader (Serif)', value: "'Newsreader', 'Georgia', serif" },
     { label: 'System Sans', value: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" }
+  ];
+  const SYNC_SERVICE_TAGS = [
+    { tag: 'GoogleDrive', provider: 'google_drive' },
+    { tag: 'Local', provider: 'local' },
+    { tag: 'GoogleKeep', provider: 'google_keep' },
+    { tag: 'OneNote', provider: 'onenote' },
+    { tag: 'AppleNotes', provider: 'apple_notes' },
+    { tag: 'Notion', provider: 'notion' },
+    { tag: 'Obsidian', provider: 'obsidian' },
+    { tag: 'Joplin', provider: 'joplin' },
+    { tag: 'Evernote', provider: 'evernote' }
   ];
   const COLOR_PRESETS = ['auto', '#1b1f24', '#2a241d', '#e8edf4', '#63b3ff', '#4ade80', '#f59e0b', '#f472b6'];
   const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.bat', '.cmd', '.ps1', '.reg'];
@@ -31,7 +44,10 @@
     global.BN_EDITOR.init({
       onChange: handleContentEdit,
       onMediaAdded: handlePhotosAdded,
-      onMediaUpdated: handleMediaUpdated
+      onMediaUpdated: handleMediaUpdated,
+      onOpenReminder: openReminderModal,
+      onTwoFilesDropped: handleTwoFilesDropped,
+      onSingleFileDropped: handleSingleFileDropped
     });
 
     bindCoreEvents();
@@ -45,7 +61,10 @@
     renderSidebar();
     loadActiveNoteIntoEditor(false);
     restartPeriodicSync();
+    setInterval(() => updateSyncStatusUI(), 30000);
+    startReminderScheduler();
 
+    if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
     if (!state.onboarded) openOnboardingModal('choose');
     global.BN_BRIDGE.notifyWebReady();
   }
@@ -64,7 +83,21 @@
     $('btnPlugins').addEventListener('click', openPluginsModal);
     $('btnNavBack').addEventListener('click', () => { if (global.BN_STORAGE.goBack()) { renderSidebar(); loadActiveNoteIntoEditor(true); } });
     $('btnNavForward').addEventListener('click', () => { if (global.BN_STORAGE.goForward()) { renderSidebar(); loadActiveNoteIntoEditor(true); } });
-    $('btnSyncNow').addEventListener('click', () => runFullSync(true));
+    $('btnSyncNow').addEventListener('click', () => {
+      const st = global.BN_STORAGE.getState();
+      const hasPlugin = Object.values(st.plugins || {}).some((p) => p && p.enabled && (p.token || p.folderPath));
+      if (!st.google.accessToken && !hasPlugin) {
+        showMiniPopup(t('appName'), t('syncSignInRequired'), 'info');
+        return;
+      }
+      runFullSync(true);
+    });
+    if ($('btnPopout')) {
+      $('btnPopout').addEventListener('click', () => {
+        const pop = window.open(window.location.href, 'ByteNotesPopout', 'popup=yes,width=980,height=680,menubar=no,toolbar=no,location=no,status=no');
+        if (!pop) showMiniPopup(t('appName'), t('popoutBlockedMsg'), 'error');
+      });
+    }
     $('btnSettings').addEventListener('click', () => openSettingsModal('appearance'));
     $('zenRevealBtn').addEventListener('click', toggleSidebar);
     $('btnToggleSidebar').addEventListener('click', toggleSidebar);
@@ -78,6 +111,7 @@
     });
     $('btnNoteStyle').addEventListener('click', () => { styleScope = 'note'; openSettingsModal('appearance'); });
     $('btnInsertPhoto').addEventListener('click', () => $('photoFileInput').click());
+    if ($('btnAttachFile')) $('btnAttachFile').addEventListener('click', () => $('attachmentFileInput').click());
     $('btnNoteArchive').addEventListener('click', () => {
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
       const updated = global.BN_STORAGE.toggleArchiveNote(n.id);
@@ -97,7 +131,7 @@
     $('noteTitleInput').addEventListener('input', (e) => {
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
       global.BN_STORAGE.updateNote(n.id, { title: e.target.value });
-      renderSidebar(); scheduleEditSync();
+      renderSidebar(); updateCanvasChips(); scheduleEditSync();
     });
 
     // Search
@@ -139,11 +173,17 @@
       scheduleEditSync();
     });
 
-    // Photo picker
+    // Photo picker & General Attachment picker
     $('photoFileInput').addEventListener('change', (e) => {
       if (e.target.files && e.target.files.length) handlePhotosAdded(Array.from(e.target.files));
       e.target.value = '';
     });
+    if ($('attachmentFileInput')) {
+      $('attachmentFileInput').addEventListener('change', (e) => {
+        if (e.target.files && e.target.files.length) handleAttachmentsAdded(Array.from(e.target.files));
+        e.target.value = '';
+      });
+    }
 
     // Close context menu / note IO menu on outside click
     document.addEventListener('click', () => { closeContextMenu(); closeNoteIoMenu(); });
@@ -340,12 +380,15 @@
 
   function applyCanvasStyle() {
     const state = global.BN_STORAGE.getState(), eff = global.BN_STORAGE.getEffectiveStyle(), pane = $('canvasPane'), root = document.documentElement;
-    pane.setAttribute('data-bg', eff.bgStyle || 'white');
+    pane.setAttribute('data-bg', eff.bgStyle || 'acrylic');
     root.style.setProperty('--canvas-font', eff.fontFamily); root.style.setProperty('--canvas-font-size', (eff.fontSize || 16) + 'px');
-    root.style.setProperty('--canvas-line-height', String(eff.lineHeight || 1.72)); root.style.setProperty('--canvas-max-width', (eff.maxWidth || 780) + 'px');
+    root.style.setProperty('--canvas-line-height', String(eff.lineHeight || 1.72)); root.style.setProperty('--canvas-max-width', (eff.maxWidth || 1120) + 'px');
+    root.style.setProperty('--canvas-margin-x', (eff.marginX != null ? eff.marginX : 16) + 'px');
     root.style.setProperty('--acrylic-blur', (eff.acrylicBlur != null ? eff.acrylicBlur : 28) + 'px'); root.style.setProperty('--acrylic-opacity', String(eff.acrylicOpacity != null ? eff.acrylicOpacity : 0.62));
+    document.body.classList.toggle('show-line-numbers', !!state.settings.showLineNumbers);
+    document.body.classList.toggle('no-word-wrap', state.settings.wordWrap === false);
     if (eff.fontColor && eff.fontColor !== 'auto') pane.style.setProperty('--canvas-text', eff.fontColor); else pane.style.removeProperty('--canvas-text');
-    global.BN_BRIDGE.setBackdrop(eff.bgStyle || 'white', resolveTheme(state.settings.theme));
+    global.BN_BRIDGE.setBackdrop(eff.bgStyle || 'acrylic', resolveTheme(state.settings.theme));
     global.BN_EDITOR.autoResize(); global.BN_EDITOR.updateCaretPosition();
   }
 
@@ -382,6 +425,8 @@
     $('btnToggleSidebar').title = t('tooltipSidebar');
     $('btnNoteStyle').title = t('tooltipNoteStyle');
     $('btnInsertPhoto').title = t('tooltipInsertPhoto');
+    if ($('btnAttachFile')) $('btnAttachFile').title = t('tooltipAttachFile');
+    if ($('btnPopout')) $('btnPopout').title = t('tooltipPopout');
     $('btnNoteIo').title = t('tooltipNoteIo');
     $('btnNoteDelete').title = t('tooltipDelete');
     $('btnWinClose').title = t('winClose');
@@ -393,7 +438,12 @@
 
   function applyDesktopPreferences() {
     const s = global.BN_STORAGE.getState().settings;
-    global.BN_BRIDGE.setTrayEnabled(s.systemTray);
+    global.BN_BRIDGE.setDesktopBehaviors({
+      closeBehavior: s.closeBehavior || 'tray',
+      minimizeBehavior: s.minimizeBehavior || 'taskbar',
+      launchOnStartup: !!s.launchOnStartup,
+      startupMode: s.startupMode || 'normal'
+    }).catch(() => {});
     global.BN_BRIDGE.setAlwaysOnTop(s.alwaysOnTop);
     if (s.globalHotkey) global.BN_BRIDGE.setGlobalHotkey(s.globalHotkey).catch(() => {});
   }
@@ -639,7 +689,33 @@
       global.BN_COMPARE.renderCompareView(cmpJob, {
         onTitleChanged: renderSidebar,
         onNoteMutated: () => { renderSidebar(); scheduleEditSync(); },
-        onOpenInlineFileDiff: (relPath, leftText, rightText) => openInlineFileDiffModal(relPath, leftText, rightText)
+        onOpenInlineFileDiff: (relPath, leftText, rightText) => openInlineFileDiffModal(relPath, leftText, rightText),
+        onConfirmReplaceUnsaved: (targetNote, proceedFn) => {
+          openConfirmDialog({
+            title: t('cmpUnsavedTitle'),
+            body: t('cmpUnsavedBody', { name: targetNote.title || t('untitled') }),
+            buttons: [
+              { label: t('cancel') },
+              {
+                label: t('cmpUnsavedSave'), variant: 'primary', onClick: async () => {
+                  if (targetNote.localFilePath && global.BN_BRIDGE.isDesktop) {
+                    await global.BN_BRIDGE.saveLocalFile(targetNote.localFilePath, targetNote.content || '').catch(() => {});
+                  }
+                  global.BN_STORAGE.updateNote(targetNote.id, { dirty: false });
+                  proceedFn();
+                }
+              },
+              {
+                label: t('cmpUnsavedSaveAs'), onClick: async () => {
+                  await exportSingleNote(targetNote, (targetNote.fileExt || '.txt').replace(/^\./, '') || 'txt');
+                  global.BN_STORAGE.updateNote(targetNote.id, { dirty: false });
+                  proceedFn();
+                }
+              },
+              { label: t('cmpUnsavedDiscard'), variant: 'danger', onClick: () => proceedFn() }
+            ]
+          });
+        }
       });
     } else {
       if (cmpView) cmpView.classList.remove('active');
@@ -663,7 +739,7 @@
     const apply = () => {
       $('noteTitleInput').value = note ? (note.title || '') : '';
       global.BN_EDITOR.loadValue(note ? (note.content || '') : '', searchQuery, note);
-      applyCanvasStyle(); updateCanvasChips(); renderInlineTagBar();
+      applyCanvasStyle(); updateCanvasChips(); renderInlineTagBar(); renderAttachmentsBar(); renderRemindersBar();
     };
     if (animate && !document.body.classList.contains('anim-off')) {
       scroll.classList.add('note-switching');
@@ -673,7 +749,9 @@
 
   function updateCanvasChips() {
     const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
-    $('btnNoteFolder').textContent = global.BN_STORAGE.getGroupName(note.groupId);
+    const activeTitle = (note.title && note.title.trim()) || t('untitled');
+    $('btnNoteFolder').textContent = activeTitle;
+    $('btnNoteFolder').title = global.BN_STORAGE.getGroupName(note.groupId) + ' — ' + t('folderModalTitle');
     const pinBtn = $('btnNotePin');
     pinBtn.classList.toggle('active', !!note.pinned);
     pinBtn.title = note.pinned ? t('tooltipUnpin') : t('tooltipPin');
@@ -683,8 +761,23 @@
   }
 
   // ------------------------------------------------------------------------
-  // Inline Origin & Custom Tag Bar inside Note Window
+  // Inline Origin & Custom Tag Bar with Sync-Service Suggestions (#10)
   // ------------------------------------------------------------------------
+  function applyServiceTagBinding(note, tagName) {
+    const match = SYNC_SERVICE_TAGS.find((s) => s.tag.toLowerCase() === tagName.toLowerCase());
+    if (!match) return;
+    if (match.provider === 'local') {
+      const wasCloud = !note.isLocalOnly;
+      const st = global.BN_STORAGE.getState();
+      if (wasCloud && !st.pendingRemoteDeletes.includes(note.id)) st.pendingRemoteDeletes.push(note.id);
+      global.BN_STORAGE.updateNote(note.id, { isLocalOnly: true, sourceProvider: '' });
+    } else if (match.provider === 'google_drive') {
+      global.BN_STORAGE.updateNote(note.id, { isLocalOnly: false, sourceProvider: '' });
+    } else {
+      global.BN_STORAGE.updateNote(note.id, { isLocalOnly: false, sourceProvider: match.provider });
+    }
+  }
+
   function renderInlineTagBar() {
     const bar = $('noteTagBar'), note = global.BN_STORAGE.getActiveNote();
     if (!bar || !note) return;
@@ -696,7 +789,7 @@
       `<span class="note-tag-pill origin-pill ${originCls}">${global.BN_SEARCH.escapeHtml(origin)}</span>` +
       (note.fileExt ? `<span class="note-tag-pill origin-pill">${global.BN_SEARCH.escapeHtml(note.fileExt)}</span>` : '') +
       tags.map((tg) => `<span class="note-tag-pill">#${global.BN_SEARCH.escapeHtml(tg)}<button type="button" data-rm-tag="${global.BN_SEARCH.escapeHtml(tg)}" aria-label="Remove">×</button></span>`).join('') +
-      `<input id="inlineTagAddInput" class="note-tag-add-input" type="text" placeholder="${global.BN_SEARCH.escapeHtml(t('tagPlaceholder'))}" autocomplete="off" />`;
+      `<span class="note-tag-add-wrap"><input id="inlineTagAddInput" class="note-tag-add-input" type="text" placeholder="${global.BN_SEARCH.escapeHtml(t('tagPlaceholder'))}" autocomplete="off" /><div id="tagSuggestMenu" class="tag-suggest-menu"></div></span>`;
 
     bar.querySelectorAll('[data-rm-tag]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -707,16 +800,220 @@
     });
 
     const inp = $('inlineTagAddInput');
+    const sug = $('tagSuggestMenu');
+    const st = global.BN_STORAGE.getState();
+
+    const commitTag = (rawVal) => {
+      const val = String(rawVal || '').replace(/^#/, '').trim();
+      if (!val) return;
+      if (!(note.tags || []).includes(val)) {
+        global.BN_STORAGE.updateNote(note.id, { tags: (note.tags || []).concat([val]) });
+      }
+      applyServiceTagBinding(note, val);
+      renderInlineTagBar(); renderSidebar(); scheduleEditSync();
+      setTimeout(() => { const nInp = $('inlineTagAddInput'); if (nInp) nInp.focus(); }, 20);
+    };
+
+    const renderSuggestions = () => {
+      const q = inp.value.replace(/^#/, '').trim().toLowerCase();
+      const items = SYNC_SERVICE_TAGS.filter((s) => !q || s.tag.toLowerCase().includes(q));
+      if (!items.length) { sug.classList.remove('open'); return; }
+      sug.innerHTML = items.map((s) => {
+        const conn = s.provider === 'google_drive' ? !!st.google.accessToken : s.provider === 'local' ? true : !!(st.plugins[s.provider] && st.plugins[s.provider].enabled);
+        return `<button type="button" class="tag-suggest-item" data-sug-tag="${s.tag}"><span>#${s.tag}</span><span class="tag-suggest-badge">${conn ? '●' : '○'}</span></button>`;
+      }).join('');
+      sug.querySelectorAll('[data-sug-tag]').forEach((b) => {
+        b.addEventListener('mousedown', (ev) => { ev.preventDefault(); commitTag(b.getAttribute('data-sug-tag')); });
+      });
+      sug.classList.add('open');
+    };
+
+    inp.addEventListener('focus', renderSuggestions);
+    inp.addEventListener('input', renderSuggestions);
+    inp.addEventListener('blur', () => setTimeout(() => sug.classList.remove('open'), 150));
     inp.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' || ev.key === ',') {
         ev.preventDefault();
-        const val = inp.value.replace(/^#/, '').trim();
-        if (val && !(note.tags || []).includes(val)) {
-          global.BN_STORAGE.updateNote(note.id, { tags: (note.tags || []).concat([val]) });
-          renderInlineTagBar(); renderSidebar(); scheduleEditSync();
-          setTimeout(() => { const nInp = $('inlineTagAddInput'); if (nInp) nInp.focus(); }, 20);
-        } else inp.value = '';
+        commitTag(inp.value);
+      } else if (ev.key === 'Escape') {
+        sug.classList.remove('open');
       }
+    });
+  }
+
+  // ------------------------------------------------------------------------
+  // General File Attachments (#29) & Reminders (#35) & Multi-File Drop (#11)
+  // ------------------------------------------------------------------------
+  function handleAttachmentsAdded(files) {
+    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    if (!Array.isArray(note.attachments)) note.attachments = [];
+    files.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        note.attachments.push({
+          id: global.BN_STORAGE.uid(),
+          name: file.name || 'attachment',
+          mimeType: file.type || 'application/octet-stream',
+          size: file.size || 0,
+          dataUrl: String(reader.result || ''),
+          driveFileId: ''
+        });
+        global.BN_STORAGE.updateNote(note.id, { attachments: note.attachments });
+        renderAttachmentsBar();
+        scheduleEditSync();
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderAttachmentsBar() {
+    const bar = $('noteAttachmentsBar'), note = global.BN_STORAGE.getActiveNote();
+    if (!bar) return;
+    const atts = (note && Array.isArray(note.attachments)) ? note.attachments : [];
+    if (!atts.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+    bar.style.display = 'flex';
+    const esc = global.BN_SEARCH.escapeHtml;
+    bar.innerHTML = atts.map((a) =>
+      `<span class="att-chip">📎 <span>${esc(a.name)}</span>` +
+      `<button type="button" data-att-dl="${a.id}" title="${t('attachDownload')}">⬇</button>` +
+      `<button type="button" class="del" data-att-rm="${a.id}" title="${t('attachRemove')}">×</button></span>`
+    ).join('');
+    bar.querySelectorAll('[data-att-dl]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const att = atts.find((x) => x.id === b.getAttribute('data-att-dl'));
+        if (!att || !att.dataUrl) return;
+        const a = document.createElement('a'); a.href = att.dataUrl; a.download = att.name || 'file';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      });
+    });
+    bar.querySelectorAll('[data-att-rm]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const rid = b.getAttribute('data-att-rm');
+        global.BN_STORAGE.updateNote(note.id, { attachments: note.attachments.filter((x) => x.id !== rid) });
+        renderAttachmentsBar(); scheduleEditSync();
+      });
+    });
+  }
+
+  function renderRemindersBar() {
+    const bar = $('noteRemindersBar'), note = global.BN_STORAGE.getActiveNote();
+    if (!bar) return;
+    const rems = (note && Array.isArray(note.reminders)) ? note.reminders.filter((r) => r.active !== false) : [];
+    if (!rems.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+    bar.style.display = 'flex';
+    const esc = global.BN_SEARCH.escapeHtml;
+    bar.innerHTML = rems.map((r) => {
+      const dt = new Date(r.triggerAt);
+      const label = isNaN(dt.getTime()) ? r.triggerAt : dt.toLocaleString();
+      return `<span class="rem-chip">🔔 <span>${esc(label)} (${esc(r.repeat || 'once')})${r.message ? ' · ' + esc(r.message) : ''}</span><button type="button" class="del" data-rem-rm="${r.id}">×</button></span>`;
+    }).join('');
+    bar.querySelectorAll('[data-rem-rm]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const rid = b.getAttribute('data-rem-rm');
+        global.BN_STORAGE.updateNote(note.id, { reminders: (note.reminders || []).filter((x) => x.id !== rid) });
+        renderRemindersBar();
+      });
+    });
+  }
+
+  function openReminderModal() {
+    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    const defDt = new Date(Date.now() + 5 * 60000);
+    const localIso = new Date(defDt.getTime() - defDt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🔔 ${t('remindTitle')}</h3><button type="button" class="icon-btn" id="btnCloseRem">✕</button></div>` +
+      `<div class="modal-body">` +
+      `<label class="setting-label">${t('remindDateTime')}</label><input id="remDateTimeInput" class="bn-input" type="datetime-local" value="${localIso}" />` +
+      `<label class="setting-label">${t('remindRepeat')}</label><select id="remRepeatSelect" class="bn-select"><option value="once">${t('remindOnce')}</option><option value="daily">${t('remindDaily')}</option><option value="weekly">${t('remindWeekly')}</option><option value="monthly">${t('remindMonthly')}</option></select>` +
+      `<label class="setting-label">${t('remindMessage')}</label><input id="remMsgInput" class="bn-input" value="${global.BN_SEARCH.escapeHtml(note.title || '')}" />` +
+      `</div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelRem">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveRem">${t('remindSetBtn')}</button></div></div>`;
+    $('btnCloseRem').addEventListener('click', () => closeModal('confirmModal'));
+    $('btnCancelRem').addEventListener('click', () => closeModal('confirmModal'));
+    $('btnSaveRem').addEventListener('click', () => {
+      const val = $('remDateTimeInput').value;
+      const dt = new Date(val);
+      if (isNaN(dt.getTime())) return;
+      if (!Array.isArray(note.reminders)) note.reminders = [];
+      note.reminders.push({
+        id: global.BN_STORAGE.uid(),
+        triggerAt: dt.toISOString(),
+        repeat: $('remRepeatSelect').value || 'once',
+        message: $('remMsgInput').value.trim() || note.title || t('appName'),
+        active: true
+      });
+      global.BN_STORAGE.updateNote(note.id, { reminders: note.reminders });
+      if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
+        try { global.Notification.requestPermission(); } catch (_) {}
+      }
+      closeModal('confirmModal'); renderRemindersBar();
+      showMiniPopup(t('appName'), t('remindSavedToast'), 'info');
+    });
+    openModal('confirmModal');
+  }
+
+  function startReminderScheduler() {
+    setInterval(() => {
+      const state = global.BN_STORAGE.getState();
+      const now = Date.now();
+      let changed = false;
+      (state.notes || []).forEach((note) => {
+        if (note.deleted || !Array.isArray(note.reminders)) return;
+        note.reminders.forEach((rem) => {
+          if (rem.active === false) return;
+          const due = Date.parse(rem.triggerAt);
+          if (!isNaN(due) && now >= due) {
+            const title = '🔔 ' + (note.title || t('appName'));
+            const msg = rem.message || (note.content || '').slice(0, 120);
+            global.BN_BRIDGE.showNotification(title, msg);
+            showMiniPopup(title, msg, 'info');
+            const next = new Date(due);
+            if (rem.repeat === 'daily') { next.setDate(next.getDate() + 1); rem.triggerAt = next.toISOString(); }
+            else if (rem.repeat === 'weekly') { next.setDate(next.getDate() + 7); rem.triggerAt = next.toISOString(); }
+            else if (rem.repeat === 'monthly') { next.setMonth(next.getMonth() + 1); rem.triggerAt = next.toISOString(); }
+            else { rem.active = false; }
+            changed = true;
+          }
+        });
+      });
+      if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); }
+    }, 15000);
+  }
+
+  async function handleSingleFileDropped(file) {
+    const text = await global.BN_COMPARE.decodeFileSmartText(file);
+    const dot = file.name.lastIndexOf('.');
+    const ext = dot !== -1 ? file.name.slice(dot).toLowerCase() : '';
+    global.BN_STORAGE.selectCompareJob(null);
+    global.BN_STORAGE.createNote({ title: file.name, content: text, isLocalOnly: true, fileExt: ext, dirty: false, select: true });
+    renderSidebar(); renderActiveWorkspace(true);
+  }
+
+  async function handleTwoFilesDropped(files) {
+    const [f1, f2] = files;
+    const t1 = await global.BN_COMPARE.decodeFileSmartText(f1);
+    const t2 = await global.BN_COMPARE.decodeFileSmartText(f2);
+    const extOf = (nm) => { const d = nm.lastIndexOf('.'); return d !== -1 ? nm.slice(d).toLowerCase() : ''; };
+    openConfirmDialog({
+      title: t('cmpDropTwoTitle'),
+      body: t('cmpDropTwoBody'),
+      buttons: [
+        { label: t('cancel') },
+        {
+          label: t('cmpDropTwoOpenBoth'), onClick: () => {
+            global.BN_STORAGE.selectCompareJob(null);
+            global.BN_STORAGE.createNote({ title: f1.name, content: t1, isLocalOnly: true, fileExt: extOf(f1.name), dirty: false, select: false });
+            global.BN_STORAGE.createNote({ title: f2.name, content: t2, isLocalOnly: true, fileExt: extOf(f2.name), dirty: false, select: true });
+            renderSidebar(); renderActiveWorkspace(true);
+          }
+        },
+        {
+          label: t('cmpDropTwoCompare'), variant: 'primary', onClick: () => {
+            const n1 = global.BN_STORAGE.createNote({ title: f1.name, content: t1, isLocalOnly: true, fileExt: extOf(f1.name), dirty: false, select: false });
+            const n2 = global.BN_STORAGE.createNote({ title: f2.name, content: t2, isLocalOnly: true, fileExt: extOf(f2.name), dirty: false, select: false });
+            global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: n1.id, rightNoteId: n2.id, title: `${f1.name} vs ${f2.name}` });
+            renderSidebar(); renderActiveWorkspace(false);
+          }
+        }
+      ]
     });
   }
 
@@ -844,6 +1141,7 @@
     const isReg = ext === '.reg' && !!note.localFilePath;
 
     let html =
+      `<button type="button" data-cact="ren">✏️ ${t('ctxRenameNote')}</button>` +
       `<button type="button" data-cact="cmp">⇄ ${t('ctxCompare')}</button>` +
       `<button type="button" data-cact="dup">📄 ${t('ctxDuplicate')}</button>` +
       `<button type="button" data-cact="arch">📦 ${note.archived ? t('ctxUnarchive') : t('ctxArchive')}</button>` +
@@ -869,7 +1167,8 @@
         e.stopPropagation();
         const act = b.getAttribute('data-cact');
         closeContextMenu();
-        if (act === 'cmp') {
+        if (act === 'ren') { openRenameNoteDialog(note); }
+        else if (act === 'cmp') {
           const others = global.BN_STORAGE.getActiveNotes().filter((x) => x.id !== note.id);
           const right = others[0] || note;
           global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: note.id, rightNoteId: right.id, title: `${note.title || t('untitled')} vs ${right.title || t('untitled')}` });
@@ -919,6 +1218,23 @@
     positionContextMenu(ev);
   }
 
+  function openRenameNoteDialog(note) {
+    const host = $('confirmModal');
+    host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('renameNoteTitle')}</h3><button type="button" class="icon-btn" id="btnCloseRenNote">✕</button></div><div class="modal-body"><input id="renNoteInput" class="bn-input" placeholder="${t('renameNotePlaceholder')}" value="${global.BN_SEARCH.escapeHtml(note.title || '')}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelRenNote">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveRenNote">${t('save')}</button></div></div>`;
+    const commit = () => {
+      const v = $('renNoteInput').value.trim();
+      global.BN_STORAGE.updateNote(note.id, { title: v });
+      const active = global.BN_STORAGE.getActiveNote();
+      if (active && active.id === note.id) { $('noteTitleInput').value = v; updateCanvasChips(); }
+      renderSidebar(); scheduleEditSync(); closeModal('confirmModal');
+    };
+    $('btnCloseRenNote').addEventListener('click', () => closeModal('confirmModal'));
+    $('btnCancelRenNote').addEventListener('click', () => closeModal('confirmModal'));
+    $('btnSaveRenNote').addEventListener('click', commit);
+    $('renNoteInput').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') commit(); });
+    openModal('confirmModal'); setTimeout(() => { $('renNoteInput').focus(); $('renNoteInput').select(); }, 40);
+  }
+
   function openCreateGroupDialog(parentId) {
     const host = $('confirmModal');
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${parentId ? t('ctxAddSubgroup') : t('newGroup')}</h3><button type="button" class="icon-btn" id="btnCloseGrpDlg">✕</button></div><div class="modal-body"><input id="grpNameInput" class="bn-input" placeholder="${t('groupNamePlaceholder')}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelGrp">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveGrp">${t('save')}</button></div></div>`;
@@ -965,10 +1281,8 @@
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">📤 ${t('sendTitle')}</h3><button type="button" class="icon-btn" id="btnCloseSend">✕</button></div><div class="modal-body"><div class="send-grid">` +
       (canNativeShare ? `<button type="button" class="bn-btn primary" id="btnSendNative">📱 ${t('sendShareNative')}</button>` : '') +
       `<button type="button" class="bn-btn" id="btnSendCopyText">📋 ${t('sendCopyText')}</button>` +
-      `<button type="button" class="bn-btn" id="btnSendCopyMd">📝 ${t('sendCopyMd')}</button>` +
       `<button type="button" class="bn-btn" id="btnSendEmail">✉️ ${t('sendEmail')}</button>` +
       `<button type="button" class="bn-btn" id="btnSendSaveFile">💾 ${t('sendSaveFile')}</button>` +
-      (note.localFilePath && global.BN_BRIDGE.isDesktop ? `<button type="button" class="bn-btn" id="btnSendReveal">📂 ${t('sendRevealFile')}</button>` : '') +
       `</div></div></div>`;
 
     $('btnCloseSend').addEventListener('click', () => closeModal('confirmModal'));
@@ -985,18 +1299,11 @@
       try { await navigator.clipboard.writeText((note.title ? note.title + '\n\n' : '') + (note.content || '')); } catch (_) {}
       closeModal('confirmModal'); showMiniPopup(t('appName'), t('copiedToast'), 'info');
     });
-    $('btnSendCopyMd').addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(`# ${note.title || 'Untitled'}\n\n${note.content || ''}`); } catch (_) {}
-      closeModal('confirmModal'); showMiniPopup(t('appName'), t('copiedToast'), 'info');
-    });
     $('btnSendEmail').addEventListener('click', () => {
       closeModal('confirmModal');
       window.location.href = `mailto:?subject=${encodeURIComponent(note.title || 'Byte Notes')}&body=${encodeURIComponent(note.content || '')}`;
     });
     $('btnSendSaveFile').addEventListener('click', async () => { closeModal('confirmModal'); await exportSingleNote(note, 'md'); });
-    if ($('btnSendReveal')) {
-      $('btnSendReveal').addEventListener('click', () => { closeModal('confirmModal'); global.BN_BRIDGE.runLocalScript(note.localFilePath, 'reveal').catch(() => {}); });
-    }
     openModal('confirmModal');
   }
 
@@ -1004,9 +1311,23 @@
   // Sync Orchestration & Auto-Dismissing Mini Popup
   // ------------------------------------------------------------------------
   function updateSyncStatusUI(stateOverride) {
-    const state = global.BN_STORAGE.getState(), mode = stateOverride || (isSyncing ? 'syncing' : state.mode === 'sync' ? 'synced' : 'local');
+    const state = global.BN_STORAGE.getState();
+    const isConnected = state.mode === 'sync' && !!state.google.accessToken;
+    const mode = stateOverride || (isSyncing ? 'syncing' : isConnected ? 'synced' : 'local');
     $('syncStatusDot').className = 'status-dot ' + mode;
-    $('syncStatusLabel').textContent = mode === 'syncing' ? t('modeSyncing') : mode === 'error' ? t('modeSyncError') : mode === 'synced' ? t('modeSync') : t('modeLocal');
+    let label = t('modeLocal');
+    if (mode === 'syncing') label = t('modeSyncing');
+    else if (mode === 'error') label = t('modeSyncError');
+    else if (mode === 'synced') {
+      const ts = state.google.lastSyncAt ? Date.parse(state.google.lastSyncAt) : 0;
+      if (ts) {
+        const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+        label = mins < 1 ? t('lastSyncedJustNow') : t('lastSyncedMinsAgo', { mins });
+      } else {
+        label = t('modeSync');
+      }
+    }
+    $('syncStatusLabel').textContent = label;
     updateWebCookieBanner();
   }
 
@@ -1113,7 +1434,7 @@
       { id: 'sync', label: '☁️ ' + t('tabSync') },
       { id: 'data', label: '📦 ' + t('tabData') }
     ];
-    host.innerHTML = `<div class="modal-dialog wide"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}</nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
+    host.innerHTML = `<div class="modal-dialog settings-fixed"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}</nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
     $('btnCloseSettings').addEventListener('click', () => { recordingHotkey = false; closeModal('settingsModal'); });
     host.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => { recordingHotkey = false; settingsTab = b.getAttribute('data-stab'); renderSettingsModal(); }));
     const body = $('settingsTabBody');
@@ -1128,6 +1449,8 @@
     const state = global.BN_STORAGE.getState(), note = global.BN_STORAGE.getActiveNote(), isNote = styleScope === 'note' && !!note, g = state.settings.globalStyle;
     const curBg = isNote ? (note.bgStyle || g.bgStyle) : g.bgStyle, curFont = isNote ? (note.fontFamily || g.fontFamily) : g.fontFamily;
     const curColor = isNote ? (note.fontColor || g.fontColor) : g.fontColor, curSize = isNote ? (note.fontSize || g.fontSize) : g.fontSize;
+    const curMargin = g.marginX != null ? g.marginX : 16;
+    const curPreset = FONT_PRESETS.find((f) => f.value === curFont) || { label: curFont.split(',')[0].replace(/['"]/g, ''), value: curFont };
     const updateTargetStyle = (key, val, rerender) => {
       if (isNote) { global.BN_STORAGE.updateNote(note.id, { [key]: val }); scheduleEditSync(); }
       else { state.settings.globalStyle[key] = val; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); }
@@ -1135,21 +1458,26 @@
     };
     body.innerHTML = `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('scopeLabel')}</div><div class="setting-desc">${isNote ? (note.title || t('untitled')) : t('scopeGlobal')}</div></div><div style="display:flex;gap:8px;align-items:center;"><div class="segmented"><button type="button" class="${!isNote ? 'active' : ''}" id="scopeGlobalBtn">${t('scopeGlobal')}</button><button type="button" class="${isNote ? 'active' : ''}" id="scopeNoteBtn">${t('scopeNote')}</button></div>${isNote ? `<button type="button" class="bn-btn sm" id="resetNoteStyleBtn">${t('resetToGlobal')}</button>` : ''}</div></div></div>
       <div class="setting-card"><div class="setting-label">${t('bgLabel')}</div><div class="bg-grid">${['paper', 'white', 'acrylic', 'black'].map((bg) => `<button type="button" class="bg-swatch ${curBg === bg ? 'active' : ''}" data-bg-pick="${bg}"><span class="bg-preview ${bg}"></span><span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`).join('')}</div></div>
-      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><select id="fontPresetSelect" class="bn-select">${FONT_PRESETS.map((f) => `<option value="${global.BN_SEARCH.escapeHtml(f.value)}" ${curFont === f.value ? 'selected' : ''}>${f.label}</option>`).join('')}</select></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${global.BN_SEARCH.escapeHtml(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
-      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="12" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1.3" max="2.2" step="0.06" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1120" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.04" value="${g.acrylicOpacity}" /></div></div>`;
+      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${global.BN_SEARCH.escapeHtml(curFont)};"><span>${global.BN_SEARCH.escapeHtml(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${global.BN_SEARCH.escapeHtml(f.value)}" style="font-family:${global.BN_SEARCH.escapeHtml(f.value)};"><span>${global.BN_SEARCH.escapeHtml(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${global.BN_SEARCH.escapeHtml(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
+      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="12" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1.3" max="2.2" step="0.06" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="4" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.04" value="${g.acrylicOpacity}" /></div></div>
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap !== false ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>`;
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
     $('scopeNoteBtn').addEventListener('click', () => { styleScope = 'note'; renderSettingsAppearance(body); });
     if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => { global.BN_STORAGE.updateNote(note.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null }); applyCanvasStyle(); scheduleEditSync(); renderSettingsAppearance(body); });
     body.querySelectorAll('[data-bg-pick]').forEach((b) => b.addEventListener('click', () => updateTargetStyle('bgStyle', b.getAttribute('data-bg-pick'))));
-    $('fontPresetSelect').addEventListener('change', (e) => updateTargetStyle('fontFamily', e.target.value));
+    $('fontPickerTrigger').addEventListener('click', (ev) => { ev.stopPropagation(); $('fontPickerMenu').classList.toggle('open'); });
+    body.querySelectorAll('[data-font-val]').forEach((b) => b.addEventListener('click', () => updateTargetStyle('fontFamily', b.getAttribute('data-font-val'))));
     $('applyCustomFontBtn').addEventListener('click', () => { const v = $('customFontInput').value.trim(); if (v) updateTargetStyle('fontFamily', v); });
     body.querySelectorAll('[data-color-pick]').forEach((b) => b.addEventListener('click', () => updateTargetStyle('fontColor', b.getAttribute('data-color-pick'))));
     $('customColorPicker').addEventListener('input', (e) => { body.querySelectorAll('[data-color-pick]').forEach((d) => d.classList.remove('active')); updateTargetStyle('fontColor', e.target.value, false); });
     $('fontSizeRange').addEventListener('input', (e) => { const v = Number(e.target.value); $('fontSizeVal').textContent = v + 'px'; updateTargetStyle('fontSize', v, false); });
     $('lineHeightRange').addEventListener('input', (e) => { g.lineHeight = Number(e.target.value); $('lineHeightVal').textContent = String(g.lineHeight); state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('marginXRange').addEventListener('input', (e) => { g.marginX = Number(e.target.value); $('marginXVal').textContent = g.marginX + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('maxWidthRange').addEventListener('input', (e) => { g.maxWidth = Number(e.target.value); $('maxWidthVal').textContent = g.maxWidth + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('chkLineNumbers').addEventListener('change', (e) => { state.settings.showLineNumbers = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('chkWordWrap').addEventListener('change', (e) => { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
   }
 
   function renderSettingsGeneral(body) {
@@ -1167,7 +1495,12 @@
     let regExts = [];
     try { const st = await global.BN_BRIDGE.getDefaultEditorStatus(); regExts = (st && st.registered) || []; } catch (_) {}
 
-    body.innerHTML = `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('trayLabel')}</div><div class="setting-desc">${t('trayDesc')}</div></div><label class="toggle"><input id="chkTray" type="checkbox" ${s.systemTray ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>
+    body.innerHTML = `<div class="setting-card">
+        <div class="setting-row"><div><div class="setting-label">${t('closeBehaviorLabel')}</div><div class="setting-desc">${t('closeBehaviorDesc')}</div></div><div class="segmented"><button type="button" class="${(s.closeBehavior || 'tray') === 'tray' ? 'active' : ''}" data-close-beh="tray">${t('closeToTray')}</button><button type="button" class="${s.closeBehavior === 'exit' ? 'active' : ''}" data-close-beh="exit">${t('closeExitApp')}</button></div></div>
+        <div class="setting-row"><div><div class="setting-label">${t('minBehaviorLabel')}</div><div class="setting-desc">${t('minBehaviorDesc')}</div></div><div class="segmented"><button type="button" class="${(s.minimizeBehavior || 'taskbar') === 'taskbar' ? 'active' : ''}" data-min-beh="taskbar">${t('minToTaskbar')}</button><button type="button" class="${s.minimizeBehavior === 'tray' ? 'active' : ''}" data-min-beh="tray">${t('minToTray')}</button></div></div>
+        <div class="setting-row"><div><div class="setting-label">${t('startupLaunchLabel')}</div><div class="setting-desc">${t('startupLaunchDesc')}</div></div><label class="toggle"><input id="chkStartupLaunch" type="checkbox" ${s.launchOnStartup ? 'checked' : ''} /><span class="toggle-track"></span></label></div>
+        <div class="setting-row"><div><div class="setting-label">${t('startupModeLabel')}</div></div><div class="segmented"><button type="button" class="${(s.startupMode || 'normal') === 'normal' ? 'active' : ''}" data-start-mode="normal">${t('startupNormal')}</button><button type="button" class="${s.startupMode === 'minimized' ? 'active' : ''}" data-start-mode="minimized">${t('startupMinimized')}</button><button type="button" class="${s.startupMode === 'tray' ? 'active' : ''}" data-start-mode="tray">${t('startupTray')}</button></div></div>
+      </div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('hotkeyLabel')}</div><div class="setting-desc">${t('hotkeyDesc')}</div></div><button type="button" id="btnHotkeyRecorder" class="hotkey-recorder">${global.BN_SEARCH.escapeHtml(s.globalHotkey || 'Alt+Space')}</button></div><div id="hotkeyStatusMsg" class="setting-desc">${global.BN_BRIDGE.isDesktop ? '' : t('hotkeyDesktopOnly')}</div></div>
       <div class="setting-card"><div><div class="setting-label">${t('defaultEditorTitle')}</div><div class="setting-desc">${t('defaultEditorDesc')}</div></div>
         <div class="ext-grid">${DEFAULT_EDITOR_EXTS.map((ext) => `<label class="ext-pill"><input type="checkbox" data-def-ext="${ext}" ${regExts.includes(ext) ? 'checked' : ''} /><span>${ext}</span></label>`).join('')}</div>
@@ -1180,7 +1513,11 @@
       </div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('localFilePersistLabel')}</div><div class="setting-desc">${t('localFilePersistDesc')}</div></div><div class="segmented"><button type="button" class="${s.localFilePersistence !== 'session' ? 'active' : ''}" data-persist-mode="persist">${t('persistModeKeep')}</button><button type="button" class="${s.localFilePersistence === 'session' ? 'active' : ''}" data-persist-mode="session">${t('persistModeSession')}</button></div></div></div>`;
 
-    $('chkTray').addEventListener('change', (e) => { s.systemTray = e.target.checked; global.BN_STORAGE.persist(); global.BN_BRIDGE.setTrayEnabled(s.systemTray); });
+    const syncDesktopBeh = () => { global.BN_STORAGE.persist(true); applyDesktopPreferences(); renderSettingsDesktop(body); };
+    body.querySelectorAll('[data-close-beh]').forEach((b) => b.addEventListener('click', () => { s.closeBehavior = b.getAttribute('data-close-beh'); syncDesktopBeh(); }));
+    body.querySelectorAll('[data-min-beh]').forEach((b) => b.addEventListener('click', () => { s.minimizeBehavior = b.getAttribute('data-min-beh'); syncDesktopBeh(); }));
+    $('chkStartupLaunch').addEventListener('change', (e) => { s.launchOnStartup = e.target.checked; syncDesktopBeh(); });
+    body.querySelectorAll('[data-start-mode]').forEach((b) => b.addEventListener('click', () => { s.startupMode = b.getAttribute('data-start-mode'); syncDesktopBeh(); }));
     const recBtn = $('btnHotkeyRecorder');
     recBtn.addEventListener('click', () => {
       recordingHotkey = true; recBtn.classList.add('recording'); recBtn.textContent = t('hotkeyRecord');
@@ -1254,7 +1591,7 @@
         ${profileBlock}
       </div>
       ${!connected ? `<div class="setting-card"><div><div class="setting-label">${t('accountLocalProfileTitle')}</div><div class="setting-desc">${t('accountLocalProfileDesc')}</div></div><div class="setting-row"><input id="localProfName" class="bn-input" style="flex:1;" placeholder="${t('accountLocalNamePh')}" value="${global.BN_SEARCH.escapeHtml(lp.name || '')}" /><input id="localProfEmail" class="bn-input" style="flex:1;" placeholder="${t('accountLocalEmailPh')}" value="${global.BN_SEARCH.escapeHtml(lp.email || '')}" /><button type="button" class="bn-btn sm" id="btnSaveLocalProf">${t('accountLocalSaveBtn')}</button></div></div>` : ''}
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div><div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row"><button type="button" class="bn-btn sm" id="btnTestSyncErr">${t('testSyncErrorBtn')}</button><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>`;
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div><div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>`;
 
     $('btnSwitchMode').addEventListener('click', () => {
       if (isSync) {
@@ -1280,19 +1617,36 @@
     $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 2); global.BN_STORAGE.persist(); });
     $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); global.BN_STORAGE.persist(); restartPeriodicSync(); });
     $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
-    $('btnTestSyncErr').addEventListener('click', () => showMiniPopup(t('syncFailedTitle'), t('testSyncErrorMsg'), 'error'));
     $('btnManualSyncNow').addEventListener('click', () => runFullSync(true));
   }
 
   function renderSettingsData(body) {
     const trash = global.BN_STORAGE.getTrashNotes();
     body.innerHTML = `<div class="setting-card"><div class="setting-label">${t('exportTitle')}</div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="bn-btn sm" data-export="json">${t('exportJson')}</button><button type="button" class="bn-btn sm" data-export="md">${t('exportMd')}</button><button type="button" class="bn-btn sm" data-export="csv">${t('exportCsv')}</button><button type="button" class="bn-btn sm" id="btnDataImport">${t('importNowBtn')}</button></div></div>
-      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('trashTitle')} (${trash.length})</div>${trash.length ? `<button type="button" class="bn-btn danger sm" id="btnEmptyTrash">${t('emptyTrash')}</button>` : ''}</div>${trash.length === 0 ? `<div class="setting-desc">${t('trashEmpty')}</div>` : trash.map((tn) => `<div class="setting-row"><span>${global.BN_SEARCH.escapeHtml(tn.title || t('untitled'))}</span><div style="display:flex;gap:6px;"><button type="button" class="bn-btn sm" data-restore-trash="${tn.id}">${t('restoreNote')}</button><button type="button" class="bn-btn danger sm" data-del-trash="${tn.id}">${t('deleteForever')}</button></div></div>`).join('')}</div>`;
+      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('trashTitle')} (${trash.length})</div>${trash.length ? `<button type="button" class="bn-btn danger sm" id="btnEmptyTrash">${t('emptyTrash')}</button>` : ''}</div>${trash.length === 0 ? `<div class="setting-desc">${t('trashEmpty')}</div>` : trash.map((tn) => `<div class="setting-row"><span>${global.BN_SEARCH.escapeHtml(tn.title || t('untitled'))}</span><div style="display:flex;gap:6px;"><button type="button" class="bn-btn sm" data-restore-trash="${tn.id}">${t('restoreNote')}</button><button type="button" class="bn-btn danger sm" data-del-trash="${tn.id}">${t('deleteForever')}</button></div></div>`).join('')}</div>
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('resetAppTitle')}</div><div class="setting-desc">${t('resetAppDesc')}</div></div><button type="button" class="bn-btn danger sm" id="btnResetAllData">${t('resetAppBtn')}</button></div></div>`;
     body.querySelectorAll('[data-export]').forEach((b) => b.addEventListener('click', () => { const exp = global.BN_STORAGE.exportAll(b.getAttribute('data-export')); downloadFile(exp.filename, exp.content, exp.mime); }));
     $('btnDataImport').addEventListener('click', () => { pendingImportService = ''; $('importFileInput').accept = '.md,.txt,.json,.html,.htm,.mht,.rtf,.csv,.jex,.enex'; $('importFileInput').click(); });
     body.querySelectorAll('[data-restore-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreNote(b.getAttribute('data-restore-trash')); renderSidebar(); renderSettingsData(body); }));
     body.querySelectorAll('[data-del-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.deleteNoteForever(b.getAttribute('data-del-trash')); renderSettingsData(body); }));
     if ($('btnEmptyTrash')) $('btnEmptyTrash').addEventListener('click', () => { global.BN_STORAGE.emptyTrash(); renderSettingsData(body); });
+    if ($('btnResetAllData')) {
+      $('btnResetAllData').addEventListener('click', () => {
+        openConfirmDialog({
+          title: t('resetAppConfirmTitle'),
+          body: t('resetAppConfirmBody'),
+          buttons: [
+            { label: t('cancel') },
+            {
+              label: t('resetAppBtn'), variant: 'danger', onClick: async () => {
+                await global.BN_BRIDGE.resetAllData();
+                window.location.reload();
+              }
+            }
+          ]
+        });
+      });
+    }
   }
 
   function downloadFile(filename, content, mime) {
@@ -1307,7 +1661,7 @@
     const state = global.BN_STORAGE.getState(), lang = state.settings.language, host = $('pluginsModal');
     const cards = global.BN_PLUGINS.PROVIDERS.map((p) => {
       const cfg = state.plugins[p.id] || {}, connected = !!(cfg.enabled && (cfg.token || cfg.folderPath));
-      return `<div class="plugin-card" data-plugin="${p.id}"><div class="plugin-head"><div class="plugin-name"><span class="origin-badge">${p.badge}</span><span>${p.name}</span></div><span class="plugin-status ${connected ? 'connected' : ''}">${connected ? t('pluginConnected') : t('pluginIdle')}</span></div><div class="setting-desc">${lang === 'tr' ? p.descTr : p.descEn}</div>${p.fields.includes('endpoint') ? `<input class="bn-input mono" data-pfield="endpoint" placeholder="${t('pluginEndpointLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.endpoint || '')}" />` : ''}${p.fields.includes('token') ? `<input class="bn-input mono" type="password" data-pfield="token" placeholder="${t('pluginTokenLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.token || '')}" />` : ''}${p.fields.includes('folderPath') ? `<div style="display:flex;gap:6px;"><input class="bn-input mono" style="flex:1;" data-pfield="folderPath" placeholder="${t('pluginFolderLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.folderPath || '')}" /><button type="button" class="bn-btn sm" data-paction="pickFolder">${t('pluginPickFolder')}</button></div>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;"><button type="button" class="bn-btn sm" data-paction="save">${t('pluginSaveConfig')}</button><button type="button" class="bn-btn primary sm" data-paction="sync">${t('pluginSyncNow')}</button><button type="button" class="bn-btn sm" data-paction="import">${t('pluginImportFiles')}</button></div></div>`;
+      return `<div class="plugin-card" data-plugin="${p.id}"><div class="plugin-head"><div class="plugin-name"><span class="origin-badge">${p.badge}</span><span>${p.name}</span></div><span class="plugin-status ${connected ? 'connected' : ''}">${connected ? t('pluginConnected') : t('pluginIdle')}</span></div><div class="setting-desc">${lang === 'tr' ? p.descTr : p.descEn}</div>${p.fields.includes('endpoint') ? `<input class="bn-input mono" data-pfield="endpoint" placeholder="${t('pluginEndpointLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.endpoint || '')}" />` : ''}${p.fields.includes('token') ? `<input class="bn-input mono" type="password" data-pfield="token" placeholder="${t('pluginTokenLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.token || '')}" />` : ''}${p.fields.includes('folderPath') ? `<div style="display:flex;gap:6px;"><input class="bn-input mono" style="flex:1;" data-pfield="folderPath" placeholder="${t('pluginFolderLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.folderPath || '')}" /><button type="button" class="bn-btn sm" data-paction="pickFolder">${t('pluginPickFolder')}</button></div>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">${p.id === 'google_keep' ? `<button type="button" class="bn-btn primary sm" data-paction="googleSignIn">🔑 ${t('keepGoogleSignInBtn')}</button>` : ''}<button type="button" class="bn-btn sm" data-paction="save">${t('pluginSaveConfig')}</button><button type="button" class="bn-btn primary sm" data-paction="sync">${t('pluginSyncNow')}</button><button type="button" class="bn-btn sm" data-paction="import">${t('pluginImportFiles')}</button></div></div>`;
     }).join('');
     host.innerHTML = `<div class="modal-dialog wide"><div class="modal-header"><div><h2 class="modal-title">🧩 ${t('pluginsTitle')}</h2><p class="modal-subtitle">${t('pluginsSubtitle')}</p></div><button type="button" class="icon-btn" id="btnClosePlugins">✕</button></div><div class="modal-body"><div class="setting-desc" style="padding:8px 12px;border-radius:8px;background:var(--accent-soft);color:var(--modal-text);">${t('pluginRuleNote')}</div><div class="plugin-grid">${cards}</div></div></div>`;
     $('btnClosePlugins').addEventListener('click', () => closeModal('pluginsModal'));
@@ -1317,6 +1671,8 @@
       const pickBtn = card.querySelector('[data-paction="pickFolder"]');
       if (pickBtn) pickBtn.addEventListener('click', async () => { try { await global.BN_PLUGINS.pickProviderFolder(pid); renderPluginsModal(); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
       card.querySelector('[data-paction="save"]').addEventListener('click', () => { readFields(); renderPluginsModal(); });
+      const gBtn = card.querySelector('[data-paction="googleSignIn"]');
+      if (gBtn) gBtn.addEventListener('click', () => { closeModal('pluginsModal'); openSettingsModal('sync'); });
       card.querySelector('[data-paction="sync"]').addEventListener('click', async () => { readFields(); try { const count = await global.BN_PLUGINS.syncProvider(pid); renderSidebar(); renderPluginsModal(); showMiniPopup(meta.name, t('pluginSyncedToast', { name: meta.name, count }), 'info'); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
       card.querySelector('[data-paction="import"]').addEventListener('click', () => { pendingImportService = pid; $('importFileInput').accept = meta.accept || '*'; $('importFileInput').click(); });
     });
