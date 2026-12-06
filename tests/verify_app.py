@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
 """
 Byte Notes — Automated Verification Suite
-Checks:
-  1. Standalone index.html build output & parity across root, desktop, android
-  2. Zero external script/stylesheet CDN dependencies in compiled index.html
-  3. Complete EN/TR i18n key parity
-  4. Presence of all 7 service parsers & plugins
-  5. Enforcement of External Service Storage Rule (content strictly "" in Sheet row)
-  6. Presence of Sync->Local prompt, Test Sync Error Popup, Alt+Space hotkey, System Tray
 """
 from pathlib import Path
 import re
@@ -83,8 +76,22 @@ def run_tests() -> None:
         "btnHotkeyRecorder",
         "chkTray",
         "resetNoteStyleBtn",
+        "oauthCallback",
+        "initDesktopResizeGrips",
+        "openFolderPickerDialog",
+        "fontSizeVal",
     ]:
         assert_true(needle in app_js, f"Missing feature hook in app.js: {needle}")
+
+    for density in ["mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"]:
+        for icon_name in ["ic_launcher.png", "ic_launcher_round.png"]:
+            icon_path = ROOT / "android" / "app" / "src" / "main" / "res" / density / icon_name
+            assert_true(icon_path.exists() and icon_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG: {icon_path}")
+
+    main_cs = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
+    assert_true("appassets.bytenotes.local" in main_cs and "SetVirtualHostNameToFolderMapping" in main_cs, "Missing WebView2 virtual host mapping")
+    assert_true("resize-se" in main_cs and "TimeSpan.FromMinutes(3)" in main_cs, "Missing resize grips or OAuth timeout")
+    assert_true("/content" in plugins_js and "onenote" in plugins_js, "Missing OneNote PATCH push")
 
     for rel in [
         "desktop/ByteNotes.csproj",
@@ -95,6 +102,7 @@ def run_tests() -> None:
         "android/build.gradle",
         "android/app/build.gradle",
         "android/app/src/main/AndroidManifest.xml",
+        "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
         "android/app/src/main/java/com/bytenotes/app/MainActivity.java",
         ".github/workflows/build-apk.yml",
     ]:
