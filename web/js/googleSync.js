@@ -147,19 +147,104 @@
     return { handled: true, ok: true };
   }
 
+  function stripCredentialNoise(val) {
+    let s = String(val == null ? '' : val);
+    // Remove zero-width characters, BOM, and all whitespace (spaces, tabs, CR, LF)
+    s = s.replace(/[​-‍﻿⁠\s]+/g, '');
+    // Strip surrounding straight or smart quotes
+    s = s.replace(/^['"“”‘’]+|['"“”‘’]+$/g, '');
+    return s;
+  }
+
+  function trMsg(key, fallback) {
+    try {
+      if (global.BN_I18N && typeof global.BN_I18N.t === 'function') {
+        const res = global.BN_I18N.t(key);
+        if (res && res !== key) return res;
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  function normalizeGoogleCredentials(rawClientId, rawClientSecret) {
+    let cidInput = String(rawClientId == null ? '' : rawClientId);
+    let secInput = String(rawClientSecret == null ? '' : rawClientSecret);
+    let clientType = '';
+
+    // Support pasting full Google OAuth JSON ({ installed: {...} } or { web: {...} })
+    const tryParseOAuthJson = (raw) => {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.installed && typeof parsed.installed === 'object') {
+            return { type: 'installed', id: parsed.installed.client_id || '', secret: parsed.installed.client_secret || '' };
+          }
+          if (parsed.web && typeof parsed.web === 'object') {
+            return { type: 'web', id: parsed.web.client_id || '', secret: parsed.web.client_secret || '' };
+          }
+          if (parsed.client_id) {
+            return { type: '', id: parsed.client_id || '', secret: parsed.client_secret || '' };
+          }
+        }
+      } catch (_) {}
+      return null;
+    };
+
+    const parsedJson = tryParseOAuthJson(cidInput) || tryParseOAuthJson(secInput);
+    if (parsedJson) {
+      clientType = parsedJson.type;
+      cidInput = parsedJson.id;
+      if (parsedJson.secret) secInput = parsedJson.secret;
+    }
+
+    const clientId = stripCredentialNoise(cidInput).toLowerCase();
+    const clientSecret = stripCredentialNoise(secInput);
+
+    if (clientId.startsWith('gocspx-') || clientSecret.toLowerCase().endsWith('.apps.googleusercontent.com')) {
+      throw new Error(trMsg(
+        'oauthErrSwapped',
+        'Client ID and Client Secret appear to be swapped. Client ID must end with .apps.googleusercontent.com and Client Secret starts with GOCSPX-.'
+      ));
+    }
+
+    if (!clientId) {
+      throw new Error(trMsg(
+        'oauthErrMissingClientId',
+        'Please enter a Google OAuth Client ID or import your OAuth JSON file.'
+      ));
+    }
+
+    if (!/^[a-z0-9][a-z0-9._-]*\.apps\.googleusercontent\.com$/.test(clientId)) {
+      throw new Error(trMsg(
+        'oauthErrInvalidClientId',
+        'Invalid Google OAuth Client ID format. It must end with .apps.googleusercontent.com (without spaces or extra text).'
+      ));
+    }
+
+    return { clientId, clientSecret, clientType };
+  }
+
   async function signIn(clientId, directToken, clientSecret, promptMode) {
     const state = global.BN_STORAGE.getState();
-    if (clientId) state.google.clientId = clientId.trim();
-    if (typeof clientSecret === 'string') state.google.clientSecret = clientSecret.trim();
 
-    if (directToken && directToken.trim()) {
-      state.google.accessToken = directToken.trim();
+    if (directToken && String(directToken).trim()) {
+      state.google.accessToken = stripCredentialNoise(directToken);
       state.google.tokenExpiry = Date.now() + 3500 * 1000;
       global.BN_STORAGE.persist(true);
       await fetchUserProfile();
       return { ok: true };
     }
-    if (!state.google.clientId) throw new Error('Please enter a Google OAuth Client ID or a direct Access Token.');
+
+    const rawId = (clientId !== undefined && clientId !== null && String(clientId).trim()) ? clientId : (state.google.clientId || '');
+    const rawSecret = (typeof clientSecret === 'string') ? clientSecret : (state.google.clientSecret || '');
+    const norm = normalizeGoogleCredentials(rawId, rawSecret);
+    state.google.clientId = norm.clientId;
+    if (typeof clientSecret === 'string' || norm.clientSecret) {
+      state.google.clientSecret = norm.clientSecret;
+    }
+    global.BN_STORAGE.persist(true);
     if (global.BN_BRIDGE.isDesktop) {
       const res = await global.BN_BRIDGE.startGoogleOAuthDesktop(state.google.clientId, SCOPES, state.google.clientSecret || '');
       if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
@@ -451,12 +536,79 @@
 
     const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
 
-    // 1. Pull remote rows from Notes!A1:T
+    const welcomeTitle = (global.BN_STORAGE && global.BN_STORAGE.DEFAULT_WELCOME_TITLE) || 'Welcome to Byte Notes';
+    const welcomeContent = (global.BN_STORAGE && global.BN_STORAGE.DEFAULT_WELCOME_CONTENT) || (
+      'A calm, keyboard-first writing canvas.\n\n' +
+      'Tips:\n' +
+      '- Press Enter for a smooth spring newline glide.\n' +
+      '- Type / anywhere for code blocks, headings, or to-dos.\n' +
+      '- Drag the sidebar edge narrow to switch into compact vertical Tabs.\n' +
+      '- Right-click any note or group for quick actions, nesting, Archive, and Send.\n' +
+      '- Drop or paste photos directly onto the canvas to position them freely.'
+    );
+
+    const hasNoExtras = (n) => (
+      !n.sourceProvider &&
+      (!Array.isArray(n.media) || n.media.length === 0) &&
+      (!Array.isArray(n.attachments) || n.attachments.length === 0) &&
+      (!Array.isArray(n.tags) || n.tags.length === 0) &&
+      !n.grid
+    );
+    const isUnmodifiedDefaultWelcome = (n) => !!(
+      n && !n.isLocalOnly && hasNoExtras(n) &&
+      n.title === welcomeTitle && n.content === welcomeContent
+    );
+    const isUntouchedStartupNote = (n) => !!(
+      n && !n.isLocalOnly && hasNoExtras(n) && (
+        n.isDefaultWelcome === true ||
+        isUnmodifiedDefaultWelcome(n) ||
+        (!n.deleted && !n.archived && !String(n.title || '').trim() && !String(n.content || '').trim())
+      )
+    );
+    const dedupeNotesById = (arr) => {
+      const map = new Map();
+      for (const n of (arr || [])) {
+        if (!n || !n.id) continue;
+        const prev = map.get(n.id);
+        if (!prev) {
+          map.set(n.id, n);
+        } else {
+          const prevTs = Date.parse(prev.updatedAt || 0) || 0;
+          const nextTs = Date.parse(n.updatedAt || 0) || 0;
+          if (nextTs > prevTs || (nextTs === prevTs && n.deleted && !prev.deleted)) {
+            map.set(n.id, n);
+          }
+        }
+      }
+      return Array.from(map.values());
+    };
+
+    // Deduplicate local state.notes by id before merge
+    state.notes = dedupeNotesById(state.notes);
+
+    // 1. Pull remote rows from Notes!A1:T (deduplicating duplicate sheet rows by id)
     const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T`);
     const remoteMap = new Map();
     (remote.values || []).slice(1).forEach((r) => {
-      if (r && r[0] && !pendingDeleteSet.has(r[0])) remoteMap.set(r[0], deserializeRowToNote(r));
+      if (r && r[0] && !pendingDeleteSet.has(r[0])) {
+        const parsed = deserializeRowToNote(r);
+        const existing = remoteMap.get(parsed.id);
+        if (!existing) {
+          remoteMap.set(parsed.id, parsed);
+        } else {
+          const prevTs = Date.parse(existing.updatedAt || 0) || 0;
+          const nextTs = Date.parse(parsed.updatedAt || 0) || 0;
+          if (nextTs > prevTs || (nextTs === prevTs && parsed.deleted && !existing.deleted)) {
+            remoteMap.set(parsed.id, parsed);
+          }
+        }
+      }
     });
+
+    // Drop untouched startup starter/blank notes not present remotely when remote already has notes
+    if (remoteMap.size > 0) {
+      state.notes = state.notes.filter((n) => remoteMap.has(n.id) || !isUntouchedStartupNote(n));
+    }
 
     const localMap = new Map();
     state.notes.forEach((n) => localMap.set(n.id, n));
@@ -467,7 +619,11 @@
       if (!lNote) {
         await downloadMissingMedia(rNote);
         state.notes.push(rNote);
-      } else if (!lNote.isLocalOnly && (Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0)) {
+        localMap.set(id, rNote);
+      } else if (!lNote.isLocalOnly && (
+        (Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0) ||
+        ((Date.parse(rNote.updatedAt || 0) || 0) === (Date.parse(lNote.updatedAt || 0) || 0) && rNote.deleted && !lNote.deleted)
+      )) {
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
         lNote.title = rNote.title;
         if (!isExternal) lNote.content = rNote.content;
@@ -485,11 +641,28 @@
         lNote.sourceExternalId = rNote.sourceExternalId || lNote.sourceExternalId;
         if (!lNote.createdAt && rNote.createdAt) lNote.createdAt = rNote.createdAt;
         lNote.updatedAt = rNote.updatedAt; lNote.deleted = rNote.deleted;
+        lNote.isDefaultWelcome = false;
+      }
+    }
+
+    state.notes = dedupeNotesById(state.notes);
+
+    // Safely heal cluttered sheets: if multiple active unmodified default Welcome notes exist,
+    // soft-delete redundant copies beyond the oldest 1 copy (never touching user-modified notes).
+    const activeDefaultWelcomes = state.notes.filter((n) =>
+      !n.deleted && !n.archived && !n.isCompare && !pendingDeleteSet.has(n.id) && isUnmodifiedDefaultWelcome(n)
+    );
+    if (activeDefaultWelcomes.length > 1) {
+      activeDefaultWelcomes.sort((a, b) => (Date.parse(a.createdAt || a.updatedAt || 0) || 0) - (Date.parse(b.createdAt || b.updatedAt || 0) || 0));
+      const healTs = new Date().toISOString();
+      for (let i = 1; i < activeDefaultWelcomes.length; i++) {
+        activeDefaultWelcomes[i].deleted = true;
+        activeDefaultWelcomes[i].updatedAt = healTs;
       }
     }
 
     // 3. Upload missing photo binaries (ByteNotes/Media) & attachments (ByteNotes/Attachments)
-    const cloudNotes = state.notes.filter((n) => !n.isLocalOnly && !n.isCompare && !(n.tags || []).includes('Local') && !pendingDeleteSet.has(n.id));
+    const cloudNotes = dedupeNotesById(state.notes.filter((n) => !n.isLocalOnly && !n.isCompare && !(n.tags || []).includes('Local') && !pendingDeleteSet.has(n.id)));
     for (const n of cloudNotes) {
       if (!n.sourceProvider && Array.isArray(n.media) && n.media.length) {
         for (const m of n.media) {
@@ -554,5 +727,5 @@
     return { ok: true, count: cloudNotes.length, settingsPulled };
   }
 
-  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

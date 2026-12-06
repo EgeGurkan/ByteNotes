@@ -1433,7 +1433,28 @@ public sealed class MainForm : Form
                 };
                 notesArr.Add(noteObj);
             }
-            // Merge volatile in-session sync display cache if still present (deleted on exit & signOut)
+            // Merge volatile in-session sync display cache if still present (deleted on exit & signOut),
+            // deduplicating by note id and keeping the newest updatedAt.
+            var byId = new Dictionary<string, (int Index, DateTimeOffset UpdatedAt, bool Deleted)>(StringComparer.Ordinal);
+            static DateTimeOffset ParseNoteUpdated(JsonObject obj)
+            {
+                var raw = obj["updatedAt"]?.GetValue<string>() ?? "";
+                return DateTimeOffset.TryParse(raw, out var dto) ? dto : DateTimeOffset.MinValue;
+            }
+            for (int i = 0; i < notesArr.Count; i++)
+            {
+                if (notesArr[i] is JsonObject existingObj)
+                {
+                    var nid = existingObj["id"]?.GetValue<string>() ?? "";
+                    if (!string.IsNullOrEmpty(nid))
+                    {
+                        var ts = ParseNoteUpdated(existingObj);
+                        var del = existingObj["deleted"]?.GetValue<bool>() ?? false;
+                        byId[nid] = (i, ts, del);
+                    }
+                }
+            }
+
             var cachePath = Path.Combine(_syncCacheDir, "cache.json");
             if (string.Equals(root["mode"]?.GetValue<string>(), "sync", StringComparison.OrdinalIgnoreCase) && File.Exists(cachePath))
             {
@@ -1444,7 +1465,26 @@ public sealed class MainForm : Form
                     {
                         foreach (var cItem in cachedArr)
                         {
-                            if (cItem is JsonObject cObj) notesArr.Add(JsonNode.Parse(cObj.ToJsonString()));
+                            if (cItem is not JsonObject cObj) continue;
+                            var cloned = JsonNode.Parse(cObj.ToJsonString())?.AsObject();
+                            if (cloned == null) continue;
+                            var cid = cloned["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(cid)) continue;
+                            var cTs = ParseNoteUpdated(cloned);
+                            var cDel = cloned["deleted"]?.GetValue<bool>() ?? false;
+                            if (byId.TryGetValue(cid, out var prev))
+                            {
+                                if (cTs > prev.UpdatedAt || (cTs == prev.UpdatedAt && cDel && !prev.Deleted))
+                                {
+                                    notesArr[prev.Index] = cloned;
+                                    byId[cid] = (prev.Index, cTs, cDel);
+                                }
+                            }
+                            else
+                            {
+                                byId[cid] = (notesArr.Count, cTs, cDel);
+                                notesArr.Add(cloned);
+                            }
                         }
                     }
                 }
@@ -1508,8 +1548,30 @@ public sealed class MainForm : Form
         catch { return json; }
     }
 
+    private static string NormalizeOAuthTokenPart(string? raw, bool lowercase)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        var sb = new StringBuilder(raw.Length);
+        foreach (char ch in raw)
+        {
+            if (char.IsWhiteSpace(ch) || ch == '\u200B' || ch == '\u200C' || ch == '\u200D' || ch == '\uFEFF' || ch == '\u2060')
+                continue;
+            sb.Append(ch);
+        }
+        var cleaned = sb.ToString().Trim('\'', '"', '\u201C', '\u201D', '\u2018', '\u2019');
+        return lowercase ? cleaned.ToLowerInvariant() : cleaned;
+    }
+
     private async Task<object> RunLoopbackGoogleOAuthPkceAsync(string clientId, string scopes, string clientSecret)
     {
+        clientId = NormalizeOAuthTokenPart(clientId, lowercase: true);
+        clientSecret = NormalizeOAuthTokenPart(clientSecret, lowercase: false);
+        if (clientId.StartsWith("gocspx-", StringComparison.OrdinalIgnoreCase) ||
+            clientSecret.EndsWith(".apps.googleusercontent.com", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Client ID and Client Secret appear to be swapped.");
+        if (string.IsNullOrEmpty(clientId) || !clientId.EndsWith(".apps.googleusercontent.com", StringComparison.Ordinal) || clientId.Length <= ".apps.googleusercontent.com".Length)
+            throw new InvalidOperationException("Invalid Google OAuth Client ID format. It must end with .apps.googleusercontent.com.");
+
         int port = GetFreeLoopbackPort();
         string redirectUri = $"http://127.0.0.1:{port}/callback";
 
@@ -1535,7 +1597,7 @@ public sealed class MainForm : Form
             $"&state={Uri.EscapeDataString(expectedState)}" +
             $"&code_challenge={Uri.EscapeDataString(codeChallenge)}" +
             "&code_challenge_method=S256" +
-            "&access_type=offline&prompt=consent";
+            "&access_type=offline&prompt=select_account%20consent";
 
         Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
 

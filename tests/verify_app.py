@@ -103,6 +103,16 @@ def run_tests() -> None:
         'startGoogleOAuthAndroid',
         'getCanonicalWebRedirectUri',
         'consumeWebOAuthHashCallback',
+        'normalizeGoogleCredentials',
+        'btnObImportOAuthJson',
+        'btnSyncImportOAuthJson',
+        'obOAuthJsonFileInput',
+        'syncOAuthJsonFileInput',
+        'autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"',
+        'isDefaultWelcome',
+        'oauthImportJsonBtn',
+        'oauthErrSwapped',
+        'oauthErrInvalidClientId',
     ]:
         assert_true(required in html, f"Missing UI element/feature: {required}")
     assert_true("https://fonts.googleapis.com" not in html and "https://fonts.gstatic.com" not in html, "External font CDN links must not exist in standalone index.html")
@@ -176,7 +186,133 @@ def run_tests() -> None:
         m_fn = re.search(rf"function {fn_name}\([^)]*\)\s*\{{(.*?)\n  \}}", bridge_js, re.DOTALL)
         assert_true(m_fn is not None and "stateObj" not in m_fn.group(1), f"Stray stateObj reference inside bridge.js:{fn_name}")
 
+    # OAuth defense-in-depth & sync dedupe checks across Desktop + Android
+    assert_true("NormalizeOAuthTokenPart" in main_cs, "Missing OAuth normalization in desktop/MainForm.cs")
+    assert_true("select_account%20consent" in main_cs, "Missing prompt=select_account%20consent in desktop/MainForm.cs")
+    assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
+    assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
+    gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
+    assert_true("versionCode 8" in gradle_text, "android/app/build.gradle versionCode must be 8")
+
+    # Sync-mode startup & OAuth normalization checks in JS sources
+    assert_true("isDefaultWelcome: true" in storage_js, "defaultState starter note must set isDefaultWelcome: true")
+    assert_true("isSyncLinked" in storage_js, "mergeDefaults must skip starter note injection when sync-linked")
+    assert_true("state.mode !== 'sync'" in storage_js, "storage.init() must not auto-create blank note in sync mode before sync settles")
+    gs_js = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
+    for tok in ["normalizeGoogleCredentials", "stripCredentialNoise", "dedupeNotesById", "isUnmodifiedDefaultWelcome", "isUntouchedStartupNote", "activeDefaultWelcomes"]:
+        assert_true(tok in gs_js, f"Missing {tok} in web/js/googleSync.js")
+    app_js = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    assert_true("importOAuthJsonFile" in app_js, "Missing importOAuthJsonFile helper in web/js/app.js")
+    for inp_id in ["obGoogleClientIdInput", "obGoogleSecretInput", "obGoogleTokenInput", "syncClientIdInput", "syncClientSecretInput"]:
+        m_inp = re.search(rf'id="{inp_id}"[^>]*autocapitalize="off"[^>]*autocorrect="off"[^>]*autocomplete="off"[^>]*spellcheck="false"', app_js)
+        assert_true(m_inp is not None, f"Input #{inp_id} missing autocapitalize/autocorrect/autocomplete/spellcheck attributes")
+
+    # If node is available, run live JS unit tests for normalizeGoogleCredentials & sync dedupe
+    import shutil
+    node_bin = shutil.which("node")
+    if node_bin:
+        run_node_unit_tests(node_bin)
+
     print(f"[verify] ALL v3.3.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
+
+
+def run_node_unit_tests(node_bin: str) -> None:
+    js_test = r'''
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const root = process.argv[2];
+
+const sandbox = {
+  window: {},
+  console,
+  Date,
+  Map,
+  Set,
+  URLSearchParams,
+  navigator: { language: 'en-US', languages: ['en-US'] },
+  sessionStorage: { _d: {}, getItem(k){return this._d[k]||null;}, setItem(k,v){this._d[k]=String(v);}, removeItem(k){delete this._d[k];} },
+  crypto: { randomUUID: () => 'id_' + Math.random().toString(36).slice(2, 10), getRandomValues: (a) => { for (let i=0;i<a.length;i++) a[i]=i+1; return a; } },
+  setTimeout, clearTimeout,
+};
+sandbox.window = sandbox;
+sandbox.BN_BRIDGE = {
+  isDesktop: false,
+  isAndroid: false,
+  loadPortableState: async () => sandbox._mockLoaded,
+  savePortableState: () => {},
+  httpFetch: async (url, opts) => sandbox._mockFetch(url, opts),
+};
+
+vm.runInNewContext(fs.readFileSync(path.join(root, 'web/js/storage.js'), 'utf8'), sandbox);
+vm.runInNewContext(fs.readFileSync(path.join(root, 'web/js/googleSync.js'), 'utf8'), sandbox);
+
+const assert = (c, m) => { if (!c) throw new Error('ASSERT FAIL: ' + m); };
+const norm = sandbox.BN_GOOGLE_SYNC.normalizeGoogleCredentials;
+
+// 1. Newlines, spaces, zero-width chars, uppercase ID, quotes
+const r1 = norm('  “671512084027-
+​  QHM336RCVHUVKST2THAQG2J7I2O8DJCT.APPS.GOOGLEUSERCONTENT.COM”
+
+ ', ' ﻿"GOCSPX-AbCdEf123"
+ ');
+assert(r1.clientId === '671512084027-qhm336rcvhuvkst2thaqg2j7i2o8djct.apps.googleusercontent.com', 'wrapped/uppercase ID failed: ' + r1.clientId);
+assert(r1.clientSecret === 'GOCSPX-AbCdEf123', 'secret case preservation failed: ' + r1.clientSecret);
+
+// 2. JSON installed & web
+const r2 = norm(JSON.stringify({ installed: { client_id: '123-ABC.apps.googleusercontent.com', client_secret: 'GOCSPX-Sec1' } }), '');
+assert(r2.clientType === 'installed' && r2.clientId === '123-abc.apps.googleusercontent.com' && r2.clientSecret === 'GOCSPX-Sec1', 'installed JSON failed');
+const r3 = norm(JSON.stringify({ web: { client_id: '456-DEF.apps.googleusercontent.com', client_secret: 'GOCSPX-Sec2' } }), '');
+assert(r3.clientType === 'web' && r3.clientId === '456-def.apps.googleusercontent.com' && r3.clientSecret === 'GOCSPX-Sec2', 'web JSON failed');
+
+// 3. Swapped ID/Secret & invalid format
+let threw = false;
+try { norm('GOCSPX-abc123', '123-abc.apps.googleusercontent.com'); } catch (_) { threw = true; }
+assert(threw, 'swapped credentials must throw');
+threw = false;
+try { norm('not-a-valid-client-id', ''); } catch (_) { threw = true; }
+assert(threw, 'invalid client ID must throw');
+
+// 4. Sync mode startup & repeated reloads produce 0 duplicates
+(async () => {
+  sandbox._mockLoaded = { mode: 'sync', onboarded: true, google: { accessToken: 'tok', folderId: 'f1', mediaFolderId: 'm1', attachmentsFolderId: 'a1', spreadsheetId: 's1' }, notes: [] };
+  await sandbox.BN_STORAGE.init();
+  assert(sandbox.BN_STORAGE.getState().notes.length === 0, 'sync init must not inject starter/blank note');
+
+  // Remote sheet has 1 user note + 2 old unmodified default Welcome duplicates
+  const wTitle = sandbox.BN_STORAGE.DEFAULT_WELCOME_TITLE;
+  const wContent = sandbox.BN_STORAGE.DEFAULT_WELCOME_CONTENT;
+  let sheetRows = [
+    sandbox.BN_GOOGLE_SYNC.NOTES_HEADERS,
+    ['n_user', 'My Note', 'Hello', 'Personal', '', '', '', '', 'false', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'false', '[]', '[]', 'false', 'grp_personal', '[]', ''],
+    ['n_w1', wTitle, wContent, 'Personal', '', '', '', '', 'false', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'false', '[]', '[]', 'false', 'grp_personal', '[]', ''],
+    ['n_w2', wTitle, wContent, 'Personal', '', '', '', '', 'false', '', '', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', 'false', '[]', '[]', 'false', 'grp_personal', '[]', ''],
+  ];
+  sandbox._mockFetch = async (url, opts) => {
+    if (url.includes('Notes!A1:T:clear')) return { ok: true, status: 200, body: '{}' };
+    if (url.includes('Notes!A1:T') && opts.method === 'PUT') {
+      sheetRows = JSON.parse(opts.body).values;
+      return { ok: true, status: 200, body: '{}' };
+    }
+    if (url.includes('Notes!A1:T')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
+    if (url.includes('Settings!A1:B')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
+    return { ok: true, status: 200, body: '{}' };
+  };
+
+  await sandbox.BN_GOOGLE_SYNC.syncNow();
+  let active = sandbox.BN_STORAGE.getActiveNotes();
+  assert(active.length === 2, 'Expected 2 active notes after healing duplicates, got ' + active.length);
+  // Reload cycle 2
+  sandbox._mockLoaded = { mode: 'sync', onboarded: true, google: { accessToken: 'tok', folderId: 'f1', mediaFolderId: 'm1', attachmentsFolderId: 'a1', spreadsheetId: 's1' }, notes: [] };
+  await sandbox.BN_STORAGE.init();
+  await sandbox.BN_GOOGLE_SYNC.syncNow();
+  active = sandbox.BN_STORAGE.getActiveNotes();
+  assert(active.length === 2, 'Expected 2 active notes after reload+sync, got ' + active.length);
+  console.log('[verify-node] JS unit tests passed');
+})().catch((e) => { console.error(e); process.exit(1); });
+'''
+    res = subprocess.run([node_bin, "-e", js_test, str(ROOT)], capture_output=True, text=True)
+    assert_true(res.returncode == 0, f"Node unit tests failed:\n{res.stdout}\n{res.stderr}")
 
 
 if __name__ == "__main__":

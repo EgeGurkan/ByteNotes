@@ -6,6 +6,15 @@
 
   const PERSONAL_GROUP_ID = 'grp_personal';
   const LOCAL_GROUP_ID = 'grp_local';
+  const DEFAULT_WELCOME_TITLE = 'Welcome to Byte Notes';
+  const DEFAULT_WELCOME_CONTENT =
+    'A calm, keyboard-first writing canvas.\n\n' +
+    'Tips:\n' +
+    '- Press Enter for a smooth spring newline glide.\n' +
+    '- Type / anywhere for code blocks, headings, or to-dos.\n' +
+    '- Drag the sidebar edge narrow to switch into compact vertical Tabs.\n' +
+    '- Right-click any note or group for quick actions, nesting, Archive, and Send.\n' +
+    '- Drop or paste photos directly onto the canvas to position them freely.';
 
   function uid() {
     if (global.crypto && typeof global.crypto.randomUUID === 'function') return global.crypto.randomUUID();
@@ -94,15 +103,9 @@
       notes: [
         {
           id: welcomeId,
-          title: 'Welcome to Byte Notes',
-          content:
-            'A calm, keyboard-first writing canvas.\n\n' +
-            'Tips:\n' +
-            '- Press Enter for a smooth spring newline glide.\n' +
-            '- Type / anywhere for code blocks, headings, or to-dos.\n' +
-            '- Drag the sidebar edge narrow to switch into compact vertical Tabs.\n' +
-            '- Right-click any note or group for quick actions, nesting, Archive, and Send.\n' +
-            '- Drop or paste photos directly onto the canvas to position them freely.',
+          title: DEFAULT_WELCOME_TITLE,
+          content: DEFAULT_WELCOME_CONTENT,
+          isDefaultWelcome: true,
           groupId: PERSONAL_GROUP_ID,
           folder: 'Personal',
           order: 0,
@@ -168,7 +171,28 @@
     merged.compareJobs = Array.isArray(loaded.compareJobs) ? loaded.compareJobs : [];
     if (!merged.compareIcon || typeof merged.compareIcon !== 'string') merged.compareIcon = 'svg:compare';
     merged.compareJobs.forEach((j) => { if (j && typeof j.icon !== 'string') j.icon = ''; });
-    if (!Array.isArray(merged.notes) || merged.notes.length === 0) merged.notes = base.notes;
+    const isSyncLinked = loaded.mode === 'sync' && !!(loaded.google && (loaded.google.accessToken || loaded.google.spreadsheetId || loaded.google.lastSyncAt || loaded.google.clientId));
+    if (!Array.isArray(merged.notes) || merged.notes.length === 0) {
+      merged.notes = isSyncLinked ? [] : base.notes;
+      if (isSyncLinked && !loaded.activeNoteId) merged.activeNoteId = null;
+    } else {
+      // Deduplicate notes by id (keeping newest updatedAt, preserving delete tombstones on tie)
+      const dedup = new Map();
+      for (const n of merged.notes) {
+        if (!n || !n.id) continue;
+        const prev = dedup.get(n.id);
+        if (!prev) {
+          dedup.set(n.id, n);
+        } else {
+          const prevTs = Date.parse(prev.updatedAt || 0) || 0;
+          const nextTs = Date.parse(n.updatedAt || 0) || 0;
+          if (nextTs > prevTs || (nextTs === prevTs && n.deleted && !prev.deleted)) {
+            dedup.set(n.id, n);
+          }
+        }
+      }
+      merged.notes = Array.from(dedup.values());
+    }
 
     // Migrate legacy notes seamlessly
     state = merged;
@@ -192,6 +216,7 @@
       if (typeof n.localFilePath !== 'string') n.localFilePath = '';
       if (typeof n.fileExt !== 'string') n.fileExt = '';
       if (typeof n.isSessionEphemeral !== 'boolean') n.isSessionEphemeral = false;
+      if (typeof n.isDefaultWelcome !== 'boolean') n.isDefaultWelcome = false;
     });
     return merged;
   }
@@ -204,7 +229,7 @@
     if (state.settings.localFilePersistence === 'session') {
       state.notes = state.notes.filter((n) => !n.isSessionEphemeral);
     }
-    if (state.notes.filter((n) => !n.deleted && !n.archived).length === 0) {
+    if (state.mode !== 'sync' && state.notes.filter((n) => !n.deleted && !n.archived).length === 0) {
       createNote({ title: '', content: '', groupId: PERSONAL_GROUP_ID, select: true });
     }
     const active = getActiveNote();
@@ -391,6 +416,10 @@
       }
     }
     if (!changed) return note;
+    if ((Object.prototype.hasOwnProperty.call(cleanPatch, 'title') && cleanPatch.title !== note.title) ||
+        (Object.prototype.hasOwnProperty.call(cleanPatch, 'content') && cleanPatch.content !== note.content)) {
+      note.isDefaultWelcome = false;
+    }
     if (Object.prototype.hasOwnProperty.call(cleanPatch, 'content') && cleanPatch.content !== note.content && cleanPatch.dirty === undefined) {
       note.dirty = true;
     }
@@ -692,7 +721,7 @@
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, uid, init, getState, persist,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon,

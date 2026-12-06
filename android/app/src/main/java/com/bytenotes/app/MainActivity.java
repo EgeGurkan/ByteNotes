@@ -42,6 +42,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -333,13 +334,28 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
+    private static String normalizeOAuthCredential(String raw, boolean lowercase) {
+        if (raw == null || raw.isEmpty()) return "";
+        String cleaned = raw.replaceAll("[\\s\\u200B-\\u200D\\uFEFF\\u2060]+", "");
+        cleaned = cleaned.replaceAll("^['\"\\u201C\\u201D\\u2018\\u2019]+|['\"\\u201C\\u201D\\u2018\\u2019]+$", "");
+        return lowercase ? cleaned.toLowerCase(Locale.ROOT) : cleaned;
+    }
+
     private void startAndroidOAuthLoopback(String reqId, String clientId, String scopes, String clientSecret) {
         activeOAuthReqId = reqId != null ? reqId : "";
         closeQuietly(activeOAuthServer);
         activeOAuthServer = null;
 
-        final String cleanClientId = clientId != null ? clientId.trim() : "";
-        final String cleanSecret = clientSecret != null ? clientSecret.trim() : "";
+        final String cleanClientId = normalizeOAuthCredential(clientId, true);
+        final String cleanSecret = normalizeOAuthCredential(clientSecret, false);
+        if (cleanClientId.startsWith("gocspx-") || cleanSecret.toLowerCase(Locale.ROOT).endsWith(".apps.googleusercontent.com")) {
+            dispatchOAuthResult(activeOAuthReqId, false, "", 0, "Client ID and Client Secret appear to be swapped.");
+            return;
+        }
+        if (cleanClientId.isEmpty() || !cleanClientId.endsWith(".apps.googleusercontent.com") || cleanClientId.length() <= ".apps.googleusercontent.com".length()) {
+            dispatchOAuthResult(activeOAuthReqId, false, "", 0, "Invalid Google OAuth Client ID format. It must end with .apps.googleusercontent.com.");
+            return;
+        }
 
         Thread t = new Thread(() -> {
             ServerSocket srv = null;
