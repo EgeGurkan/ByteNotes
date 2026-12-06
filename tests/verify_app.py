@@ -221,7 +221,7 @@ def run_node_unit_tests(node_bin: str) -> None:
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const root = process.argv[2];
+const root = process.env.BN_ROOT || process.argv[1];
 
 const sandbox = {
   window: {},
@@ -307,7 +307,8 @@ assert(threw, 'invalid client ID must throw');
   console.log('[verify-node] JS unit tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
 '''
-    res = subprocess.run([node_bin, "-e", js_test, str(ROOT)], capture_output=True, text=True)
+    import os
+    res = subprocess.run([node_bin, "-e", js_test, str(ROOT)], capture_output=True, text=True, env={**os.environ, "BN_ROOT": str(ROOT)})
     assert_true(res.returncode == 0, f"Node unit tests failed:\n{res.stdout}\n{res.stderr}")
 
 
