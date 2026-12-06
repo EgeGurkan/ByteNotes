@@ -1,9 +1,10 @@
 /* ==========================================================================
-   Byte Notes v2.1 — Editor Canvas, Inline Tag Bar, Free Photos & Smooth Caret
+   Byte Notes v3.1 — Editor Canvas, Inline Tag Bar, Attachments, Syntax & Caret
    ========================================================================== */
 
 .editor-scroll {
-  flex: 1; overflow-y: auto; overflow-x: hidden; padding: 52px 32px 64px 32px;
+  flex: 1; overflow-y: auto; overflow-x: hidden;
+  padding: 50px var(--canvas-margin-x, 16px) 64px var(--canvas-margin-x, 16px);
   display: flex; justify-content: center;
   scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
   transition: opacity var(--dur-fast) var(--ease-smooth);
@@ -49,15 +50,58 @@
   padding: 0 1px; font-size: 12px; line-height: 1; opacity: 0.72;
 }
 .note-tag-pill button:hover { opacity: 1; }
+.note-tag-add-wrap { position: relative; display: inline-flex; align-items: center; }
 .note-tag-add-input {
   width: 96px; border: none; outline: none; background: transparent;
   color: var(--canvas-text); font-family: var(--font-mono); font-size: 11.5px;
   padding: 2px 4px; border-radius: 5px; user-select: text;
 }
 .note-tag-add-input::placeholder { color: var(--canvas-muted); }
-.note-tag-add-input:focus { background: rgba(128, 128, 128, 0.10); width: 132px; }
+.note-tag-add-input:focus { background: rgba(128, 128, 128, 0.10); width: 144px; }
+.tag-suggest-menu {
+  position: absolute; top: 100%; left: 0; margin-top: 4px; z-index: 90;
+  min-width: 170px; max-height: 210px; overflow-y: auto; padding: 4px;
+  border-radius: 10px; background: var(--modal-bg); border: 1px solid var(--modal-border);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36); backdrop-filter: blur(16px);
+  display: none; flex-direction: column; gap: 2px;
+}
+.tag-suggest-menu.open { display: flex; }
+.tag-suggest-item {
+  border: none; border-radius: 6px; padding: 5px 8px; background: transparent;
+  color: var(--modal-text); font-family: var(--font-mono); font-size: 11.5px;
+  text-align: left; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.tag-suggest-item:hover { background: var(--accent-soft); color: var(--accent); }
+.tag-suggest-badge { font-size: 9.5px; opacity: 0.72; }
+
+/* Attachments & Reminders Bars */
+.note-attachments-bar, .note-reminders-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  padding: 2px 0 6px 0;
+}
+.att-chip, .rem-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px; border-radius: 8px; font-size: 11.5px;
+  background: rgba(148, 163, 184, 0.14); border: 1px solid var(--canvas-border);
+  color: var(--canvas-text);
+}
+.rem-chip { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.34); }
+.att-chip button, .rem-chip button {
+  border: none; background: transparent; color: inherit; cursor: pointer;
+  padding: 0 2px; font-size: 12px; opacity: 0.75;
+}
+.att-chip button:hover, .rem-chip button:hover { opacity: 1; color: var(--accent); }
+.att-chip button.del:hover, .rem-chip button.del:hover { color: var(--danger); }
 
 .editor-body-wrap { position: relative; display: flex; align-items: flex-start; flex: 1; min-height: 60vh; }
+.line-number-gutter {
+  display: none; flex-shrink: 0; min-width: 36px; padding-right: 12px; margin-right: 8px;
+  border-right: 1px solid var(--canvas-border); text-align: right;
+  font-family: var(--font-mono); font-size: var(--canvas-font-size);
+  line-height: var(--canvas-line-height); color: var(--canvas-muted);
+  opacity: 0.6; user-select: none; white-space: pre;
+}
+body.show-line-numbers .line-number-gutter { display: block; }
 .editor-stage { position: relative; flex: 1; min-width: 0; min-height: 60vh; }
 
 .editor-mirror, .editor-textarea {
@@ -66,9 +110,29 @@
   line-height: var(--canvas-line-height); letter-spacing: normal; word-spacing: normal;
   white-space: pre-wrap; word-wrap: break-word; overflow-wrap: break-word; tab-size: 4;
 }
+body.no-word-wrap .editor-mirror,
+body.no-word-wrap .editor-textarea {
+  white-space: pre; word-wrap: normal; overflow-wrap: normal; overflow-x: auto;
+}
 .editor-mirror { position: absolute; inset: 0; pointer-events: none; color: transparent; z-index: 1; overflow: hidden; }
 .editor-mirror mark.bn-hl { background: var(--hl-bg); color: transparent; border-radius: 3px; box-shadow: 0 0 0 1px var(--hl-border); }
 .editor-mirror mark.bn-hl.active { background: var(--hl-active-bg); box-shadow: 0 0 0 1.5px #f97316; }
+
+/* Code Syntax Highlighting (.bat/.cmd/.ps1/.reg/.json) */
+.editor-stage.syntax-active .editor-mirror { color: var(--canvas-text); }
+.editor-stage.syntax-active .editor-textarea { color: transparent; caret-color: var(--caret-color); }
+.syn-kw { color: #c084fc; font-weight: 600; }
+.syn-str { color: #4ade80; }
+.syn-com { color: #94a3b8; font-style: italic; }
+.syn-var { color: #38bdf8; }
+.syn-num { color: #fbbf24; }
+.syn-sec { color: #f472b6; font-weight: 600; }
+.canvas-pane[data-bg="white"] .syn-kw, .canvas-pane[data-bg="paper"] .syn-kw { color: #7c3aed; }
+.canvas-pane[data-bg="white"] .syn-str, .canvas-pane[data-bg="paper"] .syn-str { color: #15803d; }
+.canvas-pane[data-bg="white"] .syn-com, .canvas-pane[data-bg="paper"] .syn-com { color: #64748b; }
+.canvas-pane[data-bg="white"] .syn-var, .canvas-pane[data-bg="paper"] .syn-var { color: #0284c7; }
+.canvas-pane[data-bg="white"] .syn-num, .canvas-pane[data-bg="paper"] .syn-num { color: #b45309; }
+.canvas-pane[data-bg="white"] .syn-sec, .canvas-pane[data-bg="paper"] .syn-sec { color: #be185d; }
 
 .editor-textarea {
   position: relative; z-index: 2; border: none; outline: none; resize: none; overflow: hidden;
@@ -96,7 +160,7 @@ body.anim-subtle .newline-soft-glow { display: none; }
 @keyframes bnNewlineShimmer { 0% { opacity: 0.85; transform: translateY(-10px) scaleX(0.06); } 45% { opacity: 0.72; transform: translateY(0px) scaleX(0.58); } 100% { opacity: 0; transform: translateY(1px) scaleX(1); } }
 @keyframes bnNewlineGlide { 0% { opacity: 0.55; transform: translateY(-9px); } 100% { opacity: 0; transform: translateY(0px); } }
 
-/* Free-Positioned Photo Layer (pointer-events: none on container so typing works freely!) */
+/* Free-Positioned Photo Layer */
 .note-media-layer {
   position: absolute; inset: 0; z-index: 8; pointer-events: none;
 }

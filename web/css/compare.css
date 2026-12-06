@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v2.2 — Split-View Note & Folder Compare Engine
+   Byte Notes v3.1 — Split-View Note & Folder Compare Engine
    ========================================================================== */
 
 .compare-view {
@@ -98,12 +98,37 @@
 
 /* Split-View Diff Body */
 .compare-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: auto;
   padding: 10px 14px 24px 14px;
 }
+.compare-body.drag-side-left::before,
+.compare-body.drag-side-right::before {
+  content: attr(data-drop-label);
+  position: sticky;
+  top: 8px;
+  display: block;
+  width: 48%;
+  padding: 10px 14px;
+  margin-bottom: -40px;
+  z-index: 30;
+  border-radius: 10px;
+  border: 2px dashed var(--accent);
+  background: rgba(99, 179, 255, 0.22);
+  color: var(--canvas-text);
+  font-weight: 650;
+  font-size: 13px;
+  text-align: center;
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+.compare-body.drag-side-left::before { margin-left: 0; margin-right: auto; }
+.compare-body.drag-side-right::before { margin-left: auto; margin-right: 0; }
+.compare-body.drag-side-left td.diff-left { outline: 2px solid var(--accent); background: rgba(99, 179, 255, 0.14) !important; }
+.compare-body.drag-side-right td.diff-right { outline: 2px solid var(--accent); background: rgba(99, 179, 255, 0.14) !important; }
 .compare-body::-webkit-scrollbar { width: 6px; height: 6px; }
 .compare-body::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 6px; }
 
