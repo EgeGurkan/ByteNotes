@@ -220,5 +220,6 @@ if __name__ == "__main__":
     try:
         build()
     except Exception as exc:
+        print(f"::error title=BuildError::{exc}")
         print(f"[build] ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
