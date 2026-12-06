@@ -144,14 +144,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la release_all
-          if gh release view v3.0.0 >/dev/null 2>&1; then
-            gh release upload v3.0.0 \
+          if gh release view v3.0.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.0.0 --repo "${{ github.repository }}" \
               release_all/ByteNotes.apk \
               release_all/ByteNotes-win-x64-standalone.exe \
               release_all/ByteNotes-win-x64-dotnet10.exe \
               --clobber
           else
-            gh release create v3.0.0 \
+            gh release create v3.0.0 --repo "${{ github.repository }}" --target main \
               release_all/ByteNotes.apk \
               release_all/ByteNotes-win-x64-standalone.exe \
               release_all/ByteNotes-win-x64-dotnet10.exe \
