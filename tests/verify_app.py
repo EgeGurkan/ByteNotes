@@ -168,7 +168,13 @@ def run_tests() -> None:
     prog_cs = (ROOT / "desktop" / "Program.cs").read_text(encoding="utf-8")
     assert_true("ByteNotes_SingleInstance_V2" in prog_cs, "Missing single-instance named pipe in Program.cs")
     main_java = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "MainActivity.java").read_text(encoding="utf-8")
-    assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java and "public void printNote(" in main_java and "public void startGoogleOAuth(" in main_java, "Missing Android shareNote/showNotification/printNote/startGoogleOAuth bridge")
+    assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java and "public void printNote(" in main_java and "public void startGoogleOAuth(" in main_java and "public void httpFetch(" in main_java, "Missing Android shareNote/showNotification/printNote/startGoogleOAuth/httpFetch bridge")
+    manifest_xml = (ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert_true('android:launchMode="singleTask"' in manifest_xml, "AndroidManifest must use singleTask for clean OAuth deep-link return")
+    # Confirm bridge.js has zero accidental references to stateObj outside state serialization
+    for fn_name in ("clearSyncTempCache", "loadPortableState", "setBackdrop", "resetAllData", "printCurrentDocument", "showNotification", "httpFetch"):
+        m_fn = re.search(rf"function {fn_name}\([^)]*\)\s*\{{(.*?)\n  \}}", bridge_js, re.DOTALL)
+        assert_true(m_fn is not None and "stateObj" not in m_fn.group(1), f"Stray stateObj reference inside bridge.js:{fn_name}")
 
     print(f"[verify] ALL v3.3.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 

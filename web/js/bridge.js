@@ -70,12 +70,6 @@
 
   function clearSyncTempCache() {
     try { sessionStorage.removeItem(SESSION_SYNC_CACHE_KEY); } catch (_) {}
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
-    }
     if (isDesktop) {
       return invokeDesktop('clearSyncTempCache', {}).catch(() => ({ cleared: false }));
     }
@@ -101,12 +95,6 @@
   }
 
   async function loadPortableState() {
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
-    }
     if (isDesktop) {
       try {
         const data = await invokeDesktop('loadState', {});
@@ -193,12 +181,6 @@
   function windowAction(cmd) { if (isDesktop) invokeDesktop('windowAction', { cmd }).catch(() => {}); }
 
   function setBackdrop(bgStyle, theme) {
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
-    }
     if (isDesktop) {
       document.body.classList.toggle('native-acrylic', bgStyle === 'acrylic');
       invokeDesktop('setBackdrop', { bgStyle, theme }).catch(() => {});
@@ -218,10 +200,7 @@
     try { localStorage.clear(); } catch (_) {}
     try { sessionStorage.clear(); } catch (_) {}
     if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
+      try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
     }
     if (isDesktop) {
       try { await invokeDesktop('resetAllData', {}); } catch (_) {}
@@ -250,13 +229,7 @@
     }
     try { global.print(); return true; }
     catch (_) {
-      if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
-    }
-    if (isDesktop) { invokeDesktop('showPrintDialog', {}).catch(() => {}); return true; }
+      if (isDesktop) { invokeDesktop('showPrintDialog', {}).catch(() => {}); return true; }
       return false;
     }
   }
@@ -303,12 +276,6 @@
   async function showNotification(title, body) {
     const t = String(title || 'Byte Notes');
     const b = String(body || '');
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
-    }
     if (isDesktop) {
       try { await invokeDesktop('showNotification', { title: t, body: b }); return true; } catch (_) {}
     }
@@ -346,13 +313,57 @@
     throw new Error('Direct file write requires Windows Desktop app.');
   }
 
+  function invokeAndroidHttp(payload) {
+    return new Promise((resolve, reject) => {
+      if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.httpFetch !== 'function') {
+        reject(new Error('Android HTTP bridge unavailable.'));
+        return;
+      }
+      const id = 'ahttp_' + (reqSeq++);
+      const timer = setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error('Android HTTP request timeout.'));
+        }
+      }, 60000);
+      pending.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val); },
+        reject: (err) => { clearTimeout(timer); reject(err); }
+      });
+      try {
+        global.ByteNotesAndroid.httpFetch(id, JSON.stringify(payload || {}));
+      } catch (err) {
+        if (pending.has(id)) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(err);
+        }
+      }
+    });
+  }
+
+  onHostEvent('androidHttpResult', (data) => {
+    if (!data || !data.reqId || !pending.has(data.reqId)) return;
+    const { resolve } = pending.get(data.reqId);
+    pending.delete(data.reqId);
+    resolve({
+      status: Number(data.status) || 0,
+      ok: !!data.ok,
+      body: typeof data.body === 'string' ? data.body : String(data.error || '')
+    });
+  });
+
   async function httpFetch(url, options) {
     const opts = options || {};
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.httpFetch === 'function') {
+      return invokeAndroidHttp({
+        url,
+        method: opts.method || 'GET',
+        headers: opts.headers || {},
+        body: opts.body || null,
+        bodyBase64: opts.bodyBase64 || null,
+        responseType: opts.responseType || 'text'
+      });
     }
     if (isDesktop) {
       return invokeDesktop('httpFetch', {
@@ -422,6 +433,26 @@
     if (data.ok && data.access_token) resolve({ access_token: data.access_token, expires_in: data.expires_in || 3500 });
     else reject(new Error(data.error || 'Google OAuth failed.'));
   });
+
+  function checkPendingAndroidOAuthResult() {
+    if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.consumePendingOAuthResult !== 'function') return;
+    try {
+      const raw = global.ByteNotesAndroid.consumePendingOAuthResult();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.reqId) emitHostEvent('androidOAuthResult', parsed);
+      }
+    } catch (_) {}
+  }
+
+  if (isAndroid) {
+    global.addEventListener('focus', checkPendingAndroidOAuthResult);
+    if (global.document) {
+      global.document.addEventListener('visibilitychange', () => {
+        if (!global.document.hidden) checkPendingAndroidOAuthResult();
+      });
+    }
+  }
 
   global.BN_BRIDGE = {
     isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,

@@ -24,12 +24,14 @@ import android.webkit.WebViewClient;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -40,7 +42,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -58,9 +63,10 @@ public class MainActivity extends AppCompatActivity {
     private ValueCallback<Uri[]> filePathCallback;
     private volatile boolean webAppReady = false;
     private volatile String pendingWidgetAction = "";
-    private volatile String pendingOAuthResultJson = "";
+    private static volatile String pendingOAuthResultJson = "";
     private volatile ServerSocket activeOAuthServer = null;
     private volatile String activeOAuthReqId = "";
+    private final ExecutorService httpPool = Executors.newCachedThreadPool();
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -99,7 +105,14 @@ public class MainActivity extends AppCompatActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
 
         webView.addJavascriptInterface(new AndroidBridge(), "ByteNotesAndroid");
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                webAppReady = true;
+                deliverPendingOAuthResult();
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(
@@ -154,6 +167,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         closeQuietly(activeOAuthServer);
         activeOAuthServer = null;
+        httpPool.shutdownNow();
         super.onDestroy();
     }
 
@@ -217,9 +231,15 @@ public class MainActivity extends AppCompatActivity {
     private static ServerSocket bindLoopbackServer() throws IOException {
         InetAddress lo = InetAddress.getByName("127.0.0.1");
         try {
-            return new ServerSocket(PREFERRED_OAUTH_PORT, 8, lo);
+            ServerSocket s = new ServerSocket();
+            s.setReuseAddress(true);
+            s.bind(new InetSocketAddress(lo, PREFERRED_OAUTH_PORT), 8);
+            return s;
         } catch (IOException busy) {
-            return new ServerSocket(0, 8, lo);
+            ServerSocket s = new ServerSocket();
+            s.setReuseAddress(true);
+            s.bind(new InetSocketAddress(lo, 0), 8);
+            return s;
         }
     }
 
@@ -250,14 +270,27 @@ public class MainActivity extends AppCompatActivity {
         return map;
     }
 
-    private static String readStreamAll(InputStream is) throws IOException {
-        if (is == null) return "";
-        BufferedReader r = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        char[] buf = new char[2048];
+    private static byte[] readStreamAllBytes(InputStream is) throws IOException {
+        if (is == null) return new byte[0];
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
         int n;
-        while ((n = r.read(buf)) != -1) sb.append(buf, 0, n);
-        return sb.toString();
+        while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+        return bos.toByteArray();
+    }
+
+    private static String readStreamAll(InputStream is) throws IOException {
+        return new String(readStreamAllBytes(is), StandardCharsets.UTF_8);
+    }
+
+    private static String escapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    private static String escapeJsPayload(String json) {
+        if (json == null) return "{}";
+        return json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
     }
 
     private static void writeHttpResponse(OutputStream out, int code, String statusText, String contentType, String body) throws IOException {
@@ -276,8 +309,9 @@ public class MainActivity extends AppCompatActivity {
         String payload = pendingOAuthResultJson;
         if (payload == null || payload.isEmpty() || webView == null || !webAppReady) return;
         pendingOAuthResultJson = "";
+        String safePayload = escapeJsPayload(payload);
         webView.post(() -> webView.evaluateJavascript(
-                "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('androidOAuthResult', " + payload + ");",
+                "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('androidOAuthResult', " + safePayload + ");",
                 null
         ));
     }
@@ -304,6 +338,9 @@ public class MainActivity extends AppCompatActivity {
         closeQuietly(activeOAuthServer);
         activeOAuthServer = null;
 
+        final String cleanClientId = clientId != null ? clientId.trim() : "";
+        final String cleanSecret = clientSecret != null ? clientSecret.trim() : "";
+
         Thread t = new Thread(() -> {
             ServerSocket srv = null;
             try {
@@ -321,7 +358,7 @@ public class MainActivity extends AppCompatActivity {
                 String expectedState = randomHex(16);
 
                 String authUrl = "https://accounts.google.com/o/oauth2/v2/auth" +
-                        "?client_id=" + URLEncoder.encode(clientId, "UTF-8") +
+                        "?client_id=" + URLEncoder.encode(cleanClientId, "UTF-8") +
                         "&redirect_uri=" + URLEncoder.encode(redirectUri, "UTF-8") +
                         "&response_type=code" +
                         "&scope=" + URLEncoder.encode(scopes != null ? scopes : "", "UTF-8") +
@@ -333,11 +370,16 @@ public class MainActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     try {
                         Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl));
-                        browser.addCategory(Intent.CATEGORY_BROWSABLE);
                         startActivity(browser);
-                    } catch (Exception ex) {
-                        closeQuietly(activeOAuthServer);
-                        dispatchOAuthResult(activeOAuthReqId, false, "", 0, "Could not open system browser: " + ex.getMessage());
+                    } catch (Exception firstEx) {
+                        try {
+                            Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl));
+                            browser.addCategory(Intent.CATEGORY_BROWSABLE);
+                            startActivity(browser);
+                        } catch (Exception ex) {
+                            closeQuietly(activeOAuthServer);
+                            dispatchOAuthResult(activeOAuthReqId, false, "", 0, "Could not open system browser: " + ex.getMessage());
+                        }
                     }
                 });
 
@@ -395,13 +437,13 @@ public class MainActivity extends AppCompatActivity {
                     failMsg = "Google OAuth failed: " + (oauthErr.isEmpty() ? "no authorization code returned." : oauthErr);
                 } else {
                     StringBuilder form = new StringBuilder();
-                    form.append("client_id=").append(URLEncoder.encode(clientId, "UTF-8"));
+                    form.append("client_id=").append(URLEncoder.encode(cleanClientId, "UTF-8"));
                     form.append("&code=").append(URLEncoder.encode(code, "UTF-8"));
                     form.append("&code_verifier=").append(URLEncoder.encode(codeVerifier, "UTF-8"));
                     form.append("&redirect_uri=").append(URLEncoder.encode(redirectUri, "UTF-8"));
                     form.append("&grant_type=authorization_code");
-                    if (clientSecret != null && !clientSecret.trim().isEmpty()) {
-                        form.append("&client_secret=").append(URLEncoder.encode(clientSecret.trim(), "UTF-8"));
+                    if (!cleanSecret.isEmpty()) {
+                        form.append("&client_secret=").append(URLEncoder.encode(cleanSecret, "UTF-8"));
                     }
 
                     HttpURLConnection conn = (HttpURLConnection) new URL("https://oauth2.googleapis.com/token").openConnection();
@@ -420,20 +462,29 @@ public class MainActivity extends AppCompatActivity {
                         JSONObject tj = new JSONObject(respText);
                         token = tj.optString("access_token", "");
                         expiresIn = tj.optLong("expires_in", 3500L);
-                        if (token.isEmpty()) failMsg = "Token response missing access_token.";
+                        if (token.isEmpty()) {
+                            failMsg = "Token response missing access_token.";
+                        } else {
+                            long expMs = System.currentTimeMillis() + (expiresIn > 0 ? expiresIn : 3500L) * 1000L;
+                            getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE)
+                                    .edit().putString("accessToken", token).putLong("tokenExpiry", expMs).apply();
+                        }
                     } else {
-                        failMsg = "Token exchange failed (" + respCode + "): " + respText;
+                        failMsg = "Token exchange failed (" + respCode + "): " + respText + " (redirect_uri: " + redirectUri + ")";
                     }
                 }
 
+                String returnIntentUri = "intent://oauth/callback?done=1#Intent;scheme=bytenotes;package=com.bytenotes.app;end";
                 String html = failMsg.isEmpty()
                         ? "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;text-align:center;'>"
                           + "<h3>Byte Notes</h3><p>Google ile giris tamamlandi / Signed in! Uygulamaya donuluyor...</p>"
-                          + "<p><a href='bytenotes://oauth/callback?done=1' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;'>Byte Notes'a Don / Return</a></p>"
+                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;'>Byte Notes'a Don / Return</a></p>"
+                          + "<p><a href='bytenotes://oauth/callback?done=1' style='color:#93c5fd;font-size:13px;'>bytenotes://oauth/callback?done=1</a></p>"
                           + "<script>setTimeout(function(){location.href='bytenotes://oauth/callback?done=1';},150);</script></body></html>"
                         : "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;text-align:center;'>"
-                          + "<h3>Google OAuth</h3><p>Giris tamamlanamadi. Byte Notes'a donebilirsiniz.</p>"
-                          + "<p><a href='bytenotes://oauth/callback?done=1' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#374151;color:#fff;text-decoration:none;'>Byte Notes'a Don / Return</a></p>"
+                          + "<h3>Google OAuth</h3><p>" + escapeHtml(failMsg) + "</p>"
+                          + "<p style='color:#9aa4b2;font-size:12px;'>redirect_uri: " + escapeHtml(redirectUri) + "</p>"
+                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#374151;color:#fff;text-decoration:none;'>Byte Notes'a Don / Return</a></p>"
                           + "</body></html>";
                 try {
                     writeHttpResponse(callbackClient.getOutputStream(), 200, "OK", "text/html; charset=utf-8", html);
@@ -509,6 +560,84 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void startGoogleOAuth(String reqId, String clientId, String scopes, String clientSecret) {
             startAndroidOAuthLoopback(reqId, clientId != null ? clientId : "", scopes != null ? scopes : "", clientSecret != null ? clientSecret : "");
+        }
+
+        @JavascriptInterface
+        public String consumePendingOAuthResult() {
+            String payload = pendingOAuthResultJson;
+            pendingOAuthResultJson = "";
+            return payload != null ? payload : "";
+        }
+
+        @JavascriptInterface
+        public void httpFetch(String reqId, String reqJson) {
+            final String safeId = reqId != null ? reqId : "";
+            httpPool.execute(() -> {
+                JSONObject out = new JSONObject();
+                try {
+                    out.put("reqId", safeId);
+                    JSONObject req = new JSONObject(reqJson != null ? reqJson : "{}");
+                    String url = req.optString("url", "");
+                    String method = req.optString("method", "GET").toUpperCase();
+                    String responseType = req.optString("responseType", "text");
+
+                    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setRequestMethod(method);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(45000);
+                    conn.setInstanceFollowRedirects(true);
+
+                    JSONObject hdrs = req.optJSONObject("headers");
+                    if (hdrs != null) {
+                        Iterator<String> it = hdrs.keys();
+                        while (it.hasNext()) {
+                            String k = it.next();
+                            conn.setRequestProperty(k, hdrs.optString(k, ""));
+                        }
+                    }
+
+                    if ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method)) {
+                        conn.setDoOutput(true);
+                        byte[] outBytes;
+                        if (!req.isNull("bodyBase64")) {
+                            String b64 = req.optString("bodyBase64", "");
+                            outBytes = b64.isEmpty() ? new byte[0] : Base64.decode(b64, Base64.DEFAULT);
+                        } else if (!req.isNull("body")) {
+                            outBytes = req.optString("body", "").getBytes(StandardCharsets.UTF_8);
+                        } else {
+                            outBytes = new byte[0];
+                        }
+                        conn.setFixedLengthStreamingMode(outBytes.length);
+                        try (OutputStream os = conn.getOutputStream()) {
+                            if (outBytes.length > 0) os.write(outBytes);
+                        }
+                    }
+
+                    int status = conn.getResponseCode();
+                    byte[] rawBytes = readStreamAllBytes(status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream());
+                    String body = "base64".equals(responseType)
+                            ? Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                            : new String(rawBytes, StandardCharsets.UTF_8);
+                    out.put("status", status);
+                    out.put("ok", status >= 200 && status < 300);
+                    out.put("body", body);
+                } catch (Exception ex) {
+                    try {
+                        out.put("status", 0);
+                        out.put("ok", false);
+                        String msg = ex.getMessage() != null ? ex.getMessage() : "Android HTTP fetch failed";
+                        out.put("error", msg);
+                        out.put("body", msg);
+                    } catch (Exception ignored) {}
+                }
+                String safePayload = escapeJsPayload(out.toString());
+                if (webView != null) {
+                    webView.post(() -> webView.evaluateJavascript(
+                            "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('androidHttpResult', " + safePayload + ");",
+                            null
+                    ));
+                }
+            });
         }
 
         @JavascriptInterface
