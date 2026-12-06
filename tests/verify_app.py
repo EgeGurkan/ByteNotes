@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Byte Notes v2.1 — Automated Verification Suite
+Byte Notes v3.2 — Automated Verification Suite
 """
 from pathlib import Path
 import re
@@ -39,25 +39,42 @@ def run_tests() -> None:
     assert_true("<script src=" not in html and '<link rel="stylesheet"' not in html, "External script/css links found")
     assert_true('rel="icon" type="image/png" href="data:image/png;base64,' in html, "Missing embedded Simge.png favicon")
 
-    # Confirm v2.1 removals are strictly gone
-    for removed in ['id="commandModal"', 'id="byteBadge"', 'id="hexGutter"', 'id="btnNoteSnapshot"']:
+    # Confirm v2.1 + v3.1 removals are strictly gone
+    for removed in ['id="commandModal"', 'id="byteBadge"', 'id="hexGutter"', 'id="btnNoteSnapshot"', 'id="btnTestSyncErr"', 'id="btnSendCopyMd"', 'id="btnSendReveal"']:
         assert_true(removed not in html, f"Removed UI element still present: {removed}")
 
-    # Confirm v2.1 + Web/GitHub Pages features present in compiled HTML
+    # Confirm v2.1 + Web/GitHub Pages + v3.1 + v3.2 features present in compiled HTML
     for required in [
         'id="sidebarResizer"',
         'id="btnNoteArchive"',
         'id="btnNoteIo"',
         'id="btnInsertPhoto"',
+        'id="btnAttachFile"',
+        'id="btnPopout"',
         'id="noteTagBar"',
+        'id="noteAttachmentsBar"',
+        'id="noteRemindersBar"',
+        'id="lineNumberGutter"',
         'id="noteMediaLayer"',
         'id="contextMenu"',
         'id="webCookieBanner"',
         'id="btnWebCookieSignIn"',
         'id="compareView"',
         'BN_COMPARE',
+        'settings-fixed',
+        "font-family: 'Aptos'",
+        "font-family: 'Caveat'",
+        "bgStyle: 'acrylic'",
+        'highlightCodeHtml',
+        '/hatirlat',
+        'drag-side-left',
+        'cmpUnsavedTitle',
+        'btnResetAllData',
+        'setDesktopBehaviors',
     ]:
-        assert_true(required in html, f"Missing UI element: {required}")
+        assert_true(required in html, f"Missing UI element/feature: {required}")
+    assert_true("https://fonts.googleapis.com" not in html and "https://fonts.gstatic.com" not in html, "External font CDN links must not exist in standalone index.html")
+    assert_true("if (!expected) return false;" in (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8"), "Strict validateOAuthState check missing")
 
     # i18n EN/TR key parity
     i18n_js = (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8")
@@ -74,12 +91,17 @@ def run_tests() -> None:
     for pid in ["google_keep", "onenote", "apple_notes", "notion", "obsidian", "joplin", "evernote"]:
         assert_true(f"id: '{pid}'" in plugins_js, f"Missing plugin: {pid}")
 
-    # Google Drive Media + External empty-content rule + pendingRemoteDeletes + userinfo
+    # Google Drive Media + Attachments + External empty-content rule + pendingRemoteDeletes + userinfo
     gsync_js = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
     assert_true("isExternal ? '' : (note.content || '')" in gsync_js, "External service empty-content rule missing")
-    assert_true("Notes!A1:R" in gsync_js and "ensureMediaFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media / v2.1 Sync contract missing")
+    assert_true("Notes!A1:S" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
     assert_true("oauth2/v3/userinfo" in gsync_js and "openid" in gsync_js, "Missing Google userinfo/openid profile support")
     assert_true((ROOT / ".github" / "workflows" / "deploy-pages.yml").exists(), "Missing .github/workflows/deploy-pages.yml")
+
+    # Storage v3.1 defaults (Acrylic default, Personal-only startup, attachments & reminders)
+    storage_js = (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8")
+    assert_true("bgStyle: 'acrylic'" in storage_js, "Default canvas background must be acrylic")
+    assert_true("attachments: []" in storage_js and "reminders: []" in storage_js, "Attachments/reminders schema missing")
 
     # Unified Simge.png icons
     ico_path = ROOT / "desktop" / "Assets" / "ByteNotes.ico"
@@ -93,14 +115,17 @@ def run_tests() -> None:
 
     # Desktop & Android native hooks
     main_cs = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
-    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64"]:
+    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64", "WriteTurkishSafeFileAsync", "showNotification", "chcp 65001", "XlsxWorkbook.WriteNotes", "resetAllData", "setDesktopBehaviors", "LocalApplicationData"]:
         assert_true(hook in main_cs, f"Missing desktop hook in MainForm.cs: {hook}")
+    assert_true((ROOT / "desktop" / "XlsxWorkbook.cs").exists(), "Missing desktop/XlsxWorkbook.cs")
+    csproj = (ROOT / "desktop" / "ByteNotes.csproj").read_text(encoding="utf-8")
+    assert_true("<SatelliteResourceLanguages>en;tr</SatelliteResourceLanguages>" in csproj, "Missing SatelliteResourceLanguages en;tr in ByteNotes.csproj")
     prog_cs = (ROOT / "desktop" / "Program.cs").read_text(encoding="utf-8")
     assert_true("ByteNotes_SingleInstance_V2" in prog_cs, "Missing single-instance named pipe in Program.cs")
     main_java = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "MainActivity.java").read_text(encoding="utf-8")
-    assert_true("public void shareNote(" in main_java, "Missing Android shareNote bridge")
+    assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java, "Missing Android shareNote/showNotification bridge")
 
-    print(f"[verify] ALL v2.1 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
+    print(f"[verify] ALL v3.2 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 
 if __name__ == "__main__":

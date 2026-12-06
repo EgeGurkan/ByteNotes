@@ -1,10 +1,14 @@
 package com.bytenotes.app;
 
 import android.annotation.SuppressLint;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import androidx.core.app.NotificationCompat;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -149,6 +153,29 @@ public class MainActivity extends AppCompatActivity {
                     sendIntent.putExtra(Intent.EXTRA_SUBJECT, title != null ? title : "Byte Notes");
                     sendIntent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
                     startActivity(Intent.createChooser(sendIntent, title != null ? title : "Share Note"));
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void showNotification(String title, String body) {
+            runOnUiThread(() -> {
+                try {
+                    NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                    if (nm == null) return;
+                    String chId = "bytenotes_reminders";
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        NotificationChannel ch = new NotificationChannel(chId, "Byte Notes Reminders", NotificationManager.IMPORTANCE_HIGH);
+                        nm.createNotificationChannel(ch);
+                    }
+                    NotificationCompat.Builder b = new NotificationCompat.Builder(MainActivity.this, chId)
+                            .setSmallIcon(R.mipmap.ic_launcher)
+                            .setContentTitle(title != null ? title : "Byte Notes")
+                            .setContentText(body != null ? body : "")
+                            .setPriority(NotificationCompat.PRIORITY_HIGH)
+                            .setAutoCancel(true);
+                    nm.notify((int) (System.currentTimeMillis() & 0x7fffffff), b.build());
                 } catch (Exception ignored) {
                 }
             });

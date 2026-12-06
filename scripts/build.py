@@ -189,7 +189,9 @@ def build() -> None:
     template_path = WEB_DIR / "index.template.html"
     template = template_path.read_text(encoding="utf-8")
 
-    css_chunks = [f"/* --- {p.name} --- */\n" + p.read_text(encoding="utf-8") for p in CSS_FILES]
+    font_dir = WEB_DIR / "css" / "fonts"
+    font_files = sorted(font_dir.glob("*.css")) if font_dir.exists() else []
+    css_chunks = [f"/* --- {p.name} --- */\n" + p.read_text(encoding="utf-8") for p in (font_files + CSS_FILES)]
     inlined_css = "<style>\n" + "\n\n".join(css_chunks) + "\n</style>"
 
     js_chunks = []
