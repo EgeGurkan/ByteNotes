@@ -200,6 +200,7 @@
   function copyFileBridge(srcPath, destPath) { return isDesktop ? invokeDesktop('copyFileBridge', { srcPath, destPath }) : Promise.resolve({ ok: false }); }
   function readTextFileBridge(path) { return isDesktop ? invokeDesktop('readTextFileBridge', { path }) : Promise.resolve({ content: '' }); }
   function notifyWebReady() { if (isDesktop) invokeDesktop('webReady', {}).catch(() => {}); }
+  function notifyExitFlushDone() { if (isDesktop) invokeDesktop('exitFlushDone', {}).catch(() => {}); }
 
   function shareNoteAndroid(title, content) {
     if (isAndroid && typeof global.ByteNotesAndroid.shareNote === 'function') {
@@ -289,7 +290,7 @@
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge,
-    notifyWebReady, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
+    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
     startGoogleOAuthDesktop
   };
 })(window);

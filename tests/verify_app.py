@@ -133,7 +133,7 @@ def run_tests() -> None:
 
     # Desktop & Android native hooks
     main_cs = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
-    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64", "WriteTurkishSafeFileAsync", "showNotification", "chcp 65001", "XlsxWorkbook.WriteNotes", "resetAllData", "setDesktopBehaviors", "LocalApplicationData", "sync_display_cache", "clearSyncTempCache", '".xml"']:
+    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64", "WriteTurkishSafeFileAsync", "showNotification", "chcp 65001", "XlsxWorkbook.WriteNotes", "resetAllData", "setDesktopBehaviors", "LocalApplicationData", "sync_display_cache", "clearSyncTempCache", '".xml"', "appExitFlush", "exitFlushDone"]:
         assert_true(hook in main_cs, f"Missing desktop hook in MainForm.cs: {hook}")
     assert_true((ROOT / "desktop" / "XlsxWorkbook.cs").exists(), "Missing desktop/XlsxWorkbook.cs")
     csproj = (ROOT / "desktop" / "ByteNotes.csproj").read_text(encoding="utf-8")

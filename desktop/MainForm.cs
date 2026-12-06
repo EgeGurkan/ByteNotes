@@ -44,6 +44,7 @@ public sealed class MainForm : Form
     private readonly string _appDataRoot;
     private readonly string _settingsFile;
     private readonly string _tempDir;
+    private readonly string _syncCacheDir;
     private readonly string _notesDir;
     private readonly string _xlsxFile;
     private readonly string _mediaDir;
@@ -54,6 +55,7 @@ public sealed class MainForm : Form
     private bool _startHiddenInTray;
     private bool _allowVisible = true;
     private bool _forceExit;
+    private bool _exitFlushStarted;
     private bool _hotkeyRegistered;
     private bool _webReady;
 
@@ -70,11 +72,13 @@ public sealed class MainForm : Form
         _appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ByteNotes");
         _settingsFile = Path.Combine(_appDataRoot, "Settings.json");
         _tempDir = Path.Combine(_appDataRoot, "Temp");
+        _syncCacheDir = Path.Combine(_tempDir, "sync_display_cache");
         _notesDir = Path.Combine(_appDataRoot, "Notes");
         _xlsxFile = Path.Combine(_notesDir, "Notes.xlsx");
         _mediaDir = Path.Combine(_notesDir, "Media");
         _attachmentsDir = Path.Combine(_notesDir, "Attachments");
         EnsureAppDataDirs();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => ClearSyncTempCache();
 
         if (startupArgs != null)
         {
@@ -303,7 +307,7 @@ public sealed class MainForm : Form
             {
                 var margins = new NativeMethods.MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
                 NativeMethods.DwmExtendFrameIntoClientArea(Handle, ref margins);
-                BackColor = Color.Black;
+                BackColor = dark ? Color.FromArgb(20, 24, 30) : Color.FromArgb(242, 246, 252);
                 _webView.DefaultBackgroundColor = Color.Transparent;
             }
             else
@@ -362,10 +366,35 @@ public sealed class MainForm : Form
             Hide();
             return;
         }
+        // Real exit: let the web layer flush pending unsaved edits to Google Drive first (max 8s),
+        // then delete the volatile Temp\sync_display_cache.
+        if (!_exitFlushStarted && _webReady && _webView.CoreWebView2 != null
+            && e.CloseReason is CloseReason.UserClosing or CloseReason.ApplicationExitCall)
+        {
+            e.Cancel = true;
+            _exitFlushStarted = true;
+            _forceExit = true;
+            DispatchToWeb("appExitFlush", new { });
+            var fallback = new System.Windows.Forms.Timer { Interval = 8000 };
+            fallback.Tick += (_, _) => { fallback.Stop(); fallback.Dispose(); Close(); };
+            fallback.Start();
+            return;
+        }
+        ClearSyncTempCache();
         _pipeCts.Cancel();
         if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
+    }
+
+    private void ClearSyncTempCache()
+    {
+        try
+        {
+            if (Directory.Exists(_syncCacheDir))
+                Directory.Delete(_syncCacheDir, recursive: true);
+        }
+        catch { }
     }
 
     protected override void WndProc(ref Message m)
@@ -414,7 +443,7 @@ public sealed class MainForm : Form
     private static List<string> GetRegisteredExtensions()
     {
         var result = new List<string>();
-        foreach (var ext in new[] { ".txt", ".json", ".bat", ".cmd", ".ps1", ".reg" })
+        foreach (var ext in new[] { ".txt", ".json", ".xml", ".bat", ".cmd", ".ps1", ".reg" })
         {
             try
             {
@@ -585,9 +614,22 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, new { saved = true });
                     break;
                 }
+                case "exitFlushDone":
+                {
+                    SendBridgeReply(id, true, new { ok = true });
+                    if (_exitFlushStarted) BeginInvoke(() => Close());
+                    break;
+                }
+                case "clearSyncTempCache":
+                {
+                    ClearSyncTempCache();
+                    SendBridgeReply(id, true, new { cleared = true });
+                    break;
+                }
                 case "resetAllData":
                 {
                     RemoveStartupRegistry();
+                    ClearSyncTempCache();
                     try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
                     try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
                     try
@@ -951,13 +993,26 @@ public sealed class MainForm : Form
             return;
         }
 
-        // Write Notes to %LOCALAPPDATA%\ByteNotes\Notes\Notes.xlsx (+ Media & Attachments binary folders)
+        // Write ONLY local notes to %LOCALAPPDATA%\ByteNotes\Notes\Notes.xlsx (+ Media & Attachments).
+        // Synced cloud notes in sync mode stay strictly in volatile Temp\sync_display_cache (deleted on signOut & exit).
+        bool isSyncMode = string.Equals(root["mode"]?.GetValue<string>(), "sync", StringComparison.OrdinalIgnoreCase);
         var xlsxRows = new List<Dictionary<string, string>>();
+        var volatileCloudNotes = new JsonArray();
         if (root["notes"] is JsonArray notesArr)
         {
             foreach (var item in notesArr)
             {
                 if (item is not JsonObject n) continue;
+                string Str(string k) => n[k]?.ToString() ?? "";
+                bool BoolVal(string k) => n[k] != null && n[k]!.GetValueKind() == JsonValueKind.True;
+                bool isLocal = BoolVal("isLocalOnly") || !string.IsNullOrEmpty(Str("localFilePath")) || BoolVal("isCompare");
+
+                if (isSyncMode && !isLocal)
+                {
+                    volatileCloudNotes.Add(JsonNode.Parse(n.ToJsonString()));
+                    continue;
+                }
+
                 var mediaMeta = new JsonArray();
                 if (n["media"] is JsonArray mArr)
                 {
@@ -1018,8 +1073,6 @@ public sealed class MainForm : Form
                     }
                 }
 
-                string Str(string k) => n[k]?.ToString() ?? "";
-                bool BoolVal(string k) => n[k] != null && n[k]!.GetValueKind() == JsonValueKind.True;
                 bool isUnsavedLocal = !string.IsNullOrEmpty(Str("localFilePath")) && BoolVal("dirty");
 
                 xlsxRows.Add(new Dictionary<string, string>
@@ -1049,6 +1102,16 @@ public sealed class MainForm : Form
             }
         }
         XlsxWorkbook.WriteNotes(_xlsxFile, xlsxRows);
+
+        if (isSyncMode && volatileCloudNotes.Count > 0)
+        {
+            Directory.CreateDirectory(_syncCacheDir);
+            await File.WriteAllTextAsync(Path.Combine(_syncCacheDir, "cache.json"), volatileCloudNotes.ToJsonString(), Encoding.UTF8);
+        }
+        else
+        {
+            ClearSyncTempCache();
+        }
 
         // Save Settings.json (without notes array, with DPAPI-protected tokens)
         var settingsCopy = JsonNode.Parse(root.ToJsonString())!.AsObject();
@@ -1160,6 +1223,23 @@ public sealed class MainForm : Form
                     ["deleted"] = G("deleted") == "true"
                 };
                 notesArr.Add(noteObj);
+            }
+            // Merge volatile in-session sync display cache if still present (deleted on exit & signOut)
+            var cachePath = Path.Combine(_syncCacheDir, "cache.json");
+            if (string.Equals(root["mode"]?.GetValue<string>(), "sync", StringComparison.OrdinalIgnoreCase) && File.Exists(cachePath))
+            {
+                try
+                {
+                    var cachedArr = JsonNode.Parse(await File.ReadAllTextAsync(cachePath, Encoding.UTF8))?.AsArray();
+                    if (cachedArr != null)
+                    {
+                        foreach (var cItem in cachedArr)
+                        {
+                            if (cItem is JsonObject cObj) notesArr.Add(JsonNode.Parse(cObj.ToJsonString()));
+                        }
+                    }
+                }
+                catch { }
             }
             root["notes"] = notesArr;
         }
