@@ -268,8 +268,11 @@ def verify_static_security() -> None:
     assert "expectedState" in main_cs and "&state=" in main_cs and "stateValid" in main_cs, "Desktop C# OAuth CSRF state check missing!"
     assert "validateOAuthState" in app, "Android oauthCallback state validation missing!"
 
-    # 3. Secure token storage: strip tokens before localStorage, sessionStorage on Web, DPAPI on Desktop
+    # 3. Secure token storage + volatile-only cloud sync cache (NO synced notes in localStorage or Notes.xlsx)
     assert "sanitizeStateForLocalStorage" in bridge and "SESSION_TOKEN_KEY" in bridge and "clearSessionTokens" in bridge, "bridge.js token stripping/sessionStorage missing!"
+    assert "SESSION_SYNC_CACHE_KEY" in bridge and "isCloudSyncedNote" in bridge and "clearSyncTempCache" in bridge, "bridge.js volatile sync cache missing!"
+    assert "clone.mode === 'sync'" in bridge and "clone.notes.filter((n) => !isCloudSyncedNote(n))" in bridge, "Synced cloud notes must be stripped from localStorage!"
+    assert "sync_display_cache" in main_cs and "if (isSyncMode && !isLocal)" in main_cs and "ClearSyncTempCache" in main_cs, "MainForm.cs must exclude synced cloud notes from Notes.xlsx and clean temp cache on exit!"
     assert "ProtectedData.Protect" in main_cs and "ProtectedData.Unprotect" in main_cs and '"dpapi:"' in main_cs, "MainForm.cs DPAPI token encryption missing!"
 
     # 4. Strict https:// avatar URL check
