@@ -204,6 +204,10 @@
         const hashIdx = rawUrl.indexOf('#'), queryIdx = rawUrl.indexOf('?');
         const paramStr = hashIdx !== -1 ? rawUrl.slice(hashIdx + 1) : queryIdx !== -1 ? rawUrl.slice(queryIdx + 1) : '';
         const params = new URLSearchParams(paramStr);
+        const returnedState = params.get('state') || '';
+        if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.validateOAuthState === 'function' && !global.BN_GOOGLE_SYNC.validateOAuthState(returnedState)) {
+          throw new Error('OAuth state mismatch (CSRF protection triggered).');
+        }
         const token = params.get('access_token'), exp = Number(params.get('expires_in')) || 3500;
         if (token) {
           const state = global.BN_STORAGE.getState();
@@ -1225,8 +1229,9 @@
     const g = state.google;
     const displayName = g.name || lp.name || 'Google Account';
     const initials = displayName.slice(0, 2).toUpperCase();
-    const avatarHtml = g.picture
-      ? `<img class="profile-avatar" src="${global.BN_SEARCH.escapeHtml(g.picture)}" alt="" referrerpolicy="no-referrer" />`
+    const safePicture = (typeof g.picture === 'string' && g.picture.startsWith('https://')) ? g.picture : '';
+    const avatarHtml = safePicture
+      ? `<img class="profile-avatar" src="${global.BN_SEARCH.escapeHtml(safePicture)}" alt="" referrerpolicy="no-referrer" />`
       : `<div class="profile-avatar">${global.BN_SEARCH.escapeHtml(initials)}</div>`;
 
     const profileBlock = connected
