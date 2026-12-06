@@ -251,11 +251,7 @@ const assert = (c, m) => { if (!c) throw new Error('ASSERT FAIL: ' + m); };
 const norm = sandbox.BN_GOOGLE_SYNC.normalizeGoogleCredentials;
 
 // 1. Newlines, spaces, zero-width chars, uppercase ID, quotes
-const r1 = norm('  “671512084027-
-​  QHM336RCVHUVKST2THAQG2J7I2O8DJCT.APPS.GOOGLEUSERCONTENT.COM”
-
- ', ' ﻿"GOCSPX-AbCdEf123"
- ');
+const r1 = norm('  \u201C671512084027-\n\u200B  QHM336RCVHUVKST2THAQG2J7I2O8DJCT.APPS.GOOGLEUSERCONTENT.COM\u201D\r\n ', ' \uFEFF"GOCSPX-AbCdEf123"\n ');
 assert(r1.clientId === '671512084027-qhm336rcvhuvkst2thaqg2j7i2o8djct.apps.googleusercontent.com', 'wrapped/uppercase ID failed: ' + r1.clientId);
 assert(r1.clientSecret === 'GOCSPX-AbCdEf123', 'secret case preservation failed: ' + r1.clientSecret);
 
