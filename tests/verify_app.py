@@ -317,6 +317,10 @@ assert(threw, 'invalid client ID must throw');
   const brSandbox = {
     window: {},
     console,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    document: { body: { classList: { toggle: () => {}, remove: () => {} } } },
+    location: { protocol: 'file:', origin: 'null', pathname: '/android_asset/index.html' },
     Date,
     Set,
     Map,
