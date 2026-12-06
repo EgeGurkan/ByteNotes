@@ -1,32 +1,48 @@
 /* ==========================================================================
-   Byte Notes — Data Model, Persistence, History, Folders, Trash & Export
+   Byte Notes v2.1 — Hierarchical Groups, Notes, Archive, Tags, Media & Lifecycle
    ========================================================================== */
 (function (global) {
   'use strict';
+
+  const PERSONAL_GROUP_ID = 'grp_personal';
+  const LOCAL_GROUP_ID = 'grp_local';
 
   function uid() {
     if (global.crypto && typeof global.crypto.randomUUID === 'function') return global.crypto.randomUUID();
     return 'bn_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9);
   }
 
+  function defaultGroups() {
+    return [
+      { id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, system: 'personal' },
+      { id: LOCAL_GROUP_ID, name: 'Local', parentId: null, order: 1, collapsed: false, system: 'local' }
+    ];
+  }
+
   function defaultState() {
     const now = new Date().toISOString();
     const welcomeId = uid();
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       onboarded: false,
       mode: 'local',
       activeNoteId: welcomeId,
-      collapsedFolders: {},
       sidebarCollapsed: false,
+      sidebarWidth: 248,
+      archiveCollapsed: true,
+      compareCollapsed: false,
+      activeCompareId: null,
+      compareJobs: [],
+      pendingRemoteDeletes: [],
+      groups: defaultGroups(),
       settings: {
         language: 'en',
         theme: 'dark',
         animationIntensity: 'full',
-        hexGutter: false,
         alwaysOnTop: false,
         systemTray: true,
         globalHotkey: 'Alt+Space',
+        localFilePersistence: 'persist', // 'persist' | 'session'
         syncAfterEdit: true,
         syncDebounceSec: 2,
         syncIntervalMin: 1,
@@ -42,7 +58,8 @@
           acrylicOpacity: 0.62
         }
       },
-      google: { clientId: '', accessToken: '', tokenExpiry: 0, email: '', folderId: '', spreadsheetId: '', lastSyncAt: '' },
+      google: { clientId: '', clientSecret: '', accessToken: '', tokenExpiry: 0, name: '', email: '', picture: '', folderId: '', mediaFolderId: '', spreadsheetId: '', lastSyncAt: '' },
+      localProfile: { name: '', email: '' },
       plugins: {
         google_keep: { enabled: false, token: '', folderPath: '', lastSyncAt: '' },
         onenote: { enabled: false, token: '', lastSyncAt: '' },
@@ -57,17 +74,26 @@
           id: welcomeId,
           title: 'Welcome to Byte Notes',
           content:
-            'A calm, keyboard-first writing canvas with a subtle byte-craft soul.\n\n' +
+            'A calm, keyboard-first writing canvas.\n\n' +
             'Tips:\n' +
-            '- Press Enter to feel the gentle spring newline glide.\n' +
-            '- Type / anywhere to insert code blocks, headings, or to-dos.\n' +
-            '- Press Ctrl+\\ for pure Zen canvas mode.\n' +
-            '- Press Ctrl+K to open the Command Palette.\n' +
-            '- Open Settings (⚙) to customize background (Paper, White, Acrylic, Black), fonts, language (EN/TR), System Tray, and Alt+Space hotkey.',
+            '- Press Enter for a smooth spring newline glide.\n' +
+            '- Type / anywhere for code blocks, headings, or to-dos.\n' +
+            '- Drag the sidebar edge narrow to switch into compact vertical Tabs.\n' +
+            '- Right-click any note or group for quick actions, nesting, Archive, and Send.\n' +
+            '- Drop or paste photos directly onto the canvas to position them freely.',
+          groupId: PERSONAL_GROUP_ID,
           folder: 'Personal',
+          order: 0,
           bgStyle: null, fontFamily: null, fontColor: null, fontSize: null,
-          pinned: false, sourceProvider: '', sourceExternalId: '', sourcePath: '',
-          createdAt: now, updatedAt: now, deleted: false, snapshots: []
+          pinned: false, archived: false, deleted: false,
+          tags: [],
+          media: [],
+          isLocalOnly: false,
+          localFilePath: '',
+          fileExt: '',
+          isSessionEphemeral: false,
+          sourceProvider: '', sourceExternalId: '', sourcePath: '',
+          createdAt: now, updatedAt: now
         }
       ]
     };
@@ -77,6 +103,26 @@
   const navHistory = [];
   let navIndex = -1;
   let saveTimer = null;
+
+  function ensureSystemGroups(groups) {
+    const arr = Array.isArray(groups) ? groups.slice() : [];
+    if (!arr.some((g) => g.id === PERSONAL_GROUP_ID)) {
+      arr.unshift({ id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, system: 'personal' });
+    }
+    if (!arr.some((g) => g.id === LOCAL_GROUP_ID)) {
+      arr.push({ id: LOCAL_GROUP_ID, name: 'Local', parentId: null, order: arr.length, collapsed: false, system: 'local' });
+    }
+    return arr;
+  }
+
+  function findOrCreateGroupByName(name) {
+    const clean = (name || 'Personal').trim() || 'Personal';
+    const existing = state.groups.find((g) => g.name.toLowerCase() === clean.toLowerCase());
+    if (existing) return existing.id;
+    const g = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: null, order: state.groups.length, collapsed: false };
+    state.groups.push(g);
+    return g.id;
+  }
 
   function mergeDefaults(loaded) {
     const base = defaultState();
@@ -89,13 +135,40 @@
     Object.keys(base.plugins).forEach((k) => {
       merged.plugins[k] = Object.assign({}, base.plugins[k], (loaded.plugins && loaded.plugins[k]) || {});
     });
+    merged.groups = ensureSystemGroups(loaded.groups);
+    merged.pendingRemoteDeletes = Array.isArray(loaded.pendingRemoteDeletes) ? loaded.pendingRemoteDeletes : [];
+    merged.compareJobs = Array.isArray(loaded.compareJobs) ? loaded.compareJobs : [];
     if (!Array.isArray(merged.notes) || merged.notes.length === 0) merged.notes = base.notes;
+
+    // Migrate legacy notes seamlessly
+    state = merged;
+    merged.notes.forEach((n, idx) => {
+      if (!n.groupId || !merged.groups.some((g) => g.id === n.groupId)) {
+        n.groupId = n.isLocalOnly ? LOCAL_GROUP_ID : findOrCreateGroupByName(n.folder || 'Personal');
+      }
+      if (typeof n.order !== 'number') n.order = idx;
+      if (typeof n.archived !== 'boolean') n.archived = false;
+      if (!Array.isArray(n.tags)) n.tags = [];
+      if (!Array.isArray(n.media)) n.media = [];
+      if (typeof n.isLocalOnly !== 'boolean') n.isLocalOnly = false;
+      if (typeof n.localFilePath !== 'string') n.localFilePath = '';
+      if (typeof n.fileExt !== 'string') n.fileExt = '';
+      if (typeof n.isSessionEphemeral !== 'boolean') n.isSessionEphemeral = false;
+    });
     return merged;
   }
 
   async function init() {
     const loaded = await global.BN_BRIDGE.loadPortableState();
     state = mergeDefaults(loaded);
+
+    // Prune session-ephemeral opened local files on startup
+    if (state.settings.localFilePersistence === 'session') {
+      state.notes = state.notes.filter((n) => !n.isSessionEphemeral);
+    }
+    if (state.notes.filter((n) => !n.deleted && !n.archived).length === 0) {
+      createNote({ title: '', content: '', groupId: PERSONAL_GROUP_ID, select: true });
+    }
     const active = getActiveNote();
     if (active) { navHistory.length = 0; navHistory.push(active.id); navIndex = 0; }
     return state;
@@ -108,13 +181,17 @@
     else saveTimer = setTimeout(() => global.BN_BRIDGE.savePortableState(state), 180);
   }
 
-  function getActiveNotes() { return state.notes.filter((n) => !n.deleted); }
+  function getActiveNotes() { return state.notes.filter((n) => !n.deleted && !n.archived); }
+  function getArchivedNotes() { return state.notes.filter((n) => !n.deleted && n.archived); }
   function getTrashNotes() { return state.notes.filter((n) => n.deleted); }
   function getNoteById(id) { return state.notes.find((n) => n.id === id) || null; }
 
   function getActiveNote() {
     let note = state.notes.find((n) => n.id === state.activeNoteId && !n.deleted);
-    if (!note) { note = state.notes.find((n) => !n.deleted); if (note) state.activeNoteId = note.id; }
+    if (!note) {
+      note = state.notes.find((n) => !n.deleted && !n.archived) || state.notes.find((n) => !n.deleted);
+      if (note) state.activeNoteId = note.id;
+    }
     return note || null;
   }
 
@@ -136,14 +213,110 @@
   function goBack() { if (!canGoBack()) return null; navIndex--; return selectNote(navHistory[navIndex], false); }
   function goForward() { if (!canGoForward()) return null; navIndex++; return selectNote(navHistory[navIndex], false); }
 
+  // Group helpers
+  function getGroupById(id) { return state.groups.find((g) => g.id === id) || null; }
+  function getGroupName(id) { const g = getGroupById(id); return g ? g.name : 'Personal'; }
+
+  function createGroup(name, parentId) {
+    const clean = (name || '').trim();
+    if (!clean) return null;
+    const siblings = state.groups.filter((g) => (g.parentId || null) === (parentId || null));
+    const grp = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: parentId || null, order: siblings.length, collapsed: false };
+    state.groups.push(grp);
+    persist();
+    return grp;
+  }
+
+  function renameGroup(id, newName) {
+    const g = getGroupById(id);
+    const clean = (newName || '').trim();
+    if (!g || !clean || g.system) return null;
+    g.name = clean;
+    state.notes.forEach((n) => { if (n.groupId === id) n.folder = clean; });
+    persist();
+    return g;
+  }
+
+  function isDescendantGroup(potentialChildId, ancestorId) {
+    let cur = getGroupById(potentialChildId);
+    let guard = 0;
+    while (cur && guard++ < 32) {
+      if (cur.id === ancestorId) return true;
+      cur = cur.parentId ? getGroupById(cur.parentId) : null;
+    }
+    return false;
+  }
+
+  function moveGroup(dragId, targetId, position) {
+    const drag = getGroupById(dragId);
+    const target = getGroupById(targetId);
+    if (!drag || !target || dragId === targetId) return false;
+    if (position === 'inside') {
+      if (isDescendantGroup(targetId, dragId)) return false; // prevent cycles
+      drag.parentId = target.id;
+      drag.order = state.groups.filter((g) => g.parentId === target.id && g.id !== dragId).length;
+    } else {
+      const newParent = target.parentId || null;
+      if (newParent && isDescendantGroup(newParent, dragId)) return false;
+      drag.parentId = newParent;
+      const siblings = state.groups
+        .filter((g) => (g.parentId || null) === newParent && g.id !== dragId)
+        .sort((a, b) => a.order - b.order);
+      const tIdx = siblings.findIndex((g) => g.id === targetId);
+      const insertAt = position === 'above' ? Math.max(0, tIdx) : tIdx + 1;
+      siblings.splice(insertAt, 0, drag);
+      siblings.forEach((g, idx) => { g.order = idx; });
+    }
+    persist();
+    return true;
+  }
+
+  function deleteGroup(id) {
+    const g = getGroupById(id);
+    if (!g || g.system) return false;
+    const fallbackParent = g.parentId || PERSONAL_GROUP_ID;
+    state.groups.forEach((child) => { if (child.parentId === id) child.parentId = g.parentId || null; });
+    state.notes.forEach((n) => { if (n.groupId === id) { n.groupId = fallbackParent; n.folder = getGroupName(fallbackParent); } });
+    state.groups = state.groups.filter((x) => x.id !== id);
+    persist();
+    return true;
+  }
+
+  function toggleGroupCollapsed(id) {
+    const g = getGroupById(id);
+    if (!g) return;
+    g.collapsed = !g.collapsed;
+    persist();
+  }
+
   function createNote(opts) {
     const now = new Date().toISOString();
     const o = opts || {};
+    const groupId = o.groupId || (o.isLocalOnly ? LOCAL_GROUP_ID : o.folder ? findOrCreateGroupByName(o.folder) : PERSONAL_GROUP_ID);
+    const inGroup = state.notes.filter((n) => n.groupId === groupId && !n.deleted);
+    const minOrder = inGroup.length ? Math.min(...inGroup.map((n) => n.order || 0)) - 1 : 0;
     const note = {
-      id: o.id || uid(), title: o.title || '', content: o.content || '', folder: o.folder || 'Personal',
+      id: o.id || uid(),
+      title: o.title || '',
+      content: o.content || '',
+      groupId,
+      folder: getGroupName(groupId),
+      order: typeof o.order === 'number' ? o.order : minOrder,
       bgStyle: o.bgStyle || null, fontFamily: o.fontFamily || null, fontColor: o.fontColor || null, fontSize: o.fontSize || null,
-      pinned: !!o.pinned, sourceProvider: o.sourceProvider || '', sourceExternalId: o.sourceExternalId || '', sourcePath: o.sourcePath || '',
-      createdAt: o.createdAt || now, updatedAt: o.updatedAt || now, deleted: false, snapshots: []
+      pinned: !!o.pinned,
+      archived: !!o.archived,
+      deleted: false,
+      tags: Array.isArray(o.tags) ? o.tags.slice() : [],
+      media: Array.isArray(o.media) ? o.media.slice() : [],
+      isLocalOnly: !!o.isLocalOnly || groupId === LOCAL_GROUP_ID,
+      localFilePath: o.localFilePath || '',
+      fileExt: o.fileExt || '',
+      isSessionEphemeral: !!o.isSessionEphemeral,
+      sourceProvider: o.sourceProvider || '',
+      sourceExternalId: o.sourceExternalId || '',
+      sourcePath: o.sourcePath || '',
+      createdAt: o.createdAt || now,
+      updatedAt: o.updatedAt || now
     };
     state.notes.unshift(note);
     if (o.select !== false) selectNote(note.id, true);
@@ -155,6 +328,89 @@
     const note = getNoteById(id);
     if (!note) return null;
     Object.assign(note, patch, { updatedAt: new Date().toISOString() });
+    if (patch.groupId) note.folder = getGroupName(patch.groupId);
+    persist();
+    return note;
+  }
+
+  function duplicateNote(id) {
+    const src = getNoteById(id);
+    if (!src) return null;
+    return createNote({
+      title: (src.title || 'Untitled') + ' (Copy)',
+      content: src.content,
+      groupId: src.groupId,
+      bgStyle: src.bgStyle,
+      fontFamily: src.fontFamily,
+      fontColor: src.fontColor,
+      fontSize: src.fontSize,
+      tags: src.tags.slice(),
+      media: src.media.map((m) => Object.assign({}, m, { id: uid(), driveFileId: '' })),
+      isLocalOnly: src.isLocalOnly,
+      select: true
+    });
+  }
+
+  function moveNoteToLocalGroup(noteId) {
+    const note = getNoteById(noteId);
+    if (!note) return false;
+    const wasCloud = !note.isLocalOnly;
+    note.isLocalOnly = true;
+    note.groupId = LOCAL_GROUP_ID;
+    note.folder = getGroupName(LOCAL_GROUP_ID);
+    note.sourceProvider = '';
+    note.archived = false;
+    note.updatedAt = new Date().toISOString();
+    if (wasCloud && !state.pendingRemoteDeletes.includes(note.id)) {
+      state.pendingRemoteDeletes.push(note.id);
+    }
+    persist(true);
+    return wasCloud;
+  }
+
+  function moveNoteToGroup(noteId, groupId) {
+    if (groupId === LOCAL_GROUP_ID) return moveNoteToLocalGroup(noteId);
+    const note = getNoteById(noteId);
+    if (!note) return false;
+    note.groupId = groupId;
+    note.folder = getGroupName(groupId);
+    note.archived = false;
+    note.updatedAt = new Date().toISOString();
+    persist();
+    return false;
+  }
+
+  function reorderNote(dragId, targetNoteId, position) {
+    const drag = getNoteById(dragId);
+    const target = getNoteById(targetNoteId);
+    if (!drag || !target || dragId === targetNoteId) return false;
+    const movedToLocal = target.groupId === LOCAL_GROUP_ID && !drag.isLocalOnly;
+    if (movedToLocal) moveNoteToLocalGroup(dragId);
+    else {
+      drag.groupId = target.groupId;
+      drag.folder = getGroupName(target.groupId);
+      drag.archived = target.archived;
+    }
+    const siblings = state.notes
+      .filter((n) => !n.deleted && n.groupId === drag.groupId && n.archived === drag.archived && n.id !== dragId)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+    const tIdx = siblings.findIndex((n) => n.id === targetNoteId);
+    const insertAt = position === 'above' ? Math.max(0, tIdx) : tIdx + 1;
+    siblings.splice(insertAt, 0, drag);
+    siblings.forEach((n, idx) => { n.order = idx; });
+    persist();
+    return movedToLocal;
+  }
+
+  function toggleArchiveNote(id) {
+    const note = getNoteById(id);
+    if (!note) return null;
+    note.archived = !note.archived;
+    note.updatedAt = new Date().toISOString();
+    if (note.archived && state.activeNoteId === id) {
+      const next = getActiveNotes()[0];
+      if (next) state.activeNoteId = next.id;
+    }
     persist();
     return note;
   }
@@ -175,25 +431,21 @@
   function deleteNoteForever(id) { state.notes = state.notes.filter((n) => n.id !== id); persist(); }
   function emptyTrash() { state.notes = state.notes.filter((n) => !n.deleted); persist(); }
 
-  function saveSnapshot(id) {
-    const note = getNoteById(id);
-    if (!note) return null;
-    if (!Array.isArray(note.snapshots)) note.snapshots = [];
-    const snap = { id: uid(), timestamp: new Date().toISOString(), title: note.title, content: note.content };
-    note.snapshots.unshift(snap);
-    if (note.snapshots.length > 20) note.snapshots.length = 20;
-    persist();
-    return snap;
-  }
-
-  function restoreSnapshot(noteId, snapId) {
-    const note = getNoteById(noteId);
-    if (!note || !Array.isArray(note.snapshots)) return null;
-    const snap = note.snapshots.find((s) => s.id === snapId);
-    if (!snap) return null;
-    note.title = snap.title; note.content = snap.content; note.updatedAt = new Date().toISOString();
-    persist();
-    return note;
+  function getOriginLabel(note) {
+    if (!note) return 'Local';
+    if (note.isLocalOnly || note.localFilePath || note.groupId === LOCAL_GROUP_ID) return 'Local';
+    const map = {
+      google_keep: 'GoogleKeep',
+      onenote: 'OneNote',
+      apple_notes: 'AppleNotes',
+      notion: 'Notion',
+      obsidian: 'Obsidian',
+      joplin: 'Joplin',
+      evernote: 'Evernote'
+    };
+    if (note.sourceProvider && map[note.sourceProvider]) return map[note.sourceProvider];
+    if (state.mode === 'sync') return 'GoogleDrive';
+    return 'Local';
   }
 
   function getEffectiveStyle(note) {
@@ -208,48 +460,123 @@
     };
   }
 
-  function getFolders() {
-    const set = new Set(['Personal']);
-    getActiveNotes().forEach((n) => { if (n.folder && n.folder.trim()) set.add(n.folder.trim()); });
-    return Array.from(set);
-  }
-
   function upsertExternalNote(ext) {
     let existing = state.notes.find((n) => n.sourceProvider === ext.sourceProvider && n.sourceExternalId === ext.sourceExternalId);
     if (existing) {
       existing.title = ext.title || existing.title;
       if (typeof ext.content === 'string') existing.content = ext.content;
       if (ext.sourcePath) existing.sourcePath = ext.sourcePath;
-      if (ext.folder) existing.folder = ext.folder;
       existing.deleted = false;
       existing.updatedAt = ext.updatedAt || new Date().toISOString();
       persist();
       return existing;
     }
     return createNote({
-      title: ext.title || 'Untitled', content: ext.content || '', folder: ext.folder || 'Imported',
+      title: ext.title || 'Untitled', content: ext.content || '',
+      groupId: findOrCreateGroupByName(ext.folder || 'Imported'),
       sourceProvider: ext.sourceProvider, sourceExternalId: ext.sourceExternalId, sourcePath: ext.sourcePath || '',
       createdAt: ext.createdAt, updatedAt: ext.updatedAt, select: false
     });
   }
 
+  function openOrCreateLocalFileNote(filePath, content) {
+    const norm = String(filePath || '').trim();
+    if (!norm) return null;
+    const existing = state.notes.find((n) => !n.deleted && n.localFilePath && n.localFilePath.toLowerCase() === norm.toLowerCase());
+    const name = norm.split(/[\\/]/).pop() || 'file.txt';
+    const dot = name.lastIndexOf('.');
+    const ext = dot !== -1 ? name.slice(dot).toLowerCase() : '';
+    const ephemeral = state.settings.localFilePersistence === 'session';
+    if (existing) {
+      existing.title = name;
+      existing.content = content;
+      existing.isLocalOnly = true;
+      existing.groupId = LOCAL_GROUP_ID;
+      existing.folder = getGroupName(LOCAL_GROUP_ID);
+      existing.fileExt = ext;
+      existing.isSessionEphemeral = ephemeral;
+      existing.archived = false;
+      existing.updatedAt = new Date().toISOString();
+      selectNote(existing.id, true);
+      persist(true);
+      return existing;
+    }
+    return createNote({
+      title: name,
+      content: content || '',
+      groupId: LOCAL_GROUP_ID,
+      isLocalOnly: true,
+      localFilePath: norm,
+      fileExt: ext,
+      isSessionEphemeral: ephemeral,
+      select: true
+    });
+  }
+
   function exportAll(format) {
     const notes = getActiveNotes();
-    if (format === 'json') return { filename: 'bytenotes-export.json', mime: 'application/json', content: JSON.stringify({ exportedAt: new Date().toISOString(), notes }, null, 2) };
+    if (format === 'json') return { filename: 'bytenotes-export.json', mime: 'application/json', content: JSON.stringify({ exportedAt: new Date().toISOString(), groups: state.groups, notes }, null, 2) };
     if (format === 'csv') {
       const esc = (v) => '"' + String(v || '').replace(/"/g, '""') + '"';
-      const header = 'id,title,folder,source_provider,created_at,updated_at,content';
-      const rows = notes.map((n) => [n.id, n.title, n.folder, n.sourceProvider, n.createdAt, n.updatedAt, n.content].map(esc).join(','));
+      const header = 'id,title,group,origin,tags,created_at,updated_at,content';
+      const rows = notes.map((n) => [n.id, n.title, getGroupName(n.groupId), getOriginLabel(n), (n.tags || []).join(';'), n.createdAt, n.updatedAt, n.content].map(esc).join(','));
       return { filename: 'bytenotes-export.csv', mime: 'text/csv', content: [header].concat(rows).join('\n') };
     }
     const md = notes.map((n) => `# ${n.title || 'Untitled'}\n\n${n.content || ''}\n`).join('\n---\n\n');
     return { filename: 'bytenotes-export.md', mime: 'text/markdown', content: md };
   }
 
+  function createCompareJob(opts) {
+    const o = opts || {};
+    const job = {
+      id: 'cmp_' + uid().slice(0, 8),
+      kind: o.kind || 'notes', // 'notes' | 'folders'
+      title: o.title || 'Compare',
+      leftNoteId: o.leftNoteId || '',
+      rightNoteId: o.rightNoteId || '',
+      leftFolderPath: o.leftFolderPath || '',
+      rightFolderPath: o.rightFolderPath || '',
+      filter: 'all',
+      ignoreWhitespace: false,
+      ignoreCase: false,
+      folderSearch: '',
+      isCompare: true,
+      isLocalOnly: true
+    };
+    state.compareJobs.push(job);
+    state.activeCompareId = job.id;
+    persist();
+    return job;
+  }
+
+  function getActiveCompareJob() {
+    if (!state.activeCompareId) return null;
+    return state.compareJobs.find((j) => j.id === state.activeCompareId) || null;
+  }
+
+  function selectCompareJob(id) {
+    const job = state.compareJobs.find((j) => j.id === id) || null;
+    state.activeCompareId = job ? job.id : null;
+    persist();
+    return job;
+  }
+
+  function closeCompareJob(id) {
+    state.compareJobs = state.compareJobs.filter((j) => j.id !== id);
+    if (state.activeCompareId === id) {
+      state.activeCompareId = state.compareJobs.length ? state.compareJobs[state.compareJobs.length - 1].id : null;
+    }
+    persist();
+  }
+
   global.BN_STORAGE = {
-    uid, init, getState, persist, getActiveNotes, getTrashNotes, getNoteById, getActiveNote,
-    selectNote, canGoBack, canGoForward, goBack, goForward, createNote, updateNote,
-    moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, saveSnapshot, restoreSnapshot,
-    getEffectiveStyle, getFolders, upsertExternalNote, exportAll
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, uid, init, getState, persist,
+    getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
+    selectNote, canGoBack, canGoForward, goBack, goForward,
+    getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed,
+    createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote,
+    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash,
+    createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob,
+    getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll
   };
 })(window);

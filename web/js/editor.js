@@ -1,7 +1,7 @@
 /* ==========================================================================
-   Byte Notes — Hybrid Editor Engine
+   Byte Notes v2.1 — Hybrid Editor Engine & Free-Positioned Photo Layer
    Smooth Enter-key spring glide, luminous caret, pixel-exact search highlight
-   mirror, 0x00 hex gutter, hover telemetry, and slash commands.
+   mirror, slash commands, and free-positioned draggable/resizable photos.
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -16,22 +16,26 @@
     { id: 'date', trigger: '/date', labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 }
   ];
 
-  let textarea, mirror, caretEl, fxLayer, hexGutter, bodyWrap, telemetryEl, slashMenu, searchBar, searchCountEl;
+  let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage;
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null;
-  let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [], onContentChanged = null;
+  let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
+  let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null;
 
   function init(callbacks) {
     onContentChanged = callbacks && callbacks.onChange;
+    onMediaAdded = callbacks && callbacks.onMediaAdded;
+    onMediaUpdated = callbacks && callbacks.onMediaUpdated;
+
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
     caretEl = document.getElementById('bnCaret');
     fxLayer = document.getElementById('newlineFxLayer');
-    hexGutter = document.getElementById('hexGutter');
-    bodyWrap = document.getElementById('editorBodyWrap');
     telemetryEl = document.getElementById('canvasTelemetry');
     slashMenu = document.getElementById('slashMenu');
     searchBar = document.getElementById('editorSearchBar');
     searchCountEl = document.getElementById('editorSearchCount');
+    mediaLayer = document.getElementById('noteMediaLayer');
+    editorStage = document.getElementById('editorStage');
 
     textarea.addEventListener('input', handleInput);
     textarea.addEventListener('keydown', handleKeyDown);
@@ -39,6 +43,47 @@
     textarea.addEventListener('click', handleCaretMove);
     textarea.addEventListener('focus', () => { textarea.classList.add('custom-caret-active'); updateCaretPosition(); caretEl.classList.add('visible'); });
     textarea.addEventListener('blur', () => { caretEl.classList.remove('visible'); setTimeout(closeSlashMenu, 140); });
+
+    // Paste images directly onto canvas
+    textarea.addEventListener('paste', (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      const imageFiles = [];
+      for (const item of Array.from(items)) {
+        if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) imageFiles.push(f);
+        }
+      }
+      if (imageFiles.length && typeof onMediaAdded === 'function') {
+        e.preventDefault();
+        onMediaAdded(imageFiles);
+      }
+    });
+
+    // Drag & drop image files onto editor stage
+    editorStage.addEventListener('dragover', (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        e.preventDefault();
+      }
+    });
+    editorStage.addEventListener('drop', (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      const imgs = Array.from(files).filter((f) => f.type && f.type.startsWith('image/'));
+      if (imgs.length && typeof onMediaAdded === 'function') {
+        e.preventDefault();
+        const rect = editorStage.getBoundingClientRect();
+        const dropX = Math.max(12, Math.round(e.clientX - rect.left - 110));
+        const dropY = Math.max(12, Math.round(e.clientY - rect.top - 70));
+        onMediaAdded(imgs, dropX, dropY);
+        return;
+      }
+      if (global.BN_BRIDGE.isDesktop && global.chrome && global.chrome.webview && typeof global.chrome.webview.postMessageWithAdditionalObjects === 'function') {
+        e.preventDefault();
+        global.chrome.webview.postMessageWithAdditionalObjects(JSON.stringify({ action: 'osDrop', target: 'editor' }), files);
+      }
+    });
 
     document.getElementById('btnMatchPrev').addEventListener('click', () => jumpMatch(-1));
     document.getElementById('btnMatchNext').addEventListener('click', () => jumpMatch(1));
@@ -52,19 +97,17 @@
 
   function autoResize() {
     textarea.style.height = 'auto';
-    const nextH = Math.max(textarea.scrollHeight, window.innerHeight * 0.62);
-    textarea.style.height = nextH + 'px';
-    mirror.style.height = nextH + 'px';
+    let minH = Math.max(textarea.scrollHeight, window.innerHeight * 0.62);
+    // Ensure editor stage grows tall enough to contain all free-positioned photos
+    if (mediaLayer) {
+      mediaLayer.querySelectorAll('.note-media-item').forEach((el) => {
+        const bottom = (parseFloat(el.style.top) || 0) + (parseFloat(el.style.height) || 180) + 40;
+        if (bottom > minH) minH = bottom;
+      });
+    }
+    textarea.style.height = minH + 'px';
+    mirror.style.height = minH + 'px';
   }
-
-  function updateHexGutter() {
-    const lines = (textarea.value || '').split('\n').length;
-    const html = [];
-    for (let i = 0; i < lines; i++) html.push('<span>0x' + i.toString(16).toUpperCase().padStart(2, '0') + '</span>');
-    hexGutter.innerHTML = html.join('');
-  }
-
-  function setHexGutterVisible(show) { bodyWrap.classList.toggle('show-gutter', !!show); if (show) updateHexGutter(); }
 
   function updateTelemetry() {
     const val = textarea.value || '';
@@ -137,7 +180,6 @@
 
   function handleInput() {
     autoResize(); renderMirror(); updateTelemetry();
-    if (bodyWrap.classList.contains('show-gutter')) updateHexGutter();
     caretEl.classList.add('typing');
     if (typingTimer) clearTimeout(typingTimer);
     typingTimer = setTimeout(() => caretEl.classList.remove('typing'), 420);
@@ -182,13 +224,120 @@
 
   function closeSlashMenu() { slashOpen = false; slashMenu.classList.remove('visible'); }
 
-  function loadValue(content, query) {
+  // ------------------------------------------------------------------------
+  // Free-Positioned Photo Renderer & Drag/Resize Interaction
+  // ------------------------------------------------------------------------
+  function renderMedia(note) {
+    if (!mediaLayer) return;
+    mediaLayer.innerHTML = '';
+    const items = (note && Array.isArray(note.media)) ? note.media : [];
+    const t = global.BN_I18N.t;
+
+    items.forEach((m) => {
+      const box = document.createElement('div');
+      box.className = 'note-media-item';
+      box.dataset.mediaId = m.id;
+      box.style.left = Math.round(m.x || 24) + 'px';
+      box.style.top = Math.round(m.y || 24) + 'px';
+      box.style.width = Math.round(m.width || 240) + 'px';
+      box.style.height = Math.round(m.height || 180) + 'px';
+      box.style.zIndex = String(m.zIndex || 1);
+
+      const img = document.createElement('img');
+      img.src = m.dataUrl || '';
+      img.alt = m.name || 'photo';
+      box.appendChild(img);
+
+      const bar = document.createElement('div');
+      bar.className = 'media-toolbar';
+      bar.innerHTML =
+        `<button type="button" data-mact="front" title="${t('mediaBringFront')}">⤒</button>` +
+        `<button type="button" data-mact="download" title="${t('mediaDownload')}">⬇</button>` +
+        `<button type="button" class="del" data-mact="remove" title="${t('mediaRemove')}">✕</button>`;
+      box.appendChild(bar);
+
+      const handle = document.createElement('div');
+      handle.className = 'media-resize-handle';
+      box.appendChild(handle);
+
+      // Toolbar actions
+      bar.querySelector('[data-mact="front"]').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const maxZ = Math.max(1, ...items.map((x) => x.zIndex || 1));
+        m.zIndex = maxZ + 1;
+        box.style.zIndex = String(m.zIndex);
+        if (typeof onMediaUpdated === 'function') onMediaUpdated();
+      });
+      bar.querySelector('[data-mact="download"]').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (!m.dataUrl) return;
+        const a = document.createElement('a');
+        a.href = m.dataUrl; a.download = m.name || 'photo.png';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      });
+      bar.querySelector('[data-mact="remove"]').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        note.media = note.media.filter((x) => x.id !== m.id);
+        renderMedia(note);
+        if (typeof onMediaUpdated === 'function') onMediaUpdated();
+      });
+
+      // Drag to move
+      box.addEventListener('mousedown', (ev) => {
+        if (ev.target.closest('.media-toolbar') || ev.target === handle) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const startX = ev.clientX, startY = ev.clientY;
+        const origX = m.x || 0, origY = m.y || 0;
+        box.classList.add('dragging');
+        const onMove = (mv) => {
+          m.x = Math.max(0, Math.round(origX + (mv.clientX - startX)));
+          m.y = Math.max(0, Math.round(origY + (mv.clientY - startY)));
+          box.style.left = m.x + 'px';
+          box.style.top = m.y + 'px';
+        };
+        const onUp = () => {
+          box.classList.remove('dragging');
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          autoResize();
+          if (typeof onMediaUpdated === 'function') onMediaUpdated();
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+
+      // Drag handle to resize
+      handle.addEventListener('mousedown', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const startX = ev.clientX, startY = ev.clientY;
+        const origW = m.width || 240, origH = m.height || 180;
+        const onMove = (mv) => {
+          m.width = Math.max(80, Math.round(origW + (mv.clientX - startX)));
+          m.height = Math.max(60, Math.round(origH + (mv.clientY - startY)));
+          box.style.width = m.width + 'px';
+          box.style.height = m.height + 'px';
+        };
+        const onUp = () => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          autoResize();
+          if (typeof onMediaUpdated === 'function') onMediaUpdated();
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+
+      mediaLayer.appendChild(box);
+    });
+    autoResize();
+  }
+
+  function loadValue(content, query, note) {
     textarea.value = content || ''; currentQuery = query || ''; activeMatchIdx = 0;
-    autoResize(); renderMirror(); updateTelemetry();
-    if (bodyWrap.classList.contains('show-gutter')) updateHexGutter();
-    updateCaretPosition();
+    renderMedia(note);
+    autoResize(); renderMirror(); updateTelemetry(); updateCaretPosition();
     if (currentQuery && matchCount > 0) setTimeout(scrollToActiveMatch, 60);
   }
 
-  global.BN_EDITOR = { init, loadValue, setSearchHighlight, setHexGutterVisible, autoResize, updateCaretPosition };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition };
 })(window);

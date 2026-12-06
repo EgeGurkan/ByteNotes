@@ -1,52 +1,110 @@
 /* ==========================================================================
-   Byte Notes — Google OAuth 2.0 + Drive v3 + Sheets v4 Sync Engine
-   Folder: Drive / ByteNotes  ->  Spreadsheet: ByteNotes (Notes + Settings)
-   CRITICAL RULE: External service notes store ONLY style metadata + reference
-   in the ByteNotes Sheet, with `content` strictly empty ("").
+   Byte Notes v2.1 — Google OAuth 2.0 (PKCE) + Drive v3 (ByteNotes\Media) + Sheets v4
+   Strictly Private Drive storage (NO public permissions ever).
+   - Native cloud notes -> Notes!A1:R (including tags_json, media_json, archived, group_id)
+   - External service notes -> style metadata + reference only (content strictly "")
+   - Local-only notes (isLocalOnly) -> NEVER uploaded; pendingRemoteDeletes removed from Sheet
    ========================================================================== */
 (function (global) {
   'use strict';
 
-  const SCOPES = ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/spreadsheets'].join(' ');
-  const NOTES_HEADERS = ['id', 'title', 'content', 'folder', 'bg_style', 'font_family', 'font_color', 'font_size', 'pinned', 'source_provider', 'source_external_id', 'created_at', 'updated_at', 'deleted'];
+  const SCOPES = [
+    'openid',
+    'email',
+    'profile',
+    'https://www.googleapis.com/auth/drive.file',
+    'https://www.googleapis.com/auth/spreadsheets'
+  ].join(' ');
+  const NOTES_HEADERS = [
+    'id', 'title', 'content', 'folder',
+    'bg_style', 'font_family', 'font_color', 'font_size',
+    'pinned', 'source_provider', 'source_external_id',
+    'created_at', 'updated_at', 'deleted',
+    'tags_json', 'media_json', 'archived', 'group_id'
+  ];
+
+  const apiHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://www.googleapis.com');
+  const sheetsHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://sheets.googleapis.com');
 
   async function apiRequest(url, options) {
     const state = global.BN_STORAGE.getState();
     const token = state.google.accessToken;
     if (!token) throw new Error('Not signed in to Google.');
     const opts = options || {};
-    const headers = Object.assign({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, opts.headers || {});
-    const res = await global.BN_BRIDGE.httpFetch(url, { method: opts.method || 'GET', headers, body: opts.body ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : null });
+    const headers = Object.assign({ Authorization: 'Bearer ' + token }, opts.bodyBase64 ? {} : { 'Content-Type': 'application/json' }, opts.headers || {});
+    const res = await global.BN_BRIDGE.httpFetch(url, {
+      method: opts.method || 'GET',
+      headers,
+      body: opts.body ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : null,
+      bodyBase64: opts.bodyBase64 || null,
+      responseType: opts.responseType || 'text'
+    });
     if (!res.ok) {
       let detail = res.body || ('HTTP ' + res.status);
       try { const parsed = JSON.parse(res.body); if (parsed.error && parsed.error.message) detail = parsed.error.message; } catch (_) {}
       throw new Error('Google API (' + res.status + '): ' + detail);
     }
+    if (opts.responseType === 'base64') return res.body || '';
     return res.body ? JSON.parse(res.body) : {};
   }
 
-  async function signIn(clientId, directToken) {
+  async function fetchUserProfile() {
+    const state = global.BN_STORAGE.getState();
+    if (!state.google.accessToken) return null;
+    try {
+      const info = await apiRequest(apiHost() + '/oauth2/v3/userinfo');
+      if (info && typeof info === 'object') {
+        state.google.name = info.name || info.given_name || state.google.name || '';
+        state.google.email = info.email || state.google.email || '';
+        state.google.picture = info.picture || state.google.picture || '';
+        global.BN_STORAGE.persist(true);
+        return info;
+      }
+    } catch (err) {
+      console.warn('Google userinfo fetch skipped:', err);
+    }
+    return null;
+  }
+
+  async function signIn(clientId, directToken, clientSecret, promptMode) {
     const state = global.BN_STORAGE.getState();
     if (clientId) state.google.clientId = clientId.trim();
-    if (directToken && directToken.trim()) { state.google.accessToken = directToken.trim(); state.google.tokenExpiry = Date.now() + 3500 * 1000; global.BN_STORAGE.persist(true); return { ok: true }; }
+    if (typeof clientSecret === 'string') state.google.clientSecret = clientSecret.trim();
+
+    if (directToken && directToken.trim()) {
+      state.google.accessToken = directToken.trim();
+      state.google.tokenExpiry = Date.now() + 3500 * 1000;
+      global.BN_STORAGE.persist(true);
+      await fetchUserProfile();
+      return { ok: true };
+    }
     if (!state.google.clientId) throw new Error('Please enter a Google OAuth Client ID or a direct Access Token.');
     if (global.BN_BRIDGE.isDesktop) {
-      const res = await global.BN_BRIDGE.startGoogleOAuthDesktop(state.google.clientId, SCOPES);
+      const res = await global.BN_BRIDGE.startGoogleOAuthDesktop(state.google.clientId, SCOPES, state.google.clientSecret || '');
       if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
-      state.google.accessToken = res.access_token; state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000; global.BN_STORAGE.persist(true); return { ok: true };
+      state.google.accessToken = res.access_token;
+      state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
+      global.BN_STORAGE.persist(true);
+      await fetchUserProfile();
+      return { ok: true };
     }
     const redirectUri = global.location.origin + global.location.pathname;
-    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&prompt=consent';
+    const promptParam = promptMode || 'select_account consent';
+    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&prompt=' + encodeURIComponent(promptParam);
     return new Promise((resolve, reject) => {
       const popup = global.open(authUrl, 'bytenotes_google_oauth', 'width=520,height=640');
       if (!popup) { reject(new Error('Popup blocked. Allow popups or paste a direct Access Token.')); return; }
-      const timer = setInterval(() => {
+      const timer = setInterval(async () => {
         try {
           if (popup.closed) { clearInterval(timer); reject(new Error('Google sign-in popup was closed.')); return; }
           if (popup.location.hash && popup.location.hash.includes('access_token=')) {
             const params = new URLSearchParams(popup.location.hash.slice(1));
             clearInterval(timer); popup.close();
-            state.google.accessToken = params.get('access_token'); state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000; global.BN_STORAGE.persist(true); resolve({ ok: true });
+            state.google.accessToken = params.get('access_token');
+            state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
+            global.BN_STORAGE.persist(true);
+            await fetchUserProfile();
+            resolve({ ok: true });
           }
         } catch (_) {}
       }, 350);
@@ -55,7 +113,9 @@
 
   function signOut() {
     const state = global.BN_STORAGE.getState();
-    state.google.accessToken = ''; state.google.tokenExpiry = 0; state.google.folderId = ''; state.google.spreadsheetId = '';
+    state.google.accessToken = ''; state.google.tokenExpiry = 0;
+    state.google.name = ''; state.google.email = ''; state.google.picture = '';
+    state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.spreadsheetId = '';
     global.BN_STORAGE.persist(true);
   }
 
@@ -63,44 +123,140 @@
     const state = global.BN_STORAGE.getState();
     if (state.google.folderId) return state.google.folderId;
     const q = encodeURIComponent("name='ByteNotes' and mimeType='application/vnd.google-apps.folder' and trashed=false");
-    const list = await apiRequest(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
     if (list.files && list.files.length > 0) { state.google.folderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.folderId; }
-    const created = await apiRequest('https://www.googleapis.com/drive/v3/files', { method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.folder' } });
+    const created = await apiRequest(`${apiHost()}/drive/v3/files`, { method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.folder' } });
     state.google.folderId = created.id; global.BN_STORAGE.persist(); return state.google.folderId;
+  }
+
+  async function ensureMediaFolder(parentFolderId) {
+    const state = global.BN_STORAGE.getState();
+    if (state.google.mediaFolderId) return state.google.mediaFolderId;
+    const q = encodeURIComponent(`name='Media' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
+    if (list.files && list.files.length > 0) { state.google.mediaFolderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.mediaFolderId; }
+    const created = await apiRequest(`${apiHost()}/drive/v3/files`, {
+      method: 'POST', body: { name: 'Media', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
+    });
+    state.google.mediaFolderId = created.id; global.BN_STORAGE.persist(); return state.google.mediaFolderId;
   }
 
   async function ensureByteNotesSpreadsheet(folderId) {
     const state = global.BN_STORAGE.getState();
     if (state.google.spreadsheetId) return state.google.spreadsheetId;
     const q = encodeURIComponent(`name='ByteNotes' and '${folderId}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`);
-    const list = await apiRequest(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
     if (list.files && list.files.length > 0) { state.google.spreadsheetId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.spreadsheetId; }
-    const createdFile = await apiRequest('https://www.googleapis.com/drive/v3/files?fields=id', {
+    const createdFile = await apiRequest(`${apiHost()}/drive/v3/files?fields=id`, {
       method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.spreadsheet', parents: [folderId] }
     });
     const sheetId = createdFile.id;
-    await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}:batchUpdate`, {
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}:batchUpdate`, {
       method: 'POST',
       body: { requests: [{ updateSheetProperties: { properties: { sheetId: 0, title: 'Notes' }, fields: 'title' } }, { addSheet: { properties: { title: 'Settings' } } }] }
     });
     state.google.spreadsheetId = sheetId; global.BN_STORAGE.persist(); return sheetId;
   }
 
+  function concatUint8Arrays(chunks) {
+    const total = chunks.reduce((s, a) => s + a.length, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    chunks.forEach((a) => { out.set(a, off); off += a.length; });
+    return out;
+  }
+
+  function uint8ToBase64(u8) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  async function uploadMediaItemToDrive(mediaItem, mediaFolderId) {
+    if (mediaItem.driveFileId || !mediaItem.dataUrl) return mediaItem.driveFileId || '';
+    const comma = mediaItem.dataUrl.indexOf(',');
+    if (comma === -1) return '';
+    const rawB64 = mediaItem.dataUrl.slice(comma + 1);
+    const binStr = atob(rawB64);
+    const imgBytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) imgBytes[i] = binStr.charCodeAt(i);
+
+    const boundary = 'bn_media_' + Date.now().toString(36);
+    const enc = new TextEncoder();
+    const metaJson = JSON.stringify({
+      name: mediaItem.name || (mediaItem.id + '.png'),
+      mimeType: mediaItem.mimeType || 'image/png',
+      parents: [mediaFolderId]
+    });
+    const part1 = enc.encode(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metaJson}\r\n` +
+      `--${boundary}\r\nContent-Type: ${mediaItem.mimeType || 'image/png'}\r\n\r\n`
+    );
+    const part2 = enc.encode(`\r\n--${boundary}--`);
+    const bodyBytes = concatUint8Arrays([part1, imgBytes, part2]);
+
+    const uploaded = await apiRequest(`${apiHost()}/upload/drive/v3/files?uploadType=multipart&fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      bodyBase64: uint8ToBase64(bodyBytes)
+    });
+    mediaItem.driveFileId = uploaded.id || '';
+    return mediaItem.driveFileId;
+  }
+
+  async function downloadMissingMedia(note) {
+    if (!note || !Array.isArray(note.media)) return;
+    for (const m of note.media) {
+      if (m.driveFileId && !m.dataUrl) {
+        try {
+          const b64 = await apiRequest(
+            `${apiHost()}/drive/v3/files/${encodeURIComponent(m.driveFileId)}?alt=media`,
+            { responseType: 'base64' }
+          );
+          if (b64) m.dataUrl = `data:${m.mimeType || 'image/png'};base64,${b64}`;
+        } catch (err) {
+          console.warn('Media download failed for', m.driveFileId, err);
+        }
+      }
+    }
+  }
+
   function serializeNoteToSheetRow(note) {
     const isExternal = !!(note.sourceProvider && note.sourceProvider.trim());
+    const mediaMeta = (note.media || []).map((m) => ({
+      id: m.id, x: m.x, y: m.y, width: m.width, height: m.height, zIndex: m.zIndex || 1,
+      name: m.name || '', mimeType: m.mimeType || 'image/png', driveFileId: m.driveFileId || ''
+    }));
     return [
-      note.id || '', note.title || '', isExternal ? '' : (note.content || ''), note.folder || 'Personal',
+      note.id || '', note.title || '', isExternal ? '' : (note.content || ''),
+      global.BN_STORAGE.getGroupName(note.groupId) || note.folder || 'Personal',
       note.bgStyle || '', note.fontFamily || '', note.fontColor || '', note.fontSize != null ? String(note.fontSize) : '',
-      note.pinned ? 'true' : 'false', note.sourceProvider || '', note.sourceExternalId || '', note.createdAt || '', note.updatedAt || '', note.deleted ? 'true' : 'false'
+      note.pinned ? 'true' : 'false', note.sourceProvider || '', note.sourceExternalId || '',
+      note.createdAt || '', note.updatedAt || '', note.deleted ? 'true' : 'false',
+      JSON.stringify(note.tags || []),
+      isExternal ? '[]' : JSON.stringify(mediaMeta),
+      note.archived ? 'true' : 'false',
+      note.groupId || global.BN_STORAGE.PERSONAL_GROUP_ID
     ];
   }
 
   function deserializeRowToNote(row) {
+    let tags = [], media = [];
+    try { if (row[14]) tags = JSON.parse(row[14]); } catch (_) {}
+    try { if (row[15]) media = JSON.parse(row[15]); } catch (_) {}
     return {
       id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: row[3] || 'Personal',
       bgStyle: row[4] || null, fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
-      createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true', snapshots: []
+      createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
+      tags: Array.isArray(tags) ? tags : [],
+      media: Array.isArray(media) ? media : [],
+      archived: row[16] === 'true',
+      groupId: row[17] || global.BN_STORAGE.findOrCreateGroupByName(row[3] || 'Personal'),
+      isLocalOnly: false, localFilePath: '', fileExt: '', isSessionEphemeral: false
     };
   }
 
@@ -108,33 +264,72 @@
     const state = global.BN_STORAGE.getState();
     if (state.mode !== 'sync') return { skipped: true };
     if (!state.google.accessToken) throw new Error('Google account not connected.');
+
     const folderId = await ensureByteNotesFolder();
+    const mediaFolderId = await ensureMediaFolder(folderId);
     const spreadsheetId = await ensureByteNotesSpreadsheet(folderId);
-    const remote = await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:N`);
+
+    const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
+
+    // 1. Pull remote rows from Notes!A1:R
+    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:R`);
     const remoteMap = new Map();
-    (remote.values || []).slice(1).forEach((r) => { if (r && r[0]) remoteMap.set(r[0], deserializeRowToNote(r)); });
+    (remote.values || []).slice(1).forEach((r) => {
+      if (r && r[0] && !pendingDeleteSet.has(r[0])) remoteMap.set(r[0], deserializeRowToNote(r));
+    });
+
     const localMap = new Map();
     state.notes.forEach((n) => localMap.set(n.id, n));
-    remoteMap.forEach((rNote, id) => {
+
+    // 2. Merge remote notes (skipping any note moved to Local via pendingRemoteDeletes)
+    for (const [id, rNote] of remoteMap.entries()) {
       const lNote = localMap.get(id);
-      if (!lNote) state.notes.push(rNote);
-      else if ((Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0)) {
+      if (!lNote) {
+        await downloadMissingMedia(rNote);
+        state.notes.push(rNote);
+      } else if (!lNote.isLocalOnly && (Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0)) {
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
         lNote.title = rNote.title;
         if (!isExternal) lNote.content = rNote.content;
-        lNote.folder = rNote.folder; lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
-        lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize; lNote.pinned = rNote.pinned;
+        lNote.folder = rNote.folder; lNote.groupId = rNote.groupId;
+        lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
+        lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize;
+        lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
+        lNote.tags = rNote.tags;
+        // Preserve already-downloaded dataUrls when merging media metadata
+        const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
+        lNote.media = (rNote.media || []).map((m) => Object.assign({}, m, { dataUrl: m.dataUrl || prevDataById.get(m.id) || '' }));
+        await downloadMissingMedia(lNote);
         lNote.sourceProvider = rNote.sourceProvider || lNote.sourceProvider;
         lNote.sourceExternalId = rNote.sourceExternalId || lNote.sourceExternalId;
         lNote.updatedAt = rNote.updatedAt; lNote.deleted = rNote.deleted;
       }
-    });
-    const values = [NOTES_HEADERS].concat(state.notes.map(serializeNoteToSheetRow));
-    await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:N?valueInputOption=RAW`, { method: 'PUT', body: { range: 'Notes!A1:N', majorDimension: 'ROWS', values } });
+    }
 
+    // 3. Upload any missing photo binaries into ByteNotes\Media for cloud-eligible native notes
+    const cloudNotes = state.notes.filter((n) => !n.isLocalOnly && !n.isCompare && !pendingDeleteSet.has(n.id));
+    for (const n of cloudNotes) {
+      if (!n.sourceProvider && Array.isArray(n.media) && n.media.length) {
+        for (const m of n.media) {
+          if (!m.driveFileId && m.dataUrl) {
+            await uploadMediaItemToDrive(m, mediaFolderId);
+          }
+        }
+      }
+    }
+
+    // 4. Clear old sheet rows (ensuring pendingRemoteDeletes are truly removed) and write fresh Notes!A1:R
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:R:clear`, { method: 'POST', body: {} });
+    const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:R?valueInputOption=RAW`, {
+      method: 'PUT', body: { range: 'Notes!A1:R', majorDimension: 'ROWS', values }
+    });
+    state.pendingRemoteDeletes = [];
+
+    // 5. Pull/Push Settings tab (including groups hierarchy)
     let settingsPulled = false;
     try {
-      const remoteSettingsRes = await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
+      const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
       let remoteSettingsJson = '', remoteUpdatedAt = '';
       (remoteSettingsRes.values || []).forEach((r) => {
         if (r && r[0] === 'settings_json' && r[1]) remoteSettingsJson = r[1];
@@ -154,15 +349,15 @@
     if (!settingsPulled) {
       const nowIso = new Date().toISOString();
       state.settings.updatedAt = nowIso;
-      await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
         method: 'PUT', body: { range: 'Settings!A1:B3', majorDimension: 'ROWS', values: [['key', 'value'], ['settings_json', JSON.stringify(state.settings)], ['updated_at', nowIso]] }
       });
     }
 
     state.google.lastSyncAt = new Date().toISOString();
     global.BN_STORAGE.persist(true);
-    return { ok: true, count: state.notes.length, settingsPulled };
+    return { ok: true, count: cloudNotes.length, settingsPulled };
   }
 
-  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

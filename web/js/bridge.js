@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes — Unified Platform Bridge (Windows WebView2 / Android / Web)
+   Byte Notes v2.1 — Unified Platform Bridge (Windows WebView2 / Android / Web)
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -33,9 +33,7 @@
         } else if (msg.event) {
           emitHostEvent(msg.event, msg.data);
         }
-      } catch (e) {
-        console.error('Bridge parse error:', e);
-      }
+      } catch (e) { console.error('Bridge parse error:', e); }
     });
   }
 
@@ -47,7 +45,7 @@
       const id = 'req_' + (reqSeq++);
       const timer = setTimeout(() => {
         if (pending.has(id)) { pending.delete(id); reject(new Error('Host request timeout: ' + action)); }
-      }, 30000);
+      }, 45000);
       pending.set(id, {
         resolve: (val) => { clearTimeout(timer); resolve(val); },
         reject: (err) => { clearTimeout(timer); reject(err); }
@@ -97,6 +95,28 @@
   function updateTrayLocale(labels) { return isDesktop ? invokeDesktop('updateTrayLocale', labels) : Promise.resolve({ ok: true }); }
   function setGlobalHotkey(shortcut) { return isDesktop ? invokeDesktop('setHotkey', { shortcut }) : Promise.resolve({ registered: false, desktopOnly: true }); }
 
+  // Default Editor & Local-File Bridge
+  function getDefaultEditorStatus() { return isDesktop ? invokeDesktop('getDefaultEditorStatus', {}) : Promise.resolve({ registered: [], desktopOnly: true }); }
+  function registerDefaultEditor(extensions) { return isDesktop ? invokeDesktop('registerDefaultEditor', { extensions }) : Promise.resolve({ ok: false }); }
+  function unregisterDefaultEditor(extensions) { return isDesktop ? invokeDesktop('unregisterDefaultEditor', { extensions }) : Promise.resolve({ ok: false }); }
+  function openDefaultAppsSettings() { return isDesktop ? invokeDesktop('openDefaultAppsSettings', {}) : Promise.resolve({ ok: false }); }
+  function fileExistsAndRead(path) { return isDesktop ? invokeDesktop('fileExistsAndRead', { path }) : Promise.resolve({ exists: false }); }
+  function saveLocalFile(path, content) { return isDesktop ? invokeDesktop('saveLocalFile', { path, content }) : Promise.resolve({ ok: false }); }
+  function runLocalScript(path, mode) { return isDesktop ? invokeDesktop('runLocalScript', { path, mode }) : Promise.resolve({ ok: false }); }
+  function saveFileDialog(filename, content) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content }) : Promise.resolve({ saved: false }); }
+  function scanFolderWithSha256(path) { return isDesktop ? invokeDesktop('scanFolderWithSha256', { path }) : Promise.resolve({ files: [] }); }
+  function copyFileBridge(srcPath, destPath) { return isDesktop ? invokeDesktop('copyFileBridge', { srcPath, destPath }) : Promise.resolve({ ok: false }); }
+  function readTextFileBridge(path) { return isDesktop ? invokeDesktop('readTextFileBridge', { path }) : Promise.resolve({ content: '' }); }
+  function notifyWebReady() { if (isDesktop) invokeDesktop('webReady', {}).catch(() => {}); }
+
+  function shareNoteAndroid(title, content) {
+    if (isAndroid && typeof global.ByteNotesAndroid.shareNote === 'function') {
+      global.ByteNotesAndroid.shareNote(String(title || 'Byte Notes'), String(content || ''));
+      return true;
+    }
+    return false;
+  }
+
   async function pickFolder() {
     if (isDesktop) return invokeDesktop('pickFolder', {});
     if (typeof global.showDirectoryPicker === 'function') {
@@ -119,21 +139,44 @@
   async function httpFetch(url, options) {
     const opts = options || {};
     if (isDesktop) {
-      return invokeDesktop('httpFetch', { url, method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body || null });
+      return invokeDesktop('httpFetch', {
+        url,
+        method: opts.method || 'GET',
+        headers: opts.headers || {},
+        body: opts.body || null,
+        bodyBase64: opts.bodyBase64 || null,
+        responseType: opts.responseType || 'text'
+      });
     }
-    const resp = await fetch(url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.body || undefined });
-    const text = await resp.text();
-    return { status: resp.status, ok: resp.ok, body: text };
+    let fetchBody = opts.body || undefined;
+    if (opts.bodyBase64) {
+      const bin = atob(opts.bodyBase64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      fetchBody = arr;
+    }
+    const resp = await fetch(url, { method: opts.method || 'GET', headers: opts.headers || {}, body: fetchBody });
+    if (opts.responseType === 'base64') {
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+      return { status: resp.status, ok: resp.ok, body: btoa(bin) };
+    }
+    return { status: resp.status, ok: resp.ok, body: await resp.text() };
   }
 
-  async function startGoogleOAuthDesktop(clientId, scopes) {
+  async function startGoogleOAuthDesktop(clientId, scopes, clientSecret) {
     if (!isDesktop) throw new Error('Desktop OAuth requires Windows Desktop app.');
-    return invokeDesktop('startGoogleOAuth', { clientId, scopes });
+    return invokeDesktop('startGoogleOAuth', { clientId, scopes, clientSecret: clientSecret || '' });
   }
 
   global.BN_BRIDGE = {
     isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, updateTrayLocale,
-    setGlobalHotkey, pickFolder, readFolderFiles, writeTextFile, httpFetch, startGoogleOAuthDesktop
+    setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
+    openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,
+    scanFolderWithSha256, copyFileBridge, readTextFileBridge,
+    notifyWebReady, shareNoteAndroid, pickFolder, readFolderFiles, writeTextFile, httpFetch,
+    startGoogleOAuthDesktop
   };
 })(window);
