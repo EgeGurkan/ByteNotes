@@ -11,6 +11,7 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -120,7 +121,14 @@ public sealed class MainForm : Form
         _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
 
         var html = LoadEmbeddedHtml();
-        _webView.NavigateToString(html);
+        var wwwDir = Path.Combine(_dataDir, "www");
+        Directory.CreateDirectory(wwwDir);
+        await File.WriteAllTextAsync(Path.Combine(wwwDir, "index.html"), html, Encoding.UTF8);
+        _webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+            "appassets.bytenotes.local",
+            wwwDir,
+            CoreWebView2HostResourceAccessKind.Allow);
+        _webView.CoreWebView2.Navigate("https://appassets.bytenotes.local/index.html");
     }
 
     private static string LoadEmbeddedHtml()
@@ -166,10 +174,7 @@ public sealed class MainForm : Form
                 _webView.DefaultBackgroundColor = BackColor;
             }
         }
-        catch
-        {
-            // Ignore on older Windows builds without DWMWA_SYSTEMBACKDROP_TYPE
-        }
+        catch { }
     }
 
     private bool RegisterShortcut(string shortcut)
@@ -203,21 +208,14 @@ public sealed class MainForm : Form
 
     private void ToggleWindowVisibility()
     {
-        if (Visible && WindowState != FormWindowState.Minimized)
-        {
-            Hide();
-        }
-        else
-        {
-            ShowAndFocus();
-        }
+        if (Visible && WindowState != FormWindowState.Minimized) Hide();
+        else ShowAndFocus();
     }
 
     private void ShowAndFocus()
     {
         Show();
-        if (WindowState == FormWindowState.Minimized)
-            WindowState = FormWindowState.Normal;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
         BringToFront();
     }
@@ -269,15 +267,13 @@ public sealed class MainForm : Form
     private void DispatchToWeb(string eventName, object data)
     {
         if (_webView.CoreWebView2 == null) return;
-        var json = JsonSerializer.Serialize(new { @event = eventName, data });
-        _webView.CoreWebView2.PostWebMessageAsJson(json);
+        _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { @event = eventName, data }));
     }
 
     private void SendBridgeReply(string id, bool ok, object? data = null, string? error = null)
     {
         if (_webView.CoreWebView2 == null) return;
-        var json = JsonSerializer.Serialize(new { id, ok, data, error });
-        _webView.CoreWebView2.PostWebMessageAsJson(json);
+        _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { id, ok, data, error }));
     }
 
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -323,13 +319,27 @@ public sealed class MainForm : Form
                     {
                         WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
                     }
-                    else if (cmd == "close")
+                    else if (cmd == "close") Close();
+                    else if (cmd == "hide") Hide();
+                    else if (cmd.StartsWith("resize-", StringComparison.Ordinal))
                     {
-                        Close();
-                    }
-                    else if (cmd == "hide")
-                    {
-                        Hide();
+                        int ht = cmd switch
+                        {
+                            "resize-n" => NativeMethods.HTTOP,
+                            "resize-s" => NativeMethods.HTBOTTOM,
+                            "resize-e" => NativeMethods.HTRIGHT,
+                            "resize-w" => NativeMethods.HTLEFT,
+                            "resize-nw" => NativeMethods.HTTOPLEFT,
+                            "resize-ne" => NativeMethods.HTTOPRIGHT,
+                            "resize-sw" => NativeMethods.HTBOTTOMLEFT,
+                            "resize-se" => NativeMethods.HTBOTTOMRIGHT,
+                            _ => 0
+                        };
+                        if (ht != 0 && WindowState == FormWindowState.Normal)
+                        {
+                            NativeMethods.ReleaseCapture();
+                            NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)ht, IntPtr.Zero);
+                        }
                     }
                     SendBridgeReply(id, true, new { ok = true });
                     break;
@@ -338,26 +348,20 @@ public sealed class MainForm : Form
                 {
                     var bgStyle = payload.TryGetProperty("bgStyle", out var bg) ? bg.GetString() ?? "white" : "white";
                     var theme = payload.TryGetProperty("theme", out var th) ? th.GetString() ?? "dark" : "dark";
-                    bool dark = theme is "dark" or "oled";
-                    ApplyRoundedCornersAndTheme(dark, bgStyle == "acrylic");
+                    ApplyRoundedCornersAndTheme(theme is "dark" or "oled", bgStyle == "acrylic");
                     SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
                 case "setAlwaysOnTop":
-                {
                     TopMost = payload.GetProperty("enabled").GetBoolean();
                     SendBridgeReply(id, true, new { ok = true });
                     break;
-                }
                 case "setTray":
-                {
                     _trayEnabled = payload.GetProperty("enabled").GetBoolean();
                     _trayIcon.Visible = _trayEnabled;
                     SendBridgeReply(id, true, new { ok = true });
                     break;
-                }
                 case "updateTrayLocale":
-                {
                     if (payload.TryGetProperty("showHide", out var sh)) _miShowHide.Text = sh.GetString() ?? _miShowHide.Text;
                     if (payload.TryGetProperty("newNote", out var nn)) _miNewNote.Text = nn.GetString() ?? _miNewNote.Text;
                     if (payload.TryGetProperty("syncNow", out var sn)) _miSyncNow.Text = sn.GetString() ?? _miSyncNow.Text;
@@ -365,22 +369,15 @@ public sealed class MainForm : Form
                     if (payload.TryGetProperty("exit", out var ex)) _miExit.Text = ex.GetString() ?? _miExit.Text;
                     SendBridgeReply(id, true, new { ok = true });
                     break;
-                }
                 case "setHotkey":
-                {
-                    var sc = payload.GetProperty("shortcut").GetString() ?? "Alt+Space";
-                    bool ok = RegisterShortcut(sc);
-                    SendBridgeReply(id, true, new { registered = ok });
+                    SendBridgeReply(id, true, new { registered = RegisterShortcut(payload.GetProperty("shortcut").GetString() ?? "Alt+Space") });
                     break;
-                }
                 case "pickFolder":
                 {
                     using var dlg = new FolderBrowserDialog { UseDescriptionForTitle = true, Description = "Select Sync Folder" };
                     var res = dlg.ShowDialog(this);
-                    if (res == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
-                        SendBridgeReply(id, true, new { path = dlg.SelectedPath });
-                    else
-                        SendBridgeReply(id, false, null, "Folder selection cancelled.");
+                    if (res == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath)) SendBridgeReply(id, true, new { path = dlg.SelectedPath });
+                    else SendBridgeReply(id, false, null, "Folder selection cancelled.");
                     break;
                 }
                 case "readFolderFiles":
@@ -389,23 +386,10 @@ public sealed class MainForm : Form
                     var exts = payload.TryGetProperty("extensions", out var exProp)
                         ? exProp.EnumerateArray().Select(x => (x.GetString() ?? "").ToLowerInvariant()).ToHashSet()
                         : new HashSet<string> { ".md", ".txt", ".html", ".json", ".enex" };
-
-                    if (!Directory.Exists(folder))
-                    {
-                        SendBridgeReply(id, false, null, "Folder does not exist.");
-                        break;
-                    }
-
+                    if (!Directory.Exists(folder)) { SendBridgeReply(id, false, null, "Folder does not exist."); break; }
                     var files = Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories)
-                        .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant()))
-                        .Take(200)
-                        .Select(f => new
-                        {
-                            name = Path.GetFileName(f),
-                            path = f,
-                            content = File.ReadAllText(f, Encoding.UTF8),
-                            updatedAt = File.GetLastWriteTimeUtc(f).ToString("O")
-                        })
+                        .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant())).Take(200)
+                        .Select(f => new { name = Path.GetFileName(f), path = f, content = File.ReadAllText(f, Encoding.UTF8), updatedAt = File.GetLastWriteTimeUtc(f).ToString("O") })
                         .ToList();
                     SendBridgeReply(id, true, files);
                     break;
@@ -414,11 +398,7 @@ public sealed class MainForm : Form
                 {
                     var filePath = payload.GetProperty("path").GetString() ?? "";
                     var content = payload.GetProperty("content").GetString() ?? "";
-                    if (string.IsNullOrWhiteSpace(filePath))
-                    {
-                        SendBridgeReply(id, false, null, "Invalid file path.");
-                        break;
-                    }
+                    if (string.IsNullOrWhiteSpace(filePath)) { SendBridgeReply(id, false, null, "Invalid file path."); break; }
                     var dir = Path.GetDirectoryName(filePath);
                     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     await File.WriteAllTextAsync(filePath, content, Encoding.UTF8);
@@ -430,35 +410,25 @@ public sealed class MainForm : Form
                     var url = payload.GetProperty("url").GetString() ?? "";
                     var method = payload.TryGetProperty("method", out var mp) ? mp.GetString() ?? "GET" : "GET";
                     using var req = new HttpRequestMessage(new HttpMethod(method), url);
-
                     string contentType = "application/json";
                     if (payload.TryGetProperty("headers", out var hdrs) && hdrs.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var prop in hdrs.EnumerateObject())
                         {
                             var val = prop.Value.GetString() ?? "";
-                            if (prop.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
-                                contentType = val;
-                            else
-                                req.Headers.TryAddWithoutValidation(prop.Name, val);
+                            if (prop.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) contentType = val;
+                            else req.Headers.TryAddWithoutValidation(prop.Name, val);
                         }
                     }
-
                     if (payload.TryGetProperty("body", out var bodyProp) && bodyProp.ValueKind == JsonValueKind.String)
-                    {
                         req.Content = new StringContent(bodyProp.GetString() ?? "", Encoding.UTF8, contentType);
-                    }
-
                     using var resp = await _http.SendAsync(req);
-                    var respBody = await resp.Content.ReadAsStringAsync();
-                    SendBridgeReply(id, true, new { status = (int)resp.StatusCode, ok = resp.IsSuccessStatusCode, body = respBody });
+                    SendBridgeReply(id, true, new { status = (int)resp.StatusCode, ok = resp.IsSuccessStatusCode, body = await resp.Content.ReadAsStringAsync() });
                     break;
                 }
                 case "startGoogleOAuth":
                 {
-                    var clientId = payload.GetProperty("clientId").GetString() ?? "";
-                    var scopes = payload.GetProperty("scopes").GetString() ?? "";
-                    var tokenData = await RunLoopbackGoogleOAuthAsync(clientId, scopes);
+                    var tokenData = await RunLoopbackGoogleOAuthAsync(payload.GetProperty("clientId").GetString() ?? "", payload.GetProperty("scopes").GetString() ?? "");
                     SendBridgeReply(id, true, tokenData);
                     break;
                 }
@@ -469,8 +439,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            if (!string.IsNullOrEmpty(id))
-                SendBridgeReply(id, false, null, ex.Message);
+            if (!string.IsNullOrEmpty(id)) SendBridgeReply(id, false, null, ex.Message);
         }
     }
 
@@ -501,35 +470,42 @@ public sealed class MainForm : Form
 
         Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
 
-        while (true)
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var cancelReg = cts.Token.Register(() => { try { listener.Stop(); } catch { } });
+
+        try
         {
-            var ctx = await listener.GetContextAsync();
-            if (ctx.Request.Url?.AbsolutePath == "/callback")
+            while (!cts.Token.IsCancellationRequested)
             {
-                const string bounceHtml =
-                    "<html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;'>" +
-                    "<h3>Completing Byte Notes sign-in...</h3>" +
-                    "<script>const p=new URLSearchParams(location.hash.slice(1));" +
-                    "fetch('/token?'+p.toString()).then(()=>{document.body.innerHTML='<h3>Signed in! You may close this tab.</h3>';});</script>" +
-                    "</body></html>";
-                var bytes = Encoding.UTF8.GetBytes(bounceHtml);
-                ctx.Response.ContentType = "text/html; charset=utf-8";
-                await ctx.Response.OutputStream.WriteAsync(bytes);
-                ctx.Response.Close();
+                var ctx = await listener.GetContextAsync().WaitAsync(cts.Token);
+                if (ctx.Request.Url?.AbsolutePath == "/callback")
+                {
+                    const string bounceHtml =
+                        "<html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;'>" +
+                        "<h3>Completing Byte Notes sign-in...</h3>" +
+                        "<script>const p=new URLSearchParams(location.hash.slice(1));" +
+                        "fetch('/token?'+p.toString()).then(()=>{document.body.innerHTML='<h3>Signed in! You may close this tab.</h3>';});</script>" +
+                        "</body></html>";
+                    var bytes = Encoding.UTF8.GetBytes(bounceHtml);
+                    ctx.Response.ContentType = "text/html; charset=utf-8";
+                    await ctx.Response.OutputStream.WriteAsync(bytes, cts.Token);
+                    ctx.Response.Close();
+                }
+                else if (ctx.Request.Url?.AbsolutePath == "/token")
+                {
+                    var q = ctx.Request.QueryString;
+                    var token = q["access_token"] ?? "";
+                    var exp = q["expires_in"] ?? "3500";
+                    await ctx.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes("OK"), cts.Token);
+                    ctx.Response.Close();
+                    listener.Stop();
+                    if (string.IsNullOrEmpty(token)) throw new InvalidOperationException("Google OAuth returned no access token.");
+                    return new { access_token = token, expires_in = exp };
+                }
             }
-            else if (ctx.Request.Url?.AbsolutePath == "/token")
-            {
-                var q = ctx.Request.QueryString;
-                var token = q["access_token"] ?? "";
-                var exp = q["expires_in"] ?? "3500";
-                var bytes = Encoding.UTF8.GetBytes("OK");
-                await ctx.Response.OutputStream.WriteAsync(bytes);
-                ctx.Response.Close();
-                listener.Stop();
-                if (string.IsNullOrEmpty(token))
-                    throw new InvalidOperationException("Google OAuth returned no access token.");
-                return new { access_token = token, expires_in = exp };
-            }
+            throw new TimeoutException("Google sign-in timed out after 3 minutes.");
         }
+        catch (OperationCanceledException) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }
+        catch (HttpListenerException) when (cts.IsCancellationRequested) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }
     }
 }

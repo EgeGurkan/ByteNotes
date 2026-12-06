@@ -2,10 +2,12 @@
    Byte Notes — Editor Canvas, Smooth Enter-Key Glide & Luminous Caret
    ========================================================================== */
 
-.editor-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 52px 32px 64px 32px; display: flex; justify-content: center; transition: opacity var(--dur-fast) var(--ease-smooth); }
+.editor-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 52px 32px 64px 32px; display: flex; justify-content: center; scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.22) transparent; transition: opacity var(--dur-fast) var(--ease-smooth); }
 .editor-scroll.note-switching { opacity: 0; transform: translateY(4px); }
-.editor-scroll::-webkit-scrollbar { width: 6px; }
-.editor-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 6px; }
+.editor-scroll::-webkit-scrollbar { width: 6px; background: transparent; }
+.editor-scroll::-webkit-scrollbar-track { background: transparent; }
+.editor-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.24); border-radius: 6px; }
+.canvas-pane[data-bg="white"] .editor-scroll::-webkit-scrollbar-thumb, .canvas-pane[data-bg="paper"] .editor-scroll::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.14); }
 
 .editor-column { width: 100%; max-width: var(--canvas-max-width); display: flex; flex-direction: column; gap: 8px; min-height: 100%; }
 .note-title-input { width: 100%; border: none; outline: none; background: transparent; color: var(--canvas-text); font-family: var(--canvas-font); font-size: calc(var(--canvas-font-size) * 1.62); font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; padding: 2px 0 6px 0; user-select: text; }
