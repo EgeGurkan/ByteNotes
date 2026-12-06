@@ -140,6 +140,15 @@
 
   function setAlwaysOnTop(enabled) { return isDesktop ? invokeDesktop('setAlwaysOnTop', { enabled: !!enabled }) : Promise.resolve({ ok: true }); }
   function setTrayEnabled(enabled) { return isDesktop ? invokeDesktop('setTray', { enabled: !!enabled }) : Promise.resolve({ ok: true }); }
+  function setDesktopBehaviors(opts) { return isDesktop ? invokeDesktop('setDesktopBehaviors', opts || {}) : Promise.resolve({ ok: true }); }
+  async function resetAllData() {
+    try { localStorage.clear(); } catch (_) {}
+    try { sessionStorage.clear(); } catch (_) {}
+    if (isDesktop) {
+      try { await invokeDesktop('resetAllData', {}); } catch (_) {}
+    }
+    return { reset: true };
+  }
   function updateTrayLocale(labels) { return isDesktop ? invokeDesktop('updateTrayLocale', labels) : Promise.resolve({ ok: true }); }
   function setGlobalHotkey(shortcut) { return isDesktop ? invokeDesktop('setHotkey', { shortcut }) : Promise.resolve({ registered: false, desktopOnly: true }); }
 
@@ -161,6 +170,27 @@
     if (isAndroid && typeof global.ByteNotesAndroid.shareNote === 'function') {
       global.ByteNotesAndroid.shareNote(String(title || 'Byte Notes'), String(content || ''));
       return true;
+    }
+    return false;
+  }
+
+  async function showNotification(title, body) {
+    const t = String(title || 'Byte Notes');
+    const b = String(body || '');
+    if (isDesktop) {
+      try { await invokeDesktop('showNotification', { title: t, body: b }); return true; } catch (_) {}
+    }
+    if (isAndroid && typeof global.ByteNotesAndroid.showNotification === 'function') {
+      try { global.ByteNotesAndroid.showNotification(t, b); return true; } catch (_) {}
+    }
+    if (typeof global.Notification === 'function') {
+      try {
+        if (global.Notification.permission === 'granted') { new global.Notification(t, { body: b }); return true; }
+        if (global.Notification.permission !== 'denied') {
+          const perm = await global.Notification.requestPermission();
+          if (perm === 'granted') { new global.Notification(t, { body: b }); return true; }
+        }
+      } catch (_) {}
     }
     return false;
   }
@@ -220,11 +250,11 @@
 
   global.BN_BRIDGE = {
     isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens,
-    windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, updateTrayLocale,
+    windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge,
-    notifyWebReady, shareNoteAndroid, pickFolder, readFolderFiles, writeTextFile, httpFetch,
+    notifyWebReady, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
     startGoogleOAuthDesktop
   };
 })(window);

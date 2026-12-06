@@ -14,8 +14,7 @@
 
   function defaultGroups() {
     return [
-      { id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, system: 'personal' },
-      { id: LOCAL_GROUP_ID, name: 'Local', parentId: null, order: 1, collapsed: false, system: 'local' }
+      { id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, system: 'personal' }
     ];
   }
 
@@ -41,24 +40,31 @@
         animationIntensity: 'full',
         alwaysOnTop: false,
         systemTray: true,
+        closeBehavior: 'tray',       // 'tray' | 'exit'
+        minimizeBehavior: 'taskbar', // 'taskbar' | 'tray'
+        launchOnStartup: false,
+        startupMode: 'normal',       // 'normal' | 'minimized' | 'tray'
         globalHotkey: 'Alt+Space',
         localFilePersistence: 'persist', // 'persist' | 'session'
+        showLineNumbers: false,
+        wordWrap: true,
         syncAfterEdit: true,
         syncDebounceSec: 2,
         syncIntervalMin: 1,
         syncErrorPopupSec: 5,
         globalStyle: {
-          bgStyle: 'white',
-          fontFamily: "'Inter', 'Segoe UI Variable Text', 'Segoe UI', sans-serif",
+          bgStyle: 'acrylic',
+          fontFamily: "'Aptos', 'Inter', 'Segoe UI', sans-serif",
           fontColor: 'auto',
           fontSize: 16,
           lineHeight: 1.72,
-          maxWidth: 780,
+          maxWidth: 1120,
+          marginX: 16,
           acrylicBlur: 28,
           acrylicOpacity: 0.62
         }
       },
-      google: { clientId: '', clientSecret: '', accessToken: '', tokenExpiry: 0, name: '', email: '', picture: '', folderId: '', mediaFolderId: '', spreadsheetId: '', lastSyncAt: '' },
+      google: { clientId: '', clientSecret: '', accessToken: '', tokenExpiry: 0, name: '', email: '', picture: '', folderId: '', mediaFolderId: '', attachmentsFolderId: '', spreadsheetId: '', lastSyncAt: '' },
       localProfile: { name: '', email: '' },
       plugins: {
         google_keep: { enabled: false, token: '', folderPath: '', lastSyncAt: '' },
@@ -88,6 +94,9 @@
           pinned: false, archived: false, deleted: false,
           tags: [],
           media: [],
+          attachments: [],
+          reminders: [],
+          dirty: false,
           isLocalOnly: false,
           localFilePath: '',
           fileExt: '',
@@ -105,12 +114,9 @@
   let saveTimer = null;
 
   function ensureSystemGroups(groups) {
-    const arr = Array.isArray(groups) ? groups.slice() : [];
+    const arr = Array.isArray(groups) ? groups.filter((g) => g && g.id !== LOCAL_GROUP_ID) : [];
     if (!arr.some((g) => g.id === PERSONAL_GROUP_ID)) {
       arr.unshift({ id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, system: 'personal' });
-    }
-    if (!arr.some((g) => g.id === LOCAL_GROUP_ID)) {
-      arr.push({ id: LOCAL_GROUP_ID, name: 'Local', parentId: null, order: arr.length, collapsed: false, system: 'local' });
     }
     return arr;
   }
@@ -144,12 +150,15 @@
     state = merged;
     merged.notes.forEach((n, idx) => {
       if (!n.groupId || !merged.groups.some((g) => g.id === n.groupId)) {
-        n.groupId = n.isLocalOnly ? LOCAL_GROUP_ID : findOrCreateGroupByName(n.folder || 'Personal');
+        n.groupId = PERSONAL_GROUP_ID;
       }
       if (typeof n.order !== 'number') n.order = idx;
       if (typeof n.archived !== 'boolean') n.archived = false;
       if (!Array.isArray(n.tags)) n.tags = [];
       if (!Array.isArray(n.media)) n.media = [];
+      if (!Array.isArray(n.attachments)) n.attachments = [];
+      if (!Array.isArray(n.reminders)) n.reminders = [];
+      if (typeof n.dirty !== 'boolean') n.dirty = false;
       if (typeof n.isLocalOnly !== 'boolean') n.isLocalOnly = false;
       if (typeof n.localFilePath !== 'string') n.localFilePath = '';
       if (typeof n.fileExt !== 'string') n.fileExt = '';
@@ -171,6 +180,7 @@
     }
     const active = getActiveNote();
     if (active) { navHistory.length = 0; navHistory.push(active.id); navIndex = 0; }
+    if (!loaded) persist(true);
     return state;
   }
 
@@ -292,7 +302,7 @@
   function createNote(opts) {
     const now = new Date().toISOString();
     const o = opts || {};
-    const groupId = o.groupId || (o.isLocalOnly ? LOCAL_GROUP_ID : o.folder ? findOrCreateGroupByName(o.folder) : PERSONAL_GROUP_ID);
+    const groupId = o.groupId && getGroupById(o.groupId) ? o.groupId : (o.folder && o.folder !== 'Local' ? findOrCreateGroupByName(o.folder) : PERSONAL_GROUP_ID);
     const inGroup = state.notes.filter((n) => n.groupId === groupId && !n.deleted);
     const minOrder = inGroup.length ? Math.min(...inGroup.map((n) => n.order || 0)) - 1 : 0;
     const note = {
@@ -308,7 +318,10 @@
       deleted: false,
       tags: Array.isArray(o.tags) ? o.tags.slice() : [],
       media: Array.isArray(o.media) ? o.media.slice() : [],
-      isLocalOnly: !!o.isLocalOnly || groupId === LOCAL_GROUP_ID,
+      attachments: Array.isArray(o.attachments) ? o.attachments.slice() : [],
+      reminders: Array.isArray(o.reminders) ? o.reminders.slice() : [],
+      dirty: !!o.dirty,
+      isLocalOnly: !!o.isLocalOnly,
       localFilePath: o.localFilePath || '',
       fileExt: o.fileExt || '',
       isSessionEphemeral: !!o.isSessionEphemeral,
@@ -327,6 +340,9 @@
   function updateNote(id, patch) {
     const note = getNoteById(id);
     if (!note) return null;
+    if (Object.prototype.hasOwnProperty.call(patch, 'content') && patch.content !== note.content && patch.dirty === undefined) {
+      note.dirty = true;
+    }
     Object.assign(note, patch, { updatedAt: new Date().toISOString() });
     if (patch.groupId) note.folder = getGroupName(patch.groupId);
     persist();
@@ -456,7 +472,7 @@
       fontFamily: (n && n.fontFamily) || g.fontFamily,
       fontColor: (n && n.fontColor) || g.fontColor,
       fontSize: (n && n.fontSize) || g.fontSize,
-      lineHeight: g.lineHeight, maxWidth: g.maxWidth, acrylicBlur: g.acrylicBlur, acrylicOpacity: g.acrylicOpacity
+      lineHeight: g.lineHeight, maxWidth: g.maxWidth, marginX: g.marginX != null ? g.marginX : 16, acrylicBlur: g.acrylicBlur, acrylicOpacity: g.acrylicOpacity
     };
   }
 
@@ -491,9 +507,10 @@
       existing.title = name;
       existing.content = content;
       existing.isLocalOnly = true;
-      existing.groupId = LOCAL_GROUP_ID;
-      existing.folder = getGroupName(LOCAL_GROUP_ID);
+      existing.groupId = existing.groupId && getGroupById(existing.groupId) ? existing.groupId : PERSONAL_GROUP_ID;
+      existing.folder = getGroupName(existing.groupId);
       existing.fileExt = ext;
+      existing.dirty = false;
       existing.isSessionEphemeral = ephemeral;
       existing.archived = false;
       existing.updatedAt = new Date().toISOString();
@@ -504,10 +521,11 @@
     return createNote({
       title: name,
       content: content || '',
-      groupId: LOCAL_GROUP_ID,
+      groupId: PERSONAL_GROUP_ID,
       isLocalOnly: true,
       localFilePath: norm,
       fileExt: ext,
+      dirty: false,
       isSessionEphemeral: ephemeral,
       select: true
     });

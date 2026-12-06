@@ -41,7 +41,7 @@
       try { expected = sessionStorage.getItem(OAUTH_STATE_KEY) || ''; } catch (_) {}
     }
     storeExpectedOAuthState('');
-    if (!expected) return true;
+    if (!expected) return false;
     return typeof returnedState === 'string' && returnedState.length >= 16 && returnedState === expected;
   }
   const NOTES_HEADERS = [
@@ -49,7 +49,7 @@
     'bg_style', 'font_family', 'font_color', 'font_size',
     'pinned', 'source_provider', 'source_external_id',
     'created_at', 'updated_at', 'deleted',
-    'tags_json', 'media_json', 'archived', 'group_id'
+    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json'
   ];
 
   const apiHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://www.googleapis.com');
@@ -158,7 +158,7 @@
     const state = global.BN_STORAGE.getState();
     state.google.accessToken = ''; state.google.tokenExpiry = 0;
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
-    state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.spreadsheetId = '';
+    state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.attachmentsFolderId = ''; state.google.spreadsheetId = '';
     storeExpectedOAuthState('');
     if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
       global.BN_BRIDGE.clearSessionTokens();
@@ -186,6 +186,18 @@
       method: 'POST', body: { name: 'Media', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
     });
     state.google.mediaFolderId = created.id; global.BN_STORAGE.persist(); return state.google.mediaFolderId;
+  }
+
+  async function ensureAttachmentsFolder(parentFolderId) {
+    const state = global.BN_STORAGE.getState();
+    if (state.google.attachmentsFolderId) return state.google.attachmentsFolderId;
+    const q = encodeURIComponent(`name='Attachments' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
+    if (list.files && list.files.length > 0) { state.google.attachmentsFolderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.attachmentsFolderId; }
+    const created = await apiRequest(`${apiHost()}/drive/v3/files`, {
+      method: 'POST', body: { name: 'Attachments', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
+    });
+    state.google.attachmentsFolderId = created.id; global.BN_STORAGE.persist(); return state.google.attachmentsFolderId;
   }
 
   async function ensureByteNotesSpreadsheet(folderId) {
@@ -255,17 +267,34 @@
   }
 
   async function downloadMissingMedia(note) {
-    if (!note || !Array.isArray(note.media)) return;
-    for (const m of note.media) {
-      if (m.driveFileId && !m.dataUrl) {
-        try {
-          const b64 = await apiRequest(
-            `${apiHost()}/drive/v3/files/${encodeURIComponent(m.driveFileId)}?alt=media`,
-            { responseType: 'base64' }
-          );
-          if (b64) m.dataUrl = `data:${m.mimeType || 'image/png'};base64,${b64}`;
-        } catch (err) {
-          console.warn('Media download failed for', m.driveFileId, err);
+    if (!note) return;
+    if (Array.isArray(note.media)) {
+      for (const m of note.media) {
+        if (m.driveFileId && !m.dataUrl) {
+          try {
+            const b64 = await apiRequest(
+              `${apiHost()}/drive/v3/files/${encodeURIComponent(m.driveFileId)}?alt=media`,
+              { responseType: 'base64' }
+            );
+            if (b64) m.dataUrl = `data:${m.mimeType || 'image/png'};base64,${b64}`;
+          } catch (err) {
+            console.warn('Media download failed for', m.driveFileId, err);
+          }
+        }
+      }
+    }
+    if (Array.isArray(note.attachments)) {
+      for (const a of note.attachments) {
+        if (a.driveFileId && !a.dataUrl) {
+          try {
+            const b64 = await apiRequest(
+              `${apiHost()}/drive/v3/files/${encodeURIComponent(a.driveFileId)}?alt=media`,
+              { responseType: 'base64' }
+            );
+            if (b64) a.dataUrl = `data:${a.mimeType || 'application/octet-stream'};base64,${b64}`;
+          } catch (err) {
+            console.warn('Attachment download failed for', a.driveFileId, err);
+          }
         }
       }
     }
@@ -277,32 +306,40 @@
       id: m.id, x: m.x, y: m.y, width: m.width, height: m.height, zIndex: m.zIndex || 1,
       name: m.name || '', mimeType: m.mimeType || 'image/png', driveFileId: m.driveFileId || ''
     }));
+    const attMeta = (note.attachments || []).map((a) => ({
+      id: a.id, name: a.name || '', mimeType: a.mimeType || 'application/octet-stream', size: a.size || 0, driveFileId: a.driveFileId || ''
+    }));
+    // Group titles stay strictly local-only (#4); tags sync with cloud!
     return [
       note.id || '', note.title || '', isExternal ? '' : (note.content || ''),
-      global.BN_STORAGE.getGroupName(note.groupId) || note.folder || 'Personal',
+      'Personal',
       note.bgStyle || '', note.fontFamily || '', note.fontColor || '', note.fontSize != null ? String(note.fontSize) : '',
       note.pinned ? 'true' : 'false', note.sourceProvider || '', note.sourceExternalId || '',
       note.createdAt || '', note.updatedAt || '', note.deleted ? 'true' : 'false',
       JSON.stringify(note.tags || []),
       isExternal ? '[]' : JSON.stringify(mediaMeta),
       note.archived ? 'true' : 'false',
-      note.groupId || global.BN_STORAGE.PERSONAL_GROUP_ID
+      global.BN_STORAGE.PERSONAL_GROUP_ID,
+      isExternal ? '[]' : JSON.stringify(attMeta)
     ];
   }
 
   function deserializeRowToNote(row) {
-    let tags = [], media = [];
+    let tags = [], media = [], attachments = [];
     try { if (row[14]) tags = JSON.parse(row[14]); } catch (_) {}
     try { if (row[15]) media = JSON.parse(row[15]); } catch (_) {}
+    try { if (row[18]) attachments = JSON.parse(row[18]); } catch (_) {}
     return {
-      id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: row[3] || 'Personal',
+      id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: 'Personal',
       bgStyle: row[4] || null, fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
       createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
       tags: Array.isArray(tags) ? tags : [],
       media: Array.isArray(media) ? media : [],
+      attachments: Array.isArray(attachments) ? attachments : [],
+      reminders: [],
       archived: row[16] === 'true',
-      groupId: row[17] || global.BN_STORAGE.findOrCreateGroupByName(row[3] || 'Personal'),
+      groupId: global.BN_STORAGE.PERSONAL_GROUP_ID,
       isLocalOnly: false, localFilePath: '', fileExt: '', isSessionEphemeral: false
     };
   }
@@ -314,12 +351,13 @@
 
     const folderId = await ensureByteNotesFolder();
     const mediaFolderId = await ensureMediaFolder(folderId);
+    const attachmentsFolderId = await ensureAttachmentsFolder(folderId);
     const spreadsheetId = await ensureByteNotesSpreadsheet(folderId);
 
     const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
 
-    // 1. Pull remote rows from Notes!A1:R
-    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:R`);
+    // 1. Pull remote rows from Notes!A1:S
+    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:S`);
     const remoteMap = new Map();
     (remote.values || []).slice(1).forEach((r) => {
       if (r && r[0] && !pendingDeleteSet.has(r[0])) remoteMap.set(r[0], deserializeRowToNote(r));
@@ -338,14 +376,14 @@
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
         lNote.title = rNote.title;
         if (!isExternal) lNote.content = rNote.content;
-        lNote.folder = rNote.folder; lNote.groupId = rNote.groupId;
         lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
         lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize;
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
         lNote.tags = rNote.tags;
-        // Preserve already-downloaded dataUrls when merging media metadata
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
         lNote.media = (rNote.media || []).map((m) => Object.assign({}, m, { dataUrl: m.dataUrl || prevDataById.get(m.id) || '' }));
+        const prevAttById = new Map((lNote.attachments || []).map((x) => [x.id, x.dataUrl]));
+        lNote.attachments = (rNote.attachments || []).map((a) => Object.assign({}, a, { dataUrl: a.dataUrl || prevAttById.get(a.id) || '' }));
         await downloadMissingMedia(lNote);
         lNote.sourceProvider = rNote.sourceProvider || lNote.sourceProvider;
         lNote.sourceExternalId = rNote.sourceExternalId || lNote.sourceExternalId;
@@ -353,8 +391,8 @@
       }
     }
 
-    // 3. Upload any missing photo binaries into ByteNotes\Media for cloud-eligible native notes
-    const cloudNotes = state.notes.filter((n) => !n.isLocalOnly && !n.isCompare && !pendingDeleteSet.has(n.id));
+    // 3. Upload missing photo binaries (ByteNotes/Media) & attachments (ByteNotes/Attachments)
+    const cloudNotes = state.notes.filter((n) => !n.isLocalOnly && !n.isCompare && !(n.tags || []).includes('Local') && !pendingDeleteSet.has(n.id));
     for (const n of cloudNotes) {
       if (!n.sourceProvider && Array.isArray(n.media) && n.media.length) {
         for (const m of n.media) {
@@ -363,13 +401,20 @@
           }
         }
       }
+      if (!n.sourceProvider && Array.isArray(n.attachments) && n.attachments.length) {
+        for (const a of n.attachments) {
+          if (!a.driveFileId && a.dataUrl) {
+            await uploadMediaItemToDrive(a, attachmentsFolderId);
+          }
+        }
+      }
     }
 
-    // 4. Clear old sheet rows (ensuring pendingRemoteDeletes are truly removed) and write fresh Notes!A1:R
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:R:clear`, { method: 'POST', body: {} });
+    // 4. Clear old sheet rows and write fresh Notes!A1:S
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:S:clear`, { method: 'POST', body: {} });
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:R?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Notes!A1:R', majorDimension: 'ROWS', values }
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:S?valueInputOption=RAW`, {
+      method: 'PUT', body: { range: 'Notes!A1:S', majorDimension: 'ROWS', values }
     });
     state.pendingRemoteDeletes = [];
 
