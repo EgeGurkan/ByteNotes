@@ -1,4 +1,4 @@
-name: Build Byte Notes Android APK
+name: Build & Release Byte Notes
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-android:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -26,13 +26,15 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Install Pillow for Simge.png icon rendering
-        run: python3 -m pip install --quiet pillow
+      - name: Install Pillow & fontTools for icons and offline fonts
+        run: python3 -m pip install --quiet pillow fonttools brotli
 
-      - name: Build standalone web bundle and sync Android assets
-        run: python3 scripts/build.py
+      - name: Bundle offline WOFF2 fonts & build standalone web bundle
+        run: |
+          python3 scripts/bundle_fonts.py
+          python3 scripts/build.py
 
-      - name: Run automated verification & Drive E2E suites
+      - name: Run automated verification & Drive E2E security suites
         run: |
           python3 tests/verify_app.py
           python3 tests/e2e_google_drive.py
@@ -59,39 +61,100 @@ jobs:
             -keypass bytenotes2026 \
             -dname "CN=Byte Notes, OU=Byte, O=Byte Notes, L=Istanbul, S=TR, C=TR"
 
-      - name: Build Release and Debug APKs
+      - name: Build Release APK
         run: |
           set -o pipefail
-          if ! gradle -p android assembleRelease assembleDebug --no-daemon --stacktrace --console=plain 2>&1 | tee gradle_build.log; then
+          if ! gradle -p android assembleRelease --no-daemon --stacktrace --console=plain 2>&1 | tee gradle_build.log; then
             ERR=$(grep -E "(FAILURE:|What went wrong:|> |error:|Execution failed)" gradle_build.log | head -n 25 | tr '\n' ' ')
             echo "::error title=GradleBuildFailure::$ERR"
             exit 1
           fi
 
-      - name: Stage release artifacts
+      - name: Stage ByteNotes.apk
         run: |
-          mkdir -p release_out
-          cp android/app/build/outputs/apk/release/app-release.apk release_out/ByteNotes-android.apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release_out/ByteNotes-android-debug.apk
-          cp index.html release_out/index.html
+          mkdir -p release_android
+          cp android/app/build/outputs/apk/release/app-release.apk release_android/ByteNotes.apk
 
-      - name: Upload APK artifact
+      - name: Upload Android Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ByteNotes-Android-APK-v2.0.0
-          path: |
-            release_out/ByteNotes-android.apk
-            release_out/ByteNotes-android-debug.apk
-            release_out/index.html
+          name: ByteNotes-Android-v3.0.0
+          path: release_android/ByteNotes.apk
 
-      - name: Create or update GitHub Release v2.0.0
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Set up Python, Pillow & fontTools
+        run: python -m pip install --quiet pillow fonttools brotli
+
+      - name: Bundle offline WOFF2 fonts & build standalone web bundle
+        run: |
+          python scripts/bundle_fonts.py
+          python scripts/build.py
+
+      - name: Publish Standalone x64 EXE (Self-Contained)
+        run: |
+          dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o out_standalone
+          New-Item -ItemType Directory -Force -Path release_win | Out-Null
+          Copy-Item out_standalone/ByteNotes.exe release_win/ByteNotes-win-x64-standalone.exe -Force
+          $badDirs = Get-ChildItem out_standalone -Directory | Where-Object { $_.Name -notin @('en','tr','runtimes') }
+          if ($badDirs.Count -gt 0) { Write-Error "Unexpected satellite culture folders: $($badDirs.Name -join ', ')"; exit 1 }
+
+      - name: Publish Framework-Dependent x64 EXE (.NET 10)
+        run: |
+          dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o out_dotnet10
+          Copy-Item out_dotnet10/ByteNotes.exe release_win/ByteNotes-win-x64-dotnet10.exe -Force
+          $badDirs = Get-ChildItem out_dotnet10 -Directory | Where-Object { $_.Name -notin @('en','tr','runtimes') }
+          if ($badDirs.Count -gt 0) { Write-Error "Unexpected satellite culture folders: $($badDirs.Name -join ', ')"; exit 1 }
+
+      - name: Upload Windows Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ByteNotes-Windows-v3.0.0
+          path: |
+            release_win/ByteNotes-win-x64-standalone.exe
+            release_win/ByteNotes-win-x64-dotnet10.exe
+
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: [ build-android, build-windows ]
+    steps:
+      - name: Download Android Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ByteNotes-Android-v3.0.0
+          path: release_all
+
+      - name: Download Windows Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ByteNotes-Windows-v3.0.0
+          path: release_all
+
+      - name: Create or update GitHub Release v3.0.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v2.0.0 >/dev/null 2>&1; then
-            gh release upload v2.0.0 release_out/ByteNotes-android.apk release_out/index.html --clobber
+          ls -la release_all
+          if gh release view v3.0.0 >/dev/null 2>&1; then
+            gh release upload v3.0.0 \
+              release_all/ByteNotes.apk \
+              release_all/ByteNotes-win-x64-standalone.exe \
+              release_all/ByteNotes-win-x64-dotnet10.exe \
+              --clobber
           else
-            gh release create v2.0.0 release_out/ByteNotes-android.apk release_out/index.html \
-              --title "Byte Notes v2.0.0" \
-              --notes "Byte Notes v2.0.0: Unified Simge.png branding, resizable sidebar -> Tabs mode, nested drag-and-drop groups, Archive, right-click Send & script runners, Windows Default Editor, free-positioned photos + private ByteNotes/Media Drive sync, Web cookie warning & Google Account profile, and Split-View Note & Folder Compare (SHA-256)."
+            gh release create v3.0.0 \
+              release_all/ByteNotes.apk \
+              release_all/ByteNotes-win-x64-standalone.exe \
+              release_all/ByteNotes-win-x64-dotnet10.exe \
+              --title "Byte Notes v3.0.0" \
+              --notes "Byte Notes v3.0.0: Offline bundled fonts (Aptos, Caveat Turkish handwriting, Inter, Plus Jakarta Sans, JetBrains Mono, Newsreader), Acrylic default theme, Split-View Note & Folder Compare (SHA-256 + drag-drop), syntax highlighting + Turkish-safe script encoding, /remind notifications, Windows AppData + genuine OpenXML Notes.xlsx storage, tray/startup controls, least-privilege private Google Drive sync (drive.file + OAuth CSRF state + DPAPI), and dual x64 Windows builds + ByteNotes.apk."
           fi
