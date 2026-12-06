@@ -128,8 +128,9 @@ body.resizing-sidebar .sidebar-resizer::after { background: var(--accent); }
 .sidebar-topbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 28px; padding: 0 2px; -webkit-app-region: drag; }
 .window-dots { display: flex; align-items: center; gap: 7px; -webkit-app-region: no-drag; }
 body:not(.is-desktop) .window-dots { display: none !important; }
-.sidebar-non-desktop-toggle { display: none; -webkit-app-region: no-drag; }
-body:not(.is-desktop) .sidebar-non-desktop-toggle { display: inline-flex; }
+/* Single sidebar toggle rule: the canvas #btnToggleSidebar handles wide windows.
+   The in-sidebar toggle appears ONLY on narrow screens (<=768px overlay), where #btnToggleSidebar is hidden. */
+#btnSidebarCloseMobile.sidebar-non-desktop-toggle { display: none; -webkit-app-region: no-drag; }
 .mobile-sidebar-scrim { display: none; }
 .win-dot { width: 11px; height: 11px; border-radius: 50%; border: none; padding: 0; cursor: pointer; background: rgba(255, 255, 255, 0.24); transition: background var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring); }
 [data-theme="light"] .win-dot { background: rgba(15, 23, 42, 0.22); }
@@ -436,6 +437,7 @@ body.is-desktop .desktop-resize-grip { display: block; }
   .canvas-wrap { padding: 0; }
   .canvas-pane { border-radius: 0; border: none; }
   #btnToggleSidebar { display: none !important; }
+  #btnSidebarCloseMobile.sidebar-non-desktop-toggle { display: inline-flex; }
   .app-shell.sidebar-collapsed .canvas-topbar-left,
   .app-shell.sidebar-collapsed .canvas-topbar-right { opacity: 1 !important; }
   .canvas-topbar { height: 46px; padding: 0 12px; }

@@ -23,4 +23,13 @@
     <EmbeddedResource Include="Assets\index.html" LogicalName="ByteNotes.Assets.index.html" />
     <EmbeddedResource Include="Assets\ByteNotes.ico" LogicalName="ByteNotes.Assets.ByteNotes.ico" />
   </ItemGroup>
+
+  <!-- Remove any satellite language folder other than en/tr (incl. stale ones left by older builds) from build & publish output -->
+  <Target Name="StripForeignSatelliteFolders" AfterTargets="Build;Publish">
+    <ItemGroup>
+      <_BnLangDir Include="cs;de;es;fr;it;ja;ko;pl;pt-BR;ru;zh-Hans;zh-Hant" />
+    </ItemGroup>
+    <RemoveDir Directories="@(_BnLangDir->'$(OutDir)%(Identity)')" ContinueOnError="true" />
+    <RemoveDir Condition="'$(PublishDir)' != ''" Directories="@(_BnLangDir->'$(PublishDir)%(Identity)')" ContinueOnError="true" />
+  </Target>
 </Project>
