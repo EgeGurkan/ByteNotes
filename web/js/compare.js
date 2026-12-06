@@ -173,12 +173,23 @@
     return /\.(txt|md|json|js|ts|css|html|htm|xml|csv|yaml|yml|ini|cfg|bat|cmd|ps1|reg|py|cs|java|gradle|sh|log|sql)$/i.test(name || '');
   }
 
-  // Runtime folder data cache (non-persisted handles/files)
-  const folderRuntime = new Map(); // jobId -> { leftFiles: Map, rightFiles: Map, leftHandle, rightHandle }
+  // ------------------------------------------------------------------------
+  // Runtime (non-persisted) data per compare job:
+  //   folder maps/handles, note drafts (working copies), undo stack, collapsed dirs
+  // ------------------------------------------------------------------------
+  const jobRuntime = new Map();
 
   function getRuntime(jobId) {
-    if (!folderRuntime.has(jobId)) folderRuntime.set(jobId, { leftFiles: new Map(), rightFiles: new Map(), leftHandle: null, rightHandle: null, undoStack: [], activeDiffPos: -1 });
-    return folderRuntime.get(jobId);
+    if (!jobRuntime.has(jobId)) {
+      jobRuntime.set(jobId, {
+        leftFiles: new Map(), rightFiles: new Map(), leftHandle: null, rightHandle: null,
+        undoStack: [], activeDiffPos: -1,
+        drafts: { left: null, right: null },
+        collapsedDirs: new Set(),
+        autoScan: { left: false, right: false }
+      });
+    }
+    return jobRuntime.get(jobId);
   }
 
   async function scanWebDirectoryHandle(dirHandle, prefix, outMap) {
@@ -191,6 +202,36 @@
         const buf = new Uint8Array(await file.arrayBuffer());
         const hash = await sha256Hex(buf);
         outMap.set(rel, { relPath: rel, size: file.size, sha256: hash, isText: isTextExt(name), file, handle: entry });
+      }
+    }
+  }
+
+  // Legacy FileSystemEntry API (drag & drop of folders in every Chromium/WebView)
+  function readAllDirEntries(dirEntry) {
+    return new Promise((resolve) => {
+      const reader = dirEntry.createReader();
+      const all = [];
+      const next = () => reader.readEntries((batch) => {
+        if (!batch.length) resolve(all);
+        else { all.push(...batch); next(); }
+      }, () => resolve(all));
+      next();
+    });
+  }
+  function entryToFile(entry) { return new Promise((resolve) => entry.file(resolve, () => resolve(null))); }
+
+  async function scanWebDirectoryEntry(dirEntry, prefix, outMap) {
+    const entries = await readAllDirEntries(dirEntry);
+    for (const entry of entries) {
+      const rel = prefix ? prefix + '/' + entry.name : entry.name;
+      if (entry.isDirectory) {
+        await scanWebDirectoryEntry(entry, rel, outMap);
+      } else if (entry.isFile) {
+        const file = await entryToFile(entry);
+        if (!file) continue;
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const hash = await sha256Hex(buf);
+        outMap.set(rel, { relPath: rel, size: file.size, sha256: hash, isText: isTextExt(entry.name), file });
       }
     }
   }
@@ -208,23 +249,226 @@
     return outMap;
   }
 
+  function baseName(p) { return String(p || '').split(/[\\/]/).filter(Boolean).pop() || String(p || ''); }
+
+  function updateFolderTitle(job) {
+    job.title = `${baseName(job.leftFolderPath) || 'Left'} vs ${baseName(job.rightFolderPath) || 'Right'}`;
+  }
+
   async function loadFolderSide(job, side, folderPath) {
     const rt = getRuntime(job.id);
     if (global.BN_BRIDGE.isDesktop && folderPath) {
       const res = await global.BN_BRIDGE.scanFolderWithSha256(folderPath);
       const map = new Map();
       (res.files || []).forEach((f) => map.set(f.relPath, f));
-      if (side === 'left') { job.leftFolderPath = folderPath; rt.leftFiles = map; }
-      else { job.rightFolderPath = folderPath; rt.rightFiles = map; }
-      job.title = `${(job.leftFolderPath || 'Left').split(/[\\/]/).pop()} vs ${(job.rightFolderPath || 'Right').split(/[\\/]/).pop()}`;
+      if (side === 'left') { job.leftFolderPath = folderPath; rt.leftFiles = map; rt.leftHandle = null; }
+      else { job.rightFolderPath = folderPath; rt.rightFiles = map; rt.rightHandle = null; }
+      rt.autoScan[side] = true;
+      updateFolderTitle(job);
       global.BN_STORAGE.persist();
       return true;
     }
     return false;
   }
 
+  // ------------------------------------------------------------------------
+  // Drag & Drop capture / classification
+  // DataTransfer contents vanish once the drop event returns, so everything
+  // (text, File objects, folder entries, FS handles) is captured synchronously.
+  // ------------------------------------------------------------------------
+  function captureDrop(ev) {
+    const dt = ev && ev.dataTransfer;
+    const out = { text: '', html: '', noteId: '', files: [], entries: [], handles: [] };
+    if (!dt) return out;
+    try { out.text = dt.getData('text/plain') || ''; } catch (_) {}
+    if (!out.text) { try { out.text = dt.getData('text/uri-list') || ''; } catch (_) {} }
+    if (out.text.startsWith('note:')) out.noteId = out.text.slice(5);
+    const items = dt.items ? Array.from(dt.items) : [];
+    items.forEach((it) => {
+      if (it.kind !== 'file') return;
+      let entry = null, handleP = null, file = null;
+      try { entry = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null; } catch (_) {}
+      try { handleP = typeof it.getAsFileSystemHandle === 'function' ? it.getAsFileSystemHandle().catch(() => null) : null; } catch (_) {}
+      try { file = it.getAsFile(); } catch (_) {}
+      out.files.push(file); out.entries.push(entry); out.handles.push(handleP);
+    });
+    if (!out.files.length && dt.files && dt.files.length) {
+      out.files = Array.from(dt.files); out.entries = out.files.map(() => null); out.handles = out.files.map(() => null);
+    }
+    return out;
+  }
+
+  function hasDroppedFiles(cap) { return !!(cap && (cap.files.some(Boolean) || cap.entries.some(Boolean))); }
+
+  // -> { folders: [{name, path?|entry?, handleP?}], files: [{file, path}], text, noteId }
+  async function classifyDrop(cap) {
+    const res = { folders: [], files: [], text: cap.text || '', noteId: cap.noteId || '' };
+    const n = Math.max(cap.files.length, cap.entries.length);
+    if (!n) return res;
+    if (global.BN_BRIDGE.isDesktop && typeof global.BN_BRIDGE.resolveDroppedFiles === 'function') {
+      const realFiles = cap.files.filter(Boolean);
+      const r = await global.BN_BRIDGE.resolveDroppedFiles(realFiles);
+      const items = (r && r.items) || [];
+      if (items.length) {
+        realFiles.forEach((f, i) => {
+          const it = items.length === realFiles.length ? items[i] : items.find((x) => baseName(x.path) === f.name);
+          if (it && it.isDir) res.folders.push({ name: f.name || baseName(it.path), path: it.path });
+          else res.files.push({ file: f, path: it && it.isFile ? it.path : '' });
+        });
+        return res;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const entry = cap.entries[i], f = cap.files[i];
+      if (entry && entry.isDirectory) res.folders.push({ name: entry.name, entry, handleP: cap.handles[i] });
+      else if (f) res.files.push({ file: f, path: '' });
+    }
+    return res;
+  }
+
+  async function loadDroppedFolder(job, side, info) {
+    const rt = getRuntime(job.id);
+    if (info.path && global.BN_BRIDGE.isDesktop) return loadFolderSide(job, side, info.path);
+    let handle = null;
+    try { handle = info.handleP ? await info.handleP : null; } catch (_) { handle = null; }
+    const map = new Map();
+    if (handle && handle.kind === 'directory') {
+      try { await scanWebDirectoryHandle(handle, '', map); } catch (_) { handle = null; }
+    }
+    if (!handle && info.entry) await scanWebDirectoryEntry(info.entry, '', map);
+    if (side === 'left') { job.leftFolderPath = info.name; rt.leftFiles = map; rt.leftHandle = handle; }
+    else { job.rightFolderPath = info.name; rt.rightFiles = map; rt.rightHandle = handle; }
+    rt.autoScan[side] = true;
+    updateFolderTitle(job);
+    global.BN_STORAGE.persist();
+    return true;
+  }
+
+  // Two (or more) folders dropped anywhere -> a brand-new folder compare job
+  async function createFolderCompareFromDrop(folders) {
+    const job = global.BN_STORAGE.createCompareJob({ kind: 'folders', title: global.BN_I18N.t('newCompare') });
+    await loadDroppedFolder(job, 'left', folders[0]);
+    if (folders[1]) await loadDroppedFolder(job, 'right', folders[1]);
+    global.BN_STORAGE.persist();
+    return job;
+  }
+
+  // Reuses an existing local-file note for the same path, otherwise creates a hidden-from-focus local note
+  function ensureNoteForDroppedFile(fileInfo, content) {
+    const f = fileInfo.file;
+    const name = (f && f.name) || baseName(fileInfo.path) || 'file.txt';
+    const dot = name.lastIndexOf('.');
+    const ext = dot !== -1 ? name.slice(dot).toLowerCase() : '';
+    if (fileInfo.path) {
+      const st = global.BN_STORAGE.getState();
+      const existing = (st.notes || []).find((n) => !n.deleted && n.localFilePath && n.localFilePath.toLowerCase() === fileInfo.path.toLowerCase());
+      if (existing) {
+        if (!existing.dirty) global.BN_STORAGE.updateNote(existing.id, { content, dirty: false });
+        return existing;
+      }
+    }
+    return global.BN_STORAGE.createNote({
+      title: name, content, isLocalOnly: true, fileExt: ext, dirty: false, select: false,
+      localFilePath: fileInfo.path || ''
+    });
+  }
+
+  // ------------------------------------------------------------------------
+  // Note drafts: compare edits never touch the real note until saved
+  // ------------------------------------------------------------------------
+  function syncDraft(rt, side, note) {
+    if (!note) { rt.drafts[side] = null; return null; }
+    let d = rt.drafts[side];
+    if (!d || d.noteId !== note.id) d = rt.drafts[side] = { noteId: note.id, content: String(note.content || ''), dirty: false };
+    else if (!d.dirty) d.content = String(note.content || '');
+    return d;
+  }
+
+  function refreshDirty(d) {
+    if (!d) return;
+    const n = global.BN_STORAGE.getNoteById(d.noteId);
+    d.dirty = !!n && d.content !== String(n.content || '');
+  }
+
+  function dirtySides(job) {
+    const rt = job && jobRuntime.get(job.id);
+    if (!rt) return [];
+    return ['left', 'right'].filter((s) => rt.drafts[s] && rt.drafts[s].dirty);
+  }
+
+  function hasUnsavedDrafts(job) { return dirtySides(job).length > 0; }
+
+  async function saveDraftSide(job, side, callbacks) {
+    const rt = getRuntime(job.id);
+    const d = rt.drafts[side];
+    if (!d || !d.dirty) return;
+    const note = global.BN_STORAGE.getNoteById(d.noteId);
+    if (!note) { d.dirty = false; return; }
+    global.BN_STORAGE.updateNote(note.id, { content: d.content });
+    if (note.localFilePath && global.BN_BRIDGE.isDesktop) {
+      try { await global.BN_BRIDGE.saveLocalFile(note.localFilePath, d.content); global.BN_STORAGE.updateNote(note.id, { dirty: false }); } catch (_) {}
+    }
+    d.dirty = false;
+    const other = rt.drafts[side === 'left' ? 'right' : 'left'];
+    if (other && other.noteId === note.id && !other.dirty) other.content = d.content;
+    if (callbacks && callbacks.onNoteMutated) callbacks.onNoteMutated();
+  }
+
+  async function saveDrafts(job, callbacks) {
+    if (!job) return false;
+    const sides = dirtySides(job);
+    for (const s of sides) await saveDraftSide(job, s, callbacks);
+    return sides.length > 0;
+  }
+
+  function discardDrafts(job, sides) {
+    const rt = getRuntime(job.id);
+    (sides || ['left', 'right']).forEach((s) => { rt.drafts[s] = null; });
+    rt.undoStack = [];
+  }
+
+  // Ask before a side with unsaved draft changes gets replaced
+  function guardReplace(job, sides, proceed, callbacks) {
+    const rt = getRuntime(job.id);
+    const dirty = Array.from(new Set(sides)).filter((s) => rt.drafts[s] && rt.drafts[s].dirty);
+    if (!dirty.length || !callbacks || typeof callbacks.onConfirmUnsaved !== 'function') {
+      dirty.forEach((s) => { rt.drafts[s] = null; });
+      proceed();
+      return;
+    }
+    const names = dirty.map((s) => { const n = global.BN_STORAGE.getNoteById(rt.drafts[s].noteId); return (n && n.title) || global.BN_I18N.t('untitled'); });
+    callbacks.onConfirmUnsaved({
+      name: names.join(', '),
+      onSave: async () => { for (const s of dirty) await saveDraftSide(job, s, callbacks); dirty.forEach((s) => { rt.drafts[s] = null; }); proceed(); },
+      onSaveAs: async () => {
+        for (const s of dirty) {
+          const d = rt.drafts[s]; const n = global.BN_STORAGE.getNoteById(d.noteId);
+          if (n && callbacks.onSaveDraftAs) await callbacks.onSaveDraftAs(n, d.content);
+          rt.drafts[s] = null;
+        }
+        proceed();
+      },
+      onDiscard: () => { dirty.forEach((s) => { rt.drafts[s] = null; }); proceed(); }
+    });
+  }
+
+  // ------------------------------------------------------------------------
+  // Folder rows: full left & right index (tree order, directories first)
+  // ------------------------------------------------------------------------
+  function comparePaths(a, b) {
+    const pa = a.split('/'), pb = b.split('/');
+    const n = Math.min(pa.length, pb.length);
+    for (let i = 0; i < n; i++) {
+      if (pa[i] === pb[i]) continue;
+      const aDir = i < pa.length - 1, bDir = i < pb.length - 1;
+      if (aDir !== bDir) return aDir ? -1 : 1;
+      return pa[i].localeCompare(pb[i], undefined, { sensitivity: 'base', numeric: true });
+    }
+    return pa.length - pb.length;
+  }
+
   function buildFolderDiffRows(rt, query) {
-    const allPaths = Array.from(new Set([...rt.leftFiles.keys(), ...rt.rightFiles.keys()])).sort();
+    const allPaths = Array.from(new Set([...rt.leftFiles.keys(), ...rt.rightFiles.keys()])).sort(comparePaths);
     const q = (query || '').trim().toLowerCase();
     const rows = [];
     allPaths.forEach((rel) => {
@@ -240,6 +484,39 @@
     return rows;
   }
 
+  function buildFolderIndexRows(fileRows, rt) {
+    const leftDirs = new Set(), rightDirs = new Set(), dirStatus = new Map();
+    const addDirs = (keys, set) => { for (const k of keys) { const p = k.split('/'); for (let i = 1; i < p.length; i++) set.add(p.slice(0, i).join('/')); } };
+    addDirs(rt.leftFiles.keys(), leftDirs); addDirs(rt.rightFiles.keys(), rightDirs);
+    fileRows.forEach((r) => {
+      const p = r.relPath.split('/');
+      for (let i = 1; i < p.length; i++) {
+        const d = p.slice(0, i).join('/');
+        if (!dirStatus.has(d)) dirStatus.set(d, new Set());
+        dirStatus.get(d).add(r.status);
+      }
+    });
+    const out = [];
+    let prev = [];
+    fileRows.forEach((r, fileIdx) => {
+      const parts = r.relPath.split('/');
+      const dirs = parts.slice(0, -1);
+      let c = 0;
+      while (c < dirs.length && c < prev.length && dirs[c] === prev[c]) c++;
+      for (let d = c; d < dirs.length; d++) {
+        const dp = dirs.slice(0, d + 1).join('/');
+        const hasLeft = leftDirs.has(dp), hasRight = rightDirs.has(dp);
+        const st = dirStatus.get(dp) || new Set();
+        let status = st.size === 1 ? Array.from(st)[0] : st.size > 1 ? 'mod' : 'same';
+        if (!hasRight) status = 'rem'; else if (!hasLeft) status = 'add';
+        out.push({ isDir: true, relPath: dp, name: dirs[d], depth: d, hasLeft, hasRight, status });
+      }
+      out.push({ isDir: false, relPath: r.relPath, fileIdx, row: r, name: parts[parts.length - 1], depth: dirs.length, hasLeft: !!r.left, hasRight: !!r.right, status: r.status });
+      prev = dirs;
+    });
+    return out;
+  }
+
   // ------------------------------------------------------------------------
   // Main Compare View Renderer
   // ------------------------------------------------------------------------
@@ -251,39 +528,51 @@
     const rt = getRuntime(job.id);
     const notes = global.BN_STORAGE.getActiveNotes();
 
-    if (job.kind === 'notes') {
-      if (!job.leftNoteId && notes[0]) job.leftNoteId = notes[0].id;
-      if (!job.rightNoteId && notes[1]) job.rightNoteId = notes[1].id;
-      else if (!job.rightNoteId && notes[0]) job.rightNoteId = notes[0].id;
-    }
+    const leftNote = job.kind === 'notes' && job.leftNoteId ? global.BN_STORAGE.getNoteById(job.leftNoteId) : null;
+    const rightNote = job.kind === 'notes' && job.rightNoteId ? global.BN_STORAGE.getNoteById(job.rightNoteId) : null;
+    const dL = job.kind === 'notes' ? syncDraft(rt, 'left', leftNote) : rt.drafts.left;
+    const dR = job.kind === 'notes' ? syncDraft(rt, 'right', rightNote) : rt.drafts.right;
 
-    const leftNote = job.kind === 'notes' ? global.BN_STORAGE.getNoteById(job.leftNoteId) : null;
-    const rightNote = job.kind === 'notes' ? global.BN_STORAGE.getNoteById(job.rightNoteId) : null;
+    // Desktop: re-scan persisted folder paths after an app restart
+    if (job.kind === 'folders' && global.BN_BRIDGE.isDesktop) {
+      ['left', 'right'].forEach((side) => {
+        const p = side === 'left' ? job.leftFolderPath : job.rightFolderPath;
+        const map = side === 'left' ? rt.leftFiles : rt.rightFiles;
+        if (p && !map.size && !rt.autoScan[side] && /^([a-zA-Z]:[\\/]|\\\\)/.test(p)) {
+          rt.autoScan[side] = true;
+          loadFolderSide(job, side, p).then(() => renderCompareView(job, callbacks)).catch(() => {});
+        }
+      });
+    }
 
     let diffRows = [];
-    let stats = { same: 0, mod: 0, add: 0, rem: 0 };
+    let fileRows = [];
+    const stats = { same: 0, mod: 0, add: 0, rem: 0 };
+    const filter = job.filter || 'all';
+    const passFilter = (k) => (filter === 'diff' ? k !== 'same' : filter === 'same' ? k === 'same' : true);
 
     if (job.kind === 'notes') {
-      diffRows = computeLineDiff(leftNote ? leftNote.content : '', rightNote ? rightNote.content : '', {
-        ignoreWhitespace: !!job.ignoreWhitespace,
-        ignoreCase: !!job.ignoreCase
-      });
-      diffRows.forEach((r) => { stats[r.type] = (stats[r.type] || 0) + 1; });
+      if (dL || dR) {
+        diffRows = computeLineDiff(dL ? dL.content : '', dR ? dR.content : '', {
+          ignoreWhitespace: !!job.ignoreWhitespace,
+          ignoreCase: !!job.ignoreCase
+        });
+        diffRows.forEach((r) => { stats[r.type] = (stats[r.type] || 0) + 1; });
+      }
     } else {
-      diffRows = buildFolderDiffRows(rt, job.folderSearch || '');
-      diffRows.forEach((r) => { stats[r.status] = (stats[r.status] || 0) + 1; });
+      fileRows = buildFolderDiffRows(rt, job.folderSearch || '');
+      fileRows.forEach((r) => { stats[r.status] = (stats[r.status] || 0) + 1; });
     }
+    const visibleRows = job.kind === 'notes' ? diffRows.filter((r) => passFilter(r.type)) : fileRows.filter((r) => passFilter(r.status));
 
-    const filter = job.filter || 'all';
-    const visibleRows = diffRows.filter((r) => {
-      const k = job.kind === 'notes' ? r.type : r.status;
-      if (filter === 'diff') return k !== 'same';
-      if (filter === 'same') return k === 'same';
-      return true;
-    });
-
-    const noteOptsHtml = (selId) =>
-      notes.map((n) => `<option value="${n.id}" ${n.id === selId ? 'selected' : ''}>${esc(n.title || t('untitled'))}</option>`).join('');
+    const noteOptsHtml = (selId) => {
+      const list = notes.slice();
+      const sel = selId ? global.BN_STORAGE.getNoteById(selId) : null;
+      if (sel && !list.some((n) => n.id === sel.id)) list.unshift(sel);
+      return `<option value="" ${!sel ? 'selected' : ''}>— ${t('cmpPickNote')} —</option>` +
+        list.map((n) => `<option value="${n.id}" ${sel && n.id === sel.id ? 'selected' : ''}>${esc(n.title || t('untitled'))}</option>`).join('');
+    };
+    const unsaved = dirtySides(job);
 
     container.innerHTML = `
       <div class="compare-header">
@@ -319,10 +608,16 @@
 
         ${job.kind === 'notes' ? `
           <div class="compare-selectors">
-            <select id="cmpLeftNoteSel" class="compare-select">${noteOptsHtml(job.leftNoteId)}</select>
+            <select id="cmpLeftNoteSel" class="compare-select ${unsaved.includes('left') ? 'dirty' : ''}">${noteOptsHtml(job.leftNoteId)}</select>
             <button type="button" class="canvas-chip-btn" id="btnCmpSwap" title="${t('cmpSwap')}">⇄</button>
-            <select id="cmpRightNoteSel" class="compare-select">${noteOptsHtml(job.rightNoteId)}</select>
+            <select id="cmpRightNoteSel" class="compare-select ${unsaved.includes('right') ? 'dirty' : ''}">${noteOptsHtml(job.rightNoteId)}</select>
           </div>
+          ${unsaved.length ? `
+            <div class="compare-unsaved-bar">
+              <span class="compare-unsaved-text">● ${t('cmpDraftUnsaved')}</span>
+              <button type="button" class="canvas-chip-btn primary" id="btnCmpSaveDrafts">💾 ${t('cmpDraftSave')}</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpDiscardDrafts">${t('cmpDraftDiscard')}</button>
+            </div>` : ''}
         ` : `
           <div class="folder-drop-grid">
             <div class="folder-drop-zone" id="cmpDropLeft" data-side="left">
@@ -345,11 +640,18 @@
       </div>
 
       <div class="compare-body" id="compareBodyScroll">
-        ${job.kind === 'notes' ? renderNotesDiffTable(visibleRows, rt.activeDiffPos) : renderFolderDiffTable(visibleRows, t, esc)}
+        ${job.kind === 'notes'
+          ? (dL || dR ? renderNotesDiffTable(visibleRows, rt.activeDiffPos) : `<div class="compare-empty-hint">${t('cmpEmptyNotesHint')}</div>`)
+          : renderFolderIndexTable(job, buildFolderIndexRows(visibleRows, rt), rt, t, esc)}
       </div>
     `;
 
-    bindCompareEvents(container, job, diffRows, visibleRows, leftNote, rightNote, callbacks);
+    bindCompareEvents(container, job, diffRows, visibleRows, callbacks);
+
+    // Keep the sidebar's unsaved (●) marker in sync with the draft state
+    const dirtyKey = unsaved.join(',');
+    if (rt.lastDirtyKey !== undefined && rt.lastDirtyKey !== dirtyKey && callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
+    rt.lastDirtyKey = dirtyKey;
   }
 
   function renderNotesDiffTable(rows, activeDiffPos) {
@@ -379,68 +681,117 @@
     return `<table class="diff-table"><tbody>${trs}</tbody></table>`;
   }
 
-  function renderFolderDiffTable(rows, t, esc) {
-    if (!rows.length) return `<div style="padding:28px;text-align:center;opacity:0.6;">${t('cmpFolderEmpty')}</div>`;
-    const labelMap = { same: t('cmpStatusSame'), mod: t('cmpStatusMod'), rem: t('cmpStatusLeftOnly'), add: t('cmpStatusRightOnly') };
-    const trs = rows.map((r, idx) => {
+  function renderFolderIndexTable(job, items, rt, t, esc) {
+    if (!rt.leftFiles.size && !rt.rightFiles.size) return `<div class="compare-empty-hint">${t('cmpFolderEmpty')}</div>`;
+    if (!items.length) return `<div class="compare-empty-hint">${t('cmpFolderNoMatch')}</div>`;
+    const statusIcon = { same: '✓', mod: '≠', add: '+', rem: '−' };
+    const statusLbl = { same: t('cmpStatusSame'), mod: t('cmpStatusMod'), rem: t('cmpStatusLeftOnly'), add: t('cmpStatusRightOnly') };
+    const trs = [];
+    let hideUnder = null;
+    items.forEach((it) => {
+      if (hideUnder && it.relPath.startsWith(hideUnder + '/')) return;
+      hideUnder = null;
+      const indent = `style="padding-left:${8 + it.depth * 16}px"`;
+      if (it.isDir) {
+        const collapsed = rt.collapsedDirs.has(it.relPath);
+        if (collapsed) hideUnder = it.relPath;
+        const cell = (present) => present
+          ? `<span class="fidx-chev">${collapsed ? '▸' : '▾'}</span>📁 <span class="fidx-name">${esc(it.name)}</span>`
+          : '';
+        trs.push(`<tr class="fidx-row fidx-dir diff-row-${it.status}" data-fdir="${esc(it.relPath)}" title="${esc(it.relPath)}">` +
+          `<td class="fidx-cell fidx-left ${it.hasLeft ? '' : 'fidx-missing'}" ${indent}>${cell(it.hasLeft)}</td>` +
+          `<td class="fidx-size"></td>` +
+          `<td class="diff-mid"><span class="fidx-status ${it.status}" title="${statusLbl[it.status] || ''}">${statusIcon[it.status] || ''}</span></td>` +
+          `<td class="fidx-cell fidx-right ${it.hasRight ? '' : 'fidx-missing'}" ${indent}>${cell(it.hasRight)}</td>` +
+          `<td class="fidx-size"></td></tr>`);
+        return;
+      }
+      const r = it.row;
       const canDiffText = r.status === 'mod' && r.left && r.right && (r.left.isText || r.right.isText);
-      const pathCell = canDiffText
-        ? `<button type="button" class="fdiff-path-btn" data-fdiff-open="${idx}">🔍 ${esc(r.relPath)}</button>`
-        : `<span style="font-family:var(--font-mono);font-size:12px;">${esc(r.relPath)}</span>`;
+      const fileCell = (entry) => {
+        if (!entry) return '';
+        const nm = canDiffText
+          ? `<button type="button" class="fdiff-path-btn" data-fdiff-open="${it.fileIdx}" title="${esc(r.relPath)}">🔍 ${esc(it.name)}</button>`
+          : `<span class="fidx-name">📄 ${esc(it.name)}</span>`;
+        return nm;
+      };
       const xfer = r.status !== 'same'
-        ? `${r.left ? `<button type="button" class="diff-xfer-btn" data-fxfer="lr" data-fidx="${idx}" title="Copy Left → Right">→</button>` : ''}` +
-          `${r.right ? `<button type="button" class="diff-xfer-btn" data-fxfer="rl" data-fidx="${idx}" title="Copy Right → Left">←</button>` : ''}`
-        : '✓';
-      return `<tr>` +
-        `<td>${pathCell}</td>` +
-        `<td><span class="cstat ${r.status}">${labelMap[r.status] || r.status}</span></td>` +
-        `<td class="fdiff-hash" title="${r.left ? r.left.sha256 : ''}">${r.left ? formatBytes(r.left.size) + ' · ' + r.left.sha256.slice(0, 12) : '—'}</td>` +
-        `<td style="text-align:center;">${xfer}</td>` +
-        `<td class="fdiff-hash" title="${r.right ? r.right.sha256 : ''}">${r.right ? formatBytes(r.right.size) + ' · ' + r.right.sha256.slice(0, 12) : '—'}</td></tr>`;
-    }).join('');
-    return `<table class="fdiff-table"><thead><tr><th>Path</th><th>Status</th><th>Left (Size · SHA-256)</th><th>Transfer</th><th>Right (Size · SHA-256)</th></tr></thead><tbody>${trs}</tbody></table>`;
+        ? `${r.left ? `<button type="button" class="diff-xfer-btn" data-fxfer="lr" data-fidx="${it.fileIdx}" title="Copy Left → Right">→</button>` : ''}` +
+          `${r.right ? `<button type="button" class="diff-xfer-btn" data-fxfer="rl" data-fidx="${it.fileIdx}" title="Copy Right → Left">←</button>` : ''}`
+        : `<span class="fidx-status same" title="${statusLbl.same}">✓</span>`;
+      trs.push(`<tr class="fidx-row diff-row-${r.status}">` +
+        `<td class="fidx-cell fidx-left ${r.left ? '' : 'fidx-missing'}" ${indent} title="${r.left ? esc(r.relPath) + ' · SHA-256 ' + r.left.sha256 : ''}">${fileCell(r.left)}</td>` +
+        `<td class="fidx-size">${r.left ? formatBytes(r.left.size) : ''}</td>` +
+        `<td class="diff-mid">${xfer}</td>` +
+        `<td class="fidx-cell fidx-right ${r.right ? '' : 'fidx-missing'}" ${indent} title="${r.right ? esc(r.relPath) + ' · SHA-256 ' + r.right.sha256 : ''}">${fileCell(r.right)}</td>` +
+        `<td class="fidx-size">${r.right ? formatBytes(r.right.size) : ''}</td></tr>`);
+    });
+    return `<table class="fidx-table"><thead><tr>` +
+      `<th>${esc(baseName(job.leftFolderPath) || t('cmpLeftFolder'))}</th><th class="fidx-size">${t('cmpSize')}</th><th></th>` +
+      `<th>${esc(baseName(job.rightFolderPath) || t('cmpRightFolder'))}</th><th class="fidx-size">${t('cmpSize')}</th>` +
+      `</tr></thead><tbody>${trs.join('')}</tbody></table>`;
   }
 
-  function applyNoteTransfer(job, leftNote, rightNote, row, dir, callbacks) {
-    if (!leftNote || !rightNote) return;
-    const rt = getRuntime(job.id);
-    rt.undoStack.push({ leftContent: leftNote.content, rightContent: rightNote.content });
-    if (rt.undoStack.length > 30) rt.undoStack.shift();
+  function pushUndo(rt) {
+    rt.undoStack.push({
+      left: rt.drafts.left ? { noteId: rt.drafts.left.noteId, content: rt.drafts.left.content } : null,
+      right: rt.drafts.right ? { noteId: rt.drafts.right.noteId, content: rt.drafts.right.content } : null
+    });
+    if (rt.undoStack.length > 50) rt.undoStack.shift();
+  }
 
-    const L = String(leftNote.content || '').split(/\r?\n/);
-    const R = String(rightNote.content || '').split(/\r?\n/);
+  function applyNoteTransfer(job, row, dir, callbacks) {
+    const rt = getRuntime(job.id);
+    const dL = rt.drafts.left, dR = rt.drafts.right;
+    if (!dL || !dR || !row) return;
+    pushUndo(rt);
+    const L = String(dL.content || '').split(/\r?\n/);
+    const R = String(dR.content || '').split(/\r?\n/);
     if (dir === 'lr') {
       if (row.type === 'mod') R[row.rIdx] = row.left;
-      else if (row.type === 'rem') R.splice(Math.min(row.lIdx, R.length), 0, row.left);
-      else if (row.type === 'add') R.splice(row.rIdx, 1);
-      const next = R.join('\n');
-      global.BN_STORAGE.updateNote(rightNote.id, { content: next });
-      if (rightNote.localFilePath && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.saveLocalFile(rightNote.localFilePath, next).catch(() => {});
+      else if (row.type === 'rem') {
+        // insert after the right line that precedes this row
+        R.splice(Math.min(insertIndexFor(job, row, 'right'), R.length), 0, row.left);
+      } else if (row.type === 'add') R.splice(row.rIdx, 1);
+      dR.content = R.join('\n'); refreshDirty(dR);
     } else {
       if (row.type === 'mod') L[row.lIdx] = row.right;
-      else if (row.type === 'add') L.splice(Math.min(row.rIdx, L.length), 0, row.right);
+      else if (row.type === 'add') L.splice(Math.min(insertIndexFor(job, row, 'left'), L.length), 0, row.right);
       else if (row.type === 'rem') L.splice(row.lIdx, 1);
-      const next = L.join('\n');
-      global.BN_STORAGE.updateNote(leftNote.id, { content: next });
-      if (leftNote.localFilePath && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.saveLocalFile(leftNote.localFilePath, next).catch(() => {});
+      dL.content = L.join('\n'); refreshDirty(dL);
     }
-    if (callbacks && callbacks.onNoteMutated) callbacks.onNoteMutated();
     renderCompareView(job, callbacks);
   }
 
-  async function copyFolderFile(job, row, dir, callbacks) {
+  // Position on the target side where a one-sided line should be inserted
+  function insertIndexFor(job, row, targetSide) {
+    const rt = getRuntime(job.id);
+    const rows = computeLineDiff(rt.drafts.left ? rt.drafts.left.content : '', rt.drafts.right ? rt.drafts.right.content : '', { ignoreWhitespace: !!job.ignoreWhitespace, ignoreCase: !!job.ignoreCase });
+    const key = targetSide === 'right' ? 'rIdx' : 'lIdx';
+    const srcKey = targetSide === 'right' ? 'lIdx' : 'rIdx';
+    let pos = 0;
+    for (const r of rows) {
+      if (r[srcKey] === row[srcKey] && r.type === row.type) break;
+      if (r[key] >= 0) pos = r[key] + 1;
+    }
+    return pos;
+  }
+
+  async function copyFolderFile(job, row, dir, callbacks, skipRender) {
     const rt = getRuntime(job.id);
     const srcEntry = dir === 'lr' ? row.left : row.right;
     if (!srcEntry) return;
-    if (global.BN_BRIDGE.isDesktop && job.leftFolderPath && job.rightFolderPath) {
+    if (global.BN_BRIDGE.isDesktop && job.leftFolderPath && job.rightFolderPath && /^([a-zA-Z]:[\\/]|\\\\)/.test(job.leftFolderPath) && /^([a-zA-Z]:[\\/]|\\\\)/.test(job.rightFolderPath)) {
       const destBase = dir === 'lr' ? job.rightFolderPath : job.leftFolderPath;
       const srcBase = dir === 'lr' ? job.leftFolderPath : job.rightFolderPath;
       const sep = destBase.includes('\\') ? '\\' : '/';
       const srcPath = srcEntry.fullPath || (srcBase.replace(/[\\/]+$/, '') + sep + row.relPath.replace(/\//g, sep));
       const destPath = destBase.replace(/[\\/]+$/, '') + sep + row.relPath.replace(/\//g, sep);
       await global.BN_BRIDGE.copyFileBridge(srcPath, destPath);
-      await loadFolderSide(job, dir === 'lr' ? 'right' : 'left', destBase);
-      renderCompareView(job, callbacks);
+      if (!skipRender) {
+        await loadFolderSide(job, dir === 'lr' ? 'right' : 'left', destBase);
+        renderCompareView(job, callbacks);
+      }
       return;
     }
     // Web File System Access write or download fallback
@@ -453,10 +804,12 @@
       const w = await fh.createWritable();
       await w.write(await srcEntry.file.arrayBuffer());
       await w.close();
-      const map = new Map();
-      await scanWebDirectoryHandle(targetHandle, '', map);
-      if (dir === 'lr') rt.rightFiles = map; else rt.leftFiles = map;
-      renderCompareView(job, callbacks);
+      if (!skipRender) {
+        const map = new Map();
+        await scanWebDirectoryHandle(targetHandle, '', map);
+        if (dir === 'lr') rt.rightFiles = map; else rt.leftFiles = map;
+        renderCompareView(job, callbacks);
+      }
       return;
     }
     if (srcEntry.file) {
@@ -465,6 +818,18 @@
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
+  }
+
+  async function rescanAfterBulkCopy(job, dir, callbacks) {
+    const rt = getRuntime(job.id);
+    const side = dir === 'lr' ? 'right' : 'left';
+    const path = side === 'left' ? job.leftFolderPath : job.rightFolderPath;
+    if (global.BN_BRIDGE.isDesktop && /^([a-zA-Z]:[\\/]|\\\\)/.test(path || '')) await loadFolderSide(job, side, path);
+    else {
+      const handle = side === 'left' ? rt.leftHandle : rt.rightHandle;
+      if (handle) { const map = new Map(); await scanWebDirectoryHandle(handle, '', map); if (side === 'left') rt.leftFiles = map; else rt.rightFiles = map; }
+    }
+    renderCompareView(job, callbacks);
   }
 
   async function decodeFileSmartText(file) {
@@ -479,8 +844,72 @@
     return new TextDecoder('utf-8', { fatal: false }).decode(u8);
   }
 
-  function bindCompareEvents(container, job, diffRows, visibleRows, leftNote, rightNote, callbacks) {
+  function updateNotesTitle(job, callbacks) {
+    const ln = job.leftNoteId ? global.BN_STORAGE.getNoteById(job.leftNoteId) : null;
+    const rn = job.rightNoteId ? global.BN_STORAGE.getNoteById(job.rightNoteId) : null;
+    job.title = ln || rn ? `${(ln && ln.title) || '—'} vs ${(rn && rn.title) || '—'}` : global.BN_I18N.t('newCompare');
+    global.BN_STORAGE.persist();
+    if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
+  }
+
+  // Unified drop handler for the compare body and folder drop zones.
+  // `cap` MUST come from captureDrop() inside the event (fixes: dropped file lost after "Save" dialog).
+  async function handleCompareDrop(job, side, cap, callbacks) {
     const rt = getRuntime(job.id);
+    const cls = await classifyDrop(cap);
+
+    if (cls.folders.length) {
+      job.kind = 'folders';
+      if (cls.folders.length >= 2) {
+        await loadDroppedFolder(job, 'left', cls.folders[0]);
+        await loadDroppedFolder(job, 'right', cls.folders[1]);
+      } else {
+        await loadDroppedFolder(job, side, cls.folders[0]);
+      }
+      global.BN_STORAGE.persist();
+      if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
+      renderCompareView(job, callbacks);
+      return;
+    }
+
+    const assignments = [];
+    if (cls.files.length >= 2) {
+      assignments.push({ side: 'left', file: cls.files[0] }, { side: 'right', file: cls.files[1] });
+    } else if (cls.files.length === 1) {
+      assignments.push({ side, file: cls.files[0] });
+    } else if (cls.noteId && global.BN_STORAGE.getNoteById(cls.noteId)) {
+      assignments.push({ side, noteId: cls.noteId });
+    } else if (cls.text && cls.text.trim()) {
+      assignments.push({ side, text: cls.text });
+    }
+    if (!assignments.length) return;
+    // Read file contents right away so nothing depends on the DataTransfer after a confirm dialog
+    for (const a of assignments) if (a.file) a.content = await decodeFileSmartText(a.file.file);
+
+    const apply = () => {
+      job.kind = 'notes';
+      for (const a of assignments) {
+        let id = a.noteId;
+        if (a.file) id = ensureNoteForDroppedFile(a.file, a.content).id;
+        else if (!id && a.text != null) {
+          const firstLine = (a.text.split(/\r?\n/).find((l) => l.trim()) || '').trim().slice(0, 60);
+          id = global.BN_STORAGE.createNote({ title: firstLine, content: a.text, select: false }).id;
+        }
+        if (!id) continue;
+        if (a.side === 'left') job.leftNoteId = id; else job.rightNoteId = id;
+        rt.drafts[a.side] = null;
+      }
+      rt.undoStack = []; rt.activeDiffPos = -1;
+      updateNotesTitle(job, callbacks);
+      renderCompareView(job, callbacks);
+    };
+    if (job.kind === 'notes') guardReplace(job, assignments.map((a) => a.side), apply, callbacks);
+    else apply();
+  }
+
+  function bindCompareEvents(container, job, diffRows, visibleRows, callbacks) {
+    const rt = getRuntime(job.id);
+    const t = global.BN_I18N.t;
     container.querySelectorAll('[data-cmode]').forEach((b) => b.addEventListener('click', () => {
       job.kind = b.getAttribute('data-cmode'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
     }));
@@ -488,25 +917,63 @@
       job.filter = b.getAttribute('data-cfilter'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
     }));
 
+    // Drag & drop onto the compare body (left / right half). Folders switch to folder mode automatically.
+    const bodyScroll = container.querySelector('#compareBodyScroll');
+    if (bodyScroll) {
+      const detectSide = (ev) => {
+        const rect = bodyScroll.getBoundingClientRect();
+        return (ev.clientX < rect.left + rect.width / 2) ? 'left' : 'right';
+      };
+      const clearDragSide = () => {
+        bodyScroll.classList.remove('drag-side-left', 'drag-side-right');
+        bodyScroll.removeAttribute('data-drop-label');
+      };
+      bodyScroll.addEventListener('dragover', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const side = detectSide(ev);
+        bodyScroll.classList.toggle('drag-side-left', side === 'left');
+        bodyScroll.classList.toggle('drag-side-right', side === 'right');
+        bodyScroll.setAttribute('data-drop-label', side === 'left' ? t('cmpDropLeftHint') : t('cmpDropRightHint'));
+      });
+      bodyScroll.addEventListener('dragleave', (ev) => {
+        if (!bodyScroll.contains(ev.relatedTarget)) clearDragSide();
+      });
+      bodyScroll.addEventListener('drop', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const side = detectSide(ev);
+        clearDragSide();
+        const cap = captureDrop(ev);
+        handleCompareDrop(job, side, cap, callbacks).catch((err) => console.warn('Compare drop failed:', err));
+      });
+    }
+
     if (job.kind === 'notes') {
       const lSel = container.querySelector('#cmpLeftNoteSel'), rSel = container.querySelector('#cmpRightNoteSel');
-      const updateTitle = () => {
-        const ln = global.BN_STORAGE.getNoteById(job.leftNoteId), rn = global.BN_STORAGE.getNoteById(job.rightNoteId);
-        job.title = `${(ln && ln.title) || 'Note A'} vs ${(rn && rn.title) || 'Note B'}`;
-        global.BN_STORAGE.persist();
-        if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
-      };
-      lSel.addEventListener('change', () => { job.leftNoteId = lSel.value; updateTitle(); renderCompareView(job, callbacks); });
-      rSel.addEventListener('change', () => { job.rightNoteId = rSel.value; updateTitle(); renderCompareView(job, callbacks); });
-      container.querySelector('#btnCmpSwap').addEventListener('click', () => { const tmp = job.leftNoteId; job.leftNoteId = job.rightNoteId; job.rightNoteId = tmp; updateTitle(); renderCompareView(job, callbacks); });
-      container.querySelector('#cmpIgnoreWs').addEventListener('change', (e) => { job.ignoreWhitespace = e.target.checked; renderCompareView(job, callbacks); });
-      container.querySelector('#cmpIgnoreCase').addEventListener('change', (e) => { job.ignoreCase = e.target.checked; renderCompareView(job, callbacks); });
+      const rerender = () => renderCompareView(job, callbacks);
+      lSel.addEventListener('change', () => {
+        const val = lSel.value;
+        guardReplace(job, ['left'], () => { job.leftNoteId = val; rt.undoStack = []; updateNotesTitle(job, callbacks); rerender(); }, callbacks);
+        lSel.value = job.leftNoteId || '';
+      });
+      rSel.addEventListener('change', () => {
+        const val = rSel.value;
+        guardReplace(job, ['right'], () => { job.rightNoteId = val; rt.undoStack = []; updateNotesTitle(job, callbacks); rerender(); }, callbacks);
+        rSel.value = job.rightNoteId || '';
+      });
+      container.querySelector('#btnCmpSwap').addEventListener('click', () => {
+        const tmp = job.leftNoteId; job.leftNoteId = job.rightNoteId; job.rightNoteId = tmp;
+        const d = rt.drafts.left; rt.drafts.left = rt.drafts.right; rt.drafts.right = d;
+        rt.undoStack = [];
+        updateNotesTitle(job, callbacks); rerender();
+      });
+      container.querySelector('#cmpIgnoreWs').addEventListener('change', (e) => { job.ignoreWhitespace = e.target.checked; global.BN_STORAGE.persist(); rerender(); });
+      container.querySelector('#cmpIgnoreCase').addEventListener('change', (e) => { job.ignoreCase = e.target.checked; global.BN_STORAGE.persist(); rerender(); });
 
       const jumpDiff = (delta) => {
         const els = Array.from(container.querySelectorAll('tr[data-diff-row="1"]'));
         if (!els.length) return;
         rt.activeDiffPos = (rt.activeDiffPos + delta + els.length) % els.length;
-        renderCompareView(job, callbacks);
+        rerender();
         const activeEl = container.querySelector('tr.diff-row-active');
         if (activeEl) activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       };
@@ -514,27 +981,20 @@
       container.querySelector('#btnCmpNext').addEventListener('click', () => jumpDiff(1));
 
       container.querySelector('#btnCmpCopyAllLR').addEventListener('click', () => {
-        if (!leftNote || !rightNote) return;
-        rt.undoStack.push({ leftContent: leftNote.content, rightContent: rightNote.content });
-        global.BN_STORAGE.updateNote(rightNote.id, { content: leftNote.content });
-        if (rightNote.localFilePath && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.saveLocalFile(rightNote.localFilePath, leftNote.content).catch(() => {});
-        if (callbacks && callbacks.onNoteMutated) callbacks.onNoteMutated();
-        renderCompareView(job, callbacks);
+        const dL = rt.drafts.left, dR = rt.drafts.right; if (!dL || !dR) return;
+        pushUndo(rt); dR.content = dL.content; refreshDirty(dR); rerender();
       });
       container.querySelector('#btnCmpCopyAllRL').addEventListener('click', () => {
-        if (!leftNote || !rightNote) return;
-        rt.undoStack.push({ leftContent: leftNote.content, rightContent: rightNote.content });
-        global.BN_STORAGE.updateNote(leftNote.id, { content: rightNote.content });
-        if (leftNote.localFilePath && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.saveLocalFile(leftNote.localFilePath, rightNote.content).catch(() => {});
-        if (callbacks && callbacks.onNoteMutated) callbacks.onNoteMutated();
-        renderCompareView(job, callbacks);
+        const dL = rt.drafts.left, dR = rt.drafts.right; if (!dL || !dR) return;
+        pushUndo(rt); dL.content = dR.content; refreshDirty(dL); rerender();
       });
       container.querySelector('#btnCmpUndo').addEventListener('click', () => {
-        const snap = rt.undoStack.pop(); if (!snap || !leftNote || !rightNote) return;
-        global.BN_STORAGE.updateNote(leftNote.id, { content: snap.leftContent });
-        global.BN_STORAGE.updateNote(rightNote.id, { content: snap.rightContent });
-        if (callbacks && callbacks.onNoteMutated) callbacks.onNoteMutated();
-        renderCompareView(job, callbacks);
+        const snap = rt.undoStack.pop(); if (!snap) return;
+        ['left', 'right'].forEach((s) => {
+          const d = rt.drafts[s], sv = snap[s];
+          if (d && sv && d.noteId === sv.noteId) { d.content = sv.content; refreshDirty(d); }
+        });
+        rerender();
       });
       container.querySelector('#btnCmpExportDiff').addEventListener('click', () => {
         const lines = diffRows.map((r) => (r.type === 'same' ? '  ' + r.left : r.type === 'rem' ? '- ' + r.left : r.type === 'add' ? '+ ' + r.right : `- ${r.left}\n+ ${r.right}`));
@@ -545,77 +1005,21 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
       container.querySelectorAll('[data-xfer]').forEach((b) => {
-        b.addEventListener('click', () => applyNoteTransfer(job, leftNote, rightNote, visibleRows[Number(b.getAttribute('data-ridx'))], b.getAttribute('data-xfer'), callbacks));
+        b.addEventListener('click', () => applyNoteTransfer(job, visibleRows[Number(b.getAttribute('data-ridx'))], b.getAttribute('data-xfer'), callbacks));
       });
-
-      // #9 & #15: Side-specific Drag & Drop onto Compare Left or Right pane (NEVER opens as separate note!)
-      const bodyScroll = container.querySelector('#compareBodyScroll');
-      if (bodyScroll) {
-        const t = global.BN_I18N.t;
-        const detectSide = (ev) => {
-          const rect = bodyScroll.getBoundingClientRect();
-          return (ev.clientX < rect.left + rect.width / 2) ? 'left' : 'right';
-        };
-        const clearDragSide = () => {
-          bodyScroll.classList.remove('drag-side-left', 'drag-side-right');
-          bodyScroll.removeAttribute('data-drop-label');
-        };
-        bodyScroll.addEventListener('dragover', (ev) => {
-          ev.preventDefault(); ev.stopPropagation();
-          const side = detectSide(ev);
-          bodyScroll.classList.toggle('drag-side-left', side === 'left');
-          bodyScroll.classList.toggle('drag-side-right', side === 'right');
-          bodyScroll.setAttribute('data-drop-label', side === 'left' ? t('cmpDropLeftHint') : t('cmpDropRightHint'));
-        });
-        bodyScroll.addEventListener('dragleave', (ev) => {
-          if (!bodyScroll.contains(ev.relatedTarget)) clearDragSide();
-        });
-        bodyScroll.addEventListener('drop', async (ev) => {
-          ev.preventDefault(); ev.stopPropagation();
-          const side = detectSide(ev);
-          clearDragSide();
-
-          const currentSideNote = side === 'left' ? leftNote : rightNote;
-          const loadIntoSide = async (newNoteId) => {
-            if (side === 'left') job.leftNoteId = newNoteId;
-            else job.rightNoteId = newNoteId;
-            updateTitle();
-            renderCompareView(job, callbacks);
-          };
-
-          const performReplace = async () => {
-            const plain = ev.dataTransfer && ev.dataTransfer.getData ? ev.dataTransfer.getData('text/plain') : '';
-            if (plain && plain.startsWith('note:')) {
-              const draggedId = plain.slice(5);
-              if (global.BN_STORAGE.getNoteById(draggedId)) {
-                await loadIntoSide(draggedId);
-                return;
-              }
-            }
-            const files = ev.dataTransfer && ev.dataTransfer.files;
-            if (files && files.length) {
-              const f = files[0];
-              const text = await decodeFileSmartText(f);
-              const dot = f.name.lastIndexOf('.');
-              const ext = dot !== -1 ? f.name.slice(dot).toLowerCase() : '';
-              const tempNote = global.BN_STORAGE.createNote({
-                title: f.name, content: text, isLocalOnly: true, fileExt: ext, dirty: false, select: false
-              });
-              if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
-              await loadIntoSide(tempNote.id);
-            }
-          };
-
-          if (currentSideNote && currentSideNote.dirty && callbacks && typeof callbacks.onConfirmReplaceUnsaved === 'function') {
-            callbacks.onConfirmReplaceUnsaved(currentSideNote, performReplace);
-          } else {
-            await performReplace();
-          }
-        });
-      }
+      const saveBtn = container.querySelector('#btnCmpSaveDrafts');
+      if (saveBtn) saveBtn.addEventListener('click', async () => { await saveDrafts(job, callbacks); rerender(); });
+      const discardBtn = container.querySelector('#btnCmpDiscardDrafts');
+      if (discardBtn) discardBtn.addEventListener('click', () => { discardDrafts(job); rerender(); });
     } else {
       const fSearch = container.querySelector('#cmpFolderSearch');
-      fSearch.addEventListener('input', () => { job.folderSearch = fSearch.value; renderCompareView(job, callbacks); });
+      fSearch.addEventListener('input', () => {
+        job.folderSearch = fSearch.value;
+        const pos = fSearch.selectionStart;
+        renderCompareView(job, callbacks);
+        const again = document.getElementById('cmpFolderSearch');
+        if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (_) {} }
+      });
 
       const pickSideFolder = async (side) => {
         if (global.BN_BRIDGE.isDesktop) {
@@ -629,7 +1033,7 @@
             await scanWebDirectoryHandle(handle, '', map);
             if (side === 'left') { job.leftFolderPath = handle.name; rt.leftHandle = handle; rt.leftFiles = map; }
             else { job.rightFolderPath = handle.name; rt.rightHandle = handle; rt.rightFiles = map; }
-            job.title = `${job.leftFolderPath || 'Left'} vs ${job.rightFolderPath || 'Right'}`;
+            updateFolderTitle(job);
             global.BN_STORAGE.persist();
             if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
             renderCompareView(job, callbacks);
@@ -645,7 +1049,7 @@
           const rootName = (inp.files[0].webkitRelativePath || 'Folder').split('/')[0];
           if (side === 'left') { job.leftFolderPath = rootName; rt.leftFiles = map; }
           else { job.rightFolderPath = rootName; rt.rightFiles = map; }
-          job.title = `${job.leftFolderPath || 'Left'} vs ${job.rightFolderPath || 'Right'}`;
+          updateFolderTitle(job);
           global.BN_STORAGE.persist();
           if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
           renderCompareView(job, callbacks);
@@ -657,32 +1061,33 @@
         const zone = container.querySelector('#' + id);
         const side = zone.getAttribute('data-side');
         zone.addEventListener('click', () => pickSideFolder(side));
-        zone.addEventListener('dragover', (ev) => { ev.preventDefault(); zone.classList.add('drag-over'); });
+        zone.addEventListener('dragover', (ev) => { ev.preventDefault(); ev.stopPropagation(); zone.classList.add('drag-over'); });
         zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
-        zone.addEventListener('drop', async (ev) => {
-          ev.preventDefault(); zone.classList.remove('drag-over');
-          // Desktop WebView2 real OS drop path via postMessageWithAdditionalObjects
-          if (global.BN_BRIDGE.isDesktop && global.chrome && global.chrome.webview && typeof global.chrome.webview.postMessageWithAdditionalObjects === 'function' && ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
-            global.chrome.webview.postMessageWithAdditionalObjects(JSON.stringify({ action: 'osDrop', target: 'compare-' + side, jobId: job.id }), ev.dataTransfer.files);
-            return;
-          }
-          if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
-            const map = await scanFileList(ev.dataTransfer.files);
-            if (side === 'left') { job.leftFolderPath = 'Dropped (' + map.size + ')'; rt.leftFiles = map; }
-            else { job.rightFolderPath = 'Dropped (' + map.size + ')'; rt.rightFiles = map; }
-            renderCompareView(job, callbacks);
-          }
+        zone.addEventListener('drop', (ev) => {
+          ev.preventDefault(); ev.stopPropagation(); zone.classList.remove('drag-over');
+          const cap = captureDrop(ev);
+          handleCompareDrop(job, side, cap, callbacks).catch((err) => console.warn('Compare drop failed:', err));
         });
       });
 
+      container.querySelectorAll('[data-fdir]').forEach((tr) => {
+        tr.addEventListener('click', (ev) => {
+          if (ev.target.closest('button')) return;
+          const p = tr.getAttribute('data-fdir');
+          if (rt.collapsedDirs.has(p)) rt.collapsedDirs.delete(p); else rt.collapsedDirs.add(p);
+          renderCompareView(job, callbacks);
+        });
+      });
       container.querySelectorAll('[data-fxfer]').forEach((b) => {
         b.addEventListener('click', () => copyFolderFile(job, visibleRows[Number(b.getAttribute('data-fidx'))], b.getAttribute('data-fxfer'), callbacks));
       });
       container.querySelector('#btnCmpFolderAllLR').addEventListener('click', async () => {
-        for (const r of visibleRows) if (r.status === 'rem' || r.status === 'mod') await copyFolderFile(job, r, 'lr', callbacks);
+        for (const r of visibleRows) if (r.status === 'rem' || r.status === 'mod') await copyFolderFile(job, r, 'lr', callbacks, true);
+        await rescanAfterBulkCopy(job, 'lr', callbacks);
       });
       container.querySelector('#btnCmpFolderAllRL').addEventListener('click', async () => {
-        for (const r of visibleRows) if (r.status === 'add' || r.status === 'mod') await copyFolderFile(job, r, 'rl', callbacks);
+        for (const r of visibleRows) if (r.status === 'add' || r.status === 'mod') await copyFolderFile(job, r, 'rl', callbacks, true);
+        await rescanAfterBulkCopy(job, 'rl', callbacks);
       });
       container.querySelectorAll('[data-fdiff-open]').forEach((b) => {
         b.addEventListener('click', async () => {
@@ -708,6 +1113,13 @@
     computeLineDiff,
     computeWordDiffHtml,
     loadFolderSide,
-    renderCompareView
+    renderCompareView,
+    captureDrop,
+    hasDroppedFiles,
+    classifyDrop,
+    createFolderCompareFromDrop,
+    ensureNoteForDroppedFile,
+    hasUnsavedDrafts,
+    saveDrafts
   };
 })(window);

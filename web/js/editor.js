@@ -20,7 +20,7 @@
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter;
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
-  let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onTwoFilesDropped = null, onSingleFileDropped = null;
+  let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onFilesDropped = null;
 
   function detectCodeLang(note, text) {
     const ext = ((note && note.fileExt) || '').toLowerCase();
@@ -30,6 +30,7 @@
     if (ext === '.reg' || title.endsWith('.reg')) return 'reg';
     if (ext === '.json' || title.endsWith('.json')) return 'json';
     if (ext === '.xml' || title.endsWith('.xml')) return 'xml';
+    if (ext === '.md' || ext === '.markdown' || title.endsWith('.md') || title.endsWith('.markdown')) return 'md';
     const head = String(text || '').trimStart().slice(0, 120);
     if (/^<\?xml\b/i.test(head)) return 'xml';
     if (/^Windows Registry Editor Version/i.test(head)) return 'reg';
@@ -40,6 +41,7 @@
   function highlightCodeHtml(text, lang) {
     const esc = global.BN_SEARCH.escapeHtml;
     const lines = String(text || '').split('\n');
+    let mdFence = false;
     return lines.map((line) => {
       if (lang === 'bat') {
         if (/^\s*(rem\b|::)/i.test(line)) return `<span class="syn-com">${esc(line)}</span>`;
@@ -85,6 +87,20 @@
         });
         return h;
       }
+      if (lang === 'md') {
+        // Color-only spans (no weight/style changes) so the mirror stays glyph-aligned with the textarea
+        if (/^\s*(```|~~~)/.test(line)) { mdFence = !mdFence; return `<span class="syn-md-code">${esc(line)}</span>`; }
+        if (mdFence) return `<span class="syn-md-code">${esc(line)}</span>`;
+        if (/^\s{0,3}#{1,6}\s/.test(line)) return `<span class="syn-md-h">${esc(line)}</span>`;
+        if (/^\s{0,3}>/.test(line)) return `<span class="syn-md-quote">${esc(line)}</span>`;
+        if (/^\s{0,3}([-*_]\s*){3,}$/.test(line)) return `<span class="syn-md-mark">${esc(line)}</span>`;
+        let h = esc(line);
+        h = h.replace(/^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?/, (_, a, m, b, task) => `${a}<span class="syn-md-mark">${m}</span>${b}${task ? `<span class="syn-md-mark">${task}</span>` : ''}`);
+        h = h.replace(/(`[^`]+`)/g, '<span class="syn-md-code">$1</span>');
+        h = h.replace(/(\*\*[^*]+\*\*|__[^_]+__)/g, '<span class="syn-md-strong">$1</span>');
+        h = h.replace(/(!?\[[^\]]*\]\([^)\s]*\))/g, '<span class="syn-md-link">$1</span>');
+        return h;
+      }
       return esc(line);
     }).join('\n') + '\n';
   }
@@ -94,8 +110,7 @@
     onMediaAdded = callbacks && callbacks.onMediaAdded;
     onMediaUpdated = callbacks && callbacks.onMediaUpdated;
     onOpenReminder = callbacks && callbacks.onOpenReminder;
-    onTwoFilesDropped = callbacks && callbacks.onTwoFilesDropped;
-    onSingleFileDropped = callbacks && callbacks.onSingleFileDropped;
+    onFilesDropped = callbacks && callbacks.onFilesDropped;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -164,21 +179,10 @@
         onMediaAdded(imgs, dropX, dropY);
         return;
       }
-      // #11: Dropping 2 files at once prompts Compare vs Open Both Separately
-      if (arr.length === 2 && typeof onTwoFilesDropped === 'function') {
-        e.preventDefault();
-        onTwoFilesDropped(arr);
-        return;
-      }
-      if (global.BN_BRIDGE.isDesktop && global.chrome && global.chrome.webview && typeof global.chrome.webview.postMessageWithAdditionalObjects === 'function') {
-        e.preventDefault();
-        global.chrome.webview.postMessageWithAdditionalObjects(JSON.stringify({ action: 'osDrop', target: 'editor' }), files);
-        return;
-      }
-      if (arr.length >= 1 && typeof onSingleFileDropped === 'function') {
-        e.preventDefault();
-        arr.forEach((f) => onSingleFileDropped(f));
-      }
+      // Files / folders: captured synchronously, classified by the app (2 folders -> folder compare,
+      // 2 files -> compare prompt, otherwise open as notes). Never lets the browser open them.
+      e.preventDefault(); e.stopPropagation();
+      if (typeof onFilesDropped === 'function' && global.BN_COMPARE) onFilesDropped(global.BN_COMPARE.captureDrop(e));
     });
 
     document.getElementById('btnMatchPrev').addEventListener('click', () => jumpMatch(-1));
@@ -267,7 +271,7 @@
     probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};tab-size:${cs.tabSize};`;
     probe.textContent = textarea.value.slice(0, pos);
     const marker = document.createElement('span');
-    marker.textContent = '​';
+    marker.textContent = '\u200b';
     probe.appendChild(marker);
     fxLayer.appendChild(probe);
     const coords = {

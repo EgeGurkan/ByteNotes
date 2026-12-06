@@ -133,12 +133,25 @@ body.no-word-wrap .editor-textarea {
 /* Code Syntax Highlighting (.bat/.cmd/.ps1/.reg/.json) */
 .editor-stage.syntax-active .editor-mirror { color: var(--canvas-text); }
 .editor-stage.syntax-active .editor-textarea { color: transparent; caret-color: var(--caret-color); }
-.syn-kw { color: #c084fc; font-weight: 600; }
+/* Color only: the textarea is transparent over this mirror, so bold/italic would shift glyphs away from the caret */
+.syn-kw { color: #c084fc; }
 .syn-str { color: #4ade80; }
-.syn-com { color: #94a3b8; font-style: italic; }
+.syn-com { color: #94a3b8; }
 .syn-var { color: #38bdf8; }
 .syn-num { color: #fbbf24; }
-.syn-sec { color: #f472b6; font-weight: 600; }
+.syn-sec { color: #f472b6; }
+.syn-md-h { color: #f472b6; }
+.syn-md-quote { color: #94a3b8; }
+.syn-md-mark { color: #c084fc; }
+.syn-md-code { color: #4ade80; }
+.syn-md-strong { color: #fbbf24; }
+.syn-md-link { color: #38bdf8; }
+.canvas-pane[data-bg="white"] .syn-md-h, .canvas-pane[data-bg="paper"] .syn-md-h, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-md-h { color: #be185d; }
+.canvas-pane[data-bg="white"] .syn-md-quote, .canvas-pane[data-bg="paper"] .syn-md-quote, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-md-quote { color: #475569; }
+.canvas-pane[data-bg="white"] .syn-md-mark, .canvas-pane[data-bg="paper"] .syn-md-mark, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-md-mark { color: #7c3aed; }
+.canvas-pane[data-bg="white"] .syn-md-code, .canvas-pane[data-bg="paper"] .syn-md-code, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-md-code { color: #15803d; }
+.canvas-pane[data-bg="white"] .syn-md-strong, .canvas-pane[data-bg="paper"] .syn-md-strong, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-md-strong { color: #b45309; }
+.canvas-pane[data-bg="white"] .syn-md-link, .canvas-pane[data-bg="paper"] .syn-md-link, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-md-link { color: #0369a1; }
 .canvas-pane[data-bg="white"] .syn-kw, .canvas-pane[data-bg="paper"] .syn-kw, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-kw { color: #7c3aed; }
 .canvas-pane[data-bg="white"] .syn-str, .canvas-pane[data-bg="paper"] .syn-str, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-str { color: #15803d; }
 .canvas-pane[data-bg="white"] .syn-com, .canvas-pane[data-bg="paper"] .syn-com, [data-theme="light"] .canvas-pane[data-bg="acrylic"] .syn-com { color: #475569; }

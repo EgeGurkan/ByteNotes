@@ -93,6 +93,7 @@ internal static class XlsxWorkbook
                 )));
 
             var sheetData = new XElement(MainNs + "sheetData");
+            // Header row (1)
             var hdrRow = new XElement(MainNs + "row", new XAttribute("r", 1));
             for (int c = 0; c < Columns.Length; c++)
             {
@@ -100,6 +101,7 @@ internal static class XlsxWorkbook
             }
             sheetData.Add(hdrRow);
 
+            // Data rows (2..N)
             for (int r = 0; r < rows.Count; r++)
             {
                 int rowNum = r + 2;

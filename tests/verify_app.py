@@ -143,7 +143,7 @@ def run_tests() -> None:
     main_java = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "MainActivity.java").read_text(encoding="utf-8")
     assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java, "Missing Android shareNote/showNotification bridge")
 
-    print(f"[verify] ALL v3.1.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
+    print(f"[verify] ALL v3.2.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 
 if __name__ == "__main__":

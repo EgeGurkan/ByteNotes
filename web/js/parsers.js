@@ -7,21 +7,37 @@
 
   function stripHtml(html) {
     if (!html) return '';
-    const withNewlines = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n').replace(/<li[^>]*>/gi, '- ');
+    const withNewlines = html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '- ');
     const doc = new DOMParser().parseFromString(withNewlines, 'text/html');
     return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
   }
 
   function stripRtf(rtf) {
     if (!rtf) return '';
-    return rtf.replace(/\\par[d]?/g, '\n').replace(/\\tab/g, '\t')
+    return rtf
+      .replace(/\\par[d]?/g, '\n')
+      .replace(/\\tab/g, '\t')
       .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/\\[a-z]+-?\d* ?/g, '').replace(/[{}]/g, '').replace(/\n{3,}/g, '\n\n').trim();
+      .replace(/\\[a-z]+-?\d* ?/g, '')
+      .replace(/[{}]/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
   }
 
-  function cleanNotionTitle(filename) { return filename.replace(/\.[^.]+$/, '').replace(/\s+[0-9a-fA-F]{32}$/, '').trim() || 'Untitled'; }
-  function baseTitle(filename) { return filename.replace(/\.[^.]+$/, '').trim() || 'Untitled'; }
+  function cleanNotionTitle(filename) {
+    const base = filename.replace(/\.[^.]+$/, '');
+    // Strip Notion's trailing 32-char hex ID
+    return base.replace(/\s+[0-9a-fA-F]{32}$/, '').trim() || 'Untitled';
+  }
 
+  function baseTitle(filename) {
+    return filename.replace(/\.[^.]+$/, '').trim() || 'Untitled';
+  }
+
+  // 1. Google Keep (.json / .html Takeout)
   function parseGoogleKeep(filename, text) {
     if (filename.toLowerCase().endsWith('.json')) {
       const data = JSON.parse(text);
@@ -30,43 +46,72 @@
         const items = data.listContent.map((i) => `${i.isChecked ? '- [x]' : '- [ ]'} ${i.text || ''}`);
         body = (body ? body + '\n' : '') + items.join('\n');
       }
+      const created = data.createdTimestampUsec ? new Date(data.createdTimestampUsec / 1000).toISOString() : undefined;
+      const updated = data.userEditedTimestampUsec ? new Date(data.userEditedTimestampUsec / 1000).toISOString() : undefined;
       return [{
-        title: data.title || baseTitle(filename), content: body.trim(), folder: 'Google Keep',
-        createdAt: data.createdTimestampUsec ? new Date(data.createdTimestampUsec / 1000).toISOString() : undefined,
-        updatedAt: data.userEditedTimestampUsec ? new Date(data.userEditedTimestampUsec / 1000).toISOString() : undefined
+        title: data.title || baseTitle(filename),
+        content: body.trim(),
+        folder: 'Google Keep',
+        createdAt: created,
+        updatedAt: updated
       }];
     }
     const doc = new DOMParser().parseFromString(text, 'text/html');
     const titleEl = doc.querySelector('.title') || doc.querySelector('title');
     const contentEl = doc.querySelector('.content') || doc.body;
-    return [{ title: (titleEl && titleEl.textContent.trim()) || baseTitle(filename), content: stripHtml(contentEl ? contentEl.innerHTML : text), folder: 'Google Keep' }];
+    return [{
+      title: (titleEl && titleEl.textContent.trim()) || baseTitle(filename),
+      content: stripHtml(contentEl ? contentEl.innerHTML : text),
+      folder: 'Google Keep'
+    }];
   }
 
+  // 2. OneNote (.html / .mht)
   function parseOneNote(filename, text) {
     let html = text;
     if (filename.toLowerCase().endsWith('.mht') || text.includes('MIME-Version:')) {
+      // Extract HTML part from MHT and decode quoted-printable
       const htmlMatch = text.match(/Content-Type:\s*text\/html[\s\S]*?\r?\n\r?\n([\s\S]*?)(?:\r?\n--|$)/i);
-      if (htmlMatch) html = htmlMatch[1].replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      if (htmlMatch) {
+        html = htmlMatch[1]
+          .replace(/=\r?\n/g, '')
+          .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      }
     }
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const titleEl = doc.querySelector('title') || doc.querySelector('h1');
-    return [{ title: (titleEl && titleEl.textContent.trim()) || baseTitle(filename), content: stripHtml(doc.body ? doc.body.innerHTML : html), folder: 'OneNote' }];
+    return [{
+      title: (titleEl && titleEl.textContent.trim()) || baseTitle(filename),
+      content: stripHtml(doc.body ? doc.body.innerHTML : html),
+      folder: 'OneNote'
+    }];
   }
 
+  // 3. Apple Notes (.html / .md / .txt / .rtf)
   function parseAppleNotes(filename, text) {
     const lower = filename.toLowerCase();
     if (lower.endsWith('.rtf')) {
       const content = stripRtf(text);
-      return [{ title: (content.split('\n')[0] || baseTitle(filename)).slice(0, 80), content, folder: 'Apple Notes' }];
+      const firstLine = content.split('\n')[0] || baseTitle(filename);
+      return [{ title: firstLine.slice(0, 80), content, folder: 'Apple Notes' }];
     }
     if (lower.endsWith('.html') || lower.endsWith('.htm')) {
       const doc = new DOMParser().parseFromString(text, 'text/html');
       const h1 = doc.querySelector('h1') || doc.querySelector('title');
-      return [{ title: (h1 && h1.textContent.trim()) || baseTitle(filename), content: stripHtml(doc.body ? doc.body.innerHTML : text), folder: 'Apple Notes' }];
+      return [{
+        title: (h1 && h1.textContent.trim()) || baseTitle(filename),
+        content: stripHtml(doc.body ? doc.body.innerHTML : text),
+        folder: 'Apple Notes'
+      }];
     }
-    return [{ title: baseTitle(filename), content: text.trim(), folder: 'Apple Notes' }];
+    return [{
+      title: baseTitle(filename),
+      content: text.trim(),
+      folder: 'Apple Notes'
+    }];
   }
 
+  // 4. Notion (.md / .csv / .html)
   function parseNotion(filename, text) {
     const lower = filename.toLowerCase();
     if (lower.endsWith('.csv')) {
@@ -76,32 +121,58 @@
       return lines.slice(1).map((line, idx) => {
         const cols = line.match(/("([^"]|"")*"|[^,]+)/g) || [];
         const clean = cols.map((c) => c.replace(/^"|"$/g, '').replace(/""/g, '"').trim());
-        return { title: clean[0] || `${cleanNotionTitle(filename)} #${idx + 1}`, content: headers.map((h, i) => `${h}: ${clean[i] || ''}`).join('\n'), folder: 'Notion' };
+        const title = clean[0] || `${cleanNotionTitle(filename)} #${idx + 1}`;
+        const body = headers.map((h, i) => `${h}: ${clean[i] || ''}`).join('\n');
+        return { title, content: body, folder: 'Notion' };
       });
     }
     if (lower.endsWith('.html') || lower.endsWith('.htm')) {
       const doc = new DOMParser().parseFromString(text, 'text/html');
       const h1 = doc.querySelector('h1.page-title') || doc.querySelector('title');
-      return [{ title: (h1 && h1.textContent.trim()) || cleanNotionTitle(filename), content: stripHtml(doc.body ? doc.body.innerHTML : text), folder: 'Notion' }];
+      return [{
+        title: (h1 && h1.textContent.trim()) || cleanNotionTitle(filename),
+        content: stripHtml(doc.body ? doc.body.innerHTML : text),
+        folder: 'Notion'
+      }];
     }
-    return [{ title: cleanNotionTitle(filename), content: text.replace(/^#\s+.+\r?\n/, '').trim(), folder: 'Notion' }];
+    // Markdown
+    const cleanedTitle = cleanNotionTitle(filename);
+    return [{
+      title: cleanedTitle,
+      content: text.replace(/^#\s+.+\r?\n/, '').trim(),
+      folder: 'Notion'
+    }];
   }
 
+  // 5. Obsidian (.md)
   function parseObsidian(filename, text) {
     let body = text;
+    // Strip optional YAML frontmatter cleanly
     if (body.startsWith('---')) {
       const endIdx = body.indexOf('\n---', 3);
-      if (endIdx !== -1) body = body.slice(endIdx + 4).trimStart();
+      if (endIdx !== -1) {
+        body = body.slice(endIdx + 4).trimStart();
+      }
     }
-    return [{ title: baseTitle(filename), content: body.trim(), folder: 'Obsidian' }];
+    return [{
+      title: baseTitle(filename),
+      content: body.trim(),
+      folder: 'Obsidian'
+    }];
   }
 
+  // 6. Joplin (.md & .jex POSIX TAR archive)
   function parseJoplinMd(filename, text) {
     const lines = text.split(/\r?\n/);
     const title = (lines[0] && lines[0].trim()) || baseTitle(filename);
+    // Strip Joplin metadata footer (id: ..., parent_id: ..., type_: 1)
     const metaStart = lines.findIndex((l) => /^id:\s*[0-9a-f]{32}$/i.test(l.trim()));
     const bodyLines = metaStart > 0 ? lines.slice(1, metaStart) : lines.slice(1);
-    return { title, content: bodyLines.join('\n').trim(), folder: 'Joplin' };
+    return {
+      title,
+      content: bodyLines.join('\n').trim(),
+      folder: 'Joplin'
+    };
   }
 
   function parseJoplinJexBuffer(arrayBuffer) {
@@ -109,33 +180,50 @@
     const decoder = new TextDecoder('utf-8');
     const results = [];
     let offset = 0;
+
     while (offset + 512 <= bytes.length) {
+      // Check for empty 512-byte zero block (end of tar)
       let allZero = true;
-      for (let i = 0; i < 512; i++) { if (bytes[offset + i] !== 0) { allZero = false; break; } }
+      for (let i = 0; i < 512; i++) {
+        if (bytes[offset + i] !== 0) { allZero = false; break; }
+      }
       if (allZero) break;
+
       const name = decoder.decode(bytes.subarray(offset, offset + 100)).replace(/\0.*$/, '').trim();
       const sizeStr = decoder.decode(bytes.subarray(offset + 124, offset + 136)).replace(/\0.*$/, '').trim();
       const size = parseInt(sizeStr, 8) || 0;
       const contentStart = offset + 512;
       const contentEnd = contentStart + size;
+
       if (name.endsWith('.md') && size > 0 && contentEnd <= bytes.length) {
         const text = decoder.decode(bytes.subarray(contentStart, contentEnd));
-        if (!/type_:\s*(?!1\b)\d+/.test(text)) results.push(parseJoplinMd(name, text));
+        // Only import type_: 1 (notes), skip folders/tags if metadata present
+        if (!/type_:\s*(?!1\b)\d+/.test(text)) {
+          results.push(parseJoplinMd(name, text));
+        }
       }
       offset = contentStart + Math.ceil(size / 512) * 512;
     }
     return results;
   }
 
+  // 7. Evernote (.enex XML)
   function parseEvernoteEnex(filename, text) {
-    const xml = new DOMParser().parseFromString(text, 'application/xml');
+    const parser = new DOMParser();
+    const xml = parser.parseFromString(text, 'application/xml');
     const noteNodes = Array.from(xml.querySelectorAll('note'));
-    if (!noteNodes.length) return [{ title: baseTitle(filename), content: stripHtml(text), folder: 'Evernote' }];
-    return noteNodes.map((node) => ({
-      title: (node.querySelector('title') && node.querySelector('title').textContent.trim()) || 'Untitled',
-      content: stripHtml((node.querySelector('content') && node.querySelector('content').textContent) || ''),
-      folder: 'Evernote'
-    }));
+    if (!noteNodes.length) {
+      return [{ title: baseTitle(filename), content: stripHtml(text), folder: 'Evernote' }];
+    }
+    return noteNodes.map((node) => {
+      const title = (node.querySelector('title') && node.querySelector('title').textContent.trim()) || 'Untitled';
+      const rawContent = (node.querySelector('content') && node.querySelector('content').textContent) || '';
+      return {
+        title,
+        content: stripHtml(rawContent),
+        folder: 'Evernote'
+      };
+    });
   }
 
   async function parseFiles(files, serviceHint) {
@@ -144,23 +232,47 @@
       const name = file.name || 'note.txt';
       const lower = name.toLowerCase();
       try {
-        if (lower.endsWith('.jex')) { imported.push(...parseJoplinJexBuffer(await file.arrayBuffer())); continue; }
+        if (lower.endsWith('.jex')) {
+          const buf = await file.arrayBuffer();
+          imported.push(...parseJoplinJexBuffer(buf));
+          continue;
+        }
         const text = await file.text();
-        if (serviceHint === 'google_keep' || (lower.endsWith('.json') && text.includes('textContent'))) imported.push(...parseGoogleKeep(name, text));
-        else if (serviceHint === 'evernote' || lower.endsWith('.enex')) imported.push(...parseEvernoteEnex(name, text));
-        else if (serviceHint === 'onenote' || lower.endsWith('.mht')) imported.push(...parseOneNote(name, text));
-        else if (serviceHint === 'notion' || lower.endsWith('.csv') || /\s+[0-9a-fA-F]{32}\.[^.]+$/.test(name)) imported.push(...parseNotion(name, text));
-        else if (serviceHint === 'obsidian') imported.push(...parseObsidian(name, text));
-        else if (serviceHint === 'joplin') imported.push(parseJoplinMd(name, text));
-        else if (serviceHint === 'apple_notes' || lower.endsWith('.rtf') || lower.endsWith('.html') || lower.endsWith('.htm')) imported.push(...parseAppleNotes(name, text));
-        else imported.push(...parseObsidian(name, text));
-      } catch (err) { console.warn('Import parse error for ' + name + ':', err); }
+        if (serviceHint === 'google_keep' || (lower.endsWith('.json') && text.includes('textContent'))) {
+          imported.push(...parseGoogleKeep(name, text));
+        } else if (serviceHint === 'evernote' || lower.endsWith('.enex')) {
+          imported.push(...parseEvernoteEnex(name, text));
+        } else if (serviceHint === 'onenote' || lower.endsWith('.mht')) {
+          imported.push(...parseOneNote(name, text));
+        } else if (serviceHint === 'notion' || lower.endsWith('.csv') || /\s+[0-9a-fA-F]{32}\.[^.]+$/.test(name)) {
+          imported.push(...parseNotion(name, text));
+        } else if (serviceHint === 'obsidian') {
+          imported.push(...parseObsidian(name, text));
+        } else if (serviceHint === 'joplin') {
+          imported.push(parseJoplinMd(name, text));
+        } else if (serviceHint === 'apple_notes' || lower.endsWith('.rtf')) {
+          imported.push(...parseAppleNotes(name, text));
+        } else if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+          imported.push(...parseAppleNotes(name, text));
+        } else {
+          imported.push(...parseObsidian(name, text));
+        }
+      } catch (err) {
+        console.warn('Import parse error for ' + name + ':', err);
+      }
     }
     return imported;
   }
 
   global.BN_PARSERS = {
-    parseGoogleKeep, parseOneNote, parseAppleNotes, parseNotion,
-    parseObsidian, parseJoplinMd, parseJoplinJexBuffer, parseEvernoteEnex, parseFiles
+    parseGoogleKeep,
+    parseOneNote,
+    parseAppleNotes,
+    parseNotion,
+    parseObsidian,
+    parseJoplinMd,
+    parseJoplinJexBuffer,
+    parseEvernoteEnex,
+    parseFiles
   };
 })(window);

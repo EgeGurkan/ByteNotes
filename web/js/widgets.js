@@ -1,0 +1,147 @@
+/* ==========================================================================
+   Byte Notes — Note Widgets (Windows desktop widget windows + Android home-screen widgets)
+   The web layer owns note content and theme; hosts only render what they receive.
+   Widget theme follows the app theme by default and can be customized in Settings.
+   ========================================================================== */
+(function (global) {
+  'use strict';
+
+  const DEFAULTS = { theme: 'app', opacity: 0.96, fontSize: 14, showTitle: true };
+  const WIDGET_EDIT_LIMIT = 200000;
+  let ctx = null;          // { t, openNote(id), resolveTheme(pref), openPicker(cb) }
+  let lastSig = '';
+  let timer = null;
+
+  const isDesktop = () => !!global.BN_BRIDGE.isDesktop;
+  const isAndroid = () => !!(global.BN_BRIDGE.isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.updateWidgets === 'function');
+  function isSupported() { return isDesktop() || isAndroid(); }
+
+  function getSettings() {
+    const s = global.BN_STORAGE.getState().settings;
+    s.widget = Object.assign({}, DEFAULTS, s.widget || {});
+    return s.widget;
+  }
+
+  // Resolved colors handed to the native hosts
+  function resolveWidgetTheme() {
+    const w = getSettings();
+    const appTheme = ctx.resolveTheme(global.BN_STORAGE.getState().settings.theme);
+    const mode = w.theme === 'app' ? appTheme : w.theme; // 'light' | 'dark' | 'oled'
+    const palettes = {
+      light: { bg: '#F7F8FA', fg: '#1B1F24', muted: '#5B6470', border: '#D9DDE3', accent: '#2563EB' },
+      dark: { bg: '#1E2229', fg: '#E8EDF3', muted: '#9AA4B2', border: '#343A44', accent: '#63B3FF' },
+      oled: { bg: '#000000', fg: '#F1F5F9', muted: '#94A3B8', border: '#262A31', accent: '#63B3FF' }
+    };
+    const p = palettes[mode] || palettes.dark;
+    return Object.assign({ mode, dark: mode !== 'light', opacity: Math.min(1, Math.max(0.4, Number(w.opacity) || 1)), fontSize: Math.min(24, Math.max(10, Number(w.fontSize) || 14)), showTitle: w.showTitle !== false }, p);
+  }
+
+  function labels() {
+    const t = ctx.t;
+    return {
+      open: t('widgetOpenNote'), change: t('widgetChangeNote'), onTop: t('widgetAlwaysOnTop'),
+      close: t('widgetClose'), missing: t('widgetNoteMissing'), pick: t('widgetTapToPick'), untitled: t('untitled')
+    };
+  }
+
+  function boundNoteIds() {
+    try {
+      if (isDesktop()) return Promise.resolve(lastDesktopIds);
+      if (isAndroid()) return Promise.resolve(JSON.parse(global.ByteNotesAndroid.getWidgetNoteIds() || '[]'));
+    } catch (_) {}
+    return Promise.resolve([]);
+  }
+
+  let lastDesktopIds = [];
+
+  function buildPayload(ids) {
+    const notes = ids.map((id) => {
+      const n = global.BN_STORAGE.getNoteById(id);
+      if (!n || n.deleted) return { id, missing: true, title: '', content: '' };
+      const full = String(n.content || '');
+      // Desktop widgets are editable, so they get the whole text; very large notes are shown read-only and truncated
+      const limit = isDesktop() ? WIDGET_EDIT_LIMIT : 6000;
+      const truncated = full.length > limit;
+      return { id, missing: false, readOnly: truncated, title: n.title || '', content: truncated ? full.slice(0, limit) : full, updatedAt: n.updatedAt || '' };
+    });
+    return { theme: resolveWidgetTheme(), labels: labels(), notes };
+  }
+
+  async function syncNow(force) {
+    if (!ctx || !isSupported()) return;
+    const ids = Array.from(new Set((await boundNoteIds()).filter(Boolean)));
+    const payload = buildPayload(ids);
+    const sig = JSON.stringify(payload);
+    if (!force && sig === lastSig) return;
+    lastSig = sig;
+    try {
+      if (isDesktop()) await global.BN_BRIDGE.widgetSync(payload);
+      else if (isAndroid()) global.ByteNotesAndroid.updateWidgets(JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function scheduleSync() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => syncNow(false), 600);
+  }
+
+  // Add a widget for a note (desktop: new widget window, Android: pin to home screen)
+  async function addWidgetForNote(noteId) {
+    if (!noteId) return false;
+    if (isDesktop()) {
+      await global.BN_BRIDGE.widgetAdd(noteId);
+      lastDesktopIds = Array.from(new Set(lastDesktopIds.concat([noteId])));
+      await syncNow(true);
+      return true;
+    }
+    if (isAndroid()) {
+      const ok = !!global.ByteNotesAndroid.requestPinWidget(noteId);
+      await syncNow(true);
+      return ok;
+    }
+    return false;
+  }
+
+  function assignWidget(widgetId, noteId) {
+    if (isDesktop()) {
+      global.BN_BRIDGE.widgetSetNote(widgetId, noteId).catch(() => {});
+      lastDesktopIds = Array.from(new Set(lastDesktopIds.concat([noteId])));
+    } else if (isAndroid()) {
+      global.ByteNotesAndroid.setWidgetNote(Number(widgetId), noteId);
+    }
+    syncNow(true);
+  }
+
+  function init(context) {
+    ctx = context;
+    if (!isSupported()) return;
+    if (isDesktop()) {
+      global.BN_BRIDGE.onHostEvent('widgetsRequestSync', (p) => {
+        lastDesktopIds = (p && Array.isArray(p.noteIds)) ? p.noteIds : [];
+        syncNow(true);
+      });
+      global.BN_BRIDGE.onHostEvent('widgetOpenNote', (p) => { if (p && p.noteId) ctx.openNote(p.noteId); });
+      global.BN_BRIDGE.onHostEvent('widgetPickNote', (p) => { if (p && p.widgetId != null) ctx.openPicker((noteId) => assignWidget(p.widgetId, noteId)); });
+      // Text typed into a desktop widget is saved into the note (and synced like any other edit)
+      global.BN_BRIDGE.onHostEvent('widgetEditNote', (p) => {
+        if (!p || !p.noteId || typeof p.content !== 'string' || !ctx.editNote) return;
+        if (ctx.editNote(p.noteId, p.content)) syncNow(false);
+      });
+      global.BN_BRIDGE.widgetHello().catch(() => {});
+    } else {
+      // Android: actions arriving while the app is open, plus one queued action from a cold start
+      global.BN_BRIDGE.onHostEvent('widgetOpenNote', (p) => { if (p && p.noteId) ctx.openNote(p.noteId); });
+      global.BN_BRIDGE.onHostEvent('widgetPickNote', (p) => { if (p && p.widgetId != null) ctx.openPicker((noteId) => assignWidget(p.widgetId, noteId)); });
+      try {
+        const pending = JSON.parse(global.ByteNotesAndroid.takePendingWidgetAction() || 'null');
+        if (pending && pending.type === 'open' && pending.noteId) setTimeout(() => ctx.openNote(pending.noteId), 250);
+        if (pending && pending.type === 'pick' && pending.widgetId != null) setTimeout(() => ctx.openPicker((noteId) => assignWidget(pending.widgetId, noteId)), 400);
+      } catch (_) {}
+    }
+    // Cheap change detection: widgets follow edits, renames, deletes, theme & settings changes
+    setInterval(() => syncNow(false), 2000);
+    syncNow(true);
+  }
+
+  global.BN_WIDGETS = { init, isSupported, getSettings, resolveWidgetTheme, addWidgetForNote, scheduleSync, syncNow };
+})(window);

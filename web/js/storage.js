@@ -52,6 +52,7 @@
         syncDebounceSec: 5,
         syncIntervalMin: 1,
         syncErrorPopupSec: 5,
+        widget: { theme: 'app', opacity: 0.96, fontSize: 14, showTitle: true }, // 'app' follows the app theme
         globalStyle: {
           bgStyle: 'acrylic',
           fontFamily: "'Aptos', 'Inter', 'Segoe UI', sans-serif",

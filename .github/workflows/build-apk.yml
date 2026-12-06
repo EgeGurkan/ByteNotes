@@ -78,7 +78,7 @@ jobs:
       - name: Upload Android Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ByteNotes-Android-v3.1.0
+          name: ByteNotes-Android-v3.2.0
           path: release_android/ByteNotes.apk
 
   build-windows:
@@ -118,7 +118,7 @@ jobs:
       - name: Upload Windows Release Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ByteNotes-Windows-v3.1.0
+          name: ByteNotes-Windows-v3.2.0
           path: |
             release_win/ByteNotes-win-x64-standalone.exe
             release_win/ByteNotes-win-x64-dotnet10.exe
@@ -130,31 +130,31 @@ jobs:
       - name: Download Android Artifact
         uses: actions/download-artifact@v4
         with:
-          name: ByteNotes-Android-v3.1.0
+          name: ByteNotes-Android-v3.2.0
           path: release_all
 
       - name: Download Windows Artifacts
         uses: actions/download-artifact@v4
         with:
-          name: ByteNotes-Windows-v3.1.0
+          name: ByteNotes-Windows-v3.2.0
           path: release_all
 
-      - name: Create or update GitHub Release v3.1.0
+      - name: Create or update GitHub Release v3.2.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la release_all
-          if gh release view v3.1.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.1.0 --repo "${{ github.repository }}" \
+          if gh release view v3.2.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.2.0 --repo "${{ github.repository }}" \
               release_all/ByteNotes.apk \
               release_all/ByteNotes-win-x64-standalone.exe \
               release_all/ByteNotes-win-x64-dotnet10.exe \
               --clobber
           else
-            gh release create v3.1.0 --repo "${{ github.repository }}" --target main \
+            gh release create v3.2.0 --repo "${{ github.repository }}" --target main \
               release_all/ByteNotes.apk \
               release_all/ByteNotes-win-x64-standalone.exe \
               release_all/ByteNotes-win-x64-dotnet10.exe \
-              --title "Byte Notes v3.1.0" \
-              --notes "Byte Notes v3.1.0: Fixed Light + Acrylic contrast & global badge readability, added .xml syntax highlighting & editor support, defaulted Word Wrap & Line Numbers to OFF and Edit Debounce to 5s, hid Windows-only settings & window dots on Web/Android, added mobile topbar mutual toggle & opaque sidebar scrim, fixed custom caret desync on touch/no-wrap/scroll, persisted Web cookie warning dismissal, added Google Keep Paid Workspace API notice, added Media Send to Back, and enforced volatile-only local display cache for cloud-synced notes."
+              --title "Byte Notes v3.2.0" \
+              --notes "Byte Notes v3.2.0: Compare drag & drop (two folders open a folder compare, drafts keep the original note unchanged until saved), Delete/Backspace shortcuts, paste/drop text into a new note, modern system tray menu, desktop & Android note widgets (desktop widgets are editable, title scrolls away), Markdown (.md) support with highlighting and default-editor registration, adaptive topbar (actions collapse into ... only when they do not fit, title centered in the free space), Plugins moved into Settings > Sync, and the Local/Sync status auto-hides 1 minute after launch and after each sync."
           fi

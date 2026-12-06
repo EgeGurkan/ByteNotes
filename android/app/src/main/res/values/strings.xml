@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Byte Notes</string>
+    <string name="widget_description">Shows a chosen note on your home screen</string>
+    <string name="widget_tap_to_pick">Tap to choose a note</string>
 </resources>

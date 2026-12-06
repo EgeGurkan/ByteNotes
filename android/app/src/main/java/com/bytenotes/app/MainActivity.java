@@ -16,6 +16,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import org.json.JSONObject;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -28,6 +29,8 @@ public class MainActivity extends AppCompatActivity {
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private volatile boolean webAppReady = false;
+    private volatile String pendingWidgetAction = "";
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -108,12 +111,35 @@ public class MainActivity extends AppCompatActivity {
         setStatusBarAppearance(true);
         webView.loadUrl("file:///android_asset/index.html");
         handleOAuthIntent(getIntent());
+        handleWidgetIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleOAuthIntent(intent);
+        handleWidgetIntent(intent);
+    }
+
+    /** Home-screen widget taps: open the bound note, or let the user pick a note for an empty widget. */
+    private void handleWidgetIntent(Intent intent) {
+        if (intent == null) return;
+        try {
+            JSONObject action = null;
+            if (intent.hasExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE)) {
+                action = new JSONObject().put("type", "open").put("noteId", intent.getStringExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE));
+                intent.removeExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE);
+            } else if (intent.hasExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET)) {
+                action = new JSONObject().put("type", "pick").put("widgetId", intent.getIntExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET, -1));
+                intent.removeExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET);
+            }
+            if (action == null) return;
+            if (!webAppReady) { pendingWidgetAction = action.toString(); return; }
+            String evt = "open".equals(action.optString("type")) ? "widgetOpenNote" : "widgetPickNote";
+            String js = "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('" + evt + "', " + action.toString() + ");";
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        } catch (Exception ignored) {
+        }
     }
 
     private void handleOAuthIntent(Intent intent) {
@@ -139,6 +165,38 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private class AndroidBridge {
+        @JavascriptInterface
+        public String getWidgetNoteIds() {
+            return NoteWidgetProvider.boundNoteIdsJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void updateWidgets(String json) {
+            NoteWidgetProvider.saveSync(getApplicationContext(), json != null ? json : "{}");
+        }
+
+        @JavascriptInterface
+        public void setWidgetNote(int widgetId, String noteId) {
+            if (widgetId >= 0 && noteId != null && !noteId.isEmpty()) NoteWidgetProvider.setWidgetNote(getApplicationContext(), widgetId, noteId);
+        }
+
+        @JavascriptInterface
+        public boolean requestPinWidget(String noteId) {
+            if (noteId == null || noteId.isEmpty()) return false;
+            try {
+                return NoteWidgetProvider.requestPin(MainActivity.this, noteId);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String takePendingWidgetAction() {
+            webAppReady = true;
+            String a = pendingWidgetAction;
+            pendingWidgetAction = "";
+            return a;
+        }
         @JavascriptInterface
         public void setStatusBarTheme(boolean dark) {
             setStatusBarAppearance(dark);

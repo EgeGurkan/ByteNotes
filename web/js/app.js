@@ -25,7 +25,8 @@
     { tag: 'Evernote', provider: 'evernote' }
   ];
   const COLOR_PRESETS = ['auto', '#1b1f24', '#2a241d', '#e8edf4', '#63b3ff', '#4ade80', '#f59e0b', '#f472b6'];
-  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.xml', '.bat', '.cmd', '.ps1', '.reg'];
+  // Row 1: text formats, Row 2: scripts (rendered as a 4-column grid)
+  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.xml', '.md', '.bat', '.cmd', '.ps1', '.reg'];
   const WEB_COOKIE_DISMISSED_KEY = 'bytenotes_web_cookie_dismissed';
 
   let searchQuery = '', editSyncTimer = null, localFileSaveTimer = null, periodicSyncTimer = null, popupTimer = null;
@@ -47,8 +48,7 @@
       onMediaAdded: handlePhotosAdded,
       onMediaUpdated: handleMediaUpdated,
       onOpenReminder: openReminderModal,
-      onTwoFilesDropped: handleTwoFilesDropped,
-      onSingleFileDropped: handleSingleFileDropped
+      onFilesDropped: (cap) => handleExternalDrop(cap, 'editor')
     });
 
     bindCoreEvents();
@@ -62,12 +62,22 @@
     renderSidebar();
     loadActiveNoteIntoEditor(false);
     restartPeriodicSync();
+    updateSyncStatusUI();
     setInterval(() => updateSyncStatusUI(), 30000);
     startReminderScheduler();
 
     if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
     if (!state.onboarded) openOnboardingModal('choose');
     global.BN_BRIDGE.notifyWebReady();
+    if (global.BN_WIDGETS) {
+      global.BN_WIDGETS.init({
+        t,
+        resolveTheme,
+        openNote: (id) => { if (global.BN_STORAGE.getNoteById(id)) handleSelectNote(id); },
+        openPicker: openWidgetNotePicker,
+        editNote: applyWidgetEdit
+      });
+    }
     if (state.mode === 'sync' && state.google && state.google.accessToken) {
       runFullSync(false);
     }
@@ -84,7 +94,6 @@
     $('sidebarDragArea').addEventListener('mousedown', (e) => { if (!e.target.closest('button') && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.windowAction('drag'); });
     $('canvasTopbar').addEventListener('mousedown', (e) => { if (!e.target.closest('button') && !e.target.closest('.editor-search-bar') && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.windowAction('drag'); });
 
-    $('btnPlugins').addEventListener('click', openPluginsModal);
     $('btnNavBack').addEventListener('click', () => { if (global.BN_STORAGE.goBack()) { renderSidebar(); loadActiveNoteIntoEditor(true); } });
     $('btnNavForward').addEventListener('click', () => { if (global.BN_STORAGE.goForward()) { renderSidebar(); loadActiveNoteIntoEditor(true); } });
     $('btnSyncNow').addEventListener('click', () => {
@@ -117,6 +126,7 @@
         $('btnMobileActionsToggle').textContent = open ? '✕' : '⋯';
       });
     }
+    initTopbarCompaction();
 
     // Canvas Topbar Note Actions
     $('btnNoteFolder').addEventListener('click', openGroupPickerDialog);
@@ -232,6 +242,7 @@
     });
 
     window.addEventListener('keydown', handleGlobalKeyDown);
+    bindExternalDropAndPaste();
     if (window.matchMedia) {
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
         if (global.BN_STORAGE.getState().settings.theme === 'system') applyTheme();
@@ -397,7 +408,13 @@
       if (global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
       $('sidebarSearchInput').focus(); $('sidebarSearchInput').select();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault(); global.BN_STORAGE.persist(true);
+      e.preventDefault();
+      const cmpJob = global.BN_STORAGE.getActiveCompareJob();
+      if (cmpJob && global.BN_COMPARE.hasUnsavedDrafts(cmpJob)) {
+        global.BN_COMPARE.saveDrafts(cmpJob, compareCallbacks()).then(() => { renderSidebar(); renderActiveWorkspace(false); showMiniPopup(t('appName'), t('cmpDraftSavedToast'), 'info'); });
+        return;
+      }
+      global.BN_STORAGE.persist(true);
       const active = global.BN_STORAGE.getActiveNote();
       if (active && active.localFilePath && global.BN_BRIDGE.isDesktop) {
         global.BN_BRIDGE.saveLocalFile(active.localFilePath, active.content || '').catch(() => {});
@@ -406,7 +423,137 @@
     } else if (e.key === 'Escape') {
       closeContextMenu(); closeNoteIoMenu();
       ['confirmModal', 'pluginsModal', 'settingsModal'].forEach(closeModal);
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      // Note selected but not being edited: Delete -> Trash, Backspace -> Archive
+      if (isEditableTarget(e.target) || anyModalOpen() || global.BN_STORAGE.getActiveCompareJob()) return;
+      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      e.preventDefault();
+      if (e.key === 'Delete') {
+        global.BN_STORAGE.moveNoteToTrash(n.id);
+        renderSidebar(); loadActiveNoteIntoEditor(true);
+        showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
+      } else {
+        if (n.archived) return;
+        global.BN_STORAGE.toggleArchiveNote(n.id);
+        renderSidebar(); loadActiveNoteIntoEditor(true);
+        showMiniPopup(t('appName'), t('noteArchived'), 'info');
+      }
+      scheduleEditSync();
     }
+  }
+
+  function isEditableTarget(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (el.isContentEditable) return true;
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'textarea' || tag === 'select') return true;
+    if (tag === 'input') {
+      const type = (el.getAttribute('type') || 'text').toLowerCase();
+      return !['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file'].includes(type);
+    }
+    return false;
+  }
+
+  function anyModalOpen() {
+    return ['confirmModal', 'pluginsModal', 'settingsModal', 'onboardingModal'].some((id) => $(id) && $(id).classList.contains('open'));
+  }
+
+  // ------------------------------------------------------------------------
+  // External drag & drop (sidebar / anywhere) and paste-to-new-note
+  // ------------------------------------------------------------------------
+  function createNoteFromText(text) {
+    const clean = String(text || '').replace(/\r\n/g, '\n');
+    if (!clean.trim()) return null;
+    const firstLine = (clean.split('\n').find((l) => l.trim()) || '').trim().slice(0, 80);
+    global.BN_STORAGE.selectCompareJob(null);
+    const note = global.BN_STORAGE.createNote({ title: firstLine, content: clean, groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+    renderSidebar(); renderActiveWorkspace(true); scheduleEditSync();
+    showMiniPopup(t('appName'), t('noteCreatedFromDrop'), 'info');
+    return note;
+  }
+
+  async function handleExternalDrop(cap, where) {
+    try {
+      const BN_CMP = global.BN_COMPARE;
+      if (!BN_CMP.hasDroppedFiles(cap)) {
+        if (where === 'sidebar' && cap.text && !cap.noteId && !/^group:/.test(cap.text)) createNoteFromText(cap.text);
+        return;
+      }
+      const cls = await BN_CMP.classifyDrop(cap);
+      if (cls.folders.length) {
+        // Two folders -> folder compare immediately (one folder -> new folder compare with left side filled)
+        await BN_CMP.createFolderCompareFromDrop(cls.folders.slice(0, 2));
+        renderSidebar(); renderActiveWorkspace(false);
+        if (window.innerWidth <= 720 && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+        if (!cls.files.length) return;
+      }
+      const files = cls.files.filter((x) => x && x.file);
+      if (!files.length) return;
+      const images = files.filter((x) => x.file.type && x.file.type.startsWith('image/'));
+      if (images.length === files.length && where === 'editor') { handlePhotosAdded(images.map((x) => x.file)); return; }
+      if (files.length === 2) { await handleTwoFilesDropped(files); return; }
+      for (const fi of files) await openDroppedFileAsNote(fi);
+    } catch (err) {
+      console.warn('Drop failed:', err);
+    }
+  }
+
+  async function openDroppedFileAsNote(fi) {
+    const text = await global.BN_COMPARE.decodeFileSmartText(fi.file);
+    global.BN_STORAGE.selectCompareJob(null);
+    if (fi.path && global.BN_BRIDGE.isDesktop) {
+      global.BN_STORAGE.openOrCreateLocalFileNote(fi.path, text);
+    } else {
+      const name = fi.file.name || 'file.txt';
+      const dot = name.lastIndexOf('.');
+      global.BN_STORAGE.createNote({ title: name, content: text, isLocalOnly: true, fileExt: dot !== -1 ? name.slice(dot).toLowerCase() : '', dirty: false, select: true });
+    }
+    renderSidebar(); renderActiveWorkspace(true);
+  }
+
+  function bindExternalDropAndPaste() {
+    const sidebar = document.querySelector('.sidebar') || $('sidebarList');
+    const isInternalDrag = () => !!dragPayload;
+    if (sidebar) {
+      sidebar.addEventListener('dragover', (ev) => {
+        if (isInternalDrag()) return;
+        ev.preventDefault();
+        sidebar.classList.add('external-drag-over');
+      });
+      sidebar.addEventListener('dragleave', (ev) => { if (!sidebar.contains(ev.relatedTarget)) sidebar.classList.remove('external-drag-over'); });
+      sidebar.addEventListener('drop', (ev) => {
+        sidebar.classList.remove('external-drag-over');
+        if (isInternalDrag()) return;
+        if (isEditableTarget(ev.target)) return; // e.g. dropping into the search box
+        ev.preventDefault(); ev.stopPropagation();
+        handleExternalDrop(global.BN_COMPARE.captureDrop(ev), 'sidebar');
+      });
+    }
+    // Anywhere else: never let the browser / WebView open or navigate to dropped content
+    document.addEventListener('dragover', (ev) => { if (!isEditableTarget(ev.target)) ev.preventDefault(); });
+    document.addEventListener('drop', (ev) => {
+      if (isEditableTarget(ev.target) && !(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length)) return;
+      ev.preventDefault();
+      if (isInternalDrag()) return;
+      const cap = global.BN_COMPARE.captureDrop(ev);
+      if (global.BN_COMPARE.hasDroppedFiles(cap)) handleExternalDrop(cap, 'document');
+    });
+    // Paste while no note text field is focused -> new note
+    document.addEventListener('paste', (ev) => {
+      if (isEditableTarget(ev.target) || isEditableTarget(document.activeElement) || anyModalOpen()) return;
+      const cd = ev.clipboardData; if (!cd) return;
+      const imgs = Array.from(cd.items || []).filter((it) => it.kind === 'file' && it.type && it.type.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+      const text = cd.getData('text/plain') || '';
+      if (!text.trim() && !imgs.length) return;
+      ev.preventDefault();
+      if (text.trim()) createNoteFromText(text);
+      else {
+        global.BN_STORAGE.selectCompareJob(null);
+        global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+        renderSidebar(); renderActiveWorkspace(false);
+        handlePhotosAdded(imgs);
+      }
+    });
   }
 
   // ------------------------------------------------------------------------
@@ -458,7 +605,6 @@
     $('sidebarSearchInput').placeholder = t('searchPlaceholder');
     $('noteTitleInput').placeholder = t('untitled');
     $('noteContentInput').placeholder = t('editorPlaceholder');
-    $('btnPlugins').title = t('tooltipPlugins');
     $('btnNavBack').title = t('tooltipBack');
     $('btnNavForward').title = t('tooltipForward');
     $('btnSyncNow').title = t('tooltipSync');
@@ -570,7 +716,7 @@
     html += `<div class="archive-divider"><div class="folder-group ${cmpCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
       `<div class="folder-header" id="btnToggleCompareSection"><div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg><span>⇄ ${t('compareGroup')}</span></div><span class="folder-count">${cmpJobs.length}</span></div>` +
       `<div class="folder-children">` +
-      cmpJobs.map((j) => `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${j.id}"><span class="compare-job-title">${j.kind === 'folders' ? '📁 ' : '📄 '}${global.BN_SEARCH.escapeHtml(j.title || t('newCompare'))}</span><button type="button" class="compare-job-close" data-cmp-close="${j.id}" title="${t('close')}">×</button></div>`).join('') +
+      cmpJobs.map((j) => `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${j.id}"><span class="compare-job-title">${j.kind === 'folders' ? '📁 ' : '📄 '}${global.BN_SEARCH.escapeHtml(j.title || t('newCompare'))}${global.BN_COMPARE.hasUnsavedDrafts(j) ? ' <span class="cmp-unsaved-dot" title="' + t('cmpDraftUnsaved') + '">●</span>' : ''}</span><button type="button" class="compare-job-close" data-cmp-close="${j.id}" title="${t('close')}">×</button></div>`).join('') +
       `<button id="btnSidebarNewCompare" class="sidebar-mini-btn" type="button"><span>+</span><span>${t('newCompare')}</span></button>` +
       `</div></div></div>`;
 
@@ -696,8 +842,22 @@
     listEl.querySelectorAll('[data-cmp-close]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        global.BN_STORAGE.closeCompareJob(btn.getAttribute('data-cmp-close'));
-        renderSidebar(); renderActiveWorkspace(false);
+        const jobId = btn.getAttribute('data-cmp-close');
+        const job = (global.BN_STORAGE.getState().compareJobs || []).find((j) => j.id === jobId);
+        const doClose = () => { global.BN_STORAGE.closeCompareJob(jobId); renderSidebar(); renderActiveWorkspace(false); };
+        if (job && global.BN_COMPARE.hasUnsavedDrafts(job)) {
+          openConfirmDialog({
+            title: t('cmpUnsavedTitle'),
+            body: t('cmpUnsavedBody', { name: job.title || t('newCompare') }),
+            buttons: [
+              { label: t('cancel') },
+              { label: t('cmpUnsavedSave'), variant: 'primary', onClick: async () => { await global.BN_COMPARE.saveDrafts(job, compareCallbacks()); doClose(); } },
+              { label: t('cmpDraftDiscard'), variant: 'danger', onClick: doClose }
+            ]
+          });
+          return;
+        }
+        doClose();
       });
     });
     if ($('btnToggleArchiveSection')) $('btnToggleArchiveSection').addEventListener('click', () => {
@@ -721,6 +881,31 @@
     renderSidebar(); renderActiveWorkspace(true); $('noteTitleInput').focus(); scheduleEditSync();
   }
 
+  // Topbar: the action buttons collapse into "⋯" only when they no longer fit next to a readable title.
+  const TOPBAR_MIN_TITLE_PX = 150;
+  function updateTopbarCompaction() {
+    const tb = $('canvasTopbar'); if (!tb || tb.offsetParent === null) return;
+    const wasCompact = tb.classList.contains('actions-compact');
+    const wasOpen = tb.classList.contains('mobile-actions-open');
+    tb.classList.remove('actions-compact', 'mobile-actions-open');
+    const cs = getComputedStyle(tb);
+    const avail = tb.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+    const gap = parseFloat(cs.columnGap) || 0;
+    const left = tb.querySelector('.canvas-topbar-left'), right = tb.querySelector('.canvas-topbar-right');
+    const needed = (left ? left.offsetWidth : 0) + (right ? right.offsetWidth : 0) + TOPBAR_MIN_TITLE_PX + gap * 2;
+    const compact = needed > avail;
+    tb.classList.toggle('actions-compact', compact);
+    if (compact && wasCompact && wasOpen) tb.classList.add('mobile-actions-open');
+    const tgl = $('btnMobileActionsToggle');
+    if (tgl) tgl.textContent = tb.classList.contains('mobile-actions-open') ? '✕' : '⋯';
+  }
+  function initTopbarCompaction() {
+    const tb = $('canvasTopbar'); if (!tb) return;
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => updateTopbarCompaction()).observe(tb);
+    window.addEventListener('resize', updateTopbarCompaction);
+    updateTopbarCompaction();
+  }
+
   function renderActiveWorkspace(animate) {
     const cmpJob = global.BN_STORAGE.getActiveCompareJob();
     const cmpView = $('compareView'), edScroll = $('editorScroll'), topbar = $('canvasTopbar');
@@ -728,43 +913,35 @@
       edScroll.style.display = 'none';
       topbar.style.display = 'none';
       cmpView.classList.add('active');
-      global.BN_COMPARE.renderCompareView(cmpJob, {
-        onTitleChanged: renderSidebar,
-        onNoteMutated: () => { renderSidebar(); scheduleEditSync(); },
-        onOpenInlineFileDiff: (relPath, leftText, rightText) => openInlineFileDiffModal(relPath, leftText, rightText),
-        onConfirmReplaceUnsaved: (targetNote, proceedFn) => {
-          openConfirmDialog({
-            title: t('cmpUnsavedTitle'),
-            body: t('cmpUnsavedBody', { name: targetNote.title || t('untitled') }),
-            buttons: [
-              { label: t('cancel') },
-              {
-                label: t('cmpUnsavedSave'), variant: 'primary', onClick: async () => {
-                  if (targetNote.localFilePath && global.BN_BRIDGE.isDesktop) {
-                    await global.BN_BRIDGE.saveLocalFile(targetNote.localFilePath, targetNote.content || '').catch(() => {});
-                  }
-                  global.BN_STORAGE.updateNote(targetNote.id, { dirty: false });
-                  proceedFn();
-                }
-              },
-              {
-                label: t('cmpUnsavedSaveAs'), onClick: async () => {
-                  await exportSingleNote(targetNote, (targetNote.fileExt || '.txt').replace(/^\./, '') || 'txt');
-                  global.BN_STORAGE.updateNote(targetNote.id, { dirty: false });
-                  proceedFn();
-                }
-              },
-              { label: t('cmpUnsavedDiscard'), variant: 'danger', onClick: () => proceedFn() }
-            ]
-          });
-        }
-      });
+      global.BN_COMPARE.renderCompareView(cmpJob, compareCallbacks());
     } else {
       if (cmpView) cmpView.classList.remove('active');
       edScroll.style.display = 'flex';
       topbar.style.display = 'flex';
       loadActiveNoteIntoEditor(animate);
     }
+  }
+
+  function compareCallbacks() {
+    return {
+      onTitleChanged: renderSidebar,
+      onNoteMutated: () => { renderSidebar(); scheduleEditSync(); },
+      onOpenInlineFileDiff: (relPath, leftText, rightText) => openInlineFileDiffModal(relPath, leftText, rightText),
+      onSaveDraftAs: (note, content) => exportSingleNote(Object.assign({}, note, { content }), (note.fileExt || '.txt').replace(/^\./, '') || 'txt'),
+      // Compare edits live in drafts; ask before a side with unsaved draft changes is replaced
+      onConfirmUnsaved: ({ name, onSave, onSaveAs, onDiscard }) => {
+        openConfirmDialog({
+          title: t('cmpUnsavedTitle'),
+          body: t('cmpUnsavedBody', { name }),
+          buttons: [
+            { label: t('cancel') },
+            { label: t('cmpUnsavedSave'), variant: 'primary', onClick: () => { Promise.resolve(onSave()).then(() => renderSidebar()); } },
+            { label: t('cmpUnsavedSaveAs'), onClick: () => { Promise.resolve(onSaveAs()).then(() => renderSidebar()); } },
+            { label: t('cmpUnsavedDiscard'), variant: 'danger', onClick: () => { onDiscard(); renderSidebar(); } }
+          ]
+        });
+      }
+    };
   }
 
   function openInlineFileDiffModal(relPath, leftText, rightText) {
@@ -1020,38 +1197,27 @@
     }, 15000);
   }
 
-  async function handleSingleFileDropped(file) {
-    const text = await global.BN_COMPARE.decodeFileSmartText(file);
-    const dot = file.name.lastIndexOf('.');
-    const ext = dot !== -1 ? file.name.slice(dot).toLowerCase() : '';
-    global.BN_STORAGE.selectCompareJob(null);
-    global.BN_STORAGE.createNote({ title: file.name, content: text, isLocalOnly: true, fileExt: ext, dirty: false, select: true });
-    renderSidebar(); renderActiveWorkspace(true);
-  }
-
-  async function handleTwoFilesDropped(files) {
-    const [f1, f2] = files;
-    const t1 = await global.BN_COMPARE.decodeFileSmartText(f1);
-    const t2 = await global.BN_COMPARE.decodeFileSmartText(f2);
-    const extOf = (nm) => { const d = nm.lastIndexOf('.'); return d !== -1 ? nm.slice(d).toLowerCase() : ''; };
+  // fileInfos: [{ file: File, path: string }] (path is set on Desktop)
+  async function handleTwoFilesDropped(fileInfos) {
+    const [a, b] = fileInfos;
+    const t1 = await global.BN_COMPARE.decodeFileSmartText(a.file);
+    const t2 = await global.BN_COMPARE.decodeFileSmartText(b.file);
     openConfirmDialog({
       title: t('cmpDropTwoTitle'),
       body: t('cmpDropTwoBody'),
       buttons: [
         { label: t('cancel') },
         {
-          label: t('cmpDropTwoOpenBoth'), onClick: () => {
-            global.BN_STORAGE.selectCompareJob(null);
-            global.BN_STORAGE.createNote({ title: f1.name, content: t1, isLocalOnly: true, fileExt: extOf(f1.name), dirty: false, select: false });
-            global.BN_STORAGE.createNote({ title: f2.name, content: t2, isLocalOnly: true, fileExt: extOf(f2.name), dirty: false, select: true });
-            renderSidebar(); renderActiveWorkspace(true);
+          label: t('cmpDropTwoOpenBoth'), onClick: async () => {
+            await openDroppedFileAsNote(a);
+            await openDroppedFileAsNote(b);
           }
         },
         {
           label: t('cmpDropTwoCompare'), variant: 'primary', onClick: () => {
-            const n1 = global.BN_STORAGE.createNote({ title: f1.name, content: t1, isLocalOnly: true, fileExt: extOf(f1.name), dirty: false, select: false });
-            const n2 = global.BN_STORAGE.createNote({ title: f2.name, content: t2, isLocalOnly: true, fileExt: extOf(f2.name), dirty: false, select: false });
-            global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: n1.id, rightNoteId: n2.id, title: `${f1.name} vs ${f2.name}` });
+            const n1 = global.BN_COMPARE.ensureNoteForDroppedFile(a, t1);
+            const n2 = global.BN_COMPARE.ensureNoteForDroppedFile(b, t2);
+            global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: n1.id, rightNoteId: n2.id, title: `${a.file.name} vs ${b.file.name}` });
             renderSidebar(); renderActiveWorkspace(false);
           }
         }
@@ -1102,6 +1268,19 @@
     const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
     global.BN_STORAGE.updateNote(note.id, { media: note.media });
     scheduleEditSync();
+  }
+
+  // Desktop widget edit -> note content (same save path as typing in the editor)
+  function applyWidgetEdit(noteId, content) {
+    const note = global.BN_STORAGE.getNoteById(noteId);
+    if (!note || note.deleted || (note.content || '') === content) return false;
+    global.BN_STORAGE.updateNote(note.id, { content });
+    if (note.localFilePath && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.saveLocalFile(note.localFilePath, content).catch(() => {});
+    const active = global.BN_STORAGE.getActiveNote();
+    if (active && active.id === note.id && !global.BN_STORAGE.getActiveCompareJob()) loadActiveNoteIntoEditor(false);
+    renderSidebar();
+    scheduleEditSync();
+    return true;
   }
 
   function handleContentEdit(newValue) {
@@ -1190,7 +1369,8 @@
       `<button type="button" data-cact="cmp">⇄ ${t('ctxCompare')}</button>` +
       `<button type="button" data-cact="dup">📄 ${t('ctxDuplicate')}</button>` +
       `<button type="button" data-cact="arch">📦 ${note.archived ? t('ctxUnarchive') : t('ctxArchive')}</button>` +
-      `<button type="button" data-cact="send">📤 ${t('ctxSend')}</button>`;
+      `<button type="button" data-cact="send">📤 ${t('ctxSend')}</button>` +
+      (global.BN_WIDGETS && global.BN_WIDGETS.isSupported() ? `<button type="button" data-cact="widget">🪟 ${t('ctxAddWidget')}</button>` : '');
 
     if (isScript && global.BN_BRIDGE.isDesktop) {
       html += `<div class="ctx-sep"></div>` +
@@ -1214,9 +1394,8 @@
         closeContextMenu();
         if (act === 'ren') { openRenameNoteDialog(note); }
         else if (act === 'cmp') {
-          const others = global.BN_STORAGE.getActiveNotes().filter((x) => x.id !== note.id);
-          const right = others[0] || note;
-          global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: note.id, rightNoteId: right.id, title: `${note.title || t('untitled')} vs ${right.title || t('untitled')}` });
+          // Only the chosen note is placed on the left; the right side starts empty (no default notes)
+          global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: note.id, rightNoteId: '', title: `${note.title || t('untitled')} vs —` });
           renderSidebar(); renderActiveWorkspace(false);
         }
         else if (act === 'dup') { global.BN_STORAGE.duplicateNote(note.id); renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync(); }
@@ -1225,6 +1404,7 @@
           showMiniPopup(t('appName'), u && u.archived ? t('noteArchived') : t('noteUnarchived'), 'info'); scheduleEditSync();
         }
         else if (act === 'send') openSendModal(note);
+        else if (act === 'widget') addActiveNoteAsWidget(note.id);
         else if (act === 'ps1') global.BN_BRIDGE.runLocalScript(note.localFilePath, 'powershell').catch((err) => showMiniPopup(t('appName'), err.message, 'error'));
         else if (act === 'cmd') global.BN_BRIDGE.runLocalScript(note.localFilePath, 'cmd').catch((err) => showMiniPopup(t('appName'), err.message, 'error'));
         else if (act === 'reg') {
@@ -1355,11 +1535,24 @@
   // ------------------------------------------------------------------------
   // Sync Orchestration & Auto-Dismissing Mini Popup
   // ------------------------------------------------------------------------
+  // Local / Sync status pill: visible for 1 minute after launch and after every sync, then fades out.
+  // Errors stay visible until the next successful sync.
+  const STATUS_PILL_VISIBLE_MS = 60 * 1000;
+  let statusPillTimer = null, statusPillShownOnce = false;
+  function revealSyncStatusPill(mode) {
+    const pill = $('syncStatusPill'); if (!pill) return;
+    pill.classList.remove('auto-hidden');
+    if (statusPillTimer) { clearTimeout(statusPillTimer); statusPillTimer = null; }
+    if (mode === 'syncing' || mode === 'error') return;
+    statusPillTimer = setTimeout(() => { statusPillTimer = null; pill.classList.add('auto-hidden'); }, STATUS_PILL_VISIBLE_MS);
+  }
+
   function updateSyncStatusUI(stateOverride) {
     const state = global.BN_STORAGE.getState();
     const isConnected = state.mode === 'sync' && !!state.google.accessToken;
     const mode = stateOverride || (isSyncing ? 'syncing' : isConnected ? 'synced' : 'local');
     $('syncStatusDot').className = 'status-dot ' + mode;
+    if (stateOverride || !statusPillShownOnce) { statusPillShownOnce = true; revealSyncStatusPill(mode); }
     let label = t('modeLocal');
     if (mode === 'syncing') label = t('modeSyncing');
     else if (mode === 'error') label = t('modeSyncError');
@@ -1527,11 +1720,66 @@
     $('chkWordWrap').addEventListener('change', (e) => { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
   }
 
+  // ------------------------------------------------------------------------
+  // Note widgets: note picker + settings card
+  // ------------------------------------------------------------------------
+  function openWidgetNotePicker(onPick) {
+    const esc = global.BN_SEARCH.escapeHtml;
+    const notes = global.BN_STORAGE.getActiveNotes();
+    $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🪟 ${t('widgetPickTitle')}</h3><button type="button" class="icon-btn" id="btnCloseWidgetPick">✕</button></div>` +
+      `<div class="modal-body"><input id="widgetPickSearch" class="bn-input" placeholder="${t('searchPlaceholder')}" style="width:100%;margin-bottom:8px;" />` +
+      `<div id="widgetPickList" class="widget-pick-list">${notes.map((n) => `<button type="button" class="widget-pick-item" data-wpick="${n.id}"><span class="widget-pick-title">${esc(n.title || t('untitled'))}</span><span class="widget-pick-snippet">${esc(String(n.content || '').split('\n').find((l) => l.trim()) || '').slice(0, 80)}</span></button>`).join('')}</div></div></div>`;
+    $('btnCloseWidgetPick').addEventListener('click', () => closeModal('confirmModal'));
+    $('widgetPickSearch').addEventListener('input', (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      $('widgetPickList').querySelectorAll('[data-wpick]').forEach((b) => { b.style.display = !q || b.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+    });
+    $('widgetPickList').querySelectorAll('[data-wpick]').forEach((b) => b.addEventListener('click', () => {
+      closeModal('confirmModal');
+      onPick(b.getAttribute('data-wpick'));
+      showMiniPopup(t('appName'), t('widgetAssignedToast'), 'info');
+    }));
+    openModal('confirmModal');
+    setTimeout(() => { if ($('widgetPickSearch')) $('widgetPickSearch').focus(); }, 60);
+  }
+
+  async function addActiveNoteAsWidget(noteId) {
+    const id = noteId || (global.BN_STORAGE.getActiveNote() || {}).id;
+    if (!id || !global.BN_WIDGETS || !global.BN_WIDGETS.isSupported()) return;
+    const ok = await global.BN_WIDGETS.addWidgetForNote(id);
+    showMiniPopup(t('appName'), ok ? (global.BN_BRIDGE.isDesktop ? t('widgetAddedDesktopToast') : t('widgetAddedAndroidToast')) : t('widgetAddManualAndroid'), 'info');
+  }
+
+  function renderWidgetSettingsCard() {
+    if (!global.BN_WIDGETS || !global.BN_WIDGETS.isSupported()) return '';
+    const w = global.BN_WIDGETS.getSettings();
+    return `<div class="setting-card"><div class="setting-label">🪟 ${t('widgetSettingsTitle')}</div><div class="setting-desc" style="margin-bottom:8px;">${global.BN_BRIDGE.isDesktop ? t('widgetSettingsDescDesktop') : t('widgetSettingsDescAndroid')}</div>` +
+      `<div class="setting-row"><div class="setting-label">${t('widgetThemeLabel')}</div><div class="segmented">${['app', 'light', 'dark'].map((th) => `<button type="button" class="${w.theme === th ? 'active' : ''}" data-wtheme="${th}">${t('widgetTheme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div>` +
+      `<div class="setting-row"><div class="setting-label">${t('widgetOpacityLabel')} (<span id="widgetOpacityVal">${Math.round(w.opacity * 100)}%</span>)</div><input id="widgetOpacityRange" type="range" min="0.5" max="1" step="0.02" value="${w.opacity}" /></div>` +
+      `<div class="setting-row"><div class="setting-label">${t('widgetFontSizeLabel')} (<span id="widgetFontVal">${w.fontSize}px</span>)</div><input id="widgetFontRange" type="range" min="11" max="22" step="1" value="${w.fontSize}" /></div>` +
+      `<div class="setting-row"><div class="setting-label">${t('widgetShowTitleLabel')}</div><label class="toggle"><input id="chkWidgetTitle" type="checkbox" ${w.showTitle !== false ? 'checked' : ''} /><span class="toggle-track"></span></label></div>` +
+      `<div class="setting-row"><div class="setting-desc">${t('widgetAddHint')}</div><button type="button" class="bn-btn sm primary" id="btnAddWidget">＋ ${t('widgetAddBtn')}</button></div></div>`;
+  }
+
+  function bindWidgetSettingsCard(body, rerender) {
+    if (!$('btnAddWidget')) return;
+    const s = global.BN_STORAGE.getState().settings;
+    const w = global.BN_WIDGETS.getSettings();
+    const save = () => { s.widget = w; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); global.BN_WIDGETS.syncNow(true); };
+    body.querySelectorAll('[data-wtheme]').forEach((b) => b.addEventListener('click', () => { w.theme = b.getAttribute('data-wtheme'); save(); rerender(); }));
+    $('widgetOpacityRange').addEventListener('input', (e) => { w.opacity = Number(e.target.value); $('widgetOpacityVal').textContent = Math.round(w.opacity * 100) + '%'; save(); });
+    $('widgetFontRange').addEventListener('input', (e) => { w.fontSize = Number(e.target.value); $('widgetFontVal').textContent = w.fontSize + 'px'; save(); });
+    $('chkWidgetTitle').addEventListener('change', (e) => { w.showTitle = e.target.checked; save(); });
+    $('btnAddWidget').addEventListener('click', () => openWidgetNotePicker((noteId) => addActiveNoteAsWidget(noteId)));
+  }
+
   function renderSettingsGeneral(body) {
     const s = global.BN_STORAGE.getState().settings;
     const isDesk = !!global.BN_BRIDGE.isDesktop;
     body.innerHTML = `<div class="setting-card"><div class="setting-row"><div class="setting-label">${t('themeLabel')}</div><div class="segmented">${['system', 'light', 'dark', 'oled'].map((th) => `<button type="button" class="${s.theme === th ? 'active' : ''}" data-theme-pick="${th}">${t('theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div><div class="setting-row"><div class="setting-label">${t('languageLabel')}</div><div class="segmented"><button type="button" class="${s.language === 'en' ? 'active' : ''}" data-lang-pick="en">English (EN)</button><button type="button" class="${s.language === 'tr' ? 'active' : ''}" data-lang-pick="tr">Türkçe (TR)</button></div></div><div class="setting-row"><div class="setting-label">${t('animLabel')}</div><div class="segmented">${['full', 'subtle', 'off'].map((a) => `<button type="button" class="${s.animationIntensity === a ? 'active' : ''}" data-anim-pick="${a}">${t('anim' + a[0].toUpperCase() + a.slice(1))}</button>`).join('')}</div></div></div>` +
-      (isDesk ? `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('alwaysOnTopLabel')}</div><div class="setting-desc">${t('alwaysOnTopDesc')}</div></div><label class="toggle"><input id="chkAlwaysTop" type="checkbox" ${s.alwaysOnTop ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>` : '');
+      (isDesk ? `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('alwaysOnTopLabel')}</div><div class="setting-desc">${t('alwaysOnTopDesc')}</div></div><label class="toggle"><input id="chkAlwaysTop" type="checkbox" ${s.alwaysOnTop ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>` : '') +
+      renderWidgetSettingsCard();
+    bindWidgetSettingsCard(body, () => renderSettingsGeneral(body));
     body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyTheme(); renderSettingsGeneral(body); }));
     body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(); }));
     body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
@@ -1639,7 +1887,8 @@
         ${profileBlock}
       </div>
       ${!connected ? `<div class="setting-card"><div><div class="setting-label">${t('accountLocalProfileTitle')}</div><div class="setting-desc">${t('accountLocalProfileDesc')}</div></div><div class="setting-row"><input id="localProfName" class="bn-input" style="flex:1;" placeholder="${t('accountLocalNamePh')}" value="${global.BN_SEARCH.escapeHtml(lp.name || '')}" /><input id="localProfEmail" class="bn-input" style="flex:1;" placeholder="${t('accountLocalEmailPh')}" value="${global.BN_SEARCH.escapeHtml(lp.email || '')}" /><button type="button" class="bn-btn sm" id="btnSaveLocalProf">${t('accountLocalSaveBtn')}</button></div></div>` : ''}
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div><div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>`;
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div><div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">🧩 ${t('pluginsTitle')}</div><div class="setting-desc">${t('pluginsSettingsDesc')}</div></div><button type="button" class="bn-btn sm" id="btnOpenPluginsFromSettings">${t('pluginsOpenBtn')}</button></div></div>`;
 
     $('btnSwitchMode').addEventListener('click', () => {
       if (isSync) {
@@ -1666,6 +1915,7 @@
     $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); global.BN_STORAGE.persist(); restartPeriodicSync(); });
     $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('btnManualSyncNow').addEventListener('click', () => runFullSync(true));
+    $('btnOpenPluginsFromSettings').addEventListener('click', () => { closeModal('settingsModal'); openPluginsModal(); });
   }
 
   function renderSettingsData(body) {

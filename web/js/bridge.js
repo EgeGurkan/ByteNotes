@@ -199,6 +199,32 @@
   function scanFolderWithSha256(path) { return isDesktop ? invokeDesktop('scanFolderWithSha256', { path }) : Promise.resolve({ files: [] }); }
   function copyFileBridge(srcPath, destPath) { return isDesktop ? invokeDesktop('copyFileBridge', { srcPath, destPath }) : Promise.resolve({ ok: false }); }
   function readTextFileBridge(path) { return isDesktop ? invokeDesktop('readTextFileBridge', { path }) : Promise.resolve({ content: '' }); }
+  // Resolves OS paths (and folder/file kind) of dropped File objects via WebView2 postMessageWithAdditionalObjects.
+  // `files` must be an Array of File captured synchronously inside the drop event.
+  function resolveDroppedFiles(files) {
+    return new Promise((resolve) => {
+      const list = Array.from(files || []);
+      if (!isDesktop || !list.length || typeof global.chrome.webview.postMessageWithAdditionalObjects !== 'function') { resolve({ items: [] }); return; }
+      const id = 'req_' + (reqSeq++);
+      const timer = setTimeout(() => { if (pending.has(id)) { pending.delete(id); resolve({ items: [] }); } }, 15000);
+      pending.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val && Array.isArray(val.items) ? val : { items: [] }); },
+        reject: () => { clearTimeout(timer); resolve({ items: [] }); }
+      });
+      try {
+        global.chrome.webview.postMessageWithAdditionalObjects(JSON.stringify({ id, action: 'resolveDropPaths', payload: {} }), list);
+      } catch (_) {
+        pending.delete(id); clearTimeout(timer); resolve({ items: [] });
+      }
+    });
+  }
+
+  // Desktop note widgets
+  function widgetHello() { return isDesktop ? invokeDesktop('widgetHello', {}) : Promise.resolve({}); }
+  function widgetSync(payload) { return isDesktop ? invokeDesktop('widgetSync', payload || {}) : Promise.resolve({}); }
+  function widgetAdd(noteId) { return isDesktop ? invokeDesktop('widgetAdd', { noteId }) : Promise.resolve({}); }
+  function widgetSetNote(widgetId, noteId) { return isDesktop ? invokeDesktop('widgetSetNote', { widgetId: String(widgetId), noteId }) : Promise.resolve({}); }
+
   function notifyWebReady() { if (isDesktop) invokeDesktop('webReady', {}).catch(() => {}); }
   function notifyExitFlushDone() { if (isDesktop) invokeDesktop('exitFlushDone', {}).catch(() => {}); }
 
@@ -289,7 +315,8 @@
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,
-    scanFolderWithSha256, copyFileBridge, readTextFileBridge,
+    scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
+    widgetHello, widgetSync, widgetAdd, widgetSetNote,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
     startGoogleOAuthDesktop
   };

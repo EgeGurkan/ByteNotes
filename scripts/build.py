@@ -35,6 +35,7 @@ JS_FILES = [
     WEB_DIR / "js" / "search.js",
     WEB_DIR / "js" / "editor.js",
     WEB_DIR / "js" / "compare.js",
+    WEB_DIR / "js" / "widgets.js",
     WEB_DIR / "js" / "app.js",
 ]
 

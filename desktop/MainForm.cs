@@ -58,6 +58,7 @@ public sealed class MainForm : Form
     private bool _exitFlushStarted;
     private bool _hotkeyRegistered;
     private bool _webReady;
+    private NoteWidgetManager? _widgets;
 
     public MainForm(string[]? startupArgs = null)
     {
@@ -165,6 +166,7 @@ public sealed class MainForm : Form
             new ToolStripSeparator(),
             _miExit
         });
+        ModernTrayMenu.Apply(_trayMenu, dark: true);
 
         _trayIcon.Icon = Icon;
         _trayIcon.Text = "Byte Notes";
@@ -191,6 +193,24 @@ public sealed class MainForm : Form
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
         _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+        // Dropped text/links/files must never open a new WebView window or navigate the app away.
+        _webView.CoreWebView2.NewWindowRequested += (_, args) =>
+        {
+            args.Handled = true;
+            var uri = args.Uri ?? "";
+            if (args.IsUserInitiated && (uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                && !uri.Contains("appassets.bytenotes.local", StringComparison.OrdinalIgnoreCase))
+            {
+                try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { }
+            }
+        };
+        _webView.CoreWebView2.NavigationStarting += (_, args) =>
+        {
+            var uri = args.Uri ?? "";
+            if (uri.StartsWith("https://appassets.bytenotes.local/", StringComparison.OrdinalIgnoreCase)) return;
+            if (uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase) || uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+            args.Cancel = true;
+        };
 
         var html = LoadEmbeddedHtml();
         var wwwDir = Path.Combine(_tempDir, "www");
@@ -201,6 +221,26 @@ public sealed class MainForm : Form
             wwwDir,
             CoreWebView2HostResourceAccessKind.Allow);
         _webView.CoreWebView2.Navigate("https://appassets.bytenotes.local/index.html");
+        InitWidgets();
+    }
+
+    private void InitWidgets()
+    {
+        try
+        {
+            _widgets = new NoteWidgetManager(_appDataRoot);
+            _widgets.OpenNote += noteId => { ShowAndFocus(); DispatchToWeb("widgetOpenNote", new { noteId }); };
+            _widgets.PickNote += widgetId => { ShowAndFocus(); DispatchToWeb("widgetPickNote", new { widgetId }); };
+            _widgets.NeedSync += RequestWidgetSync;
+            _widgets.EditNote += (noteId, content) => { if (_webReady) DispatchToWeb("widgetEditNote", new { noteId, content }); };
+            _widgets.ShowAll();
+        }
+        catch { }
+    }
+
+    private void RequestWidgetSync()
+    {
+        if (_webReady && _widgets != null) DispatchToWeb("widgetsRequestSync", new { noteIds = _widgets.NoteIds });
     }
 
     private void StartSingleInstancePipeServer()
@@ -238,7 +278,7 @@ public sealed class MainForm : Form
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
         if (ext == ".reg") return new UnicodeEncoding(bigEndian: false, byteOrderMark: true); // UTF-16 LE BOM
         if (ext == ".ps1") return new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);      // UTF-8 BOM
-        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);                      // UTF-8 (bat/cmd/txt/json)
+        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);                      // UTF-8 (bat/cmd/txt/json/xml/md)
     }
 
     private static async Task WriteTurkishSafeFileAsync(string filePath, string content)
@@ -443,7 +483,7 @@ public sealed class MainForm : Form
     private static List<string> GetRegisteredExtensions()
     {
         var result = new List<string>();
-        foreach (var ext in new[] { ".txt", ".json", ".xml", ".bat", ".cmd", ".ps1", ".reg" })
+        foreach (var ext in new[] { ".txt", ".json", ".xml", ".md", ".bat", ".cmd", ".ps1", ".reg" })
         {
             try
             {
@@ -511,6 +551,46 @@ public sealed class MainForm : Form
 
             switch (action)
             {
+                case "widgetHello":
+                    SendBridgeReply(id, true, new { ok = true });
+                    RequestWidgetSync();
+                    break;
+                case "widgetSync":
+                    _widgets?.ApplySync(payload);
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                case "widgetAdd":
+                {
+                    var noteId = payload.TryGetProperty("noteId", out var wn) ? wn.GetString() ?? "" : "";
+                    var wid = string.IsNullOrEmpty(noteId) || _widgets == null ? "" : _widgets.Add(noteId);
+                    SendBridgeReply(id, true, new { widgetId = wid });
+                    break;
+                }
+                case "widgetSetNote":
+                {
+                    var wId = payload.TryGetProperty("widgetId", out var wi) ? wi.GetString() ?? "" : "";
+                    var nId = payload.TryGetProperty("noteId", out var ni) ? ni.GetString() ?? "" : "";
+                    if (!string.IsNullOrEmpty(wId) && !string.IsNullOrEmpty(nId)) _widgets?.SetNote(wId, nId);
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                }
+                case "resolveDropPaths":
+                {
+                    var items = new List<object>();
+                    if (e.AdditionalObjects != null)
+                    {
+                        foreach (var obj in e.AdditionalObjects)
+                        {
+                            if (obj is CoreWebView2File wvFile && !string.IsNullOrWhiteSpace(wvFile.Path))
+                            {
+                                var pth = wvFile.Path;
+                                items.Add(new { path = pth, isDir = Directory.Exists(pth), isFile = File.Exists(pth) });
+                            }
+                        }
+                    }
+                    SendBridgeReply(id, true, new { items });
+                    break;
+                }
                 case "osDrop":
                 {
                     var target = root.TryGetProperty("target", out var tp) ? tp.GetString() ?? "" : "";
@@ -631,6 +711,7 @@ public sealed class MainForm : Form
                     RemoveStartupRegistry();
                     ClearSyncTempCache();
                     try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
+                    try { _widgets?.CloseAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
                     try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
                     try
                     {
@@ -707,6 +788,7 @@ public sealed class MainForm : Form
                     var bgStyle = payload.TryGetProperty("bgStyle", out var bg) ? bg.GetString() ?? "white" : "white";
                     var theme = payload.TryGetProperty("theme", out var th) ? th.GetString() ?? "dark" : "dark";
                     ApplyRoundedCornersAndTheme(theme is "dark" or "oled", bgStyle == "acrylic");
+                    ModernTrayMenu.SetTheme(_trayMenu, theme is "dark" or "oled");
                     SendBridgeReply(id, true, new { ok = true });
                     break;
                 }

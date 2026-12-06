@@ -1,0 +1,579 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Windows.Forms;
+
+namespace ByteNotes;
+
+/// <summary>Theme + labels pushed from the web layer (follows the app theme unless customized in Settings).</summary>
+internal sealed class WidgetTheme
+{
+    public bool Dark = true;
+    public Color Back = Color.FromArgb(30, 34, 41);
+    public Color Fore = Color.FromArgb(232, 237, 243);
+    public Color Muted = Color.FromArgb(154, 164, 178);
+    public Color Border = Color.FromArgb(52, 58, 68);
+    public double Opacity = 0.96;
+    public float FontSize = 14f;
+    public bool ShowTitle = true;
+    public string LOpen = "Open Note", LChange = "Change Note…", LOnTop = "Always on Top", LClose = "Remove Widget",
+        LMissing = "This note was deleted or is not available.", LUntitled = "Untitled";
+
+    private static Color Hex(JsonElement o, string key, Color fallback)
+    {
+        try
+        {
+            if (o.TryGetProperty(key, out var v) && v.GetString() is string s && s.StartsWith('#') && s.Length == 7)
+                return ColorTranslator.FromHtml(s);
+        }
+        catch { }
+        return fallback;
+    }
+
+    public static WidgetTheme FromJson(JsonElement payload)
+    {
+        var t = new WidgetTheme();
+        if (payload.TryGetProperty("theme", out var th) && th.ValueKind == JsonValueKind.Object)
+        {
+            t.Dark = !th.TryGetProperty("dark", out var d) || d.ValueKind != JsonValueKind.False;
+            t.Back = Hex(th, "bg", t.Back);
+            t.Fore = Hex(th, "fg", t.Fore);
+            t.Muted = Hex(th, "muted", t.Muted);
+            t.Border = Hex(th, "border", t.Border);
+            if (th.TryGetProperty("opacity", out var op) && op.TryGetDouble(out var o)) t.Opacity = Math.Clamp(o, 0.4, 1.0);
+            if (th.TryGetProperty("fontSize", out var fs) && fs.TryGetDouble(out var f)) t.FontSize = (float)Math.Clamp(f, 10, 24);
+            if (th.TryGetProperty("showTitle", out var st)) t.ShowTitle = st.ValueKind != JsonValueKind.False;
+        }
+        if (payload.TryGetProperty("labels", out var lb) && lb.ValueKind == JsonValueKind.Object)
+        {
+            string L(string k, string fb) => lb.TryGetProperty(k, out var v) && v.GetString() is string s && s.Length > 0 ? s : fb;
+            t.LOpen = L("open", t.LOpen); t.LChange = L("change", t.LChange); t.LOnTop = L("onTop", t.LOnTop);
+            t.LClose = L("close", t.LClose); t.LMissing = L("missing", t.LMissing); t.LUntitled = L("untitled", t.LUntitled);
+        }
+        return t;
+    }
+}
+
+internal sealed class WidgetRecord
+{
+    public string Id { get; set; } = "";
+    public string NoteId { get; set; } = "";
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int W { get; set; } = 300;
+    public int H { get; set; } = 220;
+    public bool TopMost { get; set; }
+}
+
+/// <summary>Plain-text, borderless RichTextBox that never shows its own scrollbars (the widget scrolls it).</summary>
+internal sealed class WidgetEditor : RichTextBox
+{
+    public WidgetEditor()
+    {
+        BorderStyle = BorderStyle.None;
+        ScrollBars = RichTextBoxScrollBars.None;
+        Multiline = true;
+        WordWrap = true;
+        DetectUrls = false;
+        AcceptsTab = true;
+        EnableAutoDragDrop = false;
+        ShortcutsEnabled = true;
+        HideSelection = true;
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        // Keep the note plain text: paste only the text part of the clipboard
+        bool paste = (e.Control && e.KeyCode == Keys.V) || (e.Shift && e.KeyCode == Keys.Insert);
+        if (paste)
+        {
+            e.Handled = true; e.SuppressKeyPress = true;
+            if (!ReadOnly)
+            {
+                try { if (Clipboard.ContainsText()) SelectedText = Clipboard.GetText(TextDataFormat.UnicodeText).Replace("\r\n", "\n"); } catch { }
+            }
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+}
+
+/// <summary>Draws the (scrolling) title and hosts the editor; clicks on it drag the widget, double-click opens the note.</summary>
+internal sealed class WidgetViewport : Panel
+{
+    public Action<Graphics>? PaintTitle;
+    public WidgetViewport()
+    {
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+    protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); PaintTitle?.Invoke(e.Graphics); }
+}
+
+/// <summary>Borderless, rounded, draggable/resizable desktop window that shows one note and lets you edit it.
+/// The title scrolls away with the text; double-click the title (or the empty frame) to open the note in the app.</summary>
+internal sealed class NoteWidgetForm : Form
+{
+    private const int GRIP = 8;
+    private const int PAD_X = 6;          // editor inset inside the viewport
+    private const int WM_NCLBUTTONDBLCLK = 0x00A3;
+    public WidgetRecord Record { get; }
+    private WidgetTheme _theme = new();
+    private string _title = "";
+    private bool _missing, _readOnly, _settingText;
+    private int _scroll, _titleH, _contentH;
+    private DateTime _lastLocalEdit = DateTime.MinValue;
+    private bool _dirty;
+    private string _syncedText = "";
+    private readonly WidgetViewport _view = new();
+    private readonly WidgetEditor _editor = new();
+    private readonly System.Windows.Forms.Timer _editTimer = new() { Interval = 700 };
+    private readonly ContextMenuStrip _menu = new();
+    private readonly ToolStripMenuItem _miOpen = new(), _miChange = new(), _miTop = new(), _miClose = new();
+
+    public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, CloseRequested, LayoutChangedByUser;
+    public event Action<NoteWidgetForm, string>? EditRequested;
+
+    public NoteWidgetForm(WidgetRecord rec)
+    {
+        Record = rec;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.Manual;
+        MinimumSize = new Size(180, 110);
+        Bounds = new Rectangle(rec.X, rec.Y, Math.Max(180, rec.W), Math.Max(110, rec.H));
+        TopMost = rec.TopMost;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        Text = "Byte Notes Widget";
+        KeyPreview = true;
+
+        _miOpen.Click += (_, _) => OpenRequested?.Invoke(this);
+        _miChange.Click += (_, _) => ChangeRequested?.Invoke(this);
+        _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
+        _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
+        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, _miChange, new ToolStripSeparator(), _miTop, new ToolStripSeparator(), _miClose });
+        ModernTrayMenu.Apply(_menu, true);
+        ContextMenuStrip = _menu;
+        UpdateMenuTexts();
+
+        _view.ContextMenuStrip = _menu;
+        _view.PaintTitle = PaintTitle;
+        _view.MouseDown += (_, e) => BeginDragOrOpen(e);
+        _view.MouseWheel += (_, e) => ScrollBy(-e.Delta);
+        _editor.ContextMenuStrip = _menu;
+        _editor.MouseWheel += (_, e) => ScrollBy(-e.Delta);
+        _editor.ContentsResized += (_, _) => LayoutEditor();
+        _editor.SelectionChanged += (_, _) => { if (!_settingText) EnsureCaretVisible(); };
+        _editor.TextChanged += (_, _) => OnEditorTextChanged();
+        _editor.LostFocus += (_, _) => FlushEdit();
+        _editTimer.Tick += (_, _) => FlushEdit();
+        _view.Controls.Add(_editor);
+        Controls.Add(_view);
+
+        ResizeEnd += (_, _) => SaveBounds();
+        Move += (_, _) => { if (Visible) SaveBounds(); };
+        Resize += (_, _) => LayoutAll();
+        LayoutAll();
+    }
+
+    private void SaveBounds()
+    {
+        if (WindowState != FormWindowState.Normal) return;
+        Record.X = Left; Record.Y = Top; Record.W = Width; Record.H = Height;
+        LayoutChangedByUser?.Invoke(this);
+    }
+
+    private void UpdateMenuTexts()
+    {
+        _miOpen.Text = _theme.LOpen;
+        _miChange.Text = _theme.LChange;
+        _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
+        _miClose.Text = _theme.LClose;
+    }
+
+    /// <summary>True while the user is typing here, so incoming refreshes must not overwrite the text.</summary>
+    private bool IsUserEditing => _dirty || (_editor.Focused && (DateTime.UtcNow - _lastLocalEdit).TotalSeconds < 3);
+
+    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly)
+    {
+        bool fontChanged = Math.Abs(theme.FontSize - _theme.FontSize) > 0.01f || theme.ShowTitle != _theme.ShowTitle;
+        _theme = theme;
+        _missing = missing;
+        _readOnly = missing || readOnly;
+        _title = string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!;
+        var text = (missing ? theme.LMissing : (content ?? "")).Replace("\r\n", "\n");
+        Opacity = theme.Opacity;
+        ModernTrayMenu.SetTheme(_menu, theme.Dark);
+        UpdateMenuTexts();
+        ApplyDwm();
+
+        _settingText = true; // font/color changes can raise TextChanged on a RichTextBox
+        BackColor = theme.Back;
+        _view.BackColor = theme.Back;
+        _editor.BackColor = theme.Back;
+        _editor.ForeColor = missing ? theme.Muted : theme.Fore;
+        _editor.ReadOnly = _readOnly;
+        _editor.Cursor = _readOnly ? Cursors.Arrow : Cursors.IBeam;
+        if (fontChanged || _editor.Font.Size != theme.FontSize)
+        {
+            var old = _editor.Font;
+            _editor.Font = new Font("Segoe UI", theme.FontSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            if (!ReferenceEquals(old, Control.DefaultFont)) old.Dispose();
+        }
+        if (!IsUserEditing && _editor.Text != text)
+        {
+            int sel = Math.Min(_editor.SelectionStart, text.Length);
+            _editor.Text = text;
+            _editor.SelectionStart = sel;
+            _editor.SelectionLength = 0;
+        }
+        if (!IsUserEditing) _syncedText = _editor.Text;
+        _settingText = false;
+        LayoutAll();
+        _view.Invalidate();
+        Invalidate();
+    }
+
+    private void OnEditorTextChanged()
+    {
+        if (_settingText || _readOnly) return;
+        if (!_dirty && _editor.Text == _syncedText) return; // formatting-only change
+        _dirty = true;
+        _lastLocalEdit = DateTime.UtcNow;
+        _editTimer.Stop();
+        _editTimer.Start();
+    }
+
+    private void FlushEdit()
+    {
+        _editTimer.Stop();
+        if (!_dirty || _readOnly) return;
+        _dirty = false;
+        _lastLocalEdit = DateTime.UtcNow;
+        var text = _editor.Text.Replace("\r\n", "\n");
+        if (text == _syncedText) return;
+        _syncedText = text;
+        EditRequested?.Invoke(this, text);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        FlushEdit();
+        base.OnFormClosing(e);
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW: no taskbar / Alt+Tab entry
+            return cp;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyDwm();
+    }
+
+    private void ApplyDwm()
+    {
+        if (!IsHandleCreated) return;
+        try
+        {
+            int round = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            int dark = _theme.Dark ? 1 : 0;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            int border = _theme.Border.R | (_theme.Border.G << 8) | (_theme.Border.B << 16);
+            NativeMethods.DwmSetWindowAttribute(Handle, 34 /* DWMWA_BORDER_COLOR */, ref border, sizeof(int));
+        }
+        catch { }
+    }
+
+    private Font TitleFont() => new("Segoe UI Semibold", _theme.FontSize + 1.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+
+    private void LayoutAll()
+    {
+        _view.Bounds = new Rectangle(GRIP, 6, Math.Max(20, ClientSize.Width - GRIP * 2), Math.Max(20, ClientSize.Height - 6 - GRIP));
+        if (_theme.ShowTitle)
+        {
+            using var tf = TitleFont();
+            _titleH = 4 + TextRenderer.MeasureText("Ag", tf).Height + 13; // title + divider + gap
+        }
+        else _titleH = 4;
+        LayoutEditor();
+    }
+
+    private int MaxScroll => Math.Max(0, _titleH + _contentH + 8 - _view.ClientSize.Height);
+
+    private int MeasureContentHeight()
+    {
+        int lineH = _editor.Font.Height;
+        int len = _editor.TextLength;
+        if (len == 0) return lineH;
+        try
+        {
+            int first = _editor.GetPositionFromCharIndex(0).Y;
+            int last = _editor.GetPositionFromCharIndex(len - 1).Y;
+            int extra = _editor.Text.EndsWith('\n') ? lineH : 0;
+            return Math.Max(lineH, last - first + lineH + extra);
+        }
+        catch { return lineH; }
+    }
+
+    private void LayoutEditor()
+    {
+        _scroll = Math.Clamp(_scroll, 0, MaxScroll);
+        int w = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
+        if (_editor.Width != w) _editor.Width = w;
+        _contentH = MeasureContentHeight();
+        // Editor is always taller than its text (plus slack for the line being typed) and fills the empty area below it,
+        // so it never scrolls itself; the widget scrolls title + text together.
+        int lineH = _editor.Font.Height;
+        int h = Math.Max(_contentH + lineH * 2, _view.ClientSize.Height - _titleH + _scroll);
+        var b = new Rectangle(PAD_X, _titleH - _scroll, w, h);
+        if (_editor.Bounds != b) _editor.Bounds = b;
+        _view.Invalidate();
+        Invalidate(new Rectangle(ClientSize.Width - GRIP, 0, GRIP, ClientSize.Height));
+    }
+
+    private void ScrollBy(int delta)
+    {
+        int step = (int)(_theme.FontSize * 3) * Math.Sign(delta) * Math.Max(1, Math.Abs(delta) / 120);
+        int before = _scroll;
+        _scroll = Math.Clamp(_scroll + step, 0, MaxScroll);
+        if (_scroll != before) LayoutEditor();
+    }
+
+    private void EnsureCaretVisible()
+    {
+        if (!_editor.Focused) return;
+        var p = _editor.GetPositionFromCharIndex(_editor.SelectionStart);
+        int lineH = _editor.Font.Height;
+        int top = _editor.Top + p.Y, viewH = _view.ClientSize.Height;
+        int before = _scroll;
+        if (top < 4) _scroll += top - 4;
+        else if (top + lineH > viewH - 4) _scroll += top + lineH - (viewH - 4);
+        _scroll = Math.Clamp(_scroll, 0, MaxScroll);
+        if (_scroll != before) LayoutEditor();
+    }
+
+    private void PaintTitle(Graphics g)
+    {
+        if (!_theme.ShowTitle) return;
+        int y = 4 - _scroll;
+        if (y + _titleH < 0) return;
+        using var tf = TitleFont();
+        int th = TextRenderer.MeasureText("Ag", tf).Height;
+        TextRenderer.DrawText(g, _title, tf, new Rectangle(PAD_X, y, _view.ClientSize.Width - PAD_X * 2, th), _theme.Fore,
+            TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        using var pen = new Pen(_theme.Border);
+        int ly = y + th + 6;
+        g.DrawLine(pen, PAD_X, ly, _view.ClientSize.Width - PAD_X, ly);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(_theme.Back);
+        int max = MaxScroll;
+        if (max > 0)
+        {
+            // slim scroll indicator in the right frame
+            int trackY = _view.Top, trackH = _view.Height, total = trackH + max;
+            int thumbH = Math.Max(24, trackH * trackH / Math.Max(1, total));
+            int thumbY = trackY + (trackH - thumbH) * _scroll / max;
+            using var sb = new SolidBrush(Color.FromArgb(110, _theme.Muted));
+            g.FillRectangle(sb, ClientSize.Width - 5, thumbY, 3, thumbH);
+        }
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        ScrollBy(-e.Delta);
+    }
+
+    private void BeginDragOrOpen(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        if (e.Clicks >= 2) { OpenRequested?.Invoke(this); return; }
+        NativeMethods.ReleaseCapture();
+        NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)NativeMethods.HTCAPTION, IntPtr.Zero);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        BeginDragOrOpen(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_NCLBUTTONDBLCLK) { OpenRequested?.Invoke(this); return; } // never maximize
+        base.WndProc(ref m);
+        if (m.Msg == NativeMethods.WM_NCHITTEST && (int)m.Result == 1 /* HTCLIENT */)
+        {
+            var p = PointToClient(new Point((short)((long)m.LParam & 0xFFFF), (short)(((long)m.LParam >> 16) & 0xFFFF)));
+            bool l = p.X <= GRIP, r = p.X >= ClientSize.Width - GRIP, t = p.Y <= GRIP, b = p.Y >= ClientSize.Height - GRIP;
+            if (t && l) m.Result = (IntPtr)NativeMethods.HTTOPLEFT;
+            else if (t && r) m.Result = (IntPtr)NativeMethods.HTTOPRIGHT;
+            else if (b && l) m.Result = (IntPtr)NativeMethods.HTBOTTOMLEFT;
+            else if (b && r) m.Result = (IntPtr)NativeMethods.HTBOTTOMRIGHT;
+            else if (l) m.Result = (IntPtr)NativeMethods.HTLEFT;
+            else if (r) m.Result = (IntPtr)NativeMethods.HTRIGHT;
+            else if (t) m.Result = (IntPtr)NativeMethods.HTTOP;
+            else if (b) m.Result = (IntPtr)NativeMethods.HTBOTTOM;
+        }
+    }
+}
+
+/// <summary>Owns widget windows and their layout file (%LOCALAPPDATA%\ByteNotes\Widgets.json — ids & positions only, never note content).</summary>
+internal sealed class NoteWidgetManager
+{
+    private readonly string _file;
+    private readonly List<WidgetRecord> _records = new();
+    private readonly Dictionary<string, NoteWidgetForm> _forms = new();
+    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly)> _notes = new();
+    private WidgetTheme _theme = new();
+    private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
+
+    public event Action<string>? OpenNote;          // noteId
+    public event Action<string>? PickNote;          // widgetId
+    public event Action? NeedSync;
+    public event Action<string, string>? EditNote;  // noteId, new plain-text content
+
+    public NoteWidgetManager(string appDataRoot)
+    {
+        _file = Path.Combine(appDataRoot, "Widgets.json");
+        _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Save(); };
+        try
+        {
+            if (File.Exists(_file))
+            {
+                var list = JsonSerializer.Deserialize<List<WidgetRecord>>(File.ReadAllText(_file));
+                if (list != null) _records.AddRange(list.Where(r => !string.IsNullOrEmpty(r.Id)));
+            }
+        }
+        catch { }
+    }
+
+    public string[] NoteIds => _records.Select(r => r.NoteId).Where(s => !string.IsNullOrEmpty(s)).Distinct().ToArray();
+
+    private void Save()
+    {
+        try { File.WriteAllText(_file, JsonSerializer.Serialize(_records)); } catch { }
+    }
+
+    private static Rectangle EnsureOnScreen(Rectangle r)
+    {
+        var screen = Screen.AllScreens.FirstOrDefault(s => s.WorkingArea.IntersectsWith(r))?.WorkingArea ?? Screen.PrimaryScreen!.WorkingArea;
+        int x = Math.Clamp(r.X, screen.Left, Math.Max(screen.Left, screen.Right - r.Width));
+        int y = Math.Clamp(r.Y, screen.Top, Math.Max(screen.Top, screen.Bottom - r.Height));
+        return new Rectangle(x, y, r.Width, r.Height);
+    }
+
+    public void ShowAll()
+    {
+        foreach (var rec in _records.ToList()) EnsureForm(rec);
+    }
+
+    private void EnsureForm(WidgetRecord rec)
+    {
+        if (_forms.ContainsKey(rec.Id)) return;
+        var b = EnsureOnScreen(new Rectangle(rec.X, rec.Y, Math.Max(180, rec.W), Math.Max(110, rec.H)));
+        rec.X = b.X; rec.Y = b.Y;
+        var f = new NoteWidgetForm(rec);
+        f.OpenRequested += w => { if (!string.IsNullOrEmpty(w.Record.NoteId)) OpenNote?.Invoke(w.Record.NoteId); };
+        f.ChangeRequested += w => PickNote?.Invoke(w.Record.Id);
+        f.CloseRequested += w => Remove(w.Record.Id);
+        f.EditRequested += (w, text) =>
+        {
+            var nid = w.Record.NoteId;
+            if (string.IsNullOrEmpty(nid)) return;
+            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly);
+            // Other widgets showing the same note follow the edit right away
+            foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
+            EditNote?.Invoke(nid, text);
+        };
+        f.LayoutChangedByUser += _ => { _saveTimer.Stop(); _saveTimer.Start(); };
+        _forms[rec.Id] = f;
+        Apply(f);
+        f.Show();
+    }
+
+    private void Apply(NoteWidgetForm f)
+    {
+        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(_theme, n.title, n.content, n.missing, n.readOnly);
+        else f.SetData(_theme, "", "…", false, true);
+    }
+
+    public string Add(string noteId)
+    {
+        var wa = Screen.PrimaryScreen!.WorkingArea;
+        int offset = (_records.Count % 6) * 28;
+        var rec = new WidgetRecord
+        {
+            Id = "w" + Guid.NewGuid().ToString("N")[..10],
+            NoteId = noteId,
+            W = 300, H = 220,
+            X = wa.Right - 300 - 24 - offset,
+            Y = wa.Top + 24 + offset
+        };
+        _records.Add(rec);
+        Save();
+        EnsureForm(rec);
+        NeedSync?.Invoke();
+        return rec.Id;
+    }
+
+    public void SetNote(string widgetId, string noteId)
+    {
+        var rec = _records.FirstOrDefault(r => r.Id == widgetId);
+        if (rec == null) return;
+        rec.NoteId = noteId;
+        Save();
+        if (_forms.TryGetValue(widgetId, out var f)) Apply(f);
+        NeedSync?.Invoke();
+    }
+
+    public void Remove(string widgetId)
+    {
+        _records.RemoveAll(r => r.Id == widgetId);
+        if (_forms.TryGetValue(widgetId, out var f)) { _forms.Remove(widgetId); f.Close(); f.Dispose(); }
+        Save();
+    }
+
+    public void ApplySync(JsonElement payload)
+    {
+        _theme = WidgetTheme.FromJson(payload);
+        if (payload.TryGetProperty("notes", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var n in arr.EnumerateArray())
+            {
+                var id = n.TryGetProperty("id", out var i) ? i.GetString() ?? "" : "";
+                if (string.IsNullOrEmpty(id)) continue;
+                bool missing = n.TryGetProperty("missing", out var m) && m.ValueKind == JsonValueKind.True;
+                bool readOnly = n.TryGetProperty("readOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
+                _notes[id] = (n.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
+                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly);
+            }
+        }
+        foreach (var f in _forms.Values) Apply(f);
+    }
+
+    public void CloseAll()
+    {
+        foreach (var f in _forms.Values.ToList()) { try { f.Close(); } catch { } }
+        _forms.Clear();
+    }
+}
