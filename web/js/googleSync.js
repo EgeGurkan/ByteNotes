@@ -163,6 +163,9 @@
     if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
       global.BN_BRIDGE.clearSessionTokens();
     }
+    if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSyncTempCache === 'function') {
+      global.BN_BRIDGE.clearSyncTempCache();
+    }
     global.BN_STORAGE.persist(true);
   }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Byte Notes v3.2 — Automated Verification Suite
+Byte Notes v2.1 — Automated Verification Suite
 """
 from pathlib import Path
 import re
@@ -71,6 +71,16 @@ def run_tests() -> None:
         'cmpUnsavedTitle',
         'btnResetAllData',
         'setDesktopBehaviors',
+        'btnMobileActionsToggle',
+        'btnSidebarCloseMobile',
+        'mobileSidebarScrim',
+        'shouldUseNativeCaret',
+        'mediaSendBack',
+        'bytenotes_web_cookie_dismissed',
+        'SESSION_SYNC_CACHE_KEY',
+        'Ücretli Workspace API Gerektirir',
+        'Requires Paid Workspace API',
+        'ioExportXml',
     ]:
         assert_true(required in html, f"Missing UI element/feature: {required}")
     assert_true("https://fonts.googleapis.com" not in html and "https://fonts.gstatic.com" not in html, "External font CDN links must not exist in standalone index.html")
@@ -98,10 +108,18 @@ def run_tests() -> None:
     assert_true("oauth2/v3/userinfo" in gsync_js and "openid" in gsync_js, "Missing Google userinfo/openid profile support")
     assert_true((ROOT / ".github" / "workflows" / "deploy-pages.yml").exists(), "Missing .github/workflows/deploy-pages.yml")
 
-    # Storage v3.1 defaults (Acrylic default, Personal-only startup, attachments & reminders)
+    # Storage v3.1.0 defaults (Acrylic default, wordWrap/lineNumbers OFF, debounce 5s)
     storage_js = (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8")
     assert_true("bgStyle: 'acrylic'" in storage_js, "Default canvas background must be acrylic")
+    assert_true("showLineNumbers: false" in storage_js and "wordWrap: false" in storage_js, "Line numbers & Word wrap must default to false")
+    assert_true("syncDebounceSec: 5" in storage_js, "Default edit debounce must be 5s")
     assert_true("attachments: []" in storage_js and "reminders: []" in storage_js, "Attachments/reminders schema missing")
+
+    # Theme contrast & volatile sync cache checks
+    theme_css = (ROOT / "web" / "css" / "theme.css").read_text(encoding="utf-8")
+    assert_true('[data-theme="light"] body.native-acrylic .app-shell' in theme_css, "Light native acrylic shell selector missing")
+    bridge_js = (ROOT / "web" / "js" / "bridge.js").read_text(encoding="utf-8")
+    assert_true("isCloudSyncedNote" in bridge_js and "clearSyncTempCache" in bridge_js, "Volatile cloud sync cache logic missing in bridge.js")
 
     # Unified Simge.png icons
     ico_path = ROOT / "desktop" / "Assets" / "ByteNotes.ico"
@@ -115,7 +133,7 @@ def run_tests() -> None:
 
     # Desktop & Android native hooks
     main_cs = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
-    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64", "WriteTurkishSafeFileAsync", "showNotification", "chcp 65001", "XlsxWorkbook.WriteNotes", "resetAllData", "setDesktopBehaviors", "LocalApplicationData"]:
+    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64", "WriteTurkishSafeFileAsync", "showNotification", "chcp 65001", "XlsxWorkbook.WriteNotes", "resetAllData", "setDesktopBehaviors", "LocalApplicationData", "sync_display_cache", "clearSyncTempCache", '".xml"']:
         assert_true(hook in main_cs, f"Missing desktop hook in MainForm.cs: {hook}")
     assert_true((ROOT / "desktop" / "XlsxWorkbook.cs").exists(), "Missing desktop/XlsxWorkbook.cs")
     csproj = (ROOT / "desktop" / "ByteNotes.csproj").read_text(encoding="utf-8")
@@ -125,7 +143,7 @@ def run_tests() -> None:
     main_java = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "MainActivity.java").read_text(encoding="utf-8")
     assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java, "Missing Android shareNote/showNotification bridge")
 
-    print(f"[verify] ALL v3.2 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
+    print(f"[verify] ALL v3.1.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 
 if __name__ == "__main__":
