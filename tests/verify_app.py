@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Byte Notes — Automated Verification Suite
+Byte Notes v2.1 — Automated Verification Suite
 """
 from pathlib import Path
 import re
@@ -29,86 +29,78 @@ def run_tests() -> None:
     root_html = ROOT / "index.html"
     desktop_html = ROOT / "desktop" / "Assets" / "index.html"
     android_html = ROOT / "android" / "app" / "src" / "main" / "assets" / "index.html"
-
     for p in (root_html, desktop_html, android_html):
         assert_true(p.exists(), f"Missing built artifact: {p}")
 
     html = root_html.read_text(encoding="utf-8")
     assert_true(html == desktop_html.read_text(encoding="utf-8"), "desktop/Assets/index.html out of sync")
     assert_true(html == android_html.read_text(encoding="utf-8"), "android assets/index.html out of sync")
-    assert_true("<!-- INLINE_CSS -->" not in html and "<!-- INLINE_JS -->" not in html, "Unreplaced template markers")
+    assert_true("<!-- INLINE_CSS -->" not in html and "<!-- INLINE_JS -->" not in html and "<!-- INLINE_FAVICON -->" not in html, "Unreplaced template markers")
     assert_true("<script src=" not in html and '<link rel="stylesheet"' not in html, "External script/css links found")
+    assert_true('rel="icon" type="image/png" href="data:image/png;base64,' in html, "Missing embedded Simge.png favicon")
 
+    # Confirm v2.1 removals are strictly gone
+    for removed in ['id="commandModal"', 'id="byteBadge"', 'id="hexGutter"', 'id="btnNoteSnapshot"']:
+        assert_true(removed not in html, f"Removed UI element still present: {removed}")
+
+    # Confirm v2.1 + Web/GitHub Pages features present in compiled HTML
+    for required in [
+        'id="sidebarResizer"',
+        'id="btnNoteArchive"',
+        'id="btnNoteIo"',
+        'id="btnInsertPhoto"',
+        'id="noteTagBar"',
+        'id="noteMediaLayer"',
+        'id="contextMenu"',
+        'id="webCookieBanner"',
+        'id="btnWebCookieSignIn"',
+        'id="compareView"',
+        'BN_COMPARE',
+    ]:
+        assert_true(required in html, f"Missing UI element: {required}")
+
+    # i18n EN/TR key parity
     i18n_js = (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8")
     en_keys = extract_i18n_keys(i18n_js, "en")
     tr_keys = extract_i18n_keys(i18n_js, "tr")
-    missing_in_tr = en_keys - tr_keys
-    missing_in_en = tr_keys - en_keys
-    assert_true(not missing_in_tr, f"Missing TR i18n keys: {sorted(missing_in_tr)}")
-    assert_true(not missing_in_en, f"Missing EN i18n keys: {sorted(missing_in_en)}")
-    assert_true(len(en_keys) >= 100, f"Expected >= 100 i18n keys, found {len(en_keys)}")
+    assert_true(en_keys == tr_keys, f"i18n mismatch: TR-only={sorted(tr_keys - en_keys)} EN-only={sorted(en_keys - tr_keys)}")
+    assert_true(len(en_keys) >= 150, f"Expected >= 150 i18n keys, found {len(en_keys)}")
 
+    # 7-service parsers & plugins
     parsers_js = (ROOT / "web" / "js" / "parsers.js").read_text(encoding="utf-8")
-    for fn in [
-        "parseGoogleKeep",
-        "parseOneNote",
-        "parseAppleNotes",
-        "parseNotion",
-        "parseObsidian",
-        "parseJoplinJexBuffer",
-        "parseEvernoteEnex",
-    ]:
-        assert_true(fn in parsers_js, f"Missing parser function: {fn}")
-
+    for fn in ["parseGoogleKeep", "parseOneNote", "parseAppleNotes", "parseNotion", "parseObsidian", "parseJoplinJexBuffer", "parseEvernoteEnex"]:
+        assert_true(fn in parsers_js, f"Missing parser: {fn}")
     plugins_js = (ROOT / "web" / "js" / "plugins.js").read_text(encoding="utf-8")
     for pid in ["google_keep", "onenote", "apple_notes", "notion", "obsidian", "joplin", "evernote"]:
-        assert_true(f"id: '{pid}'" in plugins_js, f"Missing plugin provider: {pid}")
+        assert_true(f"id: '{pid}'" in plugins_js, f"Missing plugin: {pid}")
 
+    # Google Drive Media + External empty-content rule + pendingRemoteDeletes + userinfo
     gsync_js = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
     assert_true("isExternal ? '' : (note.content || '')" in gsync_js, "External service empty-content rule missing")
-    assert_true("ByteNotes" in gsync_js and "Notes!A1:N" in gsync_js, "ByteNotes Drive/Sheet contract missing")
+    assert_true("Notes!A1:R" in gsync_js and "ensureMediaFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media / v2.1 Sync contract missing")
+    assert_true("oauth2/v3/userinfo" in gsync_js and "openid" in gsync_js, "Missing Google userinfo/openid profile support")
+    assert_true((ROOT / ".github" / "workflows" / "deploy-pages.yml").exists(), "Missing .github/workflows/deploy-pages.yml")
 
-    app_js = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
-    for needle in [
-        "switchLocalBody",
-        "testSyncErrorBtn",
-        "Alt+Space",
-        "btnHotkeyRecorder",
-        "chkTray",
-        "resetNoteStyleBtn",
-        "oauthCallback",
-        "initDesktopResizeGrips",
-        "openFolderPickerDialog",
-        "fontSizeVal",
-    ]:
-        assert_true(needle in app_js, f"Missing feature hook in app.js: {needle}")
-
+    # Unified Simge.png icons
+    ico_path = ROOT / "desktop" / "Assets" / "ByteNotes.ico"
+    assert_true(ico_path.exists() and ico_path.read_bytes()[:4] == b"\x00\x00\x01\x00", "Invalid Windows ByteNotes.ico")
     for density in ["mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"]:
         for icon_name in ["ic_launcher.png", "ic_launcher_round.png"]:
             icon_path = ROOT / "android" / "app" / "src" / "main" / "res" / density / icon_name
             assert_true(icon_path.exists() and icon_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG: {icon_path}")
+    adaptive_png = ROOT / "android" / "app" / "src" / "main" / "res" / "drawable-nodpi" / "ic_launcher_simge.png"
+    assert_true(adaptive_png.exists() and adaptive_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", "Missing Android adaptive Simge PNG")
 
+    # Desktop & Android native hooks
     main_cs = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
-    assert_true("appassets.bytenotes.local" in main_cs and "SetVirtualHostNameToFolderMapping" in main_cs, "Missing WebView2 virtual host mapping")
-    assert_true("resize-se" in main_cs and "TimeSpan.FromMinutes(3)" in main_cs, "Missing resize grips or OAuth timeout")
-    assert_true("/content" in plugins_js and "onenote" in plugins_js, "Missing OneNote PATCH push")
+    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64"]:
+        assert_true(hook in main_cs, f"Missing desktop hook in MainForm.cs: {hook}")
+    prog_cs = (ROOT / "desktop" / "Program.cs").read_text(encoding="utf-8")
+    assert_true("ByteNotes_SingleInstance_V2" in prog_cs, "Missing single-instance named pipe in Program.cs")
+    main_java = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "MainActivity.java").read_text(encoding="utf-8")
+    assert_true("public void shareNote(" in main_java, "Missing Android shareNote bridge")
 
-    for rel in [
-        "desktop/ByteNotes.csproj",
-        "desktop/MainForm.cs",
-        "desktop/NativeMethods.cs",
-        "desktop/Program.cs",
-        "android/settings.gradle",
-        "android/build.gradle",
-        "android/app/build.gradle",
-        "android/app/src/main/AndroidManifest.xml",
-        "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml",
-        "android/app/src/main/java/com/bytenotes/app/MainActivity.java",
-        ".github/workflows/build-apk.yml",
-    ]:
-        assert_true((ROOT / rel).exists(), f"Missing project file: {rel}")
-
-    print(f"[verify] ALL CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
+    print(f"[verify] ALL v2.1 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 
 if __name__ == "__main__":

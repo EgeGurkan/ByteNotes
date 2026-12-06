@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """
-Byte Notes — Standalone Single-File HTML Builder & Android Mipmap PNG Generator
-Inlines modular web/css/* and web/js/* into a zero-external-dependency index.html,
-copies it to desktop + android assets, and generates valid PNG launcher icons for
-Android API 24+ (mdpi..xxxhdpi) using pure Python stdlib (zlib + struct).
+Byte Notes v2.2 — Standalone Single-File HTML Builder & Compact Simge.png Icon Pipeline
+Decodes assets/simge_source.png.b64 via Pillow (CI) or PySide6.QtGui.QImage (local):
+  - Windows multi-size desktop/Assets/ByteNotes.ico (16..256 PNG-in-ICO)
+  - Web embedded <link rel="icon"> in index.html
+  - Android mipmap-{mdpi..xxxhdpi}/ic_launcher.png & ic_launcher_round.png
+  - Android drawable-nodpi/ic_launcher_simge.png (192px with ~18% #f5f3e7 safe-zone inset)
 """
+import base64
+import io
 from pathlib import Path
 import struct
 import sys
-import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
+SIMGE_B64_PATH = ROOT / "assets" / "simge_source.png.b64"
 
 CSS_FILES = [
     WEB_DIR / "css" / "theme.css",
     WEB_DIR / "css" / "layout.css",
     WEB_DIR / "css" / "editor.css",
     WEB_DIR / "css" / "modals.css",
+    WEB_DIR / "css" / "compare.css",
 ]
 
 JS_FILES = [
@@ -29,6 +34,7 @@ JS_FILES = [
     WEB_DIR / "js" / "plugins.js",
     WEB_DIR / "js" / "search.js",
     WEB_DIR / "js" / "editor.js",
+    WEB_DIR / "js" / "compare.js",
     WEB_DIR / "js" / "app.js",
 ]
 
@@ -37,6 +43,8 @@ TARGETS = [
     ROOT / "desktop" / "Assets" / "index.html",
     ROOT / "android" / "app" / "src" / "main" / "assets" / "index.html",
 ]
+
+ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 ANDROID_MIPMAPS = {
     "mipmap-mdpi": 48,
@@ -47,79 +55,141 @@ ANDROID_MIPMAPS = {
 }
 
 
-def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
-    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
-    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+def _render_icons_pillow(src_png: bytes) -> tuple[dict[int, bytes], dict[int, bytes], bytes]:
+    from PIL import Image, ImageDraw
+
+    base = Image.open(io.BytesIO(src_png)).convert("RGBA")
+    squares: dict[int, bytes] = {}
+    rounds: dict[int, bytes] = {}
+
+    for s in sorted(set(ICO_SIZES + list(ANDROID_MIPMAPS.values()))):
+        resized = base.resize((s, s), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        resized.save(buf, format="PNG", optimize=True)
+        squares[s] = buf.getvalue()
+
+    for s in ANDROID_MIPMAPS.values():
+        resized = base.resize((s, s), Image.Resampling.LANCZOS)
+        mask = Image.new("L", (s, s), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, s - 1, s - 1), fill=255)
+        out = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        out.paste(resized, (0, 0), mask)
+        buf = io.BytesIO()
+        out.save(buf, format="PNG", optimize=True)
+        rounds[s] = buf.getvalue()
+
+    # Adaptive foreground 192x192 with ~18% #f5f3e7 safe-zone inset
+    fg_size = 192
+    inset = int(round(fg_size * 0.18))
+    inner = fg_size - 2 * inset
+    fg = Image.new("RGBA", (fg_size, fg_size), (0xF5, 0xF3, 0xE7, 255))
+    fg.paste(base.resize((inner, inner), Image.Resampling.LANCZOS), (inset, inset), base.resize((inner, inner), Image.Resampling.LANCZOS))
+    fg_buf = io.BytesIO()
+    fg.save(fg_buf, format="PNG", optimize=True)
+    return squares, rounds, fg_buf.getvalue()
 
 
-def _render_icon_png(size: int, round_mask: bool) -> bytes:
-    """Render a crisp Byte Notes RGBA PNG icon (dark slate + accent card + lines)."""
-    bg = (24, 32, 43, 255)
-    accent = (99, 179, 255, 255)
-    line_col = (20, 25, 32, 255)
-    trans = (0, 0, 0, 0)
+def _render_icons_pyside(src_png: bytes) -> tuple[dict[int, bytes], dict[int, bytes], bytes]:
+    from PySide6.QtCore import QBuffer, QIODevice, Qt
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
 
-    cx = (size - 1) / 2.0
-    cy = (size - 1) / 2.0
-    radius = size * 0.48
-    card_l = int(size * 0.24)
-    card_r = int(size * 0.76)
-    card_t = int(size * 0.24)
-    card_b = int(size * 0.76)
-    l1_y0, l1_y1 = int(size * 0.36), int(size * 0.42)
-    l2_y0, l2_y1 = int(size * 0.48), int(size * 0.54)
-    l3_y0, l3_y1 = int(size * 0.60), int(size * 0.66)
-    lx0 = int(size * 0.32)
+    base = QImage.fromData(src_png, "PNG")
+    if base.isNull():
+        raise RuntimeError("Failed to decode simge_source.png.b64 with PySide6")
 
-    raw = bytearray()
-    for y in range(size):
-        raw.append(0)
-        for x in range(size):
-            if round_mask and ((x - cx) ** 2 + (y - cy) ** 2) > (radius ** 2):
-                px = trans
-            elif card_l <= x <= card_r and card_t <= y <= card_b:
-                if (l1_y0 <= y <= l1_y1 and lx0 <= x <= int(size * 0.68)) or \
-                   (l2_y0 <= y <= l2_y1 and lx0 <= x <= int(size * 0.62)) or \
-                   (l3_y0 <= y <= l3_y1 and lx0 <= x <= int(size * 0.52)):
-                    px = line_col
-                else:
-                    px = accent
-            else:
-                px = bg
-            raw.extend(px)
+    def to_png(img: QImage) -> bytes:
+        b = QBuffer()
+        b.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(b, "PNG")
+        data = bytes(b.data())
+        b.close()
+        return data
 
-    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    idat = zlib.compress(bytes(raw), level=6)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + _png_chunk(b"IHDR", ihdr)
-        + _png_chunk(b"IDAT", idat)
-        + _png_chunk(b"IEND", b"")
-    )
+    squares: dict[int, bytes] = {}
+    rounds: dict[int, bytes] = {}
+    for s in sorted(set(ICO_SIZES + list(ANDROID_MIPMAPS.values()))):
+        squares[s] = to_png(base.scaled(s, s, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+
+    for s in ANDROID_MIPMAPS.values():
+        scaled = base.scaled(s, s, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        out = QImage(s, s, QImage.Format.Format_ARGB32)
+        out.fill(Qt.GlobalColor.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        path = QPainterPath()
+        path.addEllipse(0.0, 0.0, float(s), float(s))
+        p.setClipPath(path)
+        p.drawImage(0, 0, scaled)
+        p.end()
+        rounds[s] = to_png(out)
+
+    # Adaptive foreground 192x192 with ~18% #f5f3e7 safe-zone inset
+    fg_size = 192
+    inset = int(round(fg_size * 0.18))
+    inner = fg_size - 2 * inset
+    fg = QImage(fg_size, fg_size, QImage.Format.Format_ARGB32)
+    fg.fill(QColor(0xF5, 0xF3, 0xE7, 255))
+    p = QPainter(fg)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    p.drawImage(inset, inset, base.scaled(inner, inner, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+    p.end()
+    return squares, rounds, to_png(fg)
 
 
-def generate_android_icons() -> None:
+def render_icons(src_png: bytes) -> tuple[dict[int, bytes], dict[int, bytes], bytes]:
+    try:
+        return _render_icons_pillow(src_png)
+    except ImportError:
+        return _render_icons_pyside(src_png)
+
+
+def build_ico_bytes(squares: dict[int, bytes]) -> bytes:
+    frames = [(s, squares[s]) for s in ICO_SIZES]
+    count = len(frames)
+    header = struct.pack("<HHH", 0, 1, count)
+    offset = 6 + count * 16
+    entries = bytearray()
+    payload = bytearray()
+    for s, png in frames:
+        w = 0 if s >= 256 else s
+        h = 0 if s >= 256 else s
+        entries.extend(struct.pack("<BBBBHHII", w, h, 0, 0, 1, 32, len(png), offset))
+        payload.extend(png)
+        offset += len(png)
+    return header + bytes(entries) + bytes(payload)
+
+
+def generate_platform_icons(squares: dict[int, bytes], rounds: dict[int, bytes], adaptive_fg: bytes) -> None:
+    ico_path = ROOT / "desktop" / "Assets" / "ByteNotes.ico"
+    ico_path.parent.mkdir(parents=True, exist_ok=True)
+    ico_bytes = build_ico_bytes(squares)
+    ico_path.write_bytes(ico_bytes)
+    print(f"[build] wrote {ico_path} ({len(ico_bytes):,} bytes)")
+
     res_dir = ROOT / "android" / "app" / "src" / "main" / "res"
-    if not res_dir.exists():
-        return
-    for folder, px in ANDROID_MIPMAPS.items():
-        out_dir = res_dir / folder
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "ic_launcher.png").write_bytes(_render_icon_png(px, round_mask=False))
-        (out_dir / "ic_launcher_round.png").write_bytes(_render_icon_png(px, round_mask=True))
-    print(f"[build] generated Android mipmap PNG icons ({len(ANDROID_MIPMAPS)} densities)")
+    if res_dir.exists():
+        for folder, px in ANDROID_MIPMAPS.items():
+            out_dir = res_dir / folder
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "ic_launcher.png").write_bytes(squares[px])
+            (out_dir / "ic_launcher_round.png").write_bytes(rounds[px])
+        nodpi = res_dir / "drawable-nodpi"
+        nodpi.mkdir(parents=True, exist_ok=True)
+        (nodpi / "ic_launcher_simge.png").write_bytes(adaptive_fg)
+        print(f"[build] generated Android mipmap + adaptive inset PNG icons ({len(ANDROID_MIPMAPS)} densities)")
 
 
 def build() -> None:
-    template_path = WEB_DIR / "index.template.html"
-    if not template_path.exists():
-        raise FileNotFoundError(f"Missing template: {template_path}")
+    if not SIMGE_B64_PATH.exists():
+        raise FileNotFoundError(f"Missing compact icon source: {SIMGE_B64_PATH}")
+    src_png = base64.b64decode(SIMGE_B64_PATH.read_text(encoding="utf-8").strip())
+    squares, rounds, adaptive_fg = render_icons(src_png)
 
+    template_path = WEB_DIR / "index.template.html"
     template = template_path.read_text(encoding="utf-8")
 
-    css_chunks = []
-    for p in CSS_FILES:
-        css_chunks.append(f"/* --- {p.name} --- */\n" + p.read_text(encoding="utf-8"))
+    css_chunks = [f"/* --- {p.name} --- */\n" + p.read_text(encoding="utf-8") for p in CSS_FILES]
     inlined_css = "<style>\n" + "\n\n".join(css_chunks) + "\n</style>"
 
     js_chunks = []
@@ -128,17 +198,22 @@ def build() -> None:
         js_chunks.append(f"// --- {p.name} ---\n" + content)
     inlined_js = "<script>\n" + "\n\n".join(js_chunks) + "\n</script>"
 
-    if "<!-- INLINE_CSS -->" not in template or "<!-- INLINE_JS -->" not in template:
-        raise ValueError("Template missing <!-- INLINE_CSS --> or <!-- INLINE_JS --> markers.")
+    favicon_b64 = base64.b64encode(squares[32]).decode("ascii")
+    favicon_tag = f'<link rel="icon" type="image/png" href="data:image/png;base64,{favicon_b64}" />'
 
-    compiled = template.replace("<!-- INLINE_CSS -->", inlined_css).replace("<!-- INLINE_JS -->", inlined_js)
+    compiled = (
+        template
+        .replace("<!-- INLINE_FAVICON -->", favicon_tag)
+        .replace("<!-- INLINE_CSS -->", inlined_css)
+        .replace("<!-- INLINE_JS -->", inlined_js)
+    )
 
     for target in TARGETS:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(compiled, encoding="utf-8")
         print(f"[build] wrote {target} ({len(compiled):,} bytes)")
 
-    generate_android_icons()
+    generate_platform_icons(squares, rounds, adaptive_fg)
 
 
 if __name__ == "__main__":

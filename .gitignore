@@ -11,6 +11,9 @@ android/app/src/main/res/mipmap-hdpi/
 android/app/src/main/res/mipmap-xhdpi/
 android/app/src/main/res/mipmap-xxhdpi/
 android/app/src/main/res/mipmap-xxxhdpi/
+android/app/src/main/res/drawable-nodpi/
+desktop/Assets/ByteNotes.ico
+assets/icons_b64.json
 release_out/
 __pycache__/
 *.pyc
