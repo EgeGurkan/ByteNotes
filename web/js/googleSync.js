@@ -7,17 +7,8 @@
 (function (global) {
   'use strict';
 
-  const SCOPES = [
-    'https://www.googleapis.com/auth/drive.file',
-    'https://www.googleapis.com/auth/spreadsheets'
-  ].join(' ');
-
-  const NOTES_HEADERS = [
-    'id', 'title', 'content', 'folder',
-    'bg_style', 'font_family', 'font_color', 'font_size',
-    'pinned', 'source_provider', 'source_external_id',
-    'created_at', 'updated_at', 'deleted'
-  ];
+  const SCOPES = ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/spreadsheets'].join(' ');
+  const NOTES_HEADERS = ['id', 'title', 'content', 'folder', 'bg_style', 'font_family', 'font_color', 'font_size', 'pinned', 'source_provider', 'source_external_id', 'created_at', 'updated_at', 'deleted'];
 
   async function apiRequest(url, options) {
     const state = global.BN_STORAGE.getState();
@@ -25,11 +16,7 @@
     if (!token) throw new Error('Not signed in to Google.');
     const opts = options || {};
     const headers = Object.assign({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, opts.headers || {});
-    const res = await global.BN_BRIDGE.httpFetch(url, {
-      method: opts.method || 'GET',
-      headers,
-      body: opts.body ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : null
-    });
+    const res = await global.BN_BRIDGE.httpFetch(url, { method: opts.method || 'GET', headers, body: opts.body ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : null });
     if (!res.ok) {
       let detail = res.body || ('HTTP ' + res.status);
       try { const parsed = JSON.parse(res.body); if (parsed.error && parsed.error.message) detail = parsed.error.message; } catch (_) {}
@@ -41,24 +28,15 @@
   async function signIn(clientId, directToken) {
     const state = global.BN_STORAGE.getState();
     if (clientId) state.google.clientId = clientId.trim();
-    if (directToken && directToken.trim()) {
-      state.google.accessToken = directToken.trim();
-      state.google.tokenExpiry = Date.now() + 3500 * 1000;
-      global.BN_STORAGE.persist(true);
-      return { ok: true };
-    }
+    if (directToken && directToken.trim()) { state.google.accessToken = directToken.trim(); state.google.tokenExpiry = Date.now() + 3500 * 1000; global.BN_STORAGE.persist(true); return { ok: true }; }
     if (!state.google.clientId) throw new Error('Please enter a Google OAuth Client ID or a direct Access Token.');
     if (global.BN_BRIDGE.isDesktop) {
       const res = await global.BN_BRIDGE.startGoogleOAuthDesktop(state.google.clientId, SCOPES);
       if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
-      state.google.accessToken = res.access_token;
-      state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
-      global.BN_STORAGE.persist(true);
-      return { ok: true };
+      state.google.accessToken = res.access_token; state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000; global.BN_STORAGE.persist(true); return { ok: true };
     }
     const redirectUri = global.location.origin + global.location.pathname;
-    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) +
-      '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&prompt=consent';
+    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&prompt=consent';
     return new Promise((resolve, reject) => {
       const popup = global.open(authUrl, 'bytenotes_google_oauth', 'width=520,height=640');
       if (!popup) { reject(new Error('Popup blocked. Allow popups or paste a direct Access Token.')); return; }
@@ -68,10 +46,7 @@
           if (popup.location.hash && popup.location.hash.includes('access_token=')) {
             const params = new URLSearchParams(popup.location.hash.slice(1));
             clearInterval(timer); popup.close();
-            state.google.accessToken = params.get('access_token');
-            state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
-            global.BN_STORAGE.persist(true);
-            resolve({ ok: true });
+            state.google.accessToken = params.get('access_token'); state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000; global.BN_STORAGE.persist(true); resolve({ ok: true });
           }
         } catch (_) {}
       }, 350);
@@ -100,22 +75,23 @@
     const q = encodeURIComponent(`name='ByteNotes' and '${folderId}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`);
     const list = await apiRequest(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
     if (list.files && list.files.length > 0) { state.google.spreadsheetId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.spreadsheetId; }
-    const created = await apiRequest('https://sheets.googleapis.com/v4/spreadsheets', {
-      method: 'POST', body: { properties: { title: 'ByteNotes' }, sheets: [{ properties: { title: 'Notes' } }, { properties: { title: 'Settings' } }] }
+    const createdFile = await apiRequest('https://www.googleapis.com/drive/v3/files?fields=id', {
+      method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.spreadsheet', parents: [folderId] }
     });
-    const sheetId = created.spreadsheetId;
-    await apiRequest(`https://www.googleapis.com/drive/v3/files/${sheetId}?addParents=${encodeURIComponent(folderId)}&fields=id,parents`, { method: 'PATCH', body: {} });
+    const sheetId = createdFile.id;
+    await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${sheetId}:batchUpdate`, {
+      method: 'POST',
+      body: { requests: [{ updateSheetProperties: { properties: { sheetId: 0, title: 'Notes' }, fields: 'title' } }, { addSheet: { properties: { title: 'Settings' } } }] }
+    });
     state.google.spreadsheetId = sheetId; global.BN_STORAGE.persist(); return sheetId;
   }
 
   function serializeNoteToSheetRow(note) {
     const isExternal = !!(note.sourceProvider && note.sourceProvider.trim());
     return [
-      note.id || '', note.title || '',
-      isExternal ? '' : (note.content || ''),
-      note.folder || 'Personal', note.bgStyle || '', note.fontFamily || '', note.fontColor || '',
-      note.fontSize != null ? String(note.fontSize) : '', note.pinned ? 'true' : 'false',
-      note.sourceProvider || '', note.sourceExternalId || '', note.createdAt || '', note.updatedAt || '', note.deleted ? 'true' : 'false'
+      note.id || '', note.title || '', isExternal ? '' : (note.content || ''), note.folder || 'Personal',
+      note.bgStyle || '', note.fontFamily || '', note.fontColor || '', note.fontSize != null ? String(note.fontSize) : '',
+      note.pinned ? 'true' : 'false', note.sourceProvider || '', note.sourceExternalId || '', note.createdAt || '', note.updatedAt || '', note.deleted ? 'true' : 'false'
     ];
   }
 
@@ -135,9 +111,8 @@
     const folderId = await ensureByteNotesFolder();
     const spreadsheetId = await ensureByteNotesSpreadsheet(folderId);
     const remote = await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:N`);
-    const remoteRows = (remote.values || []).slice(1);
     const remoteMap = new Map();
-    remoteRows.forEach((r) => { if (r && r[0]) remoteMap.set(r[0], deserializeRowToNote(r)); });
+    (remote.values || []).slice(1).forEach((r) => { if (r && r[0]) remoteMap.set(r[0], deserializeRowToNote(r)); });
     const localMap = new Map();
     state.notes.forEach((n) => localMap.set(n.id, n));
     remoteMap.forEach((rNote, id) => {
@@ -155,15 +130,38 @@
       }
     });
     const values = [NOTES_HEADERS].concat(state.notes.map(serializeNoteToSheetRow));
-    await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:N?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Notes!A1:N', majorDimension: 'ROWS', values }
-    });
-    await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Settings!A1:B3', majorDimension: 'ROWS', values: [['key', 'value'], ['settings_json', JSON.stringify(state.settings)], ['updated_at', new Date().toISOString()]] }
-    });
+    await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:N?valueInputOption=RAW`, { method: 'PUT', body: { range: 'Notes!A1:N', majorDimension: 'ROWS', values } });
+
+    let settingsPulled = false;
+    try {
+      const remoteSettingsRes = await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
+      let remoteSettingsJson = '', remoteUpdatedAt = '';
+      (remoteSettingsRes.values || []).forEach((r) => {
+        if (r && r[0] === 'settings_json' && r[1]) remoteSettingsJson = r[1];
+        if (r && r[0] === 'updated_at' && r[1]) remoteUpdatedAt = r[1];
+      });
+      if (remoteSettingsJson && (Date.parse(remoteUpdatedAt || 0) || 0) > (Date.parse(state.settings.updatedAt || state.google.lastSyncAt || 0) || 0)) {
+        const parsed = JSON.parse(remoteSettingsJson);
+        if (parsed && typeof parsed === 'object') {
+          state.settings = Object.assign({}, state.settings, parsed);
+          if (parsed.globalStyle) state.settings.globalStyle = Object.assign({}, state.settings.globalStyle, parsed.globalStyle);
+          state.settings.updatedAt = remoteUpdatedAt;
+          settingsPulled = true;
+        }
+      }
+    } catch (_) {}
+
+    if (!settingsPulled) {
+      const nowIso = new Date().toISOString();
+      state.settings.updatedAt = nowIso;
+      await apiRequest(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
+        method: 'PUT', body: { range: 'Settings!A1:B3', majorDimension: 'ROWS', values: [['key', 'value'], ['settings_json', JSON.stringify(state.settings)], ['updated_at', nowIso]] }
+      });
+    }
+
     state.google.lastSyncAt = new Date().toISOString();
     global.BN_STORAGE.persist(true);
-    return { ok: true, count: state.notes.length };
+    return { ok: true, count: state.notes.length, settingsPulled };
   }
 
   global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };

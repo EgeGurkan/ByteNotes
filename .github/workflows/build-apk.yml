@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -45,7 +45,7 @@ jobs:
             -dname "CN=Byte Notes, OU=Byte, O=Byte Notes, L=Istanbul, S=TR, C=TR"
 
       - name: Build Release and Debug APKs
-        run: gradle -p android assembleRelease assembleDebug --no-daemon
+        run: gradle -p android assembleRelease assembleDebug --no-daemon --stacktrace --console=plain
 
       - name: Stage release artifacts
         run: |

@@ -141,6 +141,15 @@
       if (!res.ok) throw new Error('Notion update error (' + res.status + ')');
       return true;
     }
+    if (note.sourceProvider === 'onenote' && cfg.token && note.sourceExternalId) {
+      const safeHtml = String(note.content || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br/>');
+      const res = await global.BN_BRIDGE.httpFetch(`https://graph.microsoft.com/v1.0/me/onenote/pages/${encodeURIComponent(note.sourceExternalId)}/content`, {
+        method: 'PATCH', headers: { Authorization: 'Bearer ' + cfg.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify([{ target: 'body', action: 'replace', content: `<p>${safeHtml}</p>` }])
+      });
+      if (!res.ok) throw new Error('OneNote update error (' + res.status + ')');
+      return true;
+    }
     return false;
   }
 
