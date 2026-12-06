@@ -22,18 +22,45 @@
     return s.widget;
   }
 
-  // Resolved colors handed to the native hosts
-  function resolveWidgetTheme() {
+  // Resolved colors + optional custom background handed to the native hosts
+  function resolveWidgetTheme(ids) {
+    const state = global.BN_STORAGE.getState();
+    const s = state.settings;
+    const g = s.globalStyle || {};
     const w = getSettings();
-    const appTheme = ctx.resolveTheme(global.BN_STORAGE.getState().settings.theme);
+    const appTheme = ctx.resolveTheme(s.theme);
     const mode = w.theme === 'app' ? appTheme : w.theme; // 'light' | 'dark' | 'oled'
     const palettes = {
       light: { bg: '#F7F8FA', fg: '#1B1F24', muted: '#5B6470', border: '#D9DDE3', accent: '#2563EB' },
       dark: { bg: '#1E2229', fg: '#E8EDF3', muted: '#9AA4B2', border: '#343A44', accent: '#63B3FF' },
       oled: { bg: '#000000', fg: '#F1F5F9', muted: '#94A3B8', border: '#262A31', accent: '#63B3FF' }
     };
-    const p = palettes[mode] || palettes.dark;
-    return Object.assign({ mode, dark: mode !== 'light', opacity: Math.min(1, Math.max(0.4, Number(w.opacity) || 1)), fontSize: Math.min(24, Math.max(10, Number(w.fontSize) || 14)), showTitle: w.showTitle !== false }, p);
+    let p = palettes[mode] || palettes.dark;
+    if (w.theme === 'app' && global.BN_BACKGROUNDS) {
+      const ov = global.BN_BACKGROUNDS.getWidgetPaletteOverride(g.bgStyle, g.seasonalMode, mode);
+      if (ov) p = Object.assign({}, p, ov);
+    }
+    const needCustomBg = !!g.customBgDataUrl && (
+      g.bgStyle === 'custom' ||
+      (Array.isArray(ids) && ids.some((id) => {
+        const n = global.BN_STORAGE.getNoteById(id);
+        return n && n.bgStyle === 'custom';
+      }))
+    );
+    const customBgBase64 = (needCustomBg && global.BN_BACKGROUNDS)
+      ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(g.customBgDataUrl, () => syncNow(true))
+      : '';
+    const customBgOpacity = Math.min(1, Math.max(0.05, Number(g.customBgOpacity != null ? g.customBgOpacity : 0.45)));
+    return Object.assign({
+      mode,
+      dark: p.dark !== undefined ? p.dark : mode !== 'light',
+      opacity: Math.min(1, Math.max(0.4, Number(w.opacity) || 1)),
+      fontSize: Math.min(24, Math.max(10, Number(w.fontSize) || 14)),
+      showTitle: w.showTitle !== false,
+      bgStyle: g.bgStyle || 'acrylic',
+      customBgBase64,
+      customBgOpacity
+    }, p);
   }
 
   function labels() {
@@ -55,16 +82,30 @@
   let lastDesktopIds = [];
 
   function buildPayload(ids) {
+    const g = (global.BN_STORAGE.getState().settings || {}).globalStyle || {};
     const notes = ids.map((id) => {
       const n = global.BN_STORAGE.getNoteById(id);
-      if (!n || n.deleted) return { id, missing: true, title: '', content: '' };
-      const full = String(n.content || '');
+      if (!n || n.deleted) return { id, missing: true, title: '', content: '', useCustomBg: false };
+      let full = String(n.content || '');
+      let gridOnly = false;
+      if (!full.trim() && n.grid && global.BN_OFFICE) {
+        full = global.BN_OFFICE.gridToPlainText(n.grid);
+        gridOnly = true;
+      }
       // Desktop widgets are editable, so they get the whole text; very large notes are shown read-only and truncated
       const limit = isDesktop() ? WIDGET_EDIT_LIMIT : 6000;
       const truncated = full.length > limit;
-      return { id, missing: false, readOnly: truncated, title: n.title || '', content: truncated ? full.slice(0, limit) : full, updatedAt: n.updatedAt || '' };
+      return {
+        id,
+        missing: false,
+        readOnly: truncated || gridOnly,
+        title: n.title || '',
+        content: truncated ? full.slice(0, limit) : full,
+        updatedAt: n.updatedAt || '',
+        useCustomBg: (n.bgStyle || g.bgStyle) === 'custom'
+      };
     });
-    return { theme: resolveWidgetTheme(), labels: labels(), notes };
+    return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
   }
 
   async function syncNow(force) {

@@ -1,0 +1,983 @@
+/* ==========================================================================
+   Byte Notes — Pure-JS Office (.docx / .xlsx / .csv) & Interactive Grid Engine
+   Zero external dependencies; works offline in Web, Desktop WebView2 & Android.
+   ========================================================================== */
+(function (global) {
+  'use strict';
+
+  const CRC_TABLE = (() => {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      tbl[i] = c >>> 0;
+    }
+    return tbl;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function uint8ToBase64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function base64ToUint8(b64) {
+    const bin = atob(String(b64 || ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function inflateRaw(bytes) {
+    if (typeof DecompressionStream !== 'function') {
+      throw new Error('Deflate decompression is unavailable in this environment.');
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    const buf = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buf);
+  }
+
+  async function unzipEntries(arrayBuffer) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let eocdOff = -1;
+    const minOff = Math.max(0, bytes.length - 65558);
+    for (let i = bytes.length - 22; i >= minOff; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocdOff = i; break; }
+    }
+    if (eocdOff < 0) throw new Error('Invalid ZIP/Office archive (EOCD not found).');
+
+    const cdTotal = dv.getUint16(eocdOff + 10, true);
+    const cdOffset = dv.getUint32(eocdOff + 16, true);
+    const decoder = new TextDecoder('utf-8');
+    const entries = new Map();
+    let ptr = cdOffset;
+
+    for (let idx = 0; idx < cdTotal && ptr + 46 <= bytes.length; idx++) {
+      if (dv.getUint32(ptr, true) !== 0x02014b50) break;
+      const method = dv.getUint16(ptr + 10, true);
+      const compSize = dv.getUint32(ptr + 20, true);
+      const nameLen = dv.getUint16(ptr + 28, true);
+      const extraLen = dv.getUint16(ptr + 30, true);
+      const commentLen = dv.getUint16(ptr + 32, true);
+      const localHdrOff = dv.getUint32(ptr + 42, true);
+      const name = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen)).replace(/\\/g, '/');
+      ptr += 46 + nameLen + extraLen + commentLen;
+
+      if (!name || name.endsWith('/')) continue;
+      if (localHdrOff + 30 > bytes.length || dv.getUint32(localHdrOff, true) !== 0x04034b50) continue;
+      const lfNameLen = dv.getUint16(localHdrOff + 26, true);
+      const lfExtraLen = dv.getUint16(localHdrOff + 28, true);
+      const dataStart = localHdrOff + 30 + lfNameLen + lfExtraLen;
+      const dataEnd = Math.min(bytes.length, dataStart + compSize);
+      const rawSlice = bytes.subarray(dataStart, dataEnd);
+
+      if (method === 0) {
+        entries.set(name, new Uint8Array(rawSlice));
+      } else if (method === 8) {
+        entries.set(name, await inflateRaw(rawSlice));
+      }
+    }
+    return entries;
+  }
+
+  function buildZipBytes(fileEntries) {
+    const enc = new TextEncoder();
+    const localParts = [];
+    const cdParts = [];
+    let offset = 0;
+
+    for (const item of fileEntries) {
+      const nameBytes = enc.encode(item.name);
+      const data = item.data instanceof Uint8Array ? item.data : enc.encode(String(item.data || ''));
+      const crc = crc32(data);
+
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const ldv = new DataView(lh.buffer);
+      ldv.setUint32(0, 0x04034b50, true);
+      ldv.setUint16(4, 20, true);
+      ldv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+      ldv.setUint16(8, 0, true);      // Stored
+      ldv.setUint16(10, 0, true);
+      ldv.setUint16(12, 0, true);
+      ldv.setUint32(14, crc, true);
+      ldv.setUint32(18, data.length, true);
+      ldv.setUint32(22, data.length, true);
+      ldv.setUint16(26, nameBytes.length, true);
+      ldv.setUint16(28, 0, true);
+      lh.set(nameBytes, 30);
+
+      localParts.push(lh, data);
+
+      const cd = new Uint8Array(46 + nameBytes.length);
+      const cdv = new DataView(cd.buffer);
+      cdv.setUint32(0, 0x02014b50, true);
+      cdv.setUint16(4, 20, true);
+      cdv.setUint16(6, 20, true);
+      cdv.setUint16(8, 0x0800, true);
+      cdv.setUint16(10, 0, true);
+      cdv.setUint16(12, 0, true);
+      cdv.setUint16(14, 0, true);
+      cdv.setUint32(16, crc, true);
+      cdv.setUint32(20, data.length, true);
+      cdv.setUint32(24, data.length, true);
+      cdv.setUint16(28, nameBytes.length, true);
+      cdv.setUint16(30, 0, true);
+      cdv.setUint16(32, 0, true);
+      cdv.setUint16(34, 0, true);
+      cdv.setUint16(36, 0, true);
+      cdv.setUint32(38, 0, true);
+      cdv.setUint32(42, offset, true);
+      cd.set(nameBytes, 46);
+
+      cdParts.push(cd);
+      offset += lh.length + data.length;
+    }
+
+    const cdSize = cdParts.reduce((s, a) => s + a.length, 0);
+    const eocd = new Uint8Array(22);
+    const edv = new DataView(eocd.buffer);
+    edv.setUint32(0, 0x06054b50, true);
+    edv.setUint16(4, 0, true);
+    edv.setUint16(6, 0, true);
+    edv.setUint16(8, fileEntries.length, true);
+    edv.setUint16(10, fileEntries.length, true);
+    edv.setUint32(12, cdSize, true);
+    edv.setUint32(16, offset, true);
+    edv.setUint16(20, 0, true);
+
+    const totalLen = offset + cdSize + eocd.length;
+    const out = new Uint8Array(totalLen);
+    let pos = 0;
+    for (const p of localParts) { out.set(p, pos); pos += p.length; }
+    for (const p of cdParts) { out.set(p, pos); pos += p.length; }
+    out.set(eocd, pos);
+    return out;
+  }
+
+  function escXml(s) {
+    return String(s == null ? '' : s)
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function colLetter(idx) {
+    let s = '', n = idx;
+    while (n >= 0) {
+      s = String.fromCharCode(65 + (n % 26)) + s;
+      n = Math.floor(n / 26) - 1;
+    }
+    return s;
+  }
+
+  function parseCellRef(ref) {
+    const m = String(ref || '').trim().toUpperCase().match(/^\$?([A-Z]+)\$?(\d+)$/);
+    if (!m) return null;
+    let col = 0;
+    for (let i = 0; i < m[1].length; i++) col = col * 26 + (m[1].charCodeAt(i) - 64);
+    return { col: col - 1, row: parseInt(m[2], 10) - 1 };
+  }
+
+  function childByLocal(el, name) {
+    if (!el) return null;
+    for (let i = 0; i < el.children.length; i++) {
+      if (el.children[i].localName === name) return el.children[i];
+    }
+    return null;
+  }
+
+  function childrenByLocal(el, name) {
+    const out = [];
+    if (!el) return out;
+    for (let i = 0; i < el.children.length; i++) {
+      if (el.children[i].localName === name) out.push(el.children[i]);
+    }
+    return out;
+  }
+
+  function collectParagraphText(pEl) {
+    let out = '';
+    const walk = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      const ln = node.localName;
+      if (ln === 't' || ln === 'delText') { out += node.textContent || ''; return; }
+      if (ln === 'tab') { out += '\t'; return; }
+      if (ln === 'br' || ln === 'cr') { out += '\n'; return; }
+      for (let i = 0; i < node.children.length; i++) walk(node.children[i]);
+    };
+    walk(pEl);
+    return out;
+  }
+
+  async function parseDocxBuffer(arrayBuffer, filename) {
+    const entries = await unzipEntries(arrayBuffer);
+    const docBytes = entries.get('word/document.xml');
+    if (!docBytes) throw new Error('Missing word/document.xml');
+    const xmlStr = new TextDecoder('utf-8').decode(docBytes);
+    const doc = new DOMParser().parseFromString(xmlStr, 'application/xml');
+    const body = doc.getElementsByTagName('*');
+    let bodyEl = null;
+    for (let i = 0; i < body.length; i++) {
+      if (body[i].localName === 'body') { bodyEl = body[i]; break; }
+    }
+    if (!bodyEl) return { title: (filename || 'document').replace(/\.docx?$/i, ''), content: '' };
+
+    const lines = [];
+    for (let i = 0; i < bodyEl.children.length; i++) {
+      const ch = bodyEl.children[i];
+      if (ch.localName === 'p') {
+        const pPr = childByLocal(ch, 'pPr');
+        const pStyle = childByLocal(pPr, 'pStyle');
+        const styleVal = (pStyle && (pStyle.getAttribute('w:val') || pStyle.getAttribute('val'))) || '';
+        const hasNum = !!childByLocal(pPr, 'numPr');
+        let txt = collectParagraphText(ch);
+        const hMatch = styleVal.match(/^(?:Heading|Başlık)\s*([1-6])$/i) || styleVal.match(/^h([1-6])$/i);
+        if (hMatch && txt.trim()) txt = '#'.repeat(Number(hMatch[1])) + ' ' + txt.trim();
+        else if (hasNum && txt.trim()) txt = '- ' + txt.trim();
+        lines.push(txt);
+      } else if (ch.localName === 'tbl') {
+        const trs = childrenByLocal(ch, 'tr');
+        const tableRows = trs.map((tr) => {
+          const tcs = childrenByLocal(tr, 'tc');
+          return tcs.map((tc) => childrenByLocal(tc, 'p').map(collectParagraphText).join(' ').replace(/\|/g, '\\|').trim());
+        });
+        if (tableRows.length) {
+          lines.push('| ' + tableRows[0].join(' | ') + ' |');
+          lines.push('| ' + tableRows[0].map(() => '---').join(' | ') + ' |');
+          for (let r = 1; r < tableRows.length; r++) lines.push('| ' + tableRows[r].join(' | ') + ' |');
+        }
+      }
+    }
+    const baseTitle = String(filename || 'Document').replace(/\.[^.]+$/, '');
+    return { title: baseTitle, content: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() };
+  }
+
+  function parseLegacyDocBuffer(arrayBuffer, filename) {
+    const bytes = new Uint8Array(arrayBuffer);
+    const runs = [];
+    // Scan UTF-16LE printable blocks (common in Word 97-2003 OLE streams)
+    let cur = '';
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      const code = bytes[i] | (bytes[i + 1] << 8);
+      const ok = code === 10 || code === 13 || code === 9 || (code >= 32 && code < 127) ||
+        (code >= 0x00a0 && code <= 0x024f) || (code >= 0x0370 && code <= 0x04ff);
+      if (ok) cur += code === 13 ? '\n' : String.fromCharCode(code);
+      else {
+        if (cur.trim().length >= 8) runs.push(cur.trim());
+        cur = '';
+      }
+    }
+    if (cur.trim().length >= 8) runs.push(cur.trim());
+    let text = runs.filter((r) => /[A-Za-z0-9ğüşıöçĞÜŞİÖÇ]{3,}/.test(r) && !/^(Root Entry|WordDocument|SummaryInformation|DocumentSummaryInformation|1Table|0Table)$/i.test(r)).join('\n\n');
+    if (!text) {
+      // Fallback ASCII scan
+      const dec = new TextDecoder('latin1').decode(bytes);
+      const matches = dec.match(/[A-Za-z0-9ğüşıöçĞÜŞİÖÇ ,.;:!?'"()\-\n\r]{12,}/g) || [];
+      text = matches.map((s) => s.trim()).filter(Boolean).join('\n');
+    }
+    return { title: String(filename || 'Document').replace(/\.[^.]+$/, ''), content: text.trim(), legacyWarning: true };
+  }
+
+  function normalizeSheetRows(rows) {
+    const minRows = 8, minCols = 5;
+    const rCount = Math.max(minRows, Math.min(5000, rows.length));
+    let cCount = minCols;
+    for (let r = 0; r < rows.length; r++) {
+      if (Array.isArray(rows[r]) && rows[r].length > cCount) cCount = Math.min(100, rows[r].length);
+    }
+    const out = [];
+    for (let r = 0; r < rCount; r++) {
+      const src = Array.isArray(rows[r]) ? rows[r] : [];
+      const row = new Array(cCount);
+      for (let c = 0; c < cCount; c++) row[c] = src[c] != null ? String(src[c]) : '';
+      out.push(row);
+    }
+    return out;
+  }
+
+  function createDefaultGrid(sheetName) {
+    return {
+      activeSheet: 0,
+      sheets: [{ name: sheetName || 'Sheet1', rows: normalizeSheetRows([]) }]
+    };
+  }
+
+  async function parseXlsxBuffer(arrayBuffer) {
+    const entries = await unzipEntries(arrayBuffer);
+    const dec = new TextDecoder('utf-8');
+    const parser = new DOMParser();
+
+    // Shared strings
+    const shared = [];
+    const ssBytes = entries.get('xl/sharedStrings.xml');
+    if (ssBytes) {
+      const ssDoc = parser.parseFromString(dec.decode(ssBytes), 'application/xml');
+      const all = ssDoc.getElementsByTagName('*');
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].localName === 'si') {
+          let s = '';
+          const ts = all[i].getElementsByTagName('*');
+          for (let j = 0; j < ts.length; j++) if (ts[j].localName === 't') s += ts[j].textContent || '';
+          shared.push(s);
+        }
+      }
+    }
+
+    // Workbook relationships & sheet ordering
+    const relTargets = new Map();
+    const relsBytes = entries.get('xl/_rels/workbook.xml.rels');
+    if (relsBytes) {
+      const rDoc = parser.parseFromString(dec.decode(relsBytes), 'application/xml');
+      const els = rDoc.getElementsByTagName('*');
+      for (let i = 0; i < els.length; i++) {
+        if (els[i].localName === 'Relationship') {
+          const rid = els[i].getAttribute('Id') || '';
+          let target = (els[i].getAttribute('Target') || '').replace(/^\//, '');
+          if (target && !target.startsWith('xl/')) target = 'xl/' + target;
+          if (rid && target) relTargets.set(rid, target);
+        }
+      }
+    }
+
+    const sheetSpecs = [];
+    const wbBytes = entries.get('xl/workbook.xml');
+    if (wbBytes) {
+      const wbDoc = parser.parseFromString(dec.decode(wbBytes), 'application/xml');
+      const els = wbDoc.getElementsByTagName('*');
+      for (let i = 0; i < els.length; i++) {
+        if (els[i].localName === 'sheet') {
+          const name = els[i].getAttribute('name') || `Sheet${sheetSpecs.length + 1}`;
+          const rid = els[i].getAttribute('r:id') || els[i].getAttribute('id') || '';
+          const path = relTargets.get(rid) || `xl/worksheets/sheet${sheetSpecs.length + 1}.xml`;
+          sheetSpecs.push({ name, path });
+        }
+      }
+    }
+    if (!sheetSpecs.length) {
+      for (const k of Array.from(entries.keys()).sort()) {
+        if (/^xl\/worksheets\/sheet\d+\.xml$/i.test(k)) sheetSpecs.push({ name: `Sheet${sheetSpecs.length + 1}`, path: k });
+      }
+    }
+    if (!sheetSpecs.length) throw new Error('No worksheets found in .xlsx file.');
+
+    const sheets = [];
+    for (const spec of sheetSpecs) {
+      const sBytes = entries.get(spec.path);
+      if (!sBytes) continue;
+      const sDoc = parser.parseFromString(dec.decode(sBytes), 'application/xml');
+      const rawRows = [];
+      let maxCol = 0;
+      const all = sDoc.getElementsByTagName('*');
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].localName !== 'row') continue;
+        const rAttr = all[i].getAttribute('r');
+        let rIdx = rAttr ? Math.max(0, parseInt(rAttr, 10) - 1) : rawRows.length;
+        if (rIdx >= 5000) continue;
+        if (!rawRows[rIdx]) rawRows[rIdx] = [];
+        const cells = childrenByLocal(all[i], 'c');
+        let autoCol = 0;
+        for (const cEl of cells) {
+          const ref = parseCellRef(cEl.getAttribute('r'));
+          const cIdx = ref ? ref.col : autoCol;
+          autoCol = cIdx + 1;
+          if (ref && ref.row < 5000) rIdx = ref.row;
+          if (cIdx >= 100) continue;
+          if (!rawRows[rIdx]) rawRows[rIdx] = [];
+          if (cIdx + 1 > maxCol) maxCol = cIdx + 1;
+
+          const fEl = childByLocal(cEl, 'f');
+          const vEl = childByLocal(cEl, 'v');
+          const isEl = childByLocal(cEl, 'is');
+          const type = cEl.getAttribute('t') || '';
+          let val = '';
+          if (fEl && fEl.textContent) {
+            val = '=' + fEl.textContent;
+          } else if (type === 's' && vEl) {
+            const idx = parseInt(vEl.textContent || '0', 10);
+            val = shared[idx] != null ? shared[idx] : '';
+          } else if (type === 'inlineStr' && isEl) {
+            const ts = isEl.getElementsByTagName('*');
+            for (let k = 0; k < ts.length; k++) if (ts[k].localName === 't') val += ts[k].textContent || '';
+          } else if (type === 'b' && vEl) {
+            val = vEl.textContent === '1' ? 'TRUE' : 'FALSE';
+          } else if (vEl) {
+            val = vEl.textContent || '';
+          }
+          rawRows[rIdx][cIdx] = val;
+        }
+      }
+      sheets.push({ name: spec.name, rows: normalizeSheetRows(rawRows) });
+    }
+    return { activeSheet: 0, sheets: sheets.length ? sheets : createDefaultGrid().sheets };
+  }
+
+  function detectCsvDelimiter(text, forcedDelim) {
+    if (forcedDelim) return forcedDelim;
+    const src = String(text || '').replace(/^\uFEFF/, '');
+    const sepMatch = src.match(/^sep=([^\r\n])\r?\n/i);
+    if (sepMatch) return sepMatch[1];
+    const firstLine = src.split(/\r?\n/)[0] || '';
+    const semis = (firstLine.match(/;/g) || []).length;
+    const commas = (firstLine.match(/,/g) || []).length;
+    const tabs = (firstLine.match(/\t/g) || []).length;
+    if (tabs > commas && tabs >= semis) return '\t';
+    if (semis > commas) return ';';
+    return ',';
+  }
+
+  function parseCsvLine(line, delim) {
+    const d = delim || ',';
+    const s = String(line == null ? '' : line);
+    const row = [];
+    let cell = '', inQuotes = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inQuotes) {
+        if (ch === '"' && s[i + 1] === '"') { cell += '"'; i++; }
+        else if (ch === '"') inQuotes = false;
+        else cell += ch;
+      } else {
+        if (ch === '"') inQuotes = true;
+        else if (ch === d) { row.push(cell); cell = ''; }
+        else cell += ch;
+      }
+    }
+    row.push(cell);
+    return row;
+  }
+
+  function parseCsvText(text, forcedDelim) {
+    let src = String(text || '').replace(/^\uFEFF/, '');
+    const delim = detectCsvDelimiter(src, forcedDelim);
+    const sepMatch = !forcedDelim ? src.match(/^sep=([^\r\n])\r?\n/i) : null;
+    if (sepMatch) src = src.slice(sepMatch[0].length);
+    const rows = [];
+    let row = [], cell = '', inQuotes = false;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inQuotes) {
+        if (ch === '"' && src[i + 1] === '"') { cell += '"'; i++; }
+        else if (ch === '"') inQuotes = false;
+        else cell += ch;
+      } else {
+        if (ch === '"') inQuotes = true;
+        else if (ch === delim) { row.push(cell); cell = ''; }
+        else if (ch === '\r' && src[i + 1] === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; i++; }
+        else if (ch === '\n' || ch === '\r') { row.push(cell); rows.push(row); row = []; cell = ''; }
+        else cell += ch;
+      }
+    }
+    if (cell.length > 0 || row.length > 0) { row.push(cell); rows.push(row); }
+    return { activeSheet: 0, sheets: [{ name: 'Sheet1', rows: normalizeSheetRows(rows) }] };
+  }
+
+  function trimTrailingEmpty(rows) {
+    let lastR = -1, lastC = -1;
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r] || [];
+      for (let c = 0; c < row.length; c++) {
+        if (row[c] !== '' && row[c] != null) {
+          if (r > lastR) lastR = r;
+          if (c > lastC) lastC = c;
+        }
+      }
+    }
+    if (lastR < 0 || lastC < 0) return [['']];
+    return rows.slice(0, lastR + 1).map((r) => r.slice(0, lastC + 1));
+  }
+
+  function buildXlsxBytes(grid) {
+    const sheets = (grid && Array.isArray(grid.sheets) && grid.sheets.length)
+      ? grid.sheets
+      : [{ name: 'Sheet1', rows: [['']] }];
+
+    const ctOverrides = sheets.map((_, i) =>
+      `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    ).join('');
+    const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+      `<Default Extension="xml" ContentType="application/xml"/>` +
+      `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+      ctOverrides + `</Types>`;
+
+    const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+      `</Relationships>`;
+
+    const wbSheetsXml = sheets.map((sh, i) =>
+      `<sheet name="${escXml((sh.name || `Sheet${i + 1}`).slice(0, 31))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`
+    ).join('');
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+      `<sheets>${wbSheetsXml}</sheets></workbook>`;
+
+    const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
+      `</Relationships>`;
+
+    const entries = [
+      { name: '[Content_Types].xml', data: contentTypes },
+      { name: '_rels/.rels', data: rootRels },
+      { name: 'xl/workbook.xml', data: workbookXml },
+      { name: 'xl/_rels/workbook.xml.rels', data: wbRelsXml }
+    ];
+
+    sheets.forEach((sh, i) => {
+      const trimmed = trimTrailingEmpty(sh.rows || []);
+      let rowsXml = '';
+      for (let r = 0; r < trimmed.length; r++) {
+        let cellsXml = '';
+        for (let c = 0; c < trimmed[r].length; c++) {
+          const val = trimmed[r][c] == null ? '' : String(trimmed[r][c]);
+          if (val === '') continue;
+          const ref = colLetter(c) + (r + 1);
+          if (val.startsWith('=') && val.length > 1) {
+            const evaled = evalCellDisplay(val, sh.rows || []);
+            const num = Number(evaled);
+            const vTag = (!isNaN(num) && evaled !== '') ? `<v>${num}</v>` : '';
+            cellsXml += `<c r="${ref}"><f>${escXml(val.slice(1))}</f>${vTag}</c>`;
+          } else if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(val)) {
+            cellsXml += `<c r="${ref}"><v>${val}</v></c>`;
+          } else {
+            cellsXml += `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escXml(val)}</t></is></c>`;
+          }
+        }
+        if (cellsXml) rowsXml += `<row r="${r + 1}">${cellsXml}</row>`;
+      }
+      const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`;
+      entries.push({ name: `xl/worksheets/sheet${i + 1}.xml`, data: wsXml });
+    });
+
+    return buildZipBytes(entries);
+  }
+
+  function buildDelimitedText(grid, delim, noBom) {
+    const d = delim || ',';
+    const sheets = (grid && Array.isArray(grid.sheets) && grid.sheets.length) ? grid.sheets : [{ rows: [['']] }];
+    const idx = Math.min(sheets.length - 1, Math.max(0, Number(grid && grid.activeSheet) || 0));
+    const trimmed = trimTrailingEmpty(sheets[idx].rows || []);
+    const escCsv = (v) => {
+      const s = String(v == null ? '' : v);
+      return (s.includes(d) || /[",\r\n]/.test(s)) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const body = trimmed.map((r) => r.map(escCsv).join(d)).join('\r\n');
+    return noBom ? body : ('\uFEFF' + body);
+  }
+
+  function buildCsvText(grid) {
+    return buildDelimitedText(grid, ',', false);
+  }
+
+  function buildDocxBytes(title, content, grid) {
+    const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+      `<Default Extension="xml" ContentType="application/xml"/>` +
+      `<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
+      `</Types>`;
+
+    const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` +
+      `</Relationships>`;
+
+    const paras = [];
+    if (title && String(title).trim()) {
+      paras.push(`<w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t xml:space="preserve">${escXml(title)}</w:t></w:r></w:p>`);
+    }
+    const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
+    for (const line of lines) {
+      paras.push(`<w:p><w:r><w:t xml:space="preserve">${escXml(line)}</w:t></w:r></w:p>`);
+    }
+    if (grid && Array.isArray(grid.sheets) && grid.sheets.length) {
+      const sh = grid.sheets[Math.min(grid.sheets.length - 1, Math.max(0, Number(grid.activeSheet) || 0))];
+      const trimmed = trimTrailingEmpty(sh.rows || []);
+      if (trimmed.length && trimmed[0].some((x) => x !== '')) {
+        const tblRows = trimmed.map((row) =>
+          `<w:tr>${row.map((cell) => `<w:tc><w:p><w:r><w:t xml:space="preserve">${escXml(evalCellDisplay(cell, sh.rows || []))}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`
+        ).join('');
+        paras.push(`<w:tbl><w:tblPr><w:tblBorders>` +
+          `<w:top w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>` +
+          `<w:left w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>` +
+          `<w:bottom w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>` +
+          `<w:right w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>` +
+          `<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>` +
+          `<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>` +
+          `</w:tblBorders></w:tblPr>${tblRows}</w:tbl>`);
+      }
+    }
+
+    const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paras.join('')}<w:sectPr/></w:body></w:document>`;
+
+    return buildZipBytes([
+      { name: '[Content_Types].xml', data: contentTypes },
+      { name: '_rels/.rels', data: rootRels },
+      { name: 'word/document.xml', data: docXml }
+    ]);
+  }
+
+  function gridToPlainText(grid) {
+    if (!grid || !Array.isArray(grid.sheets) || !grid.sheets.length) return '';
+    return grid.sheets.map((sh) => {
+      const trimmed = trimTrailingEmpty(sh.rows || []);
+      const lines = trimmed
+        .filter((r) => r.some((x) => String(x || '').trim() !== ''))
+        .map((r) => r.map((c) => evalCellDisplay(c, sh.rows || [])).join('\t'));
+      if (!lines.length) return '';
+      return (grid.sheets.length > 1 ? `[${sh.name}]\n` : '') + lines.join('\n');
+    }).filter(Boolean).join('\n\n');
+  }
+
+  // ------------------------------------------------------------------------
+  // Safe Spreadsheet Formula Evaluator (no eval)
+  // ------------------------------------------------------------------------
+  function collectRangeValues(rangeStr, rows, visited) {
+    const parts = String(rangeStr || '').split(':');
+    if (parts.length !== 2) return [];
+    const a = parseCellRef(parts[0]), b = parseCellRef(parts[1]);
+    if (!a || !b) return [];
+    const r1 = Math.min(a.row, b.row), r2 = Math.max(a.row, b.row);
+    const c1 = Math.min(a.col, b.col), c2 = Math.max(a.col, b.col);
+    const nums = [];
+    for (let r = r1; r <= r2 && r < rows.length; r++) {
+      for (let c = c1; c <= c2 && c < (rows[r] || []).length; c++) {
+        const key = r + ',' + c;
+        if (visited.has(key)) continue;
+        const nextVisited = new Set(visited);
+        nextVisited.add(key);
+        const val = evalCellInternal((rows[r] || [])[c] || '', rows, nextVisited);
+        const num = Number(val);
+        if (val !== '' && !isNaN(num)) nums.push(num);
+      }
+    }
+    return nums;
+  }
+
+  function evalArgsNumbers(argText, rows, visited) {
+    const out = [];
+    String(argText || '').split(',').map((s) => s.trim()).filter(Boolean).forEach((part) => {
+      if (part.includes(':')) {
+        out.push(...collectRangeValues(part, rows, visited));
+      } else {
+        const val = evalFormulaExpr(part, rows, visited);
+        const n = Number(val);
+        if (!isNaN(n) && val !== '') out.push(n);
+      }
+    });
+    return out;
+  }
+
+  function evalFormulaExpr(expr, rows, visited) {
+    let s = String(expr || '').trim();
+    // Resolve aggregate functions first
+    s = s.replace(/\b(SUM|AVG|AVERAGE|MIN|MAX|COUNT)\s*\(([^()]*)\)/gi, (_, fn, args) => {
+      const nums = evalArgsNumbers(args, rows, visited);
+      const u = fn.toUpperCase();
+      if (u === 'SUM') return String(nums.reduce((a, b) => a + b, 0));
+      if (u === 'AVG' || u === 'AVERAGE') return String(nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0);
+      if (u === 'MIN') return String(nums.length ? Math.min(...nums) : 0);
+      if (u === 'MAX') return String(nums.length ? Math.max(...nums) : 0);
+      if (u === 'COUNT') return String(nums.length);
+      return '0';
+    });
+
+    // Replace cell references with their evaluated numeric value
+    s = s.replace(/\$?[A-Z]{1,3}\$?\d+/gi, (tok) => {
+      const ref = parseCellRef(tok);
+      if (!ref || ref.row >= rows.length || ref.col >= (rows[ref.row] || []).length) return '0';
+      const key = ref.row + ',' + ref.col;
+      if (visited.has(key)) return '0';
+      const nextVisited = new Set(visited);
+      nextVisited.add(key);
+      const v = evalCellInternal(rows[ref.row][ref.col], rows, nextVisited);
+      const n = Number(v);
+      return (!isNaN(n) && v !== '') ? String(n) : '0';
+    });
+
+    // Recursive descent parser for arithmetic expressions
+    let pos = 0;
+    const skipWs = () => { while (pos < s.length && /\s/.test(s[pos])) pos++; };
+    const parseExpr = () => {
+      let left = parseTerm();
+      while (true) {
+        skipWs();
+        if (s[pos] === '+') { pos++; left += parseTerm(); }
+        else if (s[pos] === '-') { pos++; left -= parseTerm(); }
+        else break;
+      }
+      return left;
+    };
+    const parseTerm = () => {
+      let left = parseFactor();
+      while (true) {
+        skipWs();
+        if (s[pos] === '*') { pos++; left *= parseFactor(); }
+        else if (s[pos] === '/') { pos++; const d = parseFactor(); left = d === 0 ? NaN : left / d; }
+        else break;
+      }
+      return left;
+    };
+    const parseFactor = () => {
+      skipWs();
+      if (s[pos] === '+') { pos++; return parseFactor(); }
+      if (s[pos] === '-') { pos++; return -parseFactor(); }
+      if (s[pos] === '(') {
+        pos++;
+        const v = parseExpr();
+        skipWs();
+        if (s[pos] === ')') pos++;
+        return v;
+      }
+      const m = s.slice(pos).match(/^\d+(?:\.\d+)?/);
+      if (m) { pos += m[0].length; return Number(m[0]); }
+      throw new Error('Syntax');
+    };
+    const res = parseExpr();
+    skipWs();
+    if (pos !== s.length || isNaN(res)) return '#ERR';
+    return Number.isInteger(res) ? String(res) : String(Math.round(res * 1e6) / 1e6);
+  }
+
+  function evalCellInternal(raw, rows, visited) {
+    const str = String(raw == null ? '' : raw);
+    if (!str.startsWith('=') || str.length < 2) return str;
+    try { return evalFormulaExpr(str.slice(1), rows, visited); }
+    catch (_) { return '#ERR'; }
+  }
+
+  function evalCellDisplay(raw, rows) {
+    return evalCellInternal(raw, rows, new Set());
+  }
+
+  // ------------------------------------------------------------------------
+  // Interactive Spreadsheet Grid Renderer
+  // ------------------------------------------------------------------------
+  function renderGrid(container, note, callbacks) {
+    if (!container) return;
+    if (!note || !note.grid || !Array.isArray(note.grid.sheets) || !note.grid.sheets.length) {
+      container.style.display = 'none';
+      container.innerHTML = '';
+      return;
+    }
+    container.style.display = 'flex';
+    const t = callbacks.t;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const grid = note.grid;
+    const activeIdx = Math.min(grid.sheets.length - 1, Math.max(0, Number(grid.activeSheet) || 0));
+    grid.activeSheet = activeIdx;
+    const sheet = grid.sheets[activeIdx];
+    sheet.rows = normalizeSheetRows(sheet.rows || []);
+    const rowCount = sheet.rows.length;
+    const colCount = sheet.rows[0].length;
+
+    let colHdrs = '<th class="bn-grid-corner">#</th>';
+    for (let c = 0; c < colCount; c++) colHdrs += `<th class="bn-grid-col-hdr">${colLetter(c)}</th>`;
+
+    let bodyHtml = '';
+    for (let r = 0; r < rowCount; r++) {
+      let tds = `<th class="bn-grid-row-hdr">${r + 1}</th>`;
+      for (let c = 0; c < colCount; c++) {
+        const raw = sheet.rows[r][c] || '';
+        const disp = raw.startsWith('=') ? evalCellDisplay(raw, sheet.rows) : raw;
+        tds += `<td><input type="text" class="bn-grid-cell-input" data-r="${r}" data-c="${c}" value="${esc(disp)}" /></td>`;
+      }
+      bodyHtml += `<tr>${tds}</tr>`;
+    }
+
+    const tabsHtml = grid.sheets.map((sh, i) =>
+      `<div class="bn-grid-tab ${i === activeIdx ? 'active' : ''}" data-sheet-idx="${i}">` +
+      `<span>${esc(sh.name || `Sheet${i + 1}`)}</span>` +
+      (grid.sheets.length > 1 ? `<button type="button" class="bn-grid-tab-close" data-sheet-del="${i}" title="${esc(t('close'))}">×</button>` : '') +
+      `</div>`
+    ).join('') + `<button type="button" class="bn-grid-btn" id="btnGridAddSheet">${esc(t('gridAddSheet'))}</button>`;
+
+    container.innerHTML =
+      `<div class="bn-grid-toolbar">` +
+      `<div class="bn-grid-toolbar-group">` +
+      `<button type="button" class="bn-grid-btn" id="btnGridAddRow">${esc(t('gridAddRow'))}</button>` +
+      `<button type="button" class="bn-grid-btn" id="btnGridDelRow">${esc(t('gridDelRow'))}</button>` +
+      `<button type="button" class="bn-grid-btn" id="btnGridAddCol">${esc(t('gridAddCol'))}</button>` +
+      `<button type="button" class="bn-grid-btn" id="btnGridDelCol">${esc(t('gridDelCol'))}</button>` +
+      `</div>` +
+      `<div class="bn-grid-toolbar-group">` +
+      `<button type="button" class="bn-grid-btn" id="btnGridExportXlsx">${esc(t('ioExportXlsx'))}</button>` +
+      `<button type="button" class="bn-grid-btn" id="btnGridExportCsv">${esc(t('ioExportCsv'))}</button>` +
+      `<button type="button" class="bn-grid-btn danger" id="btnGridRemove">${esc(t('gridRemove'))}</button>` +
+      `</div></div>` +
+      `<div class="bn-grid-scroll"><table class="bn-grid-table"><thead><tr>${colHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table></div>` +
+      `<div class="bn-grid-tabs">${tabsHtml}</div>`;
+
+    const focusCell = (r, c) => {
+      const inp = container.querySelector(`.bn-grid-cell-input[data-r="${r}"][data-c="${c}"]`);
+      if (inp) { inp.focus(); inp.select(); }
+    };
+
+    const refreshFormulaDisplays = (skipEl) => {
+      container.querySelectorAll('.bn-grid-cell-input').forEach((inp) => {
+        if (inp === skipEl || document.activeElement === inp) return;
+        const rr = Number(inp.getAttribute('data-r')), cc = Number(inp.getAttribute('data-c'));
+        const rawVal = (sheet.rows[rr] && sheet.rows[rr][cc]) || '';
+        if (rawVal.startsWith('=')) inp.value = evalCellDisplay(rawVal, sheet.rows);
+      });
+    };
+
+    container.querySelectorAll('.bn-grid-cell-input').forEach((inp) => {
+      const r = Number(inp.getAttribute('data-r'));
+      const c = Number(inp.getAttribute('data-c'));
+      inp.addEventListener('focus', () => {
+        const raw = (sheet.rows[r] && sheet.rows[r][c]) || '';
+        if (raw.startsWith('=')) inp.value = raw;
+      });
+      inp.addEventListener('input', () => {
+        sheet.rows[r][c] = inp.value;
+        refreshFormulaDisplays(inp);
+        callbacks.onGridChanged(grid);
+      });
+      inp.addEventListener('blur', () => {
+        const raw = (sheet.rows[r] && sheet.rows[r][c]) || '';
+        if (raw.startsWith('=')) inp.value = evalCellDisplay(raw, sheet.rows);
+      });
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          if (r + 1 >= sheet.rows.length) {
+            sheet.rows.push(new Array(colCount).fill(''));
+            callbacks.onGridChanged(grid);
+            renderGrid(container, note, callbacks);
+          }
+          focusCell(r + 1, c);
+        } else if (ev.key === 'Tab') {
+          ev.preventDefault();
+          const nextC = ev.shiftKey ? c - 1 : c + 1;
+          if (!ev.shiftKey && nextC >= colCount) {
+            sheet.rows.forEach((row) => row.push(''));
+            callbacks.onGridChanged(grid);
+            renderGrid(container, note, callbacks);
+            focusCell(r, nextC);
+          } else if (nextC >= 0 && nextC < colCount) {
+            focusCell(r, nextC);
+          }
+        } else if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (r + 1 < sheet.rows.length) focusCell(r + 1, c);
+        } else if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (r > 0) focusCell(r - 1, c);
+        }
+      });
+      inp.addEventListener('paste', (ev) => {
+        const txt = ev.clipboardData && ev.clipboardData.getData('text/plain');
+        if (!txt || (!txt.includes('\t') && !txt.includes('\n'))) return;
+        ev.preventDefault();
+        const block = txt.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').map((line) => line.split('\t'));
+        const needRows = r + block.length;
+        const needCols = c + Math.max(...block.map((x) => x.length));
+        while (sheet.rows.length < needRows) sheet.rows.push(new Array(colCount).fill(''));
+        if (needCols > sheet.rows[0].length) {
+          const add = needCols - sheet.rows[0].length;
+          sheet.rows.forEach((row) => { for (let k = 0; k < add; k++) row.push(''); });
+        }
+        for (let dr = 0; dr < block.length; dr++) {
+          for (let dc = 0; dc < block[dr].length; dc++) sheet.rows[r + dr][c + dc] = block[dr][dc];
+        }
+        callbacks.onGridChanged(grid);
+        renderGrid(container, note, callbacks);
+        focusCell(r, c);
+      });
+    });
+
+    const q = (id) => container.querySelector('#' + id);
+    q('btnGridAddRow').addEventListener('click', () => {
+      sheet.rows.push(new Array(colCount).fill(''));
+      callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
+    });
+    q('btnGridDelRow').addEventListener('click', () => {
+      if (sheet.rows.length <= 1) return;
+      sheet.rows.pop();
+      callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
+    });
+    q('btnGridAddCol').addEventListener('click', () => {
+      sheet.rows.forEach((r) => r.push(''));
+      callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
+    });
+    q('btnGridDelCol').addEventListener('click', () => {
+      if (colCount <= 1) return;
+      sheet.rows.forEach((r) => r.pop());
+      callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
+    });
+    q('btnGridExportXlsx').addEventListener('click', () => callbacks.onExport('xlsx'));
+    q('btnGridExportCsv').addEventListener('click', () => callbacks.onExport('csv'));
+    q('btnGridRemove').addEventListener('click', () => callbacks.onRemoveGrid());
+
+    q('btnGridAddSheet').addEventListener('click', () => {
+      grid.sheets.push({ name: `${t('gridSheetDefault')}${grid.sheets.length + 1}`, rows: normalizeSheetRows([]) });
+      grid.activeSheet = grid.sheets.length - 1;
+      callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
+    });
+    container.querySelectorAll('[data-sheet-idx]').forEach((tab) => {
+      const idx = Number(tab.getAttribute('data-sheet-idx'));
+      tab.addEventListener('click', (ev) => {
+        if (ev.target.closest('[data-sheet-del]')) return;
+        grid.activeSheet = idx;
+        callbacks.onGridChanged(grid, true);
+        renderGrid(container, note, callbacks);
+      });
+      tab.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('[data-sheet-del]')) return;
+        if (typeof callbacks.onRenameSheet === 'function') {
+          callbacks.onRenameSheet(idx, sheet.name, () => renderGrid(container, note, callbacks));
+        }
+      });
+    });
+    container.querySelectorAll('[data-sheet-del]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (grid.sheets.length <= 1) return;
+        const idx = Number(btn.getAttribute('data-sheet-del'));
+        grid.sheets.splice(idx, 1);
+        grid.activeSheet = Math.min(grid.activeSheet, grid.sheets.length - 1);
+        callbacks.onGridChanged(grid);
+        renderGrid(container, note, callbacks);
+      });
+    });
+  }
+
+  global.BN_OFFICE = {
+    uint8ToBase64,
+    base64ToUint8,
+    unzipEntries,
+    buildZipBytes,
+    parseDocxBuffer,
+    parseLegacyDocBuffer,
+    parseXlsxBuffer,
+    detectCsvDelimiter,
+    parseCsvLine,
+    parseCsvText,
+    buildDelimitedText,
+    buildXlsxBytes,
+    buildCsvText,
+    colLetter,
+    buildDocxBytes,
+    gridToPlainText,
+    createDefaultGrid,
+    evalCellDisplay,
+    renderGrid
+  };
+})(window);

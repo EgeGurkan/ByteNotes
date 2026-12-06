@@ -43,7 +43,7 @@ def run_tests() -> None:
     for removed in ['id="commandModal"', 'id="byteBadge"', 'id="hexGutter"', 'id="btnNoteSnapshot"', 'id="btnTestSyncErr"', 'id="btnSendCopyMd"', 'id="btnSendReveal"']:
         assert_true(removed not in html, f"Removed UI element still present: {removed}")
 
-    # Confirm v2.1 + Web/GitHub Pages + v3.1 + v3.2 features present in compiled HTML
+    # Confirm v2.1 + Web/GitHub Pages + v3.1 + v3.2 + v3.3 features present in compiled HTML
     for required in [
         'id="sidebarResizer"',
         'id="btnNoteArchive"',
@@ -81,6 +81,25 @@ def run_tests() -> None:
         'Ücretli Workspace API Gerektirir',
         'Requires Paid Workspace API',
         'ioExportXml',
+        'id="canvasDates"',
+        'id="noteStylePopover"',
+        'id="noteGridSection"',
+        'id="btnNoteGrid"',
+        'BN_OFFICE',
+        'BN_BACKGROUNDS',
+        'sidebar-peek',
+        '--note-text-color',
+        'customBgDataUrl',
+        'noteCreatedLabel',
+        'noteModifiedLabel',
+        'BN_ICONS',
+        'id="printSheet"',
+        'id="iconPickerPopover"',
+        'id="emojiPickerPopover"',
+        'id="btnInsertEmoji"',
+        'dates-compact',
+        'ctxPrint',
+        'slashEmoji',
     ]:
         assert_true(required in html, f"Missing UI element/feature: {required}")
     assert_true("https://fonts.googleapis.com" not in html and "https://fonts.gstatic.com" not in html, "External font CDN links must not exist in standalone index.html")
@@ -104,7 +123,7 @@ def run_tests() -> None:
     # Google Drive Media + Attachments + External empty-content rule + pendingRemoteDeletes + userinfo
     gsync_js = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
     assert_true("isExternal ? '' : (note.content || '')" in gsync_js, "External service empty-content rule missing")
-    assert_true("Notes!A1:S" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
+    assert_true("Notes!A1:T" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
     assert_true("oauth2/v3/userinfo" in gsync_js and "openid" in gsync_js, "Missing Google userinfo/openid profile support")
     assert_true((ROOT / ".github" / "workflows" / "deploy-pages.yml").exists(), "Missing .github/workflows/deploy-pages.yml")
 
@@ -133,17 +152,22 @@ def run_tests() -> None:
 
     # Desktop & Android native hooks
     main_cs = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
-    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64", "WriteTurkishSafeFileAsync", "showNotification", "chcp 65001", "XlsxWorkbook.WriteNotes", "resetAllData", "setDesktopBehaviors", "LocalApplicationData", "sync_display_cache", "clearSyncTempCache", '".xml"', "appExitFlush", "exitFlushDone"]:
+    for hook in ["ByteNotes.Assets.ByteNotes.ico", "appassets.bytenotes.local", "registerDefaultEditor", "runLocalScript", "RunLoopbackGoogleOAuthPkceAsync", "bodyBase64", "WriteTurkishSafeFileAsync", "showNotification", "chcp 65001", "XlsxWorkbook.WriteNotes", "resetAllData", "setDesktopBehaviors", "LocalApplicationData", "sync_display_cache", "clearSyncTempCache", '".xml"', "appExitFlush", "exitFlushDone", "prepareEmailSend", "openExternalUrl", "saveLocalFileBase64", "saveFileDialogBase64", "grid_json", "IsBinaryOfficeExt", "showPrintDialog"]:
         assert_true(hook in main_cs, f"Missing desktop hook in MainForm.cs: {hook}")
-    assert_true((ROOT / "desktop" / "XlsxWorkbook.cs").exists(), "Missing desktop/XlsxWorkbook.cs")
+    widgets_cs = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
+    for hook in ["CustomBgBase64", "CustomBgOpacity", "useCustomBg"]:
+        assert_true(hook in widgets_cs, f"Missing widget custom bg hook in NoteWidgets.cs: {hook}")
+    xlsx_path = ROOT / "desktop" / "XlsxWorkbook.cs"
+    assert_true(xlsx_path.exists(), "Missing desktop/XlsxWorkbook.cs")
+    assert_true("IsHighSurrogate" in xlsx_path.read_text(encoding="utf-8"), "Surrogate-pair emoji sanitizer missing in XlsxWorkbook.cs")
     csproj = (ROOT / "desktop" / "ByteNotes.csproj").read_text(encoding="utf-8")
     assert_true("<SatelliteResourceLanguages>en;tr</SatelliteResourceLanguages>" in csproj, "Missing SatelliteResourceLanguages en;tr in ByteNotes.csproj")
     prog_cs = (ROOT / "desktop" / "Program.cs").read_text(encoding="utf-8")
     assert_true("ByteNotes_SingleInstance_V2" in prog_cs, "Missing single-instance named pipe in Program.cs")
     main_java = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "MainActivity.java").read_text(encoding="utf-8")
-    assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java, "Missing Android shareNote/showNotification bridge")
+    assert_true("public void shareNote(" in main_java and "public void showNotification(" in main_java and "public void printNote(" in main_java, "Missing Android shareNote/showNotification/printNote bridge")
 
-    print(f"[verify] ALL v3.2.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
+    print(f"[verify] ALL v3.3.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 
 if __name__ == "__main__":

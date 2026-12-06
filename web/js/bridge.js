@@ -168,7 +168,7 @@
       document.body.classList.remove('native-acrylic');
     }
     if (isAndroid && typeof global.ByteNotesAndroid.setStatusBarTheme === 'function') {
-      const isDark = theme === 'dark' || theme === 'oled' || bgStyle === 'black' || bgStyle === 'acrylic';
+      const isDark = theme === 'dark' || theme === 'oled' || bgStyle === 'black' || bgStyle === 'acrylic' || bgStyle === 'matrix' || (bgStyle === 'seasonal' && theme !== 'light');
       try { global.ByteNotesAndroid.setStatusBarTheme(isDark); } catch (_) {}
     }
   }
@@ -194,8 +194,22 @@
   function openDefaultAppsSettings() { return isDesktop ? invokeDesktop('openDefaultAppsSettings', {}) : Promise.resolve({ ok: false }); }
   function fileExistsAndRead(path) { return isDesktop ? invokeDesktop('fileExistsAndRead', { path }) : Promise.resolve({ exists: false }); }
   function saveLocalFile(path, content) { return isDesktop ? invokeDesktop('saveLocalFile', { path, content }) : Promise.resolve({ ok: false }); }
+  function saveLocalFileBase64(path, base64) { return isDesktop ? invokeDesktop('saveLocalFileBase64', { path, base64 }) : Promise.resolve({ ok: false }); }
   function runLocalScript(path, mode) { return isDesktop ? invokeDesktop('runLocalScript', { path, mode }) : Promise.resolve({ ok: false }); }
   function saveFileDialog(filename, content) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content }) : Promise.resolve({ saved: false }); }
+  function saveFileDialogBase64(filename, base64) { return isDesktop ? invokeDesktop('saveFileDialogBase64', { filename, base64 }) : Promise.resolve({ saved: false }); }
+  function openExternalUrl(url) { return isDesktop ? invokeDesktop('openExternalUrl', { url }) : Promise.resolve({ ok: false }); }
+  function prepareEmailSend(opts) { return isDesktop ? invokeDesktop('prepareEmailSend', opts || {}) : Promise.resolve({ ok: false }); }
+  function printCurrentDocument(title) {
+    if (isAndroid && typeof global.ByteNotesAndroid.printNote === 'function') {
+      try { global.ByteNotesAndroid.printNote(String(title || 'Byte Notes')); return true; } catch (_) {}
+    }
+    try { global.print(); return true; }
+    catch (_) {
+      if (isDesktop) { invokeDesktop('showPrintDialog', {}).catch(() => {}); return true; }
+      return false;
+    }
+  }
   function scanFolderWithSha256(path) { return isDesktop ? invokeDesktop('scanFolderWithSha256', { path }) : Promise.resolve({ files: [] }); }
   function copyFileBridge(srcPath, destPath) { return isDesktop ? invokeDesktop('copyFileBridge', { srcPath, destPath }) : Promise.resolve({ ok: false }); }
   function readTextFileBridge(path) { return isDesktop ? invokeDesktop('readTextFileBridge', { path }) : Promise.resolve({ content: '' }); }
@@ -314,7 +328,8 @@
     isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
-    openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,
+    openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, saveLocalFileBase64, runLocalScript, saveFileDialog, saveFileDialogBase64,
+    openExternalUrl, prepareEmailSend, printCurrentDocument,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetSetNote,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,

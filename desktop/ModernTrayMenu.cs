@@ -46,7 +46,7 @@ internal static class ModernTrayMenu
             }
             else
             {
-                item.Padding = new Padding(10, 6, 22, 6);
+                item.Padding = new Padding(10, 6, 14, 6);
                 item.Margin = new Padding(0, 1, 0, 1);
             }
         }
@@ -57,8 +57,28 @@ internal static class ModernTrayMenu
         if (sender is ContextMenuStrip menu)
         {
             StyleItems(menu);
+            FitWidth(menu);
             ApplyDwm(menu);
         }
+    }
+
+    // Text starts 16px from the menu edge (pill inset 5 + 11); size the menu so the longest
+    // label has the same 11px gap on the right, i.e. labels sit centered in their highlight.
+    private const int TextIndent = 16;
+    private static void FitWidth(ContextMenuStrip menu)
+    {
+        int maxText = 0;
+        foreach (ToolStripItem item in menu.Items)
+        {
+            if (item is ToolStripSeparator || !item.Available) continue;
+            var sz = TextRenderer.MeasureText(item.Text ?? "", menu.Font, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            maxText = Math.Max(maxText, sz.Width);
+        }
+        menu.AutoSize = true;
+        int h = menu.GetPreferredSize(Size.Empty).Height;
+        menu.AutoSize = false;
+        menu.Size = new Size(Math.Max(120, TextIndent * 2 + maxText), h);
     }
 
     private static void ApplyDwm(ContextMenuStrip menu)
@@ -130,11 +150,15 @@ internal sealed class ModernMenuRenderer : ToolStripRenderer
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
         e.TextColor = e.Item.Enabled ? Text : TextDisabled;
-        e.TextFormat |= TextFormatFlags.VerticalCenter;
+        // Center the text vertically on the whole row (the same box the hover pill fills),
+        // not on the padded layout rectangle, which sits a few pixels too high.
+        e.TextFormat = (e.TextFormat & ~(TextFormatFlags.Top | TextFormatFlags.Bottom))
+                       | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
         // Fixed 14px text indent from the menu edge (no icon column, matching Windows 11 menus)
         var tr = e.TextRectangle;
-        int indent = 14 - e.Item.Bounds.X;
-        if (tr.X != indent) e.TextRectangle = new Rectangle(indent, tr.Y, tr.Width, tr.Height);
+        int indent = 16 - e.Item.Bounds.X; // = ModernTrayMenu text indent
+        // Segoe UI caps sit ~1px low when centered by line box; lift by one pixel for optical centering
+        e.TextRectangle = new Rectangle(indent, 0, Math.Max(tr.Width, e.Item.Width - indent), e.Item.Height - 2);
         base.OnRenderItemText(e);
     }
 

@@ -32,7 +32,7 @@ public sealed class MainForm : Form
     private readonly WebView2 _webView = new();
     private readonly NotifyIcon _trayIcon = new();
     private readonly ContextMenuStrip _trayMenu = new();
-    private readonly ToolStripMenuItem _miShowHide = new("Show / Hide Byte Notes");
+    private readonly ToolStripMenuItem _miShowHide = new("Byte Notes");
     private readonly ToolStripMenuItem _miNewNote = new("New Note");
     private readonly ToolStripMenuItem _miSyncNow = new("Sync Now");
     private readonly ToolStripMenuItem _miSettings = new("Settings");
@@ -302,15 +302,35 @@ public sealed class MainForm : Form
         return await reader.ReadToEndAsync();
     }
 
+    private static bool IsBinaryOfficeExt(string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext is ".docx" or ".doc" or ".xlsx" or ".xls";
+    }
+
+    private static bool IsAllowedExternalUrl(string url)
+    {
+        return Uri.TryCreate(url, UriKind.Absolute, out var u) &&
+               (u.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ||
+                u.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                u.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase));
+    }
+
     private void OpenLocalFileInWeb(string filePath)
     {
         try
         {
             var full = Path.GetFullPath(filePath);
             if (!File.Exists(full)) return;
+            if (!_webReady) { _pendingStartupFiles.Add(full); return; }
+            if (IsBinaryOfficeExt(full))
+            {
+                var b64 = Convert.ToBase64String(File.ReadAllBytes(full));
+                DispatchToWeb("openLocalFile", new { path = full, content = "", isBinary = true, contentBase64 = b64 });
+                return;
+            }
             var content = ReadTextSmartSync(full);
-            if (_webReady) DispatchToWeb("openLocalFile", new { path = full, content });
-            else _pendingStartupFiles.Add(full);
+            DispatchToWeb("openLocalFile", new { path = full, content, isBinary = false });
         }
         catch { }
     }
@@ -624,7 +644,7 @@ public sealed class MainForm : Form
                     var rootFull = Path.GetFullPath(folder);
                     var textExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     {
-                        ".txt", ".md", ".json", ".js", ".ts", ".css", ".html", ".htm", ".xml", ".csv",
+                        ".txt", ".md", ".json", ".js", ".ts", ".css", ".html", ".htm", ".xml", ".csv", ".tsv",
                         ".yaml", ".yml", ".ini", ".cfg", ".bat", ".cmd", ".ps1", ".reg", ".py", ".cs", ".java", ".gradle", ".sh", ".log", ".sql"
                     };
                     var scanned = await Task.Run(() =>
@@ -837,9 +857,19 @@ public sealed class MainForm : Form
                 {
                     var fp = payload.GetProperty("path").GetString() ?? "";
                     if (!string.IsNullOrWhiteSpace(fp) && File.Exists(fp))
-                        SendBridgeReply(id, true, new { exists = true, content = await ReadTextSmartAsync(fp) });
+                    {
+                        if (IsBinaryOfficeExt(fp))
+                        {
+                            var b64 = Convert.ToBase64String(await File.ReadAllBytesAsync(fp));
+                            SendBridgeReply(id, true, new { exists = true, content = "", isBinary = true, contentBase64 = b64 });
+                        }
+                        else
+                        {
+                            SendBridgeReply(id, true, new { exists = true, content = await ReadTextSmartAsync(fp), isBinary = false });
+                        }
+                    }
                     else
-                        SendBridgeReply(id, true, new { exists = false, content = "" });
+                        SendBridgeReply(id, true, new { exists = false, content = "", isBinary = false });
                     break;
                 }
                 case "saveLocalFile":
@@ -849,6 +879,68 @@ public sealed class MainForm : Form
                     if (string.IsNullOrWhiteSpace(fp)) { SendBridgeReply(id, false, null, "Invalid path."); break; }
                     await WriteTurkishSafeFileAsync(fp, content);
                     SendBridgeReply(id, true, new { saved = true });
+                    break;
+                }
+                case "saveLocalFileBase64":
+                {
+                    var fp = payload.GetProperty("path").GetString() ?? "";
+                    var b64 = payload.GetProperty("base64").GetString() ?? "";
+                    if (string.IsNullOrWhiteSpace(fp)) { SendBridgeReply(id, false, null, "Invalid path."); break; }
+                    await File.WriteAllBytesAsync(fp, Convert.FromBase64String(b64));
+                    SendBridgeReply(id, true, new { saved = true });
+                    break;
+                }
+                case "openExternalUrl":
+                {
+                    var url = payload.TryGetProperty("url", out var up) ? up.GetString() ?? "" : "";
+                    if (!IsAllowedExternalUrl(url)) { SendBridgeReply(id, false, null, "Invalid URL scheme."); break; }
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                }
+                case "showPrintDialog":
+                {
+                    BeginInvoke(() =>
+                    {
+                        try { _webView.CoreWebView2?.ShowPrintUI(CoreWebView2PrintDialogKind.Browser); }
+                        catch { }
+                    });
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                }
+                case "prepareEmailSend":
+                {
+                    var url = payload.TryGetProperty("url", out var up) ? up.GetString() ?? "" : "";
+                    var mode = payload.TryGetProperty("mode", out var mp) ? mp.GetString() ?? "text" : "text";
+                    var clipText = payload.TryGetProperty("clipboardText", out var cp) ? cp.GetString() ?? "" : "";
+                    var filename = payload.TryGetProperty("filename", out var fnp) ? fnp.GetString() ?? "note.txt" : "note.txt";
+                    var fileContent = payload.TryGetProperty("fileContent", out var fcp) ? fcp.GetString() ?? "" : "";
+                    var fileBase64 = payload.TryGetProperty("fileBase64", out var fb64) ? fb64.GetString() ?? "" : "";
+                    if (!IsAllowedExternalUrl(url)) { SendBridgeReply(id, false, null, "Invalid email URL."); break; }
+
+                    string outPath = "";
+                    if (mode == "attachment")
+                    {
+                        var dir = Path.Combine(_tempDir, "EmailAttachments");
+                        Directory.CreateDirectory(dir);
+                        outPath = Path.Combine(dir, SafeFileName(filename));
+                        if (!string.IsNullOrEmpty(fileBase64))
+                            await File.WriteAllBytesAsync(outPath, Convert.FromBase64String(fileBase64));
+                        else
+                            await WriteTurkishSafeFileAsync(outPath, fileContent);
+                        try
+                        {
+                            var sc = new System.Collections.Specialized.StringCollection { outPath };
+                            Clipboard.SetFileDropList(sc);
+                        }
+                        catch { }
+                    }
+                    else if (!string.IsNullOrEmpty(clipText))
+                    {
+                        try { Clipboard.SetText(clipText); } catch { }
+                    }
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                    SendBridgeReply(id, true, new { ok = true, filePath = outPath });
                     break;
                 }
                 case "showNotification":
@@ -904,6 +996,19 @@ public sealed class MainForm : Form
                     if (sfd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(sfd.FileName))
                     {
                         await WriteTurkishSafeFileAsync(sfd.FileName, content);
+                        SendBridgeReply(id, true, new { saved = true, path = sfd.FileName });
+                    }
+                    else SendBridgeReply(id, true, new { saved = false });
+                    break;
+                }
+                case "saveFileDialogBase64":
+                {
+                    var filename = payload.TryGetProperty("filename", out var fn) ? fn.GetString() ?? "note.xlsx" : "note.xlsx";
+                    var b64 = payload.TryGetProperty("base64", out var b64p) ? b64p.GetString() ?? "" : "";
+                    using var sfd = new SaveFileDialog { FileName = filename, Filter = "All Files (*.*)|*.*" };
+                    if (sfd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(sfd.FileName))
+                    {
+                        await File.WriteAllBytesAsync(sfd.FileName, Convert.FromBase64String(b64));
                         SendBridgeReply(id, true, new { saved = true, path = sfd.FileName });
                     }
                     else SendBridgeReply(id, true, new { saved = false });
@@ -1179,7 +1284,9 @@ public sealed class MainForm : Form
                     ["unsaved_local"] = isUnsavedLocal ? "true" : "false",
                     ["created_at"] = Str("createdAt"),
                     ["updated_at"] = Str("updatedAt"),
-                    ["deleted"] = BoolVal("deleted") ? "true" : "false"
+                    ["deleted"] = BoolVal("deleted") ? "true" : "false",
+                    ["grid_json"] = n["grid"] != null ? n["grid"]!.ToJsonString() : "",
+                    ["icon"] = Str("icon")
                 });
             }
         }
@@ -1279,6 +1386,14 @@ public sealed class MainForm : Form
                 try { tagsNode = JsonNode.Parse(string.IsNullOrWhiteSpace(G("tags")) ? "[]" : G("tags")) ?? new JsonArray(); }
                 catch { tagsNode = new JsonArray(); }
 
+                JsonNode? gridNode = null;
+                try
+                {
+                    var gj = G("grid_json");
+                    if (!string.IsNullOrWhiteSpace(gj) && gj != "null") gridNode = JsonNode.Parse(gj);
+                }
+                catch { gridNode = null; }
+
                 var noteObj = new JsonObject
                 {
                     ["id"] = G("id"),
@@ -1295,6 +1410,7 @@ public sealed class MainForm : Form
                     ["tags"] = tagsNode,
                     ["media"] = mediaArr,
                     ["attachments"] = attArr,
+                    ["grid"] = gridNode,
                     ["sourceProvider"] = G("source_provider"),
                     ["sourceExternalId"] = G("source_external_id"),
                     ["localFilePath"] = G("local_file_path"),
@@ -1302,7 +1418,8 @@ public sealed class MainForm : Form
                     ["isLocalOnly"] = !string.IsNullOrEmpty(G("local_file_path")),
                     ["createdAt"] = G("created_at"),
                     ["updatedAt"] = G("updated_at"),
-                    ["deleted"] = G("deleted") == "true"
+                    ["deleted"] = G("deleted") == "true",
+                    ["icon"] = G("icon")
                 };
                 notesArr.Add(noteObj);
             }

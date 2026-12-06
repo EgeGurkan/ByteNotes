@@ -7,7 +7,9 @@
   'use strict';
 
   const SLASH_COMMANDS = [
+    { id: 'emoji', trigger: '/emoji', aliases: ['/ifade'], labelKey: 'slashEmoji', action: 'emoji' },
     { id: 'remind', trigger: '/remind', aliases: ['/hatirlat'], labelKey: 'slashRemind', action: 'remind' },
+    { id: 'grid', trigger: '/grid', aliases: ['/table', '/tablo', '/excel'], labelKey: 'slashGrid', action: 'grid' },
     { id: 'code', trigger: '/code', labelKey: 'slashCode', insert: '```\n\n```', cursorOffset: -4 },
     { id: 'todo', trigger: '/todo', labelKey: 'slashTodo', insert: '- [ ] ', cursorOffset: 0 },
     { id: 'h1', trigger: '/h1', labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
@@ -20,7 +22,7 @@
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter;
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
-  let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onFilesDropped = null;
+  let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
 
   function detectCodeLang(note, text) {
     const ext = ((note && note.fileExt) || '').toLowerCase();
@@ -110,6 +112,8 @@
     onMediaAdded = callbacks && callbacks.onMediaAdded;
     onMediaUpdated = callbacks && callbacks.onMediaUpdated;
     onOpenReminder = callbacks && callbacks.onOpenReminder;
+    onCreateGrid = callbacks && callbacks.onCreateGrid;
+    onOpenEmoji = callbacks && callbacks.onOpenEmoji;
     onFilesDropped = callbacks && callbacks.onFilesDropped;
 
     textarea = document.getElementById('noteContentInput');
@@ -319,7 +323,36 @@
     }
   }
 
+  function tryExpandShortcode() {
+    if (!global.BN_ICONS || !global.BN_ICONS.EMOJI_SHORTCODES) return;
+    const pos = textarea.selectionStart;
+    if (pos !== textarea.selectionEnd || pos < 3) return;
+    const before = textarea.value.slice(0, pos);
+    const m = before.match(/(?:^|\s)(:[a-z0-9_+]+:)$/i);
+    if (!m) return;
+    const code = m[1].toLowerCase();
+    const emoji = global.BN_ICONS.EMOJI_SHORTCODES[code];
+    if (!emoji) return;
+    const start = pos - code.length;
+    textarea.value = textarea.value.slice(0, start) + emoji + textarea.value.slice(pos);
+    const nextPos = start + emoji.length;
+    textarea.setSelectionRange(nextPos, nextPos);
+  }
+
+  function insertTextAtCursor(str) {
+    if (!textarea || str == null) return;
+    const s = String(str);
+    const start = textarea.selectionStart != null ? textarea.selectionStart : textarea.value.length;
+    const end = textarea.selectionEnd != null ? textarea.selectionEnd : start;
+    textarea.value = textarea.value.slice(0, start) + s + textarea.value.slice(end);
+    const nextPos = start + s.length;
+    textarea.focus();
+    textarea.setSelectionRange(nextPos, nextPos);
+    handleInput();
+  }
+
   function handleInput() {
+    tryExpandShortcode();
     autoResize(); renderMirror(); updateTelemetry();
     caretEl.classList.add('typing');
     if (typingTimer) clearTimeout(typingTimer);
@@ -356,12 +389,32 @@
   function applySlashCommand(cmd) {
     if (!cmd) return;
     const pos = textarea.selectionStart;
+    if (cmd.action === 'emoji') {
+      const before = textarea.value.slice(0, slashStartPos);
+      textarea.value = before + textarea.value.slice(pos);
+      textarea.setSelectionRange(before.length, before.length);
+      const coords = measureCaretCoords(before.length);
+      const rect = textarea.getBoundingClientRect();
+      closeSlashMenu(); handleInput();
+      if (typeof onOpenEmoji === 'function') {
+        onOpenEmoji({ left: rect.left + coords.x, top: rect.top + coords.y, bottom: rect.top + coords.y + coords.lh });
+      }
+      return;
+    }
     if (cmd.action === 'remind') {
       const before = textarea.value.slice(0, slashStartPos);
       textarea.value = before + textarea.value.slice(pos);
       textarea.setSelectionRange(before.length, before.length);
       closeSlashMenu(); handleInput();
       if (typeof onOpenReminder === 'function') onOpenReminder();
+      return;
+    }
+    if (cmd.action === 'grid') {
+      const before = textarea.value.slice(0, slashStartPos);
+      textarea.value = before + textarea.value.slice(pos);
+      textarea.setSelectionRange(before.length, before.length);
+      closeSlashMenu(); handleInput();
+      if (typeof onCreateGrid === 'function') onCreateGrid();
       return;
     }
     const insertion = typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert;
@@ -503,5 +556,5 @@
     if (currentQuery && matchCount > 0) setTimeout(scrollToActiveMatch, 60);
   }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor };
 })(window);

@@ -16,7 +16,7 @@ internal static class XlsxWorkbook
         "bg_style", "font_family", "font_color", "font_size",
         "pinned", "archived", "tags", "media", "attachments",
         "source_provider", "source_external_id", "local_file_path",
-        "unsaved_local", "created_at", "updated_at", "deleted"
+        "unsaved_local", "created_at", "updated_at", "deleted", "grid_json", "icon"
     };
 
     private static readonly XNamespace MainNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -28,8 +28,20 @@ internal static class XlsxWorkbook
     {
         if (string.IsNullOrEmpty(input)) return "";
         var sb = new StringBuilder(input.Length);
-        foreach (var ch in input)
+        for (int i = 0; i < input.Length; i++)
         {
+            char ch = input[i];
+            if (char.IsHighSurrogate(ch))
+            {
+                if (i + 1 < input.Length && char.IsLowSurrogate(input[i + 1]))
+                {
+                    sb.Append(ch);
+                    sb.Append(input[i + 1]);
+                    i++;
+                }
+                continue;
+            }
+            if (char.IsLowSurrogate(ch)) continue;
             if (ch == '\t' || ch == '\n' || ch == '\r' || (ch >= 0x20 && ch <= 0xD7FF) || (ch >= 0xE000 && ch <= 0xFFFD))
                 sb.Append(ch);
         }

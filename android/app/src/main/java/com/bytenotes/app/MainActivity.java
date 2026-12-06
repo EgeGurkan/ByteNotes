@@ -8,6 +8,9 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import androidx.core.app.NotificationCompat;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
@@ -211,6 +214,20 @@ public class MainActivity extends AppCompatActivity {
                     sendIntent.putExtra(Intent.EXTRA_SUBJECT, title != null ? title : "Byte Notes");
                     sendIntent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
                     startActivity(Intent.createChooser(sendIntent, title != null ? title : "Share Note"));
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void printNote(String title) {
+            runOnUiThread(() -> {
+                try {
+                    PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+                    if (pm == null || webView == null) return;
+                    String jobName = (title != null && !title.trim().isEmpty()) ? title.trim() : "Byte Notes";
+                    PrintDocumentAdapter adapter = webView.createPrintDocumentAdapter(jobName);
+                    pm.print(jobName, adapter, new PrintAttributes.Builder().build());
                 } catch (Exception ignored) {
                 }
             });

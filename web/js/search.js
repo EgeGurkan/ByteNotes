@@ -34,6 +34,11 @@
     return highlightHtml(raw, query);
   }
 
+  function extractGridText(grid) {
+    if (!grid || !Array.isArray(grid.sheets)) return '';
+    return grid.sheets.map((s) => (Array.isArray(s.rows) ? s.rows.map((r) => (Array.isArray(r) ? r.join(' ') : '')).join('\n') : '')).join('\n');
+  }
+
   function searchNotes(notes, query) {
     const q = (query || '').trim().toLowerCase();
     if (!q) {
@@ -42,7 +47,8 @@
     const results = [];
     for (const note of notes) {
       const title = (note.title || '').toLowerCase();
-      const content = (note.content || '').toLowerCase();
+      const bodyCombined = (note.content || '') + (note.grid ? '\n' + extractGridText(note.grid) : '');
+      const content = bodyCombined.toLowerCase();
       const titleMatch = title.includes(q);
       const contentMatch = content.includes(q);
       if (titleMatch || contentMatch) {
@@ -50,7 +56,7 @@
           note,
           titleMatch,
           contentMatch,
-          snippetHtml: contentMatch ? getContentSnippet(note.content, query) : ''
+          snippetHtml: contentMatch ? getContentSnippet(bodyCombined, query) : ''
         });
       }
     }

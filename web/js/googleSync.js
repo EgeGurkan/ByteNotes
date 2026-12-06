@@ -49,7 +49,7 @@
     'bg_style', 'font_family', 'font_color', 'font_size',
     'pinned', 'source_provider', 'source_external_id',
     'created_at', 'updated_at', 'deleted',
-    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json'
+    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon'
   ];
 
   const apiHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://www.googleapis.com');
@@ -323,7 +323,8 @@
       isExternal ? '[]' : JSON.stringify(mediaMeta),
       note.archived ? 'true' : 'false',
       global.BN_STORAGE.PERSONAL_GROUP_ID,
-      isExternal ? '[]' : JSON.stringify(attMeta)
+      isExternal ? '[]' : JSON.stringify(attMeta),
+      note.icon || ''
     ];
   }
 
@@ -337,6 +338,7 @@
       bgStyle: row[4] || null, fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
       createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
+      icon: row[19] || '',
       tags: Array.isArray(tags) ? tags : [],
       media: Array.isArray(media) ? media : [],
       attachments: Array.isArray(attachments) ? attachments : [],
@@ -359,8 +361,8 @@
 
     const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
 
-    // 1. Pull remote rows from Notes!A1:S
-    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:S`);
+    // 1. Pull remote rows from Notes!A1:T
+    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T`);
     const remoteMap = new Map();
     (remote.values || []).slice(1).forEach((r) => {
       if (r && r[0] && !pendingDeleteSet.has(r[0])) remoteMap.set(r[0], deserializeRowToNote(r));
@@ -382,6 +384,7 @@
         lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
         lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize;
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
+        lNote.icon = rNote.icon || '';
         lNote.tags = rNote.tags;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
         lNote.media = (rNote.media || []).map((m) => Object.assign({}, m, { dataUrl: m.dataUrl || prevDataById.get(m.id) || '' }));
@@ -390,6 +393,7 @@
         await downloadMissingMedia(lNote);
         lNote.sourceProvider = rNote.sourceProvider || lNote.sourceProvider;
         lNote.sourceExternalId = rNote.sourceExternalId || lNote.sourceExternalId;
+        if (!lNote.createdAt && rNote.createdAt) lNote.createdAt = rNote.createdAt;
         lNote.updatedAt = rNote.updatedAt; lNote.deleted = rNote.deleted;
       }
     }
@@ -413,11 +417,11 @@
       }
     }
 
-    // 4. Clear old sheet rows and write fresh Notes!A1:S
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:S:clear`, { method: 'POST', body: {} });
+    // 4. Clear old sheet rows and write fresh Notes!A1:T
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T:clear`, { method: 'POST', body: {} });
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:S?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Notes!A1:S', majorDimension: 'ROWS', values }
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T?valueInputOption=RAW`, {
+      method: 'PUT', body: { range: 'Notes!A1:T', majorDimension: 'ROWS', values }
     });
     state.pendingRemoteDeletes = [];
 
@@ -433,8 +437,12 @@
       if (remoteSettingsJson && (Date.parse(remoteUpdatedAt || 0) || 0) > (Date.parse(state.settings.updatedAt || state.google.lastSyncAt || 0) || 0)) {
         const parsed = JSON.parse(remoteSettingsJson);
         if (parsed && typeof parsed === 'object') {
+          const prevCustomBg = state.settings.globalStyle && state.settings.globalStyle.customBgDataUrl;
           state.settings = Object.assign({}, state.settings, parsed);
           if (parsed.globalStyle) state.settings.globalStyle = Object.assign({}, state.settings.globalStyle, parsed.globalStyle);
+          if (prevCustomBg && (!state.settings.globalStyle || !state.settings.globalStyle.customBgDataUrl)) {
+            state.settings.globalStyle.customBgDataUrl = prevCustomBg;
+          }
           state.settings.updatedAt = remoteUpdatedAt;
           settingsPulled = true;
         }
@@ -444,8 +452,10 @@
     if (!settingsPulled) {
       const nowIso = new Date().toISOString();
       state.settings.updatedAt = nowIso;
+      const syncSafeSettings = JSON.parse(JSON.stringify(state.settings));
+      if (syncSafeSettings.globalStyle) syncSafeSettings.globalStyle.customBgDataUrl = '';
       await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
-        method: 'PUT', body: { range: 'Settings!A1:B3', majorDimension: 'ROWS', values: [['key', 'value'], ['settings_json', JSON.stringify(state.settings)], ['updated_at', nowIso]] }
+        method: 'PUT', body: { range: 'Settings!A1:B3', majorDimension: 'ROWS', values: [['key', 'value'], ['settings_json', JSON.stringify(syncSafeSettings)], ['updated_at', nowIso]] }
       });
     }
 

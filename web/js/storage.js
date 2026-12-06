@@ -14,8 +14,18 @@
 
   function defaultGroups() {
     return [
-      { id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, system: 'personal' }
+      { id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' }
     ];
+  }
+
+  // First launch only: Turkish system language -> 'tr', every other language -> 'en'.
+  // After that the saved setting always wins.
+  function detectDefaultLanguage() {
+    try {
+      const langs = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || '']);
+      const primary = String(langs[0] || '').toLowerCase();
+      return primary === 'tr' || primary.startsWith('tr-') ? 'tr' : 'en';
+    } catch (_) { return 'en'; }
   }
 
   function defaultState() {
@@ -30,12 +40,13 @@
       sidebarWidth: 248,
       archiveCollapsed: true,
       compareCollapsed: false,
+      compareIcon: 'svg:compare',
       activeCompareId: null,
       compareJobs: [],
       pendingRemoteDeletes: [],
       groups: defaultGroups(),
       settings: {
-        language: 'en',
+        language: detectDefaultLanguage(),
         theme: 'dark',
         animationIntensity: 'full',
         alwaysOnTop: false,
@@ -52,6 +63,7 @@
         syncDebounceSec: 5,
         syncIntervalMin: 1,
         syncErrorPopupSec: 5,
+        email: { provider: 'gmail', customUrl: '', mode: 'text', format: 'txt', defaultTo: '' },
         widget: { theme: 'app', opacity: 0.96, fontSize: 14, showTitle: true }, // 'app' follows the app theme
         globalStyle: {
           bgStyle: 'acrylic',
@@ -62,7 +74,10 @@
           maxWidth: 1120,
           marginX: 16,
           acrylicBlur: 28,
-          acrylicOpacity: 0.62
+          acrylicOpacity: 0.62,
+          customBgDataUrl: '',
+          customBgOpacity: 0.45,
+          seasonalMode: 'auto'
         }
       },
       google: { clientId: '', clientSecret: '', accessToken: '', tokenExpiry: 0, name: '', email: '', picture: '', folderId: '', mediaFolderId: '', attachmentsFolderId: '', spreadsheetId: '', lastSyncAt: '' },
@@ -93,10 +108,12 @@
           order: 0,
           bgStyle: null, fontFamily: null, fontColor: null, fontSize: null,
           pinned: false, archived: false, deleted: false,
+          icon: '',
           tags: [],
           media: [],
           attachments: [],
           reminders: [],
+          grid: null,
           dirty: false,
           isLocalOnly: false,
           localFilePath: '',
@@ -117,8 +134,9 @@
   function ensureSystemGroups(groups) {
     const arr = Array.isArray(groups) ? groups.filter((g) => g && g.id !== LOCAL_GROUP_ID) : [];
     if (!arr.some((g) => g.id === PERSONAL_GROUP_ID)) {
-      arr.unshift({ id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, system: 'personal' });
+      arr.unshift({ id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' });
     }
+    arr.forEach((g) => { if (typeof g.icon !== 'string') g.icon = ''; });
     return arr;
   }
 
@@ -136,7 +154,10 @@
     if (!loaded || typeof loaded !== 'object') return base;
     const merged = Object.assign({}, base, loaded);
     merged.settings = Object.assign({}, base.settings, loaded.settings || {});
+    if (merged.settings.language !== 'en' && merged.settings.language !== 'tr') merged.settings.language = base.settings.language;
     merged.settings.globalStyle = Object.assign({}, base.settings.globalStyle, (loaded.settings && loaded.settings.globalStyle) || {});
+    merged.settings.email = Object.assign({}, base.settings.email, (loaded.settings && loaded.settings.email) || {});
+    merged.settings.widget = Object.assign({}, base.settings.widget, (loaded.settings && loaded.settings.widget) || {});
     merged.google = Object.assign({}, base.google, loaded.google || {});
     merged.plugins = Object.assign({}, base.plugins, loaded.plugins || {});
     Object.keys(base.plugins).forEach((k) => {
@@ -145,20 +166,27 @@
     merged.groups = ensureSystemGroups(loaded.groups);
     merged.pendingRemoteDeletes = Array.isArray(loaded.pendingRemoteDeletes) ? loaded.pendingRemoteDeletes : [];
     merged.compareJobs = Array.isArray(loaded.compareJobs) ? loaded.compareJobs : [];
+    if (!merged.compareIcon || typeof merged.compareIcon !== 'string') merged.compareIcon = 'svg:compare';
+    merged.compareJobs.forEach((j) => { if (j && typeof j.icon !== 'string') j.icon = ''; });
     if (!Array.isArray(merged.notes) || merged.notes.length === 0) merged.notes = base.notes;
 
     // Migrate legacy notes seamlessly
     state = merged;
+    const baseNow = new Date().toISOString();
     merged.notes.forEach((n, idx) => {
       if (!n.groupId || !merged.groups.some((g) => g.id === n.groupId)) {
         n.groupId = PERSONAL_GROUP_ID;
       }
       if (typeof n.order !== 'number') n.order = idx;
       if (typeof n.archived !== 'boolean') n.archived = false;
+      if (typeof n.icon !== 'string') n.icon = '';
       if (!Array.isArray(n.tags)) n.tags = [];
       if (!Array.isArray(n.media)) n.media = [];
       if (!Array.isArray(n.attachments)) n.attachments = [];
       if (!Array.isArray(n.reminders)) n.reminders = [];
+      if (n.grid === undefined) n.grid = null;
+      if (!n.createdAt) n.createdAt = n.updatedAt || baseNow;
+      if (!n.updatedAt) n.updatedAt = n.createdAt;
       if (typeof n.dirty !== 'boolean') n.dirty = false;
       if (typeof n.isLocalOnly !== 'boolean') n.isLocalOnly = false;
       if (typeof n.localFilePath !== 'string') n.localFilePath = '';
@@ -232,7 +260,7 @@
     const clean = (name || '').trim();
     if (!clean) return null;
     const siblings = state.groups.filter((g) => (g.parentId || null) === (parentId || null));
-    const grp = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: parentId || null, order: siblings.length, collapsed: false };
+    const grp = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: parentId || null, order: siblings.length, collapsed: false, icon: '' };
     state.groups.push(grp);
     persist();
     return grp;
@@ -317,10 +345,12 @@
       pinned: !!o.pinned,
       archived: !!o.archived,
       deleted: false,
+      icon: typeof o.icon === 'string' ? o.icon : '',
       tags: Array.isArray(o.tags) ? o.tags.slice() : [],
       media: Array.isArray(o.media) ? o.media.slice() : [],
       attachments: Array.isArray(o.attachments) ? o.attachments.slice() : [],
       reminders: Array.isArray(o.reminders) ? o.reminders.slice() : [],
+      grid: o.grid ? JSON.parse(JSON.stringify(o.grid)) : null,
       dirty: !!o.dirty,
       isLocalOnly: !!o.isLocalOnly,
       localFilePath: o.localFilePath || '',
@@ -338,14 +368,40 @@
     return note;
   }
 
-  function updateNote(id, patch) {
+  function valuesEqual(a, b) {
+    if (a === b) return true;
+    if (a == null || b == null) return false;
+    if (typeof a === 'object' && typeof b === 'object') {
+      try { return JSON.stringify(a) === JSON.stringify(b); } catch (_) { return false; }
+    }
+    return false;
+  }
+
+  function updateNote(id, patch, opts) {
     const note = getNoteById(id);
-    if (!note) return null;
-    if (Object.prototype.hasOwnProperty.call(patch, 'content') && patch.content !== note.content && patch.dirty === undefined) {
+    if (!note || !patch || typeof patch !== 'object') return note || null;
+    const cleanPatch = Object.assign({}, patch);
+    // createdAt is immutable once set
+    if (note.createdAt) delete cleanPatch.createdAt;
+    let changed = false;
+    for (const k of Object.keys(cleanPatch)) {
+      if (!valuesEqual(note[k], cleanPatch[k])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return note;
+    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'content') && cleanPatch.content !== note.content && cleanPatch.dirty === undefined) {
       note.dirty = true;
     }
-    Object.assign(note, patch, { updatedAt: new Date().toISOString() });
-    if (patch.groupId) note.folder = getGroupName(patch.groupId);
+    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'grid') && !valuesEqual(cleanPatch.grid, note.grid) && cleanPatch.dirty === undefined) {
+      note.dirty = true;
+    }
+    Object.assign(note, cleanPatch);
+    if (!(opts && opts.silentTimestamp)) {
+      note.updatedAt = new Date().toISOString();
+    }
+    if (cleanPatch.groupId) note.folder = getGroupName(cleanPatch.groupId);
     persist();
     return note;
   }
@@ -361,8 +417,10 @@
       fontFamily: src.fontFamily,
       fontColor: src.fontColor,
       fontSize: src.fontSize,
+      icon: src.icon || '',
       tags: src.tags.slice(),
       media: src.media.map((m) => Object.assign({}, m, { id: uid(), driveFileId: '' })),
+      grid: src.grid ? JSON.parse(JSON.stringify(src.grid)) : null,
       isLocalOnly: src.isLocalOnly,
       select: true
     });
@@ -473,7 +531,14 @@
       fontFamily: (n && n.fontFamily) || g.fontFamily,
       fontColor: (n && n.fontColor) || g.fontColor,
       fontSize: (n && n.fontSize) || g.fontSize,
-      lineHeight: g.lineHeight, maxWidth: g.maxWidth, marginX: g.marginX != null ? g.marginX : 16, acrylicBlur: g.acrylicBlur, acrylicOpacity: g.acrylicOpacity
+      lineHeight: g.lineHeight,
+      maxWidth: g.maxWidth,
+      marginX: g.marginX != null ? g.marginX : 16,
+      acrylicBlur: g.acrylicBlur,
+      acrylicOpacity: g.acrylicOpacity,
+      customBgDataUrl: g.customBgDataUrl || '',
+      customBgOpacity: g.customBgOpacity != null ? g.customBgOpacity : 0.45,
+      seasonalMode: g.seasonalMode || 'auto'
     };
   }
 
@@ -496,17 +561,22 @@
     });
   }
 
-  function openOrCreateLocalFileNote(filePath, content) {
+  function openOrCreateLocalFileNote(filePath, content, extraOpts) {
     const norm = String(filePath || '').trim();
     if (!norm) return null;
+    const opts = extraOpts || {};
     const existing = state.notes.find((n) => !n.deleted && n.localFilePath && n.localFilePath.toLowerCase() === norm.toLowerCase());
     const name = norm.split(/[\\/]/).pop() || 'file.txt';
     const dot = name.lastIndexOf('.');
-    const ext = dot !== -1 ? name.slice(dot).toLowerCase() : '';
+    const ext = opts.fileExt || (dot !== -1 ? name.slice(dot).toLowerCase() : '');
     const ephemeral = state.settings.localFilePersistence === 'session';
+    const nextContent = content || '';
     if (existing) {
+      const contentChanged = nextContent !== (existing.content || '');
+      const gridChanged = opts.grid !== undefined && !valuesEqual(opts.grid, existing.grid);
       existing.title = name;
-      existing.content = content;
+      existing.content = nextContent;
+      if (opts.grid !== undefined) existing.grid = opts.grid ? JSON.parse(JSON.stringify(opts.grid)) : null;
       existing.isLocalOnly = true;
       existing.groupId = existing.groupId && getGroupById(existing.groupId) ? existing.groupId : PERSONAL_GROUP_ID;
       existing.folder = getGroupName(existing.groupId);
@@ -514,14 +584,15 @@
       existing.dirty = false;
       existing.isSessionEphemeral = ephemeral;
       existing.archived = false;
-      existing.updatedAt = new Date().toISOString();
+      if (contentChanged || gridChanged) existing.updatedAt = new Date().toISOString();
       selectNote(existing.id, true);
       persist(true);
       return existing;
     }
     return createNote({
       title: name,
-      content: content || '',
+      content: nextContent,
+      grid: opts.grid || null,
       groupId: PERSONAL_GROUP_ID,
       isLocalOnly: true,
       localFilePath: norm,
@@ -559,6 +630,7 @@
       ignoreWhitespace: false,
       ignoreCase: false,
       folderSearch: '',
+      icon: typeof o.icon === 'string' ? o.icon : '',
       isCompare: true,
       isLocalOnly: true
     };
@@ -566,6 +638,37 @@
     state.activeCompareId = job.id;
     persist();
     return job;
+  }
+
+  function setGroupIcon(id, icon) {
+    const g = getGroupById(id);
+    if (!g) return null;
+    g.icon = String(icon || '');
+    persist();
+    return g;
+  }
+
+  function setCompareJobIcon(id, icon) {
+    const j = state.compareJobs.find((x) => x.id === id);
+    if (!j) return null;
+    j.icon = String(icon || '');
+    persist();
+    return j;
+  }
+
+  function renameCompareJob(id, title) {
+    const j = state.compareJobs.find((x) => x.id === id);
+    const clean = String(title || '').trim();
+    if (!j || !clean) return null;
+    j.title = clean;
+    persist();
+    return j;
+  }
+
+  function setCompareSectionIcon(icon) {
+    state.compareIcon = String(icon || 'svg:compare');
+    persist();
+    return state.compareIcon;
   }
 
   function getActiveCompareJob() {
@@ -592,10 +695,10 @@
     PERSONAL_GROUP_ID, LOCAL_GROUP_ID, uid, init, getState, persist,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
-    getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed,
+    getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon,
     createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote,
     toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash,
-    createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob,
+    createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll
   };
 })(window);

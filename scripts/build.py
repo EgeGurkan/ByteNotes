@@ -27,6 +27,7 @@ CSS_FILES = [
 
 JS_FILES = [
     WEB_DIR / "js" / "i18n.js",
+    WEB_DIR / "js" / "icons.js",
     WEB_DIR / "js" / "bridge.js",
     WEB_DIR / "js" / "storage.js",
     WEB_DIR / "js" / "parsers.js",
@@ -35,6 +36,8 @@ JS_FILES = [
     WEB_DIR / "js" / "search.js",
     WEB_DIR / "js" / "editor.js",
     WEB_DIR / "js" / "compare.js",
+    WEB_DIR / "js" / "office.js",
+    WEB_DIR / "js" / "backgrounds.js",
     WEB_DIR / "js" / "widgets.js",
     WEB_DIR / "js" / "app.js",
 ]

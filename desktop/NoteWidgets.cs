@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -19,6 +21,9 @@ internal sealed class WidgetTheme
     public double Opacity = 0.96;
     public float FontSize = 14f;
     public bool ShowTitle = true;
+    public string BgStyle = "acrylic";
+    public string CustomBgBase64 = "";
+    public double CustomBgOpacity = 0.45;
     public string LOpen = "Open Note", LChange = "Change Note…", LOnTop = "Always on Top", LClose = "Remove Widget",
         LMissing = "This note was deleted or is not available.", LUntitled = "Untitled";
 
@@ -46,6 +51,9 @@ internal sealed class WidgetTheme
             if (th.TryGetProperty("opacity", out var op) && op.TryGetDouble(out var o)) t.Opacity = Math.Clamp(o, 0.4, 1.0);
             if (th.TryGetProperty("fontSize", out var fs) && fs.TryGetDouble(out var f)) t.FontSize = (float)Math.Clamp(f, 10, 24);
             if (th.TryGetProperty("showTitle", out var st)) t.ShowTitle = st.ValueKind != JsonValueKind.False;
+            if (th.TryGetProperty("bgStyle", out var bs) && bs.GetString() is string bstr) t.BgStyle = bstr;
+            if (th.TryGetProperty("customBgBase64", out var cb) && cb.GetString() is string cstr) t.CustomBgBase64 = cstr;
+            if (th.TryGetProperty("customBgOpacity", out var co) && co.TryGetDouble(out var cop)) t.CustomBgOpacity = Math.Clamp(cop, 0.05, 1.0);
         }
         if (payload.TryGetProperty("labels", out var lb) && lb.ValueKind == JsonValueKind.Object)
         {
@@ -123,16 +131,24 @@ internal sealed class NoteWidgetForm : Form
     public WidgetRecord Record { get; }
     private WidgetTheme _theme = new();
     private string _title = "";
-    private bool _missing, _readOnly, _settingText;
+    private bool _missing, _readOnly, _settingText, _useCustomBg, _editingCustomBg;
     private int _scroll, _titleH, _contentH;
     private DateTime _lastLocalEdit = DateTime.MinValue;
     private bool _dirty;
     private string _syncedText = "";
+    private string _bgCachedB64 = "";
+    private double _bgCachedOpacity = -1;
+    private Color _bgCachedBack = Color.Empty;
+    private Image? _bgSrcImage;
+    private Bitmap? _bgComposite;
+    private Color _bgAvgColor = Color.FromArgb(30, 34, 41);
     private readonly WidgetViewport _view = new();
     private readonly WidgetEditor _editor = new();
     private readonly System.Windows.Forms.Timer _editTimer = new() { Interval = 700 };
     private readonly ContextMenuStrip _menu = new();
     private readonly ToolStripMenuItem _miOpen = new(), _miChange = new(), _miTop = new(), _miClose = new();
+
+    private bool HasCustomBg => _bgComposite != null && (_useCustomBg || _theme.BgStyle == "custom");
 
     public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, CloseRequested, LayoutChangedByUser;
     public event Action<NoteWidgetForm, string>? EditRequested;
@@ -157,28 +173,39 @@ internal sealed class NoteWidgetForm : Form
         _miChange.Click += (_, _) => ChangeRequested?.Invoke(this);
         _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
         _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
-        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, _miChange, new ToolStripSeparator(), _miTop, new ToolStripSeparator(), _miClose });
+        // No "Change Note" item: the widget is edited in place; "Open Note" shows the main window
+        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, new ToolStripSeparator(), _miTop, new ToolStripSeparator(), _miClose });
         ModernTrayMenu.Apply(_menu, true);
         ContextMenuStrip = _menu;
         UpdateMenuTexts();
 
         _view.ContextMenuStrip = _menu;
         _view.PaintTitle = PaintTitle;
-        _view.MouseDown += (_, e) => BeginDragOrOpen(e);
+        _view.MouseDown += OnViewportMouseDown;
         _view.MouseWheel += (_, e) => ScrollBy(-e.Delta);
         _editor.ContextMenuStrip = _menu;
         _editor.MouseWheel += (_, e) => ScrollBy(-e.Delta);
         _editor.ContentsResized += (_, _) => LayoutEditor();
         _editor.SelectionChanged += (_, _) => { if (!_settingText) EnsureCaretVisible(); };
         _editor.TextChanged += (_, _) => OnEditorTextChanged();
-        _editor.LostFocus += (_, _) => FlushEdit();
+        _editor.LostFocus += (_, _) =>
+        {
+            FlushEdit();
+            if (HasCustomBg && _editingCustomBg)
+            {
+                _editingCustomBg = false;
+                _editor.Visible = false;
+                LayoutEditor();
+                _view.Invalidate();
+            }
+        };
         _editTimer.Tick += (_, _) => FlushEdit();
         _view.Controls.Add(_editor);
         Controls.Add(_view);
 
         ResizeEnd += (_, _) => SaveBounds();
         Move += (_, _) => { if (Visible) SaveBounds(); };
-        Resize += (_, _) => LayoutAll();
+        Resize += (_, _) => { EnsureCustomBgComposite(); LayoutAll(); };
         LayoutAll();
     }
 
@@ -200,26 +227,32 @@ internal sealed class NoteWidgetForm : Form
     /// <summary>True while the user is typing here, so incoming refreshes must not overwrite the text.</summary>
     private bool IsUserEditing => _dirty || (_editor.Focused && (DateTime.UtcNow - _lastLocalEdit).TotalSeconds < 3);
 
-    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly)
+    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly, bool useCustomBg = false)
     {
         bool fontChanged = Math.Abs(theme.FontSize - _theme.FontSize) > 0.01f || theme.ShowTitle != _theme.ShowTitle;
         _theme = theme;
         _missing = missing;
         _readOnly = missing || readOnly;
+        _useCustomBg = useCustomBg;
         _title = string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!;
         var text = (missing ? theme.LMissing : (content ?? "")).Replace("\r\n", "\n");
         Opacity = theme.Opacity;
         ModernTrayMenu.SetTheme(_menu, theme.Dark);
         UpdateMenuTexts();
         ApplyDwm();
+        EnsureCustomBgComposite();
+
+        if (!HasCustomBg) _editingCustomBg = false;
+        bool showEditor = !HasCustomBg || _editingCustomBg;
 
         _settingText = true; // font/color changes can raise TextChanged on a RichTextBox
         BackColor = theme.Back;
         _view.BackColor = theme.Back;
-        _editor.BackColor = theme.Back;
+        _editor.BackColor = HasCustomBg ? _bgAvgColor : theme.Back;
         _editor.ForeColor = missing ? theme.Muted : theme.Fore;
         _editor.ReadOnly = _readOnly;
         _editor.Cursor = _readOnly ? Cursors.Arrow : Cursors.IBeam;
+        _editor.Visible = showEditor;
         if (fontChanged || _editor.Font.Size != theme.FontSize)
         {
             var old = _editor.Font;
@@ -238,6 +271,93 @@ internal sealed class NoteWidgetForm : Form
         LayoutAll();
         _view.Invalidate();
         Invalidate();
+    }
+
+    private void EnsureCustomBgComposite()
+    {
+        bool want = (_useCustomBg || _theme.BgStyle == "custom") && !string.IsNullOrEmpty(_theme.CustomBgBase64);
+        if (!want)
+        {
+            _bgComposite?.Dispose(); _bgComposite = null;
+            _bgSrcImage?.Dispose(); _bgSrcImage = null;
+            _bgCachedB64 = "";
+            return;
+        }
+
+        bool b64Changed = _theme.CustomBgBase64 != _bgCachedB64;
+        if (b64Changed)
+        {
+            _bgSrcImage?.Dispose(); _bgSrcImage = null;
+            _bgCachedB64 = _theme.CustomBgBase64;
+            try
+            {
+                var bytes = Convert.FromBase64String(_bgCachedB64);
+                using var ms = new MemoryStream(bytes);
+                using var tmp = Image.FromStream(ms);
+                _bgSrcImage = new Bitmap(tmp);
+            }
+            catch
+            {
+                _bgSrcImage = null;
+            }
+        }
+
+        if (_bgSrcImage == null)
+        {
+            _bgComposite?.Dispose(); _bgComposite = null;
+            return;
+        }
+
+        int w = Math.Max(1, ClientSize.Width);
+        int h = Math.Max(1, ClientSize.Height);
+        if (!b64Changed && _bgComposite != null && _bgComposite.Width == w && _bgComposite.Height == h &&
+            Math.Abs(_bgCachedOpacity - _theme.CustomBgOpacity) < 0.005 && _bgCachedBack == _theme.Back)
+        {
+            return;
+        }
+
+        _bgComposite?.Dispose();
+        var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(_theme.Back);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            float scale = Math.Max((float)w / Math.Max(1, _bgSrcImage.Width), (float)h / Math.Max(1, _bgSrcImage.Height));
+            int sw = Math.Max(1, (int)Math.Ceiling(_bgSrcImage.Width * scale));
+            int sh = Math.Max(1, (int)Math.Ceiling(_bgSrcImage.Height * scale));
+            int ox = (w - sw) / 2;
+            int oy = (h - sh) / 2;
+            using var ia = new ImageAttributes();
+            var cm = new ColorMatrix { Matrix33 = (float)_theme.CustomBgOpacity };
+            ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+            g.DrawImage(_bgSrcImage, new Rectangle(ox, oy, sw, sh), 0, 0, _bgSrcImage.Width, _bgSrcImage.Height, GraphicsUnit.Pixel, ia);
+        }
+
+        long sumR = 0, sumG = 0, sumB = 0; int samples = 0;
+        for (int sy = 1; sy <= 5; sy++)
+        {
+            int py = Math.Clamp(h * sy / 6, 0, h - 1);
+            for (int sx = 1; sx <= 5; sx++)
+            {
+                int px = Math.Clamp(w * sx / 6, 0, w - 1);
+                var c = bmp.GetPixel(px, py);
+                sumR += c.R; sumG += c.G; sumB += c.B; samples++;
+            }
+        }
+        _bgAvgColor = samples > 0 ? Color.FromArgb((int)(sumR / samples), (int)(sumG / samples), (int)(sumB / samples)) : _theme.Back;
+        _bgComposite = bmp;
+        _bgCachedOpacity = _theme.CustomBgOpacity;
+        _bgCachedBack = _theme.Back;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _bgComposite?.Dispose(); _bgComposite = null;
+            _bgSrcImage?.Dispose(); _bgSrcImage = null;
+        }
+        base.Dispose(disposing);
     }
 
     private void OnEditorTextChanged()
@@ -318,6 +438,14 @@ internal sealed class NoteWidgetForm : Form
     private int MeasureContentHeight()
     {
         int lineH = _editor.Font.Height;
+        if (HasCustomBg && !_editor.Visible)
+        {
+            int availW = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
+            var txt = string.IsNullOrEmpty(_editor.Text) ? " " : _editor.Text;
+            var sz = TextRenderer.MeasureText(txt, _editor.Font, new Size(availW, 100000),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            return Math.Max(lineH, sz.Height);
+        }
         int len = _editor.TextLength;
         if (len == 0) return lineH;
         try
@@ -369,22 +497,39 @@ internal sealed class NoteWidgetForm : Form
 
     private void PaintTitle(Graphics g)
     {
-        if (!_theme.ShowTitle) return;
-        int y = 4 - _scroll;
-        if (y + _titleH < 0) return;
-        using var tf = TitleFont();
-        int th = TextRenderer.MeasureText("Ag", tf).Height;
-        TextRenderer.DrawText(g, _title, tf, new Rectangle(PAD_X, y, _view.ClientSize.Width - PAD_X * 2, th), _theme.Fore,
-            TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-        using var pen = new Pen(_theme.Border);
-        int ly = y + th + 6;
-        g.DrawLine(pen, PAD_X, ly, _view.ClientSize.Width - PAD_X, ly);
+        if (HasCustomBg && _bgComposite != null)
+        {
+            g.DrawImageUnscaled(_bgComposite, -_view.Left, -_view.Top);
+        }
+        if (_theme.ShowTitle)
+        {
+            int y = 4 - _scroll;
+            if (y + _titleH >= 0)
+            {
+                using var tf = TitleFont();
+                int th = TextRenderer.MeasureText("Ag", tf).Height;
+                TextRenderer.DrawText(g, _title, tf, new Rectangle(PAD_X, y, _view.ClientSize.Width - PAD_X * 2, th), _theme.Fore,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                using var pen = new Pen(_theme.Border);
+                int ly = y + th + 6;
+                g.DrawLine(pen, PAD_X, ly, _view.ClientSize.Width - PAD_X, ly);
+            }
+        }
+        if (HasCustomBg && !_editingCustomBg)
+        {
+            int bodyY = _titleH - _scroll;
+            int bodyW = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
+            int bodyH = Math.Max(10, _view.ClientSize.Height - bodyY);
+            TextRenderer.DrawText(g, _editor.Text ?? "", _editor.Font, new Rectangle(PAD_X, bodyY, bodyW, bodyH), _missing ? _theme.Muted : _theme.Fore,
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        g.Clear(_theme.Back);
+        if (HasCustomBg && _bgComposite != null) g.DrawImageUnscaled(_bgComposite, 0, 0);
+        else g.Clear(_theme.Back);
         int max = MaxScroll;
         if (max > 0)
         {
@@ -401,6 +546,27 @@ internal sealed class NoteWidgetForm : Form
     {
         base.OnMouseWheel(e);
         ScrollBy(-e.Delta);
+    }
+
+    private void OnViewportMouseDown(object? sender, MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left && HasCustomBg && !_readOnly && e.Clicks == 1 && e.Y >= _titleH - _scroll)
+        {
+            _editingCustomBg = true;
+            _editor.BackColor = _bgAvgColor;
+            _editor.Visible = true;
+            LayoutEditor();
+            _editor.Focus();
+            try
+            {
+                int idx = _editor.GetCharIndexFromPosition(new Point(Math.Max(0, e.X - _editor.Left), Math.Max(0, e.Y - _editor.Top)));
+                _editor.SelectionStart = idx;
+                _editor.SelectionLength = 0;
+            }
+            catch { }
+            return;
+        }
+        BeginDragOrOpen(e);
     }
 
     private void BeginDragOrOpen(MouseEventArgs e)
@@ -443,7 +609,7 @@ internal sealed class NoteWidgetManager
     private readonly string _file;
     private readonly List<WidgetRecord> _records = new();
     private readonly Dictionary<string, NoteWidgetForm> _forms = new();
-    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly)> _notes = new();
+    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg)> _notes = new();
     private WidgetTheme _theme = new();
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
 
@@ -500,7 +666,7 @@ internal sealed class NoteWidgetManager
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
-            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly);
+            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg);
             // Other widgets showing the same note follow the edit right away
             foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             EditNote?.Invoke(nid, text);
@@ -513,8 +679,8 @@ internal sealed class NoteWidgetManager
 
     private void Apply(NoteWidgetForm f)
     {
-        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(_theme, n.title, n.content, n.missing, n.readOnly);
-        else f.SetData(_theme, "", "…", false, true);
+        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(_theme, n.title, n.content, n.missing, n.readOnly, n.useCustomBg);
+        else f.SetData(_theme, "", "…", false, true, false);
     }
 
     public string Add(string noteId)
@@ -564,8 +730,9 @@ internal sealed class NoteWidgetManager
                 if (string.IsNullOrEmpty(id)) continue;
                 bool missing = n.TryGetProperty("missing", out var m) && m.ValueKind == JsonValueKind.True;
                 bool readOnly = n.TryGetProperty("readOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
+                bool useCustomBg = n.TryGetProperty("useCustomBg", out var ucb) && ucb.ValueKind == JsonValueKind.True;
                 _notes[id] = (n.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
-                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly);
+                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg);
             }
         }
         foreach (var f in _forms.Values) Apply(f);

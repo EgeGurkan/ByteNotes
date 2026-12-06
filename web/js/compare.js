@@ -170,7 +170,37 @@
   }
 
   function isTextExt(name) {
-    return /\.(txt|md|json|js|ts|css|html|htm|xml|csv|yaml|yml|ini|cfg|bat|cmd|ps1|reg|py|cs|java|gradle|sh|log|sql)$/i.test(name || '');
+    return /\.(txt|md|json|js|ts|css|html|htm|xml|csv|tsv|yaml|yml|ini|cfg|bat|cmd|ps1|reg|py|cs|java|gradle|sh|log|sql)$/i.test(name || '');
+  }
+
+  function isCsvExt(nameOrExt) {
+    return /\.(csv|tsv)$/i.test(String(nameOrExt || '').trim());
+  }
+
+  function isCsvNote(note) {
+    if (!note) return false;
+    return isCsvExt(note.fileExt) || isCsvExt(note.title) || isCsvExt(note.localFilePath);
+  }
+
+  function getNoteDelim(note, fallbackText) {
+    if (note) {
+      const ext = String(note.fileExt || '').toLowerCase();
+      const title = String(note.title || '').toLowerCase();
+      if (ext === '.tsv' || title.endsWith('.tsv')) return '\t';
+    }
+    if (global.BN_OFFICE && typeof global.BN_OFFICE.detectCsvDelimiter === 'function') {
+      return global.BN_OFFICE.detectCsvDelimiter(fallbackText || '');
+    }
+    return ',';
+  }
+
+  function getNoteComparableText(note) {
+    if (!note) return '';
+    const hasContent = !!(note.content && String(note.content).trim());
+    if (note.grid && !hasContent && global.BN_OFFICE && typeof global.BN_OFFICE.buildDelimitedText === 'function') {
+      return global.BN_OFFICE.buildDelimitedText(note.grid, getNoteDelim(note, ''), true);
+    }
+    return String(note.content || '').replace(/^\uFEFF/, '');
   }
 
   // ------------------------------------------------------------------------
@@ -359,16 +389,27 @@
     const name = (f && f.name) || baseName(fileInfo.path) || 'file.txt';
     const dot = name.lastIndexOf('.');
     const ext = dot !== -1 ? name.slice(dot).toLowerCase() : '';
+    const isCsv = isCsvExt(ext) && global.BN_OFFICE && typeof global.BN_OFFICE.parseCsvText === 'function';
+    const parsedGrid = isCsv ? global.BN_OFFICE.parseCsvText(content, ext === '.tsv' ? '\t' : undefined) : null;
     if (fileInfo.path) {
       const st = global.BN_STORAGE.getState();
       const existing = (st.notes || []).find((n) => !n.deleted && n.localFilePath && n.localFilePath.toLowerCase() === fileInfo.path.toLowerCase());
       if (existing) {
-        if (!existing.dirty) global.BN_STORAGE.updateNote(existing.id, { content, dirty: false });
+        if (!existing.dirty) {
+          if (parsedGrid) global.BN_STORAGE.updateNote(existing.id, { content: '', grid: parsedGrid, fileExt: ext, dirty: false });
+          else global.BN_STORAGE.updateNote(existing.id, { content, dirty: false });
+        }
         return existing;
       }
     }
     return global.BN_STORAGE.createNote({
-      title: name, content, isLocalOnly: true, fileExt: ext, dirty: false, select: false,
+      title: name,
+      content: parsedGrid ? '' : content,
+      grid: parsedGrid,
+      isLocalOnly: true,
+      fileExt: ext,
+      dirty: false,
+      select: false,
       localFilePath: fileInfo.path || ''
     });
   }
@@ -379,15 +420,17 @@
   function syncDraft(rt, side, note) {
     if (!note) { rt.drafts[side] = null; return null; }
     let d = rt.drafts[side];
-    if (!d || d.noteId !== note.id) d = rt.drafts[side] = { noteId: note.id, content: String(note.content || ''), dirty: false };
-    else if (!d.dirty) d.content = String(note.content || '');
+    const baseText = getNoteComparableText(note);
+    if (!d || d.noteId !== note.id) d = rt.drafts[side] = { noteId: note.id, content: baseText, dirty: false };
+    else if (!d.dirty) d.content = baseText;
     return d;
   }
 
   function refreshDirty(d) {
     if (!d) return;
     const n = global.BN_STORAGE.getNoteById(d.noteId);
-    d.dirty = !!n && d.content !== String(n.content || '');
+    const normEol = (s) => String(s || '').replace(/\r\n/g, '\n');
+    d.dirty = !!n && normEol(d.content) !== normEol(getNoteComparableText(n));
   }
 
   function dirtySides(job) {
@@ -404,13 +447,29 @@
     if (!d || !d.dirty) return;
     const note = global.BN_STORAGE.getNoteById(d.noteId);
     if (!note) { d.dirty = false; return; }
-    global.BN_STORAGE.updateNote(note.id, { content: d.content });
-    if (note.localFilePath && global.BN_BRIDGE.isDesktop) {
-      try { await global.BN_BRIDGE.saveLocalFile(note.localFilePath, d.content); global.BN_STORAGE.updateNote(note.id, { dirty: false }); } catch (_) {}
+    const isGridBacked = !!note.grid && !(note.content && String(note.content).trim());
+    if (isGridBacked && global.BN_OFFICE && typeof global.BN_OFFICE.parseCsvText === 'function') {
+      const delim = getNoteDelim(note, d.content);
+      const nextGrid = global.BN_OFFICE.parseCsvText(d.content, delim);
+      if (note.grid.sheets && note.grid.sheets[0] && nextGrid.sheets[0]) {
+        nextGrid.sheets[0].name = note.grid.sheets[0].name || nextGrid.sheets[0].name;
+      }
+      global.BN_STORAGE.updateNote(note.id, { grid: nextGrid });
+      if (note.localFilePath && global.BN_BRIDGE.isDesktop) {
+        try {
+          await global.BN_BRIDGE.saveLocalFile(note.localFilePath, global.BN_OFFICE.buildDelimitedText(nextGrid, delim, false));
+          global.BN_STORAGE.updateNote(note.id, { dirty: false });
+        } catch (_) {}
+      }
+    } else {
+      global.BN_STORAGE.updateNote(note.id, { content: d.content });
+      if (note.localFilePath && global.BN_BRIDGE.isDesktop) {
+        try { await global.BN_BRIDGE.saveLocalFile(note.localFilePath, d.content); global.BN_STORAGE.updateNote(note.id, { dirty: false }); } catch (_) {}
+      }
     }
     d.dirty = false;
     const other = rt.drafts[side === 'left' ? 'right' : 'left'];
-    if (other && other.noteId === note.id && !other.dirty) other.content = d.content;
+    if (other && other.noteId === note.id && !other.dirty) other.content = getNoteComparableText(note);
     if (callbacks && callbacks.onNoteMutated) callbacks.onNoteMutated();
   }
 
@@ -573,6 +632,9 @@
         list.map((n) => `<option value="${n.id}" ${sel && n.id === sel.id ? 'selected' : ''}>${esc(n.title || t('untitled'))}</option>`).join('');
     };
     const unsaved = dirtySides(job);
+    const isCsvCompare = job.kind === 'notes' && (isCsvNote(leftNote) || isCsvNote(rightNote));
+    const csvMode = isCsvCompare ? (job.csvViewMode || 'table') : 'raw';
+    const csvDelim = isCsvCompare ? getNoteDelim(leftNote || rightNote, (dL && dL.content) || (dR && dR.content) || '') : ',';
 
     container.innerHTML = `
       <div class="compare-header">
@@ -587,6 +649,11 @@
               <button type="button" class="${filter === 'diff' ? 'active' : ''}" data-cfilter="diff">${t('cmpFilterDiff')}</button>
               <button type="button" class="${filter === 'same' ? 'active' : ''}" data-cfilter="same">${t('cmpFilterSame')}</button>
             </div>
+            ${isCsvCompare ? `
+              <div class="segmented">
+                <button type="button" class="${csvMode === 'table' ? 'active' : ''}" data-csvmode="table">📊 ${t('cmpViewTable')}</button>
+                <button type="button" class="${csvMode === 'raw' ? 'active' : ''}" data-csvmode="raw">${t('cmpViewRaw')}</button>
+              </div>` : ''}
           </div>
           <div class="compare-group">
             ${job.kind === 'notes' ? `
@@ -641,7 +708,11 @@
 
       <div class="compare-body" id="compareBodyScroll">
         ${job.kind === 'notes'
-          ? (dL || dR ? renderNotesDiffTable(visibleRows, rt.activeDiffPos) : `<div class="compare-empty-hint">${t('cmpEmptyNotesHint')}</div>`)
+          ? (dL || dR
+              ? (csvMode === 'table'
+                  ? renderCsvDiffTable(visibleRows, rt.activeDiffPos, csvDelim, leftNote && leftNote.title, rightNote && rightNote.title, true)
+                  : renderNotesDiffTable(visibleRows, rt.activeDiffPos))
+              : `<div class="compare-empty-hint">${t('cmpEmptyNotesHint')}</div>`)
           : renderFolderIndexTable(job, buildFolderIndexRows(visibleRows, rt), rt, t, esc)}
       </div>
     `;
@@ -652,6 +723,69 @@
     const dirtyKey = unsaved.join(',');
     if (rt.lastDirtyKey !== undefined && rt.lastDirtyKey !== dirtyKey && callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
     rt.lastDirtyKey = dirtyKey;
+  }
+
+  function renderCsvDiffTable(rows, activeDiffPos, delim, leftLabel, rightLabel, withTransfers) {
+    const esc = global.BN_SEARCH.escapeHtml;
+    const parseLine = global.BN_OFFICE && global.BN_OFFICE.parseCsvLine
+      ? (s) => global.BN_OFFICE.parseCsvLine(s, delim || ',')
+      : (s) => String(s || '').split(delim || ',');
+    const colLbl = global.BN_OFFICE && global.BN_OFFICE.colLetter
+      ? global.BN_OFFICE.colLetter
+      : (idx) => String.fromCharCode(65 + (idx % 26));
+    if (!rows.length) return `<div style="padding:28px;text-align:center;opacity:0.6;">No matching lines.</div>`;
+
+    const parsed = rows.map((r) => ({
+      row: r,
+      lCells: r.type === 'add' ? [] : parseLine(r.left),
+      rCells: r.type === 'rem' ? [] : parseLine(r.right)
+    }));
+    let maxCols = 1;
+    parsed.forEach((p) => { maxCols = Math.max(maxCols, p.lCells.length, p.rCells.length); });
+    maxCols = Math.min(24, maxCols);
+
+    let colHdrsL = '<th class="diff-ln">#</th>';
+    let colHdrsR = '<th class="diff-ln">#</th>';
+    for (let c = 0; c < maxCols; c++) {
+      const ch = colLbl(c);
+      colHdrsL += `<th>${ch}</th>`;
+      colHdrsR += `<th>${ch}</th>`;
+    }
+    const banner = (leftLabel || rightLabel)
+      ? `<tr><th class="csv-side-banner" colspan="${maxCols + 1}">${esc(leftLabel || 'Left')}</th>` +
+        (withTransfers ? `<th class="diff-mid"></th>` : '') +
+        `<th class="csv-side-banner" colspan="${maxCols + 1}">${esc(rightLabel || 'Right')}</th></tr>`
+      : '';
+
+    let diffCounter = 0;
+    const trs = parsed.map((p, idx) => {
+      const r = p.row;
+      const isDiff = r.type !== 'same';
+      const isActive = isDiff && diffCounter === activeDiffPos;
+      if (isDiff) diffCounter++;
+      let lTds = '', rTds = '';
+      for (let c = 0; c < maxCols; c++) {
+        const lv = c < p.lCells.length ? p.lCells[c] : '';
+        const rv = c < p.rCells.length ? p.rCells[c] : '';
+        const diffCell = r.type === 'mod' && lv !== rv;
+        const lCls = r.type === 'rem' ? 'csv-cell-rem' : diffCell ? 'csv-cell-del' : '';
+        const rCls = r.type === 'add' ? 'csv-cell-add' : diffCell ? 'csv-cell-ins' : '';
+        lTds += `<td class="${lCls}" title="${esc(lv)}">${esc(lv)}</td>`;
+        rTds += `<td class="${rCls}" title="${esc(rv)}">${esc(rv)}</td>`;
+      }
+      const midCell = withTransfers
+        ? `<td class="diff-mid">${isDiff
+            ? `<button type="button" class="diff-xfer-btn" data-xfer="lr" data-ridx="${idx}" title="Left → Right">→</button>` +
+              `<button type="button" class="diff-xfer-btn" data-xfer="rl" data-ridx="${idx}" title="Right → Left">←</button>`
+            : '·'}</td>`
+        : '';
+      return `<tr class="diff-row-${r.type} ${isActive ? 'diff-row-active' : ''}" data-diff-row="${isDiff ? '1' : '0'}">` +
+        `<td class="diff-ln">${r.lIdx >= 0 ? r.lIdx + 1 : ''}</td>${lTds}` +
+        midCell +
+        `<td class="diff-ln">${r.rIdx >= 0 ? r.rIdx + 1 : ''}</td>${rTds}</tr>`;
+    }).join('');
+
+    return `<table class="csv-diff-table"><thead>${banner}<tr>${colHdrsL}${withTransfers ? '<th class="diff-mid">↔</th>' : ''}${colHdrsR}</tr></thead><tbody>${trs}</tbody></table>`;
   }
 
   function renderNotesDiffTable(rows, activeDiffPos) {
@@ -836,12 +970,12 @@
     const buf = await file.arrayBuffer();
     const u8 = new Uint8Array(buf);
     if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) {
-      return new TextDecoder('utf-16le').decode(u8.subarray(2));
+      return new TextDecoder('utf-16le').decode(u8.subarray(2)).replace(/^\uFEFF/, '');
     }
     if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) {
-      return new TextDecoder('utf-16be').decode(u8.subarray(2));
+      return new TextDecoder('utf-16be').decode(u8.subarray(2)).replace(/^\uFEFF/, '');
     }
-    return new TextDecoder('utf-8', { fatal: false }).decode(u8);
+    return new TextDecoder('utf-8', { fatal: false }).decode(u8).replace(/^\uFEFF/, '');
   }
 
   function updateNotesTitle(job, callbacks) {
@@ -915,6 +1049,9 @@
     }));
     container.querySelectorAll('[data-cfilter]').forEach((b) => b.addEventListener('click', () => {
       job.filter = b.getAttribute('data-cfilter'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
+    }));
+    container.querySelectorAll('[data-csvmode]').forEach((b) => b.addEventListener('click', () => {
+      job.csvViewMode = b.getAttribute('data-csvmode'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
     }));
 
     // Drag & drop onto the compare body (left / right half). Folders switch to folder mode automatically.
@@ -1120,6 +1257,8 @@
     createFolderCompareFromDrop,
     ensureNoteForDroppedFile,
     hasUnsavedDrafts,
-    saveDrafts
+    saveDrafts,
+    isCsvExt,
+    renderCsvDiffTable
   };
 })(window);

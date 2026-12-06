@@ -3,6 +3,7 @@
    ========================================================================== */
 
 .editor-scroll {
+  position: relative; z-index: 2;
   flex: 1; overflow-y: auto; overflow-x: hidden;
   padding: 50px var(--canvas-margin-x, 16px) 64px var(--canvas-margin-x, 16px);
   display: flex; justify-content: center;
@@ -18,7 +19,7 @@
 
 .editor-column { width: 100%; max-width: var(--canvas-max-width); display: flex; flex-direction: column; gap: 6px; min-height: 100%; }
 .note-title-input {
-  width: 100%; border: none; outline: none; background: transparent; color: var(--canvas-text);
+  width: 100%; border: none; outline: none; background: transparent; color: var(--note-text-color, var(--canvas-text));
   font-family: var(--canvas-font); font-size: calc(var(--canvas-font-size) * 1.62);
   font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; padding: 2px 0 4px 0; user-select: text;
 }
@@ -131,7 +132,7 @@ body.no-word-wrap .editor-textarea {
 .editor-mirror mark.bn-hl.active { background: var(--hl-active-bg); box-shadow: 0 0 0 1.5px #f97316; }
 
 /* Code Syntax Highlighting (.bat/.cmd/.ps1/.reg/.json) */
-.editor-stage.syntax-active .editor-mirror { color: var(--canvas-text); }
+.editor-stage.syntax-active .editor-mirror { color: var(--note-text-color, var(--canvas-text)); }
 .editor-stage.syntax-active .editor-textarea { color: transparent; caret-color: var(--caret-color); }
 /* Color only: the textarea is transparent over this mirror, so bold/italic would shift glyphs away from the caret */
 .syn-kw { color: #c084fc; }
@@ -161,7 +162,7 @@ body.no-word-wrap .editor-textarea {
 
 .editor-textarea {
   position: relative; z-index: 2; border: none; outline: none; resize: none; overflow: hidden;
-  background: transparent; color: var(--canvas-text); caret-color: var(--caret-color); user-select: text;
+  background: transparent; color: var(--note-text-color, var(--canvas-text)); caret-color: var(--caret-color); user-select: text;
 }
 .editor-textarea::placeholder { color: var(--canvas-muted); opacity: 0.58; }
 body:not(.anim-off) .editor-textarea.custom-caret-active { caret-color: transparent; }
@@ -238,6 +239,91 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .slash-item:hover, .slash-item.active { background: var(--accent-soft); color: var(--accent); }
 .slash-item code { font-family: var(--font-mono); font-size: 11px; opacity: 0.7; }
 @keyframes bnPopIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }
+/* Interactive Spreadsheet Grid (.xlsx / .csv / /grid) */
+.note-grid-section {
+  display: flex; flex-direction: column; gap: 6px;
+  margin: 4px 0 10px 0; padding: 8px;
+  border-radius: 12px; border: 1px solid var(--canvas-border);
+  background: rgba(128, 128, 128, 0.08);
+  backdrop-filter: blur(8px);
+}
+.bn-grid-toolbar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
+}
+.bn-grid-toolbar-group {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+}
+.bn-grid-btn {
+  height: 25px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid var(--canvas-border); background: rgba(128, 128, 128, 0.12);
+  color: var(--canvas-text); font-family: var(--font-ui); font-size: 11px; font-weight: 550;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.bn-grid-btn:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.bn-grid-btn.danger:hover { background: rgba(255, 107, 114, 0.16); border-color: var(--danger); color: var(--danger); }
+.bn-grid-scroll {
+  max-height: 55vh; overflow: auto;
+  border-radius: 8px; border: 1px solid var(--canvas-border);
+  background: rgba(128, 128, 128, 0.04);
+}
+.bn-grid-table {
+  border-collapse: collapse; table-layout: fixed; min-width: 100%;
+  font-family: var(--canvas-font); font-size: 12.5px;
+}
+.bn-grid-table th, .bn-grid-table td {
+  border: 1px solid var(--canvas-border); padding: 0; min-width: 96px; height: 28px;
+}
+.bn-grid-corner {
+  position: sticky; top: 0; left: 0; z-index: 4;
+  min-width: 38px !important; width: 38px;
+  background: var(--shell-bg-solid); color: var(--canvas-muted);
+  font-family: var(--font-mono); font-size: 10.5px; text-align: center;
+}
+.bn-grid-col-hdr {
+  position: sticky; top: 0; z-index: 3;
+  background: var(--shell-bg-solid); color: var(--sidebar-text);
+  font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+  text-align: center; user-select: none;
+}
+[data-theme="light"] .bn-grid-col-hdr,
+[data-theme="light"] .bn-grid-row-hdr,
+[data-theme="light"] .bn-grid-corner {
+  background: #e9eef5; color: #334155;
+}
+.bn-grid-row-hdr {
+  position: sticky; left: 0; z-index: 2;
+  min-width: 38px !important; width: 38px;
+  background: var(--shell-bg-solid); color: var(--sidebar-muted);
+  font-family: var(--font-mono); font-size: 11px; text-align: center; user-select: none;
+}
+.bn-grid-cell-input {
+  width: 100%; height: 28px; border: none; outline: none; padding: 0 7px;
+  background: transparent; color: var(--note-text-color, var(--canvas-text));
+  font-family: var(--canvas-font); font-size: 12.5px; user-select: text;
+}
+.bn-grid-cell-input:focus {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.bn-grid-tabs {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+}
+.bn-grid-tab {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 24px; padding: 0 9px; border-radius: 6px;
+  border: 1px solid var(--canvas-border); background: rgba(128, 128, 128, 0.10);
+  color: var(--canvas-text); font-size: 11.5px; cursor: pointer;
+}
+.bn-grid-tab.active {
+  background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600;
+}
+.bn-grid-tab-close {
+  border: none; background: transparent; color: inherit; cursor: pointer;
+  padding: 0 2px; font-size: 12px; opacity: 0.7; line-height: 1;
+}
+.bn-grid-tab-close:hover { opacity: 1; color: var(--danger); }
+
 @media (max-width: 768px) {
   .editor-scroll { padding-top: 56px; }
 }

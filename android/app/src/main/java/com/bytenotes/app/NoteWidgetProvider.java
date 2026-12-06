@@ -7,8 +7,17 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.os.Build;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
@@ -116,6 +125,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                     slim.put("title", n.optString("title", ""));
                     slim.put("content", n.optString("content", ""));
                     slim.put("missing", n.optBoolean("missing", false));
+                    slim.put("useCustomBg", n.optBoolean("useCustomBg", false));
                     ed.putString("n_" + id, slim.toString());
                 }
             }
@@ -158,10 +168,24 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         double opacity = Math.max(0.4, Math.min(1.0, theme.optDouble("opacity", 0.96)));
         float fontSize = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 14)));
         boolean showTitle = theme.optBoolean("showTitle", true);
+        String customBgB64 = theme.optString("customBgBase64", "");
+        double customBgOp = Math.max(0.05, Math.min(1.0, theme.optDouble("customBgOpacity", 0.45)));
+        boolean noteUsesCustomBg = "custom".equals(theme.optString("bgStyle", "")) || (note != null && note.optBoolean("useCustomBg", false));
 
         RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_note);
-        rv.setInt(R.id.widget_bg, "setColorFilter", bg);
-        rv.setInt(R.id.widget_bg, "setImageAlpha", (int) Math.round(opacity * 255));
+        Bitmap customBmp = null;
+        if (noteUsesCustomBg && !customBgB64.isEmpty()) {
+            customBmp = buildCustomBgBitmap(ctx, customBgB64, bg, customBgOp, opacity);
+        }
+        if (customBmp != null) {
+            rv.setImageViewBitmap(R.id.widget_bg, customBmp);
+            rv.setInt(R.id.widget_bg, "setColorFilter", 0);
+            rv.setInt(R.id.widget_bg, "setImageAlpha", 255);
+        } else {
+            rv.setImageViewResource(R.id.widget_bg, R.drawable.widget_bg);
+            rv.setInt(R.id.widget_bg, "setColorFilter", bg);
+            rv.setInt(R.id.widget_bg, "setImageAlpha", (int) Math.round(opacity * 255));
+        }
         rv.setInt(R.id.widget_divider, "setBackgroundColor", border);
         rv.setTextColor(R.id.widget_title, fg);
         rv.setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, fontSize + 2);
@@ -198,6 +222,52 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         PendingIntent pi = PendingIntent.getActivity(ctx, widgetId, intent, flags);
         rv.setOnClickPendingIntent(R.id.widget_root, pi);
         mgr.updateAppWidget(widgetId, rv);
+    }
+
+    private static Bitmap buildCustomBgBitmap(Context ctx, String b64, int baseBg, double customOp, double winOp) {
+        try {
+            byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+            Bitmap src = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+            if (src == null) return null;
+            int outW = 360, outH = 260;
+            Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            float density = ctx.getResources().getDisplayMetrics().density;
+            float radius = 16f * density;
+
+            Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            maskPaint.setColor(Color.WHITE);
+            c.drawRoundRect(new RectF(0, 0, outW, outH), radius, radius, maskPaint);
+
+            Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bgPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+            bgPaint.setColor(baseBg);
+            c.drawRect(0, 0, outW, outH, bgPaint);
+
+            float scale = Math.max((float) outW / src.getWidth(), (float) outH / src.getHeight());
+            int sw = Math.round(src.getWidth() * scale);
+            int sh = Math.round(src.getHeight() * scale);
+            int left = (outW - sw) / 2;
+            int top = (outH - sh) / 2;
+            Paint imgPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            imgPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP));
+            imgPaint.setAlpha((int) Math.round(customOp * 255));
+            c.drawBitmap(src, new Rect(0, 0, src.getWidth(), src.getHeight()), new Rect(left, top, left + sw, top + sh), imgPaint);
+            src.recycle();
+
+            if (winOp < 0.999) {
+                Bitmap alphaOut = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+                Canvas ac = new Canvas(alphaOut);
+                Paint ap = new Paint(Paint.ANTI_ALIAS_FLAG);
+                ap.setAlpha((int) Math.round(winOp * 255));
+                ac.drawBitmap(out, 0, 0, ap);
+                out.recycle();
+                return alphaOut;
+            }
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** Asks the launcher to pin a new widget that shows noteId (Android 8+ launchers that support it). */
