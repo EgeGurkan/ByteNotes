@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -488,13 +489,16 @@ public sealed class MainForm : Form
                 }
                 case "loadState":
                 {
-                    var json = File.Exists(_stateFile) ? await File.ReadAllTextAsync(_stateFile, Encoding.UTF8) : null;
+                    var rawJson = File.Exists(_stateFile) ? await File.ReadAllTextAsync(_stateFile, Encoding.UTF8) : null;
+                    var json = rawJson != null ? UnprotectSecretsInStateJson(rawJson) : null;
                     SendBridgeReply(id, true, new { json });
                     break;
                 }
                 case "saveState":
                 {
-                    await File.WriteAllTextAsync(_stateFile, payload.GetProperty("json").GetString() ?? "{}", Encoding.UTF8);
+                    var rawJson = payload.GetProperty("json").GetString() ?? "{}";
+                    var protectedJson = ProtectSecretsInStateJson(rawJson);
+                    await File.WriteAllTextAsync(_stateFile, protectedJson, Encoding.UTF8);
                     SendBridgeReply(id, true, new { saved = true });
                     break;
                 }
@@ -749,6 +753,59 @@ public sealed class MainForm : Form
     private static string Base64UrlEncode(byte[] bytes) =>
         Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
+    private static string ProtectSecretsInStateJson(string json)
+    {
+        try
+        {
+            var node = JsonNode.Parse(json);
+            if (node is JsonObject root && root["google"] is JsonObject google)
+            {
+                foreach (var key in new[] { "accessToken", "clientSecret" })
+                {
+                    var val = google[key]?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(val) && !val.StartsWith("dpapi:", StringComparison.Ordinal))
+                    {
+                        var encrypted = ProtectedData.Protect(Encoding.UTF8.GetBytes(val), null, DataProtectionScope.CurrentUser);
+                        google[key] = "dpapi:" + Convert.ToBase64String(encrypted);
+                    }
+                }
+            }
+            return node?.ToJsonString() ?? json;
+        }
+        catch { return json; }
+    }
+
+    private static string UnprotectSecretsInStateJson(string json)
+    {
+        try
+        {
+            var node = JsonNode.Parse(json);
+            if (node is JsonObject root && root["google"] is JsonObject google)
+            {
+                foreach (var key in new[] { "accessToken", "clientSecret" })
+                {
+                    var val = google[key]?.GetValue<string>();
+                    if (!string.IsNullOrEmpty(val) && val.StartsWith("dpapi:", StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            var cipherBytes = Convert.FromBase64String(val.Substring(6));
+                            var plainBytes = ProtectedData.Unprotect(cipherBytes, null, DataProtectionScope.CurrentUser);
+                            google[key] = Encoding.UTF8.GetString(plainBytes);
+                        }
+                        catch
+                        {
+                            // Opened under another Windows user/PC -> safe empty fallback
+                            google[key] = "";
+                        }
+                    }
+                }
+            }
+            return node?.ToJsonString() ?? json;
+        }
+        catch { return json; }
+    }
+
     private async Task<object> RunLoopbackGoogleOAuthPkceAsync(string clientId, string scopes, string clientSecret)
     {
         int port = GetFreeLoopbackPort();
@@ -758,6 +815,10 @@ public sealed class MainForm : Form
         RandomNumberGenerator.Fill(verifierBytes);
         string codeVerifier = Base64UrlEncode(verifierBytes);
         string codeChallenge = Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)));
+
+        var stateBytes = new byte[16];
+        RandomNumberGenerator.Fill(stateBytes);
+        string expectedState = Convert.ToHexString(stateBytes).ToLowerInvariant();
 
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -769,6 +830,7 @@ public sealed class MainForm : Form
             $"&redirect_uri={Uri.EscapeDataString(redirectUri)}" +
             "&response_type=code" +
             $"&scope={Uri.EscapeDataString(scopes)}" +
+            $"&state={Uri.EscapeDataString(expectedState)}" +
             $"&code_challenge={Uri.EscapeDataString(codeChallenge)}" +
             "&code_challenge_method=S256" +
             "&access_type=offline&prompt=consent";
@@ -783,8 +845,12 @@ public sealed class MainForm : Form
             var ctx = await listener.GetContextAsync().WaitAsync(cts.Token);
             var code = ctx.Request.QueryString["code"] ?? "";
             var err = ctx.Request.QueryString["error"] ?? "";
+            var returnedState = ctx.Request.QueryString["state"] ?? "";
+            bool stateValid = !string.IsNullOrEmpty(returnedState) && string.Equals(returnedState, expectedState, StringComparison.Ordinal);
 
-            string html = string.IsNullOrEmpty(code)
+            string html = !stateValid
+                ? "<html><body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;'><h3>Sign-in blocked: OAuth state mismatch (CSRF protection).</h3></body></html>"
+                : string.IsNullOrEmpty(code)
                 ? $"<html><body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;'><h3>Sign-in cancelled or failed ({WebUtility.HtmlEncode(err)}).</h3></body></html>"
                 : "<html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;'><h3>Signed in to Byte Notes! You may close this tab.</h3></body></html>";
             var outBytes = Encoding.UTF8.GetBytes(html);
@@ -793,6 +859,8 @@ public sealed class MainForm : Form
             ctx.Response.Close();
             listener.Stop();
 
+            if (!stateValid)
+                throw new InvalidOperationException("Google OAuth state mismatch (CSRF protection triggered).");
             if (string.IsNullOrEmpty(code))
                 throw new InvalidOperationException("Google OAuth failed: " + (string.IsNullOrEmpty(err) ? "no authorization code returned." : err));
 
