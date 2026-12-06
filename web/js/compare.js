@@ -467,6 +467,18 @@
     }
   }
 
+  async function decodeFileSmartText(file) {
+    const buf = await file.arrayBuffer();
+    const u8 = new Uint8Array(buf);
+    if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) {
+      return new TextDecoder('utf-16le').decode(u8.subarray(2));
+    }
+    if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) {
+      return new TextDecoder('utf-16be').decode(u8.subarray(2));
+    }
+    return new TextDecoder('utf-8', { fatal: false }).decode(u8);
+  }
+
   function bindCompareEvents(container, job, diffRows, visibleRows, leftNote, rightNote, callbacks) {
     const rt = getRuntime(job.id);
     container.querySelectorAll('[data-cmode]').forEach((b) => b.addEventListener('click', () => {
@@ -535,6 +547,72 @@
       container.querySelectorAll('[data-xfer]').forEach((b) => {
         b.addEventListener('click', () => applyNoteTransfer(job, leftNote, rightNote, visibleRows[Number(b.getAttribute('data-ridx'))], b.getAttribute('data-xfer'), callbacks));
       });
+
+      // #9 & #15: Side-specific Drag & Drop onto Compare Left or Right pane (NEVER opens as separate note!)
+      const bodyScroll = container.querySelector('#compareBodyScroll');
+      if (bodyScroll) {
+        const t = global.BN_I18N.t;
+        const detectSide = (ev) => {
+          const rect = bodyScroll.getBoundingClientRect();
+          return (ev.clientX < rect.left + rect.width / 2) ? 'left' : 'right';
+        };
+        const clearDragSide = () => {
+          bodyScroll.classList.remove('drag-side-left', 'drag-side-right');
+          bodyScroll.removeAttribute('data-drop-label');
+        };
+        bodyScroll.addEventListener('dragover', (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          const side = detectSide(ev);
+          bodyScroll.classList.toggle('drag-side-left', side === 'left');
+          bodyScroll.classList.toggle('drag-side-right', side === 'right');
+          bodyScroll.setAttribute('data-drop-label', side === 'left' ? t('cmpDropLeftHint') : t('cmpDropRightHint'));
+        });
+        bodyScroll.addEventListener('dragleave', (ev) => {
+          if (!bodyScroll.contains(ev.relatedTarget)) clearDragSide();
+        });
+        bodyScroll.addEventListener('drop', async (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          const side = detectSide(ev);
+          clearDragSide();
+
+          const currentSideNote = side === 'left' ? leftNote : rightNote;
+          const loadIntoSide = async (newNoteId) => {
+            if (side === 'left') job.leftNoteId = newNoteId;
+            else job.rightNoteId = newNoteId;
+            updateTitle();
+            renderCompareView(job, callbacks);
+          };
+
+          const performReplace = async () => {
+            const plain = ev.dataTransfer && ev.dataTransfer.getData ? ev.dataTransfer.getData('text/plain') : '';
+            if (plain && plain.startsWith('note:')) {
+              const draggedId = plain.slice(5);
+              if (global.BN_STORAGE.getNoteById(draggedId)) {
+                await loadIntoSide(draggedId);
+                return;
+              }
+            }
+            const files = ev.dataTransfer && ev.dataTransfer.files;
+            if (files && files.length) {
+              const f = files[0];
+              const text = await decodeFileSmartText(f);
+              const dot = f.name.lastIndexOf('.');
+              const ext = dot !== -1 ? f.name.slice(dot).toLowerCase() : '';
+              const tempNote = global.BN_STORAGE.createNote({
+                title: f.name, content: text, isLocalOnly: true, fileExt: ext, dirty: false, select: false
+              });
+              if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
+              await loadIntoSide(tempNote.id);
+            }
+          };
+
+          if (currentSideNote && currentSideNote.dirty && callbacks && typeof callbacks.onConfirmReplaceUnsaved === 'function') {
+            callbacks.onConfirmReplaceUnsaved(currentSideNote, performReplace);
+          } else {
+            await performReplace();
+          }
+        });
+      }
     } else {
       const fSearch = container.querySelector('#cmpFolderSearch');
       fSearch.addEventListener('input', () => { job.folderSearch = fSearch.value; renderCompareView(job, callbacks); });
@@ -626,6 +704,7 @@
 
   global.BN_COMPARE = {
     sha256Hex,
+    decodeFileSmartText,
     computeLineDiff,
     computeWordDiffHtml,
     loadFolderSide,

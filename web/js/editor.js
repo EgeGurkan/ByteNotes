@@ -7,6 +7,7 @@
   'use strict';
 
   const SLASH_COMMANDS = [
+    { id: 'remind', trigger: '/remind', aliases: ['/hatirlat'], labelKey: 'slashRemind', action: 'remind' },
     { id: 'code', trigger: '/code', labelKey: 'slashCode', insert: '```\n\n```', cursorOffset: -4 },
     { id: 'todo', trigger: '/todo', labelKey: 'slashTodo', insert: '- [ ] ', cursorOffset: 0 },
     { id: 'h1', trigger: '/h1', labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
@@ -16,15 +17,72 @@
     { id: 'date', trigger: '/date', labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 }
   ];
 
-  let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage;
-  let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null;
+  let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter;
+  let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
-  let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null;
+  let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onTwoFilesDropped = null, onSingleFileDropped = null;
+
+  function detectCodeLang(note, text) {
+    const ext = ((note && note.fileExt) || '').toLowerCase();
+    const title = ((note && note.title) || '').toLowerCase();
+    if (ext === '.bat' || ext === '.cmd' || title.endsWith('.bat') || title.endsWith('.cmd')) return 'bat';
+    if (ext === '.ps1' || title.endsWith('.ps1')) return 'ps1';
+    if (ext === '.reg' || title.endsWith('.reg')) return 'reg';
+    if (ext === '.json' || title.endsWith('.json')) return 'json';
+    const head = String(text || '').trimStart().slice(0, 120);
+    if (/^Windows Registry Editor Version/i.test(head)) return 'reg';
+    if (/^@?echo\s+off/i.test(head)) return 'bat';
+    return '';
+  }
+
+  function highlightCodeHtml(text, lang) {
+    const esc = global.BN_SEARCH.escapeHtml;
+    const lines = String(text || '').split('\n');
+    return lines.map((line) => {
+      if (lang === 'bat') {
+        if (/^\s*(rem\b|::)/i.test(line)) return `<span class="syn-com">${esc(line)}</span>`;
+        if (/^\s*:[A-Za-z0-9_.-]+/.test(line)) return `<span class="syn-sec">${esc(line)}</span>`;
+        let h = esc(line);
+        h = h.replace(/(&quot;.*?&quot;)/g, '<span class="syn-str">$1</span>');
+        h = h.replace(/(%[A-Za-z0-9_~]+%|![A-Za-z0-9_]+!)/g, '<span class="syn-var">$1</span>');
+        h = h.replace(/\b(echo|off|on|set|setlocal|endlocal|if|else|for|in|do|goto|call|exit|chcp|pause|cls|cd|dir|copy|xcopy|robocopy|del|mkdir|rmdir|start|title|color)\b/gi, '<span class="syn-kw">$1</span>');
+        return h;
+      }
+      if (lang === 'ps1') {
+        if (/^\s*#/.test(line)) return `<span class="syn-com">${esc(line)}</span>`;
+        let h = esc(line);
+        h = h.replace(/(&quot;.*?&quot;|&#39;.*?&#39;)/g, '<span class="syn-str">$1</span>');
+        h = h.replace(/(\$[A-Za-z0-9_:]+)/g, '<span class="syn-var">$1</span>');
+        h = h.replace(/\b(function|param|if|else|elseif|foreach|for|while|switch|try|catch|finally|return|break|continue|Write-Host|Write-Output|Get-Item|Set-Item|Get-ChildItem|New-Item|Remove-Item|Start-Process|Invoke-RestMethod)\b/gi, '<span class="syn-kw">$1</span>');
+        return h;
+      }
+      if (lang === 'reg') {
+        if (/^\s*;/.test(line)) return `<span class="syn-com">${esc(line)}</span>`;
+        if (/^\s*\[.*\]\s*$/.test(line)) return `<span class="syn-sec">${esc(line)}</span>`;
+        let h = esc(line);
+        h = h.replace(/(&quot;.*?&quot;)/g, '<span class="syn-str">$1</span>');
+        h = h.replace(/\b(dword|qword|hex|hex\([0-9a-f]+\)):/gi, '<span class="syn-kw">$1:</span>');
+        return h;
+      }
+      if (lang === 'json') {
+        let h = esc(line);
+        h = h.replace(/(&quot;(?:\\.|[^&])*?&quot;)(\s*:)/g, '<span class="syn-var">$1</span>$2');
+        h = h.replace(/(:\s*)(&quot;(?:\\.|[^&])*?&quot;)/g, '$1<span class="syn-str">$2</span>');
+        h = h.replace(/\b(true|false|null)\b/g, '<span class="syn-kw">$1</span>');
+        h = h.replace(/(:\s*)(-?\d+(?:\.\d+)?)/g, '$1<span class="syn-num">$2</span>');
+        return h;
+      }
+      return esc(line);
+    }).join('\n') + '\n';
+  }
 
   function init(callbacks) {
     onContentChanged = callbacks && callbacks.onChange;
     onMediaAdded = callbacks && callbacks.onMediaAdded;
     onMediaUpdated = callbacks && callbacks.onMediaUpdated;
+    onOpenReminder = callbacks && callbacks.onOpenReminder;
+    onTwoFilesDropped = callbacks && callbacks.onTwoFilesDropped;
+    onSingleFileDropped = callbacks && callbacks.onSingleFileDropped;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -36,6 +94,7 @@
     searchCountEl = document.getElementById('editorSearchCount');
     mediaLayer = document.getElementById('noteMediaLayer');
     editorStage = document.getElementById('editorStage');
+    lineGutter = document.getElementById('lineNumberGutter');
 
     textarea.addEventListener('input', handleInput);
     textarea.addEventListener('keydown', handleKeyDown);
@@ -70,8 +129,9 @@
     editorStage.addEventListener('drop', (e) => {
       const files = e.dataTransfer && e.dataTransfer.files;
       if (!files || !files.length) return;
-      const imgs = Array.from(files).filter((f) => f.type && f.type.startsWith('image/'));
-      if (imgs.length && typeof onMediaAdded === 'function') {
+      const arr = Array.from(files);
+      const imgs = arr.filter((f) => f.type && f.type.startsWith('image/'));
+      if (imgs.length === arr.length && typeof onMediaAdded === 'function') {
         e.preventDefault();
         const rect = editorStage.getBoundingClientRect();
         const dropX = Math.max(12, Math.round(e.clientX - rect.left - 110));
@@ -79,9 +139,20 @@
         onMediaAdded(imgs, dropX, dropY);
         return;
       }
+      // #11: Dropping 2 files at once prompts Compare vs Open Both Separately
+      if (arr.length === 2 && typeof onTwoFilesDropped === 'function') {
+        e.preventDefault();
+        onTwoFilesDropped(arr);
+        return;
+      }
       if (global.BN_BRIDGE.isDesktop && global.chrome && global.chrome.webview && typeof global.chrome.webview.postMessageWithAdditionalObjects === 'function') {
         e.preventDefault();
         global.chrome.webview.postMessageWithAdditionalObjects(JSON.stringify({ action: 'osDrop', target: 'editor' }), files);
+        return;
+      }
+      if (arr.length >= 1 && typeof onSingleFileDropped === 'function') {
+        e.preventDefault();
+        arr.forEach((f) => onSingleFileDropped(f));
       }
     });
 
@@ -109,25 +180,44 @@
     mirror.style.height = minH + 'px';
   }
 
+  function updateLineNumbers() {
+    if (!lineGutter) return;
+    const count = (textarea.value || '').split('\n').length;
+    const nums = [];
+    for (let i = 1; i <= count; i++) nums.push(String(i));
+    lineGutter.textContent = nums.join('\n');
+  }
+
   function updateTelemetry() {
     const val = textarea.value || '';
     const bytes = new TextEncoder().encode(val).length;
     const lines = val ? val.split('\n').length : 1;
     const words = val.trim() ? val.trim().split(/\s+/).length : 0;
-    telemetryEl.textContent = `UTF-8 · ${bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B'} · ${lines} ln · ${words} w`;
+    const langTag = activeCodeLang ? ` · ${activeCodeLang.toUpperCase()}` : '';
+    telemetryEl.textContent = `UTF-8${langTag} · ${bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B'} · ${lines} ln · ${words} w`;
+    updateLineNumbers();
   }
 
   function renderMirror() {
-    const res = global.BN_SEARCH.buildEditorHighlightHtml(textarea.value, currentQuery, activeMatchIdx);
-    mirror.innerHTML = res.html;
-    matchCount = res.count;
     if (currentQuery && currentQuery.trim()) {
+      editorStage.classList.remove('syntax-active');
+      const res = global.BN_SEARCH.buildEditorHighlightHtml(textarea.value, currentQuery, activeMatchIdx);
+      mirror.innerHTML = res.html;
+      matchCount = res.count;
       searchBar.classList.add('visible');
       document.getElementById('canvasTopbar').classList.add('force-visible');
       searchCountEl.textContent = matchCount > 0 ? `${activeMatchIdx + 1}/${matchCount}` : '0/0';
     } else {
+      matchCount = 0;
       searchBar.classList.remove('visible');
       document.getElementById('canvasTopbar').classList.remove('force-visible');
+      if (activeCodeLang) {
+        editorStage.classList.add('syntax-active');
+        mirror.innerHTML = highlightCodeHtml(textarea.value, activeCodeLang);
+      } else {
+        editorStage.classList.remove('syntax-active');
+        mirror.innerHTML = '';
+      }
     }
   }
 
@@ -191,10 +281,11 @@
 
   function checkSlashTrigger() {
     const pos = textarea.selectionStart;
-    const match = textarea.value.slice(0, pos).match(/(?:^|\s)(\/[a-z0-9]*)$/i);
+    const match = textarea.value.slice(0, pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöç]*)$/i);
     if (!match) { closeSlashMenu(); return; }
     slashStartPos = pos - match[1].length;
-    filteredSlash = SLASH_COMMANDS.filter((c) => c.trigger.startsWith(match[1].toLowerCase()));
+    const q = match[1].toLowerCase();
+    filteredSlash = SLASH_COMMANDS.filter((c) => c.trigger.startsWith(q) || (c.aliases && c.aliases.some((a) => a.startsWith(q))));
     if (!filteredSlash.length) { closeSlashMenu(); return; }
     slashOpen = true;
     slashSelectedIdx = Math.min(slashSelectedIdx, filteredSlash.length - 1);
@@ -214,6 +305,14 @@
   function applySlashCommand(cmd) {
     if (!cmd) return;
     const pos = textarea.selectionStart;
+    if (cmd.action === 'remind') {
+      const before = textarea.value.slice(0, slashStartPos);
+      textarea.value = before + textarea.value.slice(pos);
+      textarea.setSelectionRange(before.length, before.length);
+      closeSlashMenu(); handleInput();
+      if (typeof onOpenReminder === 'function') onOpenReminder();
+      return;
+    }
     const insertion = typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert;
     const before = textarea.value.slice(0, slashStartPos);
     textarea.value = before + insertion + textarea.value.slice(pos);
@@ -334,6 +433,7 @@
 
   function loadValue(content, query, note) {
     textarea.value = content || ''; currentQuery = query || ''; activeMatchIdx = 0;
+    activeCodeLang = detectCodeLang(note, content);
     renderMedia(note);
     autoResize(); renderMirror(); updateTelemetry(); updateCaretPosition();
     if (currentQuery && matchCount > 0) setTimeout(scrollToActiveMatch, 60);
