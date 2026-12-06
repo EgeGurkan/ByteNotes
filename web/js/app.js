@@ -25,12 +25,13 @@
     { tag: 'Evernote', provider: 'evernote' }
   ];
   const COLOR_PRESETS = ['auto', '#1b1f24', '#2a241d', '#e8edf4', '#63b3ff', '#4ade80', '#f59e0b', '#f472b6'];
-  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.bat', '.cmd', '.ps1', '.reg'];
+  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.xml', '.bat', '.cmd', '.ps1', '.reg'];
+  const WEB_COOKIE_DISMISSED_KEY = 'bytenotes_web_cookie_dismissed';
 
   let searchQuery = '', editSyncTimer = null, localFileSaveTimer = null, periodicSyncTimer = null, popupTimer = null;
   let settingsTab = 'appearance', styleScope = 'global', pendingImportService = '', isSyncing = false, recordingHotkey = false;
   let dragPayload = null; // { kind: 'note'|'group', id: string }
-  let webBannerDismissed = false;
+  let webBannerDismissed = (function () { try { return localStorage.getItem(WEB_COOKIE_DISMISSED_KEY) === '1'; } catch (_) { return false; } })();
   const isPureWebMode = !global.BN_BRIDGE.isDesktop && !global.BN_BRIDGE.isAndroid;
 
   const $ = (id) => document.getElementById(id);
@@ -67,6 +68,9 @@
     if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
     if (!state.onboarded) openOnboardingModal('choose');
     global.BN_BRIDGE.notifyWebReady();
+    if (state.mode === 'sync' && state.google && state.google.accessToken) {
+      runFullSync(false);
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -101,6 +105,18 @@
     $('btnSettings').addEventListener('click', () => openSettingsModal('appearance'));
     $('zenRevealBtn').addEventListener('click', toggleSidebar);
     $('btnToggleSidebar').addEventListener('click', toggleSidebar);
+    if ($('btnSidebarCloseMobile')) $('btnSidebarCloseMobile').addEventListener('click', toggleSidebar);
+    if ($('mobileSidebarScrim')) $('mobileSidebarScrim').addEventListener('click', () => {
+      if (!global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+    });
+    if ($('btnMobileActionsToggle')) {
+      $('btnMobileActionsToggle').addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const tb = $('canvasTopbar');
+        const open = tb.classList.toggle('mobile-actions-open');
+        $('btnMobileActionsToggle').textContent = open ? '✕' : '⋯';
+      });
+    }
 
     // Canvas Topbar Note Actions
     $('btnNoteFolder').addEventListener('click', openGroupPickerDialog);
@@ -185,8 +201,15 @@
       });
     }
 
-    // Close context menu / note IO menu on outside click
-    document.addEventListener('click', () => { closeContextMenu(); closeNoteIoMenu(); });
+    // Close context menu / note IO menu / mobile topbar actions on outside click
+    document.addEventListener('click', (ev) => {
+      closeContextMenu(); closeNoteIoMenu();
+      const tb = $('canvasTopbar');
+      if (tb && tb.classList.contains('mobile-actions-open') && !ev.target.closest('#canvasTopbar')) {
+        tb.classList.remove('mobile-actions-open');
+        if ($('btnMobileActionsToggle')) $('btnMobileActionsToggle').textContent = '⋯';
+      }
+    });
     $('btnSyncPopupClose').addEventListener('click', hideMiniPopup);
 
     // Web / GitHub Pages Cookie & Data-Loss Warning Banner actions
@@ -196,6 +219,7 @@
     if ($('btnWebCookieDismiss')) {
       $('btnWebCookieDismiss').addEventListener('click', () => {
         webBannerDismissed = true;
+        try { localStorage.setItem(WEB_COOKIE_DISMISSED_KEY, '1'); } catch (_) {}
         updateWebCookieBanner();
       });
     }
@@ -219,6 +243,19 @@
     global.BN_BRIDGE.onHostEvent('trayNewNote', () => createAndOpenNewNote());
     global.BN_BRIDGE.onHostEvent('traySyncNow', () => runFullSync(true));
     global.BN_BRIDGE.onHostEvent('trayOpenSettings', () => openSettingsModal('appearance'));
+    // Real app exit (Desktop): flush pending unsaved edits to Google Drive before the host deletes the volatile sync cache
+    global.BN_BRIDGE.onHostEvent('appExitFlush', async () => {
+      try {
+        const st = global.BN_STORAGE.getState();
+        const hadPending = !!editSyncTimer;
+        if (editSyncTimer) { clearTimeout(editSyncTimer); editSyncTimer = null; }
+        global.BN_STORAGE.persist(true);
+        if (hadPending && st.mode === 'sync' && st.google && st.google.accessToken) {
+          await Promise.race([runFullSync(false), new Promise((r) => setTimeout(r, 6000))]);
+        }
+      } catch (_) {}
+      global.BN_BRIDGE.notifyExitFlushDone();
+    });
     global.BN_BRIDGE.onHostEvent('openLocalFile', (payload) => {
       if (!payload || !payload.path) return;
       global.BN_STORAGE.selectCompareJob(null);
@@ -376,7 +413,12 @@
   // Appearance, Theme & Locale
   // ------------------------------------------------------------------------
   function resolveTheme(pref) { return pref === 'system' ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : (pref || 'dark'); }
-  function applyTheme() { const resolved = resolveTheme(global.BN_STORAGE.getState().settings.theme); document.documentElement.setAttribute('data-theme', resolved); global.BN_BRIDGE.setBackdrop(global.BN_STORAGE.getEffectiveStyle().bgStyle, resolved); }
+  function applyTheme() {
+    const resolved = resolveTheme(global.BN_STORAGE.getState().settings.theme);
+    document.documentElement.setAttribute('data-theme', resolved);
+    if (document.body) document.body.setAttribute('data-theme', resolved);
+    global.BN_BRIDGE.setBackdrop(global.BN_STORAGE.getEffectiveStyle().bgStyle, resolved);
+  }
 
   function applyCanvasStyle() {
     const state = global.BN_STORAGE.getState(), eff = global.BN_STORAGE.getEffectiveStyle(), pane = $('canvasPane'), root = document.documentElement;
@@ -386,7 +428,7 @@
     root.style.setProperty('--canvas-margin-x', (eff.marginX != null ? eff.marginX : 16) + 'px');
     root.style.setProperty('--acrylic-blur', (eff.acrylicBlur != null ? eff.acrylicBlur : 28) + 'px'); root.style.setProperty('--acrylic-opacity', String(eff.acrylicOpacity != null ? eff.acrylicOpacity : 0.62));
     document.body.classList.toggle('show-line-numbers', !!state.settings.showLineNumbers);
-    document.body.classList.toggle('no-word-wrap', state.settings.wordWrap === false);
+    document.body.classList.toggle('no-word-wrap', state.settings.wordWrap !== true);
     if (eff.fontColor && eff.fontColor !== 'auto') pane.style.setProperty('--canvas-text', eff.fontColor); else pane.style.removeProperty('--canvas-text');
     global.BN_BRIDGE.setBackdrop(eff.bgStyle || 'acrylic', resolveTheme(state.settings.theme));
     global.BN_EDITOR.autoResize(); global.BN_EDITOR.updateCaretPosition();
@@ -1087,6 +1129,7 @@
       `<button type="button" data-io="txt">${t('ioExportTxt')}</button>` +
       `<button type="button" data-io="html">${t('ioExportHtml')}</button>` +
       `<button type="button" data-io="json">${t('ioExportJson')}</button>` +
+      `<button type="button" data-io="xml">${t('ioExportXml')}</button>` +
       `<div class="io-sep"></div>` +
       `<button type="button" data-io="import">${t('ioImportIntoNote')}</button>`;
     menu.querySelectorAll('[data-io]').forEach((b) => {
@@ -1112,6 +1155,8 @@
       mime = 'text/html;charset=utf-8';
     } else if (fmt === 'json') {
       content = JSON.stringify(note, null, 2); mime = 'application/json;charset=utf-8';
+    } else if (fmt === 'xml') {
+      mime = 'application/xml;charset=utf-8';
     }
     if (global.BN_BRIDGE.isDesktop) {
       try { const res = await global.BN_BRIDGE.saveFileDialog(filename, content); if (res && res.saved) return; } catch (_) {}
@@ -1337,7 +1382,7 @@
     const hasPendingDeletes = (state.pendingRemoteDeletes || []).length > 0;
     if (state.mode !== 'sync' && !(note && note.sourceProvider) && !hasPendingDeletes) return;
     if (editSyncTimer) clearTimeout(editSyncTimer);
-    editSyncTimer = setTimeout(() => runFullSync(false), Math.max(500, (Number(state.settings.syncDebounceSec) || 2) * 1000));
+    editSyncTimer = setTimeout(() => runFullSync(false), Math.max(500, (Number(state.settings.syncDebounceSec) || 5) * 1000));
   }
 
   function restartPeriodicSync() {
@@ -1427,10 +1472,12 @@
 
   function renderSettingsModal() {
     const host = $('settingsModal');
+    const isDesk = !!global.BN_BRIDGE.isDesktop;
+    if (!isDesk && settingsTab === 'desktop') settingsTab = 'appearance';
     const tabs = [
       { id: 'appearance', label: '🎨 ' + t('tabAppearance') },
       { id: 'general', label: '✨ ' + t('tabGeneral') },
-      { id: 'desktop', label: '⌨️ ' + t('tabDesktop') },
+      ...(isDesk ? [{ id: 'desktop', label: '⌨️ ' + t('tabDesktop') }] : []),
       { id: 'sync', label: '☁️ ' + t('tabSync') },
       { id: 'data', label: '📦 ' + t('tabData') }
     ];
@@ -1460,7 +1507,7 @@
       <div class="setting-card"><div class="setting-label">${t('bgLabel')}</div><div class="bg-grid">${['paper', 'white', 'acrylic', 'black'].map((bg) => `<button type="button" class="bg-swatch ${curBg === bg ? 'active' : ''}" data-bg-pick="${bg}"><span class="bg-preview ${bg}"></span><span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`).join('')}</div></div>
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${global.BN_SEARCH.escapeHtml(curFont)};"><span>${global.BN_SEARCH.escapeHtml(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${global.BN_SEARCH.escapeHtml(f.value)}" style="font-family:${global.BN_SEARCH.escapeHtml(f.value)};"><span>${global.BN_SEARCH.escapeHtml(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${global.BN_SEARCH.escapeHtml(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="12" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1.3" max="2.2" step="0.06" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="4" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.04" value="${g.acrylicOpacity}" /></div></div>
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap !== false ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>`;
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap === true ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>`;
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
     $('scopeNoteBtn').addEventListener('click', () => { styleScope = 'note'; renderSettingsAppearance(body); });
     if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => { global.BN_STORAGE.updateNote(note.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null }); applyCanvasStyle(); scheduleEditSync(); renderSettingsAppearance(body); });
@@ -1482,12 +1529,13 @@
 
   function renderSettingsGeneral(body) {
     const s = global.BN_STORAGE.getState().settings;
-    body.innerHTML = `<div class="setting-card"><div class="setting-row"><div class="setting-label">${t('themeLabel')}</div><div class="segmented">${['system', 'light', 'dark', 'oled'].map((th) => `<button type="button" class="${s.theme === th ? 'active' : ''}" data-theme-pick="${th}">${t('theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div><div class="setting-row"><div class="setting-label">${t('languageLabel')}</div><div class="segmented"><button type="button" class="${s.language === 'en' ? 'active' : ''}" data-lang-pick="en">English (EN)</button><button type="button" class="${s.language === 'tr' ? 'active' : ''}" data-lang-pick="tr">Türkçe (TR)</button></div></div><div class="setting-row"><div class="setting-label">${t('animLabel')}</div><div class="segmented">${['full', 'subtle', 'off'].map((a) => `<button type="button" class="${s.animationIntensity === a ? 'active' : ''}" data-anim-pick="${a}">${t('anim' + a[0].toUpperCase() + a.slice(1))}</button>`).join('')}</div></div></div>
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('alwaysOnTopLabel')}</div><div class="setting-desc">${t('alwaysOnTopDesc')}</div></div><label class="toggle"><input id="chkAlwaysTop" type="checkbox" ${s.alwaysOnTop ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>`;
+    const isDesk = !!global.BN_BRIDGE.isDesktop;
+    body.innerHTML = `<div class="setting-card"><div class="setting-row"><div class="setting-label">${t('themeLabel')}</div><div class="segmented">${['system', 'light', 'dark', 'oled'].map((th) => `<button type="button" class="${s.theme === th ? 'active' : ''}" data-theme-pick="${th}">${t('theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div><div class="setting-row"><div class="setting-label">${t('languageLabel')}</div><div class="segmented"><button type="button" class="${s.language === 'en' ? 'active' : ''}" data-lang-pick="en">English (EN)</button><button type="button" class="${s.language === 'tr' ? 'active' : ''}" data-lang-pick="tr">Türkçe (TR)</button></div></div><div class="setting-row"><div class="setting-label">${t('animLabel')}</div><div class="segmented">${['full', 'subtle', 'off'].map((a) => `<button type="button" class="${s.animationIntensity === a ? 'active' : ''}" data-anim-pick="${a}">${t('anim' + a[0].toUpperCase() + a.slice(1))}</button>`).join('')}</div></div></div>` +
+      (isDesk ? `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('alwaysOnTopLabel')}</div><div class="setting-desc">${t('alwaysOnTopDesc')}</div></div><label class="toggle"><input id="chkAlwaysTop" type="checkbox" ${s.alwaysOnTop ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>` : '');
     body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyTheme(); renderSettingsGeneral(body); }));
     body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(); }));
     body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
-    $('chkAlwaysTop').addEventListener('change', (e) => { s.alwaysOnTop = e.target.checked; global.BN_STORAGE.persist(); global.BN_BRIDGE.setAlwaysOnTop(s.alwaysOnTop); });
+    if ($('chkAlwaysTop')) $('chkAlwaysTop').addEventListener('change', (e) => { s.alwaysOnTop = e.target.checked; global.BN_STORAGE.persist(); global.BN_BRIDGE.setAlwaysOnTop(s.alwaysOnTop); });
   }
 
   async function renderSettingsDesktop(body) {
@@ -1599,8 +1647,8 @@
           title: t('switchLocalTitle'), body: t('switchLocalBody'),
           buttons: [
             { label: t('cancel') },
-            { label: t('switchLocalNoSave'), variant: 'danger', onClick: () => { state.mode = 'local'; state.notes = state.notes.filter((n) => n.isLocalOnly); if (!state.notes.length) global.BN_STORAGE.createNote({ title: '', content: '', select: true }); global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); loadActiveNoteIntoEditor(true); renderSettingsSync(body); } },
-            { label: t('switchLocalSave'), variant: 'primary', onClick: () => { state.mode = 'local'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); renderInlineTagBar(); renderSettingsSync(body); } }
+            { label: t('switchLocalNoSave'), variant: 'danger', onClick: () => { state.mode = 'local'; state.notes = state.notes.filter((n) => n.isLocalOnly || n.localFilePath); if (!state.notes.length) global.BN_STORAGE.createNote({ title: '', content: '', select: true }); global.BN_BRIDGE.clearSyncTempCache(); global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); loadActiveNoteIntoEditor(true); renderSettingsSync(body); } },
+            { label: t('switchLocalSave'), variant: 'primary', onClick: () => { state.mode = 'local'; global.BN_BRIDGE.clearSyncTempCache(); global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); renderInlineTagBar(); renderSettingsSync(body); } }
           ]
         });
       } else {
@@ -1614,7 +1662,7 @@
     if ($('btnCopyRedirectUri')) $('btnCopyRedirectUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(liveUri); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnSaveLocalProf')) $('btnSaveLocalProf').addEventListener('click', () => { state.localProfile = { name: $('localProfName').value.trim(), email: $('localProfEmail').value.trim() }; global.BN_STORAGE.persist(true); showMiniPopup(t('appName'), t('accountLocalSavedToast'), 'info'); });
     $('chkSyncAfterEdit').addEventListener('change', (e) => { s.syncAfterEdit = e.target.checked; global.BN_STORAGE.persist(); });
-    $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 2); global.BN_STORAGE.persist(); });
+    $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); global.BN_STORAGE.persist(); restartPeriodicSync(); });
     $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('btnManualSyncNow').addEventListener('click', () => runFullSync(true));
@@ -1661,7 +1709,8 @@
     const state = global.BN_STORAGE.getState(), lang = state.settings.language, host = $('pluginsModal');
     const cards = global.BN_PLUGINS.PROVIDERS.map((p) => {
       const cfg = state.plugins[p.id] || {}, connected = !!(cfg.enabled && (cfg.token || cfg.folderPath));
-      return `<div class="plugin-card" data-plugin="${p.id}"><div class="plugin-head"><div class="plugin-name"><span class="origin-badge">${p.badge}</span><span>${p.name}</span></div><span class="plugin-status ${connected ? 'connected' : ''}">${connected ? t('pluginConnected') : t('pluginIdle')}</span></div><div class="setting-desc">${lang === 'tr' ? p.descTr : p.descEn}</div>${p.fields.includes('endpoint') ? `<input class="bn-input mono" data-pfield="endpoint" placeholder="${t('pluginEndpointLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.endpoint || '')}" />` : ''}${p.fields.includes('token') ? `<input class="bn-input mono" type="password" data-pfield="token" placeholder="${t('pluginTokenLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.token || '')}" />` : ''}${p.fields.includes('folderPath') ? `<div style="display:flex;gap:6px;"><input class="bn-input mono" style="flex:1;" data-pfield="folderPath" placeholder="${t('pluginFolderLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.folderPath || '')}" /><button type="button" class="bn-btn sm" data-paction="pickFolder">${t('pluginPickFolder')}</button></div>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">${p.id === 'google_keep' ? `<button type="button" class="bn-btn primary sm" data-paction="googleSignIn">🔑 ${t('keepGoogleSignInBtn')}</button>` : ''}<button type="button" class="bn-btn sm" data-paction="save">${t('pluginSaveConfig')}</button><button type="button" class="bn-btn primary sm" data-paction="sync">${t('pluginSyncNow')}</button><button type="button" class="bn-btn sm" data-paction="import">${t('pluginImportFiles')}</button></div></div>`;
+      const pName = (lang === 'tr' ? p.nameTr : p.nameEn) || p.name;
+      return `<div class="plugin-card" data-plugin="${p.id}"><div class="plugin-head"><div class="plugin-name"><span class="origin-badge">${p.badge}</span><span>${pName}</span></div><span class="plugin-status ${connected ? 'connected' : ''}">${connected ? t('pluginConnected') : t('pluginIdle')}</span></div><div class="setting-desc">${lang === 'tr' ? p.descTr : p.descEn}</div>${p.fields.includes('endpoint') ? `<input class="bn-input mono" data-pfield="endpoint" placeholder="${t('pluginEndpointLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.endpoint || '')}" />` : ''}${p.fields.includes('token') ? `<input class="bn-input mono" type="password" data-pfield="token" placeholder="${t('pluginTokenLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.token || '')}" />` : ''}${p.fields.includes('folderPath') ? `<div style="display:flex;gap:6px;"><input class="bn-input mono" style="flex:1;" data-pfield="folderPath" placeholder="${t('pluginFolderLabel')}" value="${global.BN_SEARCH.escapeHtml(cfg.folderPath || '')}" /><button type="button" class="bn-btn sm" data-paction="pickFolder">${t('pluginPickFolder')}</button></div>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px;">${p.id === 'google_keep' ? `<button type="button" class="bn-btn primary sm" data-paction="googleSignIn">🔑 ${t('keepGoogleSignInBtn')}</button>` : ''}<button type="button" class="bn-btn sm" data-paction="save">${t('pluginSaveConfig')}</button><button type="button" class="bn-btn primary sm" data-paction="sync">${t('pluginSyncNow')}</button><button type="button" class="bn-btn sm" data-paction="import">${t('pluginImportFiles')}</button></div></div>`;
     }).join('');
     host.innerHTML = `<div class="modal-dialog wide"><div class="modal-header"><div><h2 class="modal-title">🧩 ${t('pluginsTitle')}</h2><p class="modal-subtitle">${t('pluginsSubtitle')}</p></div><button type="button" class="icon-btn" id="btnClosePlugins">✕</button></div><div class="modal-body"><div class="setting-desc" style="padding:8px 12px;border-radius:8px;background:var(--accent-soft);color:var(--modal-text);">${t('pluginRuleNote')}</div><div class="plugin-grid">${cards}</div></div></div>`;
     $('btnClosePlugins').addEventListener('click', () => closeModal('pluginsModal'));
