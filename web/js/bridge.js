@@ -55,9 +55,22 @@
   }
 
   const SESSION_TOKEN_KEY = 'bytenotes_session_google_tokens';
+  const SESSION_SYNC_CACHE_KEY = 'bytenotes_session_sync_cache';
+
+  function isCloudSyncedNote(n) {
+    return !!(n && !n.isLocalOnly && !n.isCompare && !n.localFilePath);
+  }
 
   function clearSessionTokens() {
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
+  }
+
+  function clearSyncTempCache() {
+    try { sessionStorage.removeItem(SESSION_SYNC_CACHE_KEY); } catch (_) {}
+    if (isDesktop) {
+      return invokeDesktop('clearSyncTempCache', {}).catch(() => ({ cleared: false }));
+    }
+    return Promise.resolve({ cleared: true });
   }
 
   function sanitizeStateForLocalStorage(stateObj) {
@@ -67,6 +80,10 @@
         clone.google.accessToken = '';
         clone.google.tokenExpiry = 0;
         clone.google.clientSecret = '';
+      }
+      // Synced cloud notes MUST NEVER be persistently stored in localStorage
+      if (clone && clone.mode === 'sync' && Array.isArray(clone.notes)) {
+        clone.notes = clone.notes.filter((n) => !isCloudSyncedNote(n));
       }
       return JSON.stringify(clone);
     } catch (_) {
@@ -93,6 +110,17 @@
             if (tok && typeof tok.accessToken === 'string') parsed.google.accessToken = tok.accessToken;
             if (tok && typeof tok.tokenExpiry === 'number') parsed.google.tokenExpiry = tok.tokenExpiry;
           }
+          if (parsed.mode === 'sync') {
+            const cacheRaw = sessionStorage.getItem(SESSION_SYNC_CACHE_KEY);
+            if (cacheRaw) {
+              const cachedNotes = JSON.parse(cacheRaw);
+              if (Array.isArray(cachedNotes) && cachedNotes.length) {
+                const existing = Array.isArray(parsed.notes) ? parsed.notes : [];
+                const seen = new Set(existing.map((n) => n.id));
+                parsed.notes = existing.concat(cachedNotes.filter((n) => n && n.id && !seen.has(n.id)));
+              }
+            }
+          }
         } catch (_) {}
       }
       return parsed;
@@ -100,7 +128,7 @@
   }
 
   async function savePortableState(stateObj) {
-    // Never write raw OAuth accessToken, tokenExpiry, or clientSecret to localStorage
+    // Never write raw OAuth accessToken, tokenExpiry, clientSecret, or synced cloud notes to localStorage
     const sanitizedJson = sanitizeStateForLocalStorage(stateObj);
     try { localStorage.setItem('bytenotes_state_v1', sanitizedJson); } catch (_) {}
     if (!isDesktop && !isAndroid) {
@@ -114,10 +142,17 @@
         } else {
           sessionStorage.removeItem(SESSION_TOKEN_KEY);
         }
+        if (stateObj && stateObj.mode === 'sync' && Array.isArray(stateObj.notes)) {
+          const cloudNotes = stateObj.notes.filter((n) => isCloudSyncedNote(n));
+          sessionStorage.setItem(SESSION_SYNC_CACHE_KEY, JSON.stringify(cloudNotes));
+        } else {
+          sessionStorage.removeItem(SESSION_SYNC_CACHE_KEY);
+        }
       } catch (_) {}
     }
     if (isDesktop) {
       // Desktop host encrypts google.accessToken & google.clientSecret via Windows DPAPI
+      // and keeps synced cloud notes ONLY in volatile Temp\sync_display_cache (never Notes.xlsx)
       const fullJson = JSON.stringify(stateObj);
       try { await invokeDesktop('saveState', { json: fullJson }); } catch (e) { console.warn('Desktop saveState error:', e); }
     }
@@ -249,7 +284,7 @@
   }
 
   global.BN_BRIDGE = {
-    isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens,
+    isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, runLocalScript, saveFileDialog,

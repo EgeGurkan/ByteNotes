@@ -47,9 +47,9 @@
         globalHotkey: 'Alt+Space',
         localFilePersistence: 'persist', // 'persist' | 'session'
         showLineNumbers: false,
-        wordWrap: true,
+        wordWrap: false,
         syncAfterEdit: true,
-        syncDebounceSec: 2,
+        syncDebounceSec: 5,
         syncIntervalMin: 1,
         syncErrorPopupSec: 5,
         globalStyle: {
