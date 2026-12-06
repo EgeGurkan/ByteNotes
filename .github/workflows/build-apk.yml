@@ -26,11 +26,16 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Install Pillow for Simge.png icon rendering
+        run: python3 -m pip install --quiet pillow
+
       - name: Build standalone web bundle and sync Android assets
         run: python3 scripts/build.py
 
-      - name: Run automated verification suite
-        run: python3 tests/verify_app.py
+      - name: Run automated verification & Drive E2E suites
+        run: |
+          python3 tests/verify_app.py
+          python3 tests/e2e_google_drive.py
 
       - name: Keep compiled standalone index.html synced on main
         run: |
@@ -73,20 +78,20 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ByteNotes-Android-APK
+          name: ByteNotes-Android-APK-v2.0.0
           path: |
             release_out/ByteNotes-android.apk
             release_out/ByteNotes-android-debug.apk
             release_out/index.html
 
-      - name: Create or update GitHub Release v1.0.0
+      - name: Create or update GitHub Release v2.0.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 release_out/ByteNotes-android.apk release_out/index.html --clobber
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            gh release upload v2.0.0 release_out/ByteNotes-android.apk release_out/index.html --clobber
           else
-            gh release create v1.0.0 release_out/ByteNotes-android.apk release_out/index.html \
-              --title "Byte Notes v1.0.0" \
-              --notes "Byte Notes standalone web app (index.html) and signed Android APK built via GitHub Actions."
+            gh release create v2.0.0 release_out/ByteNotes-android.apk release_out/index.html \
+              --title "Byte Notes v2.0.0" \
+              --notes "Byte Notes v2.0.0: Unified Simge.png branding, resizable sidebar -> Tabs mode, nested drag-and-drop groups, Archive, right-click Send & script runners, Windows Default Editor, free-positioned photos + private ByteNotes/Media Drive sync, Web cookie warning & Google Account profile, and Split-View Note & Folder Compare (SHA-256)."
           fi
