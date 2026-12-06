@@ -4138,8 +4138,13 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
 
   function clearSessionTokens() {
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid) {
+      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthSecret(''); } catch (_) {}
+      }
     }
   }
 
@@ -4209,6 +4214,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
             parsed.google = parsed.google || {};
             if (tok && typeof tok.accessToken === 'string' && tok.accessToken) parsed.google.accessToken = tok.accessToken;
             if (tok && typeof tok.tokenExpiry === 'number' && tok.tokenExpiry) parsed.google.tokenExpiry = tok.tokenExpiry;
+            if (tok && typeof tok.clientSecret === 'string' && tok.clientSecret) parsed.google.clientSecret = tok.clientSecret;
           }
         } catch (_) {}
       }
@@ -4239,11 +4245,18 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
         }
       } catch (_) {}
     }
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid) {
+      const g = stateObj && stateObj.google;
+      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+        try {
+          global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+        } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
+        try {
+          global.ByteNotesAndroid.saveOAuthSecret(String((g && g.clientSecret) || ''));
+        } catch (_) {}
+      }
     }
     if (isDesktop) {
       // Desktop host encrypts google.accessToken & google.clientSecret via Windows DPAPI
@@ -5713,9 +5726,9 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
   function stripCredentialNoise(val) {
     let s = String(val == null ? '' : val);
     // Remove zero-width characters, BOM, and all whitespace (spaces, tabs, CR, LF)
-    s = s.replace(/[​-‍﻿⁠\s]+/g, '');
+    s = s.replace(/[\u200B-\u200D\uFEFF\u2060\s]+/g, '');
     // Strip surrounding straight or smart quotes
-    s = s.replace(/^['"“”‘’]+|['"“”‘’]+$/g, '');
+    s = s.replace(/^['"\u201C\u201D\u2018\u2019]+|['"\u201C\u201D\u2018\u2019]+$/g, '');
     return s;
   }
 
@@ -10590,7 +10603,13 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
     });
 
     $('noteTitleInput').addEventListener('input', (e) => {
-      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      let n = global.BN_STORAGE.getActiveNote();
+      if (!n) {
+        if (!e.target.value) return;
+        n = global.BN_STORAGE.createNote({ title: e.target.value, content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+        renderSidebar(); updateCanvasChips(); updateCanvasDates(); scheduleEditSync();
+        return;
+      }
       if (e.target.value === (n.title || '')) return;
       global.BN_STORAGE.updateNote(n.id, { title: e.target.value });
       renderSidebar(); updateCanvasChips(); updateCanvasDates(); scheduleEditSync();
@@ -12139,7 +12158,15 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
   }
 
   function handleContentEdit(newValue) {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    let note = global.BN_STORAGE.getActiveNote();
+    if (!note) {
+      if (!newValue) return;
+      note = global.BN_STORAGE.createNote({ title: '', content: newValue, groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+      renderSidebar(); updateCanvasChips(); updateCanvasDates();
+      saveLocalFileSmart(note, true);
+      scheduleEditSync();
+      return;
+    }
     if (newValue === (note.content || '')) return;
     global.BN_STORAGE.updateNote(note.id, { content: newValue });
     updateCanvasDates();
@@ -12991,14 +13018,20 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       if (!parsed || typeof parsed !== 'object' || (!parsed.installed && !parsed.web && !parsed.client_id)) {
         throw new Error(t('oauthImportInvalidJson'));
       }
+      const prevClientId = (state.google.clientId || '').toLowerCase();
       const norm = global.BN_GOOGLE_SYNC.normalizeGoogleCredentials(raw, '');
       state.google.clientId = norm.clientId;
-      if (norm.clientSecret) state.google.clientSecret = norm.clientSecret;
-      global.BN_STORAGE.persist(true);
       const idEl = opts.clientIdInputId ? $(opts.clientIdInputId) : null;
       const secEl = opts.secretInputId ? $(opts.secretInputId) : null;
+      if (norm.clientSecret) {
+        state.google.clientSecret = norm.clientSecret;
+        if (secEl) secEl.value = norm.clientSecret;
+      } else if (norm.clientId !== prevClientId) {
+        state.google.clientSecret = '';
+        if (secEl) secEl.value = '';
+      }
+      global.BN_STORAGE.persist(true);
       if (idEl) idEl.value = norm.clientId;
-      if (secEl && norm.clientSecret) secEl.value = norm.clientSecret;
       if (isPureWebMode && norm.clientType === 'installed') {
         const warn = t('oauthImportWarnInstalledOnWeb');
         if (errEl) { errEl.textContent = warn; errEl.style.color = 'var(--warning, #f59e0b)'; }

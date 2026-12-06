@@ -663,6 +663,7 @@ public class MainActivity extends AppCompatActivity {
                 JSONObject o = new JSONObject();
                 o.put("accessToken", sp.getString("accessToken", ""));
                 o.put("tokenExpiry", sp.getLong("tokenExpiry", 0L));
+                o.put("clientSecret", sp.getString("clientSecret", ""));
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
@@ -677,6 +678,19 @@ public class MainActivity extends AppCompatActivity {
                     ed.remove("accessToken").remove("tokenExpiry");
                 } else {
                     ed.putString("accessToken", accessToken).putLong("tokenExpiry", tokenExpiry);
+                }
+                ed.apply();
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void saveOAuthSecret(String clientSecret) {
+            try {
+                SharedPreferences.Editor ed = getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit();
+                if (clientSecret == null || clientSecret.isEmpty()) {
+                    ed.remove("clientSecret");
+                } else {
+                    ed.putString("clientSecret", clientSecret);
                 }
                 ed.apply();
             } catch (Exception ignored) {}

@@ -150,9 +150,9 @@
   function stripCredentialNoise(val) {
     let s = String(val == null ? '' : val);
     // Remove zero-width characters, BOM, and all whitespace (spaces, tabs, CR, LF)
-    s = s.replace(/[​-‍﻿⁠\s]+/g, '');
+    s = s.replace(/[\u200B-\u200D\uFEFF\u2060\s]+/g, '');
     // Strip surrounding straight or smart quotes
-    s = s.replace(/^['"“”‘’]+|['"“”‘’]+$/g, '');
+    s = s.replace(/^['"\u201C\u201D\u2018\u2019]+|['"\u201C\u201D\u2018\u2019]+$/g, '');
     return s;
   }
 

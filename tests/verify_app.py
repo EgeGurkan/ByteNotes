@@ -192,7 +192,10 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 8" in gradle_text, "android/app/build.gradle versionCode must be 8")
+    assert_true("versionCode 9" in gradle_text, "android/app/build.gradle versionCode must be 9")
+    assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
+    assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
+    assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")
 
     # Sync-mode startup & OAuth normalization checks in JS sources
     assert_true("isDefaultWelcome: true" in storage_js, "defaultState starter note must set isDefaultWelcome: true")
@@ -203,6 +206,9 @@ def run_tests() -> None:
         assert_true(tok in gs_js, f"Missing {tok} in web/js/googleSync.js")
     app_js = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("importOAuthJsonFile" in app_js, "Missing importOAuthJsonFile helper in web/js/app.js")
+    assert_true("norm.clientId !== prevClientId" in app_js, "importOAuthJsonFile must clear stale clientSecret on client switch")
+    assert_true("if (!e.target.value) return;" in app_js and "if (!newValue) return;" in app_js, "On-demand typing note creation in empty Sync state missing in app.js")
+    assert_true(r"\u200B-\u200D\uFEFF\u2060" in gs_js and r"\u201C\u201D\u2018\u2019" in gs_js, "stripCredentialNoise must use explicit ASCII \\uXXXX escapes")
     for inp_id in ["obGoogleClientIdInput", "obGoogleSecretInput", "obGoogleTokenInput", "syncClientIdInput", "syncClientSecretInput"]:
         m_inp = re.search(rf'id="{inp_id}"[^>]*autocapitalize="off"[^>]*autocorrect="off"[^>]*autocomplete="off"[^>]*spellcheck="false"', app_js)
         assert_true(m_inp is not None, f"Input #{inp_id} missing autocapitalize/autocorrect/autocomplete/spellcheck attributes")
@@ -304,6 +310,56 @@ assert(threw, 'invalid client ID must throw');
   await sandbox.BN_GOOGLE_SYNC.syncNow();
   active = sandbox.BN_STORAGE.getActiveNotes();
   assert(active.length === 2, 'Expected 2 active notes after reload+sync, got ' + active.length);
+
+  // 5. Android bridge.js clientSecret persistence across restart, signOut, and resetAllData
+  const androidPrefs = { accessToken: '', tokenExpiry: 0, clientSecret: '' };
+  const lsStore = {};
+  const brSandbox = {
+    window: {},
+    console,
+    Date,
+    Set,
+    Map,
+    JSON,
+    Promise,
+    setTimeout, clearTimeout,
+    localStorage: {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null),
+      setItem: (k, v) => { lsStore[k] = String(v); },
+      removeItem: (k) => { delete lsStore[k]; },
+      clear: () => { Object.keys(lsStore).forEach((k) => delete lsStore[k]); }
+    },
+    sessionStorage: { _d: {}, getItem(k){return this._d[k]||null;}, setItem(k,v){this._d[k]=String(v);}, removeItem(k){delete this._d[k];}, clear(){this._d={};} },
+    ByteNotesAndroid: {
+      loadOAuthSession: () => JSON.stringify(androidPrefs),
+      saveOAuthSession: (tok, exp) => { androidPrefs.accessToken = tok || ''; androidPrefs.tokenExpiry = Number(exp) || 0; },
+      saveOAuthSecret: (sec) => { androidPrefs.clientSecret = sec || ''; }
+    }
+  };
+  brSandbox.window = brSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'web/js/bridge.js'), 'utf8'), brSandbox);
+  assert(brSandbox.BN_BRIDGE.isAndroid === true, 'bridge should detect Android');
+  await brSandbox.BN_BRIDGE.savePortableState({
+    mode: 'sync',
+    google: { clientId: '123-abc.apps.googleusercontent.com', clientSecret: 'GOCSPX-KeepMe', accessToken: 'ya29.tok', tokenExpiry: 9999999 },
+    notes: []
+  });
+  assert(!lsStore.bytenotes_state_v1.includes('GOCSPX-KeepMe'), 'clientSecret must NEVER be written to localStorage');
+  assert(androidPrefs.clientSecret === 'GOCSPX-KeepMe', 'Android saveOAuthSecret must store clientSecret');
+  const reloaded = await brSandbox.BN_BRIDGE.loadPortableState();
+  assert(reloaded.google.clientSecret === 'GOCSPX-KeepMe' && reloaded.google.accessToken === 'ya29.tok', 'Android loadPortableState must restore clientSecret and accessToken');
+  brSandbox.BN_BRIDGE.clearSessionTokens();
+  assert(androidPrefs.accessToken === '' && androidPrefs.clientSecret === 'GOCSPX-KeepMe', 'clearSessionTokens must keep clientSecret intact');
+  await brSandbox.BN_BRIDGE.resetAllData();
+  assert(androidPrefs.accessToken === '' && androidPrefs.clientSecret === '', 'resetAllData must wipe Android clientSecret');
+
+  // 6. On-demand note creation in Sync-signed-out empty state (no startup duplicates, creates on first non-empty keystroke)
+  sandbox._mockLoaded = { mode: 'sync', onboarded: true, google: { clientId: '123-abc.apps.googleusercontent.com', accessToken: '' }, notes: [] };
+  await sandbox.BN_STORAGE.init();
+  assert(sandbox.BN_STORAGE.getActiveNote() === null, 'Sync-signed-out startup must have null activeNote');
+  const created = sandbox.BN_STORAGE.createNote({ title: 'Typed', content: '', groupId: sandbox.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+  assert(created && sandbox.BN_STORAGE.getActiveNote().id === created.id && sandbox.BN_STORAGE.getActiveNotes().length === 1, 'On-demand note creation failed');
+
   console.log('[verify-node] JS unit tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
 '''

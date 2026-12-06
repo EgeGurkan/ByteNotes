@@ -194,7 +194,13 @@
     });
 
     $('noteTitleInput').addEventListener('input', (e) => {
-      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      let n = global.BN_STORAGE.getActiveNote();
+      if (!n) {
+        if (!e.target.value) return;
+        n = global.BN_STORAGE.createNote({ title: e.target.value, content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+        renderSidebar(); updateCanvasChips(); updateCanvasDates(); scheduleEditSync();
+        return;
+      }
       if (e.target.value === (n.title || '')) return;
       global.BN_STORAGE.updateNote(n.id, { title: e.target.value });
       renderSidebar(); updateCanvasChips(); updateCanvasDates(); scheduleEditSync();
@@ -1743,7 +1749,15 @@
   }
 
   function handleContentEdit(newValue) {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    let note = global.BN_STORAGE.getActiveNote();
+    if (!note) {
+      if (!newValue) return;
+      note = global.BN_STORAGE.createNote({ title: '', content: newValue, groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+      renderSidebar(); updateCanvasChips(); updateCanvasDates();
+      saveLocalFileSmart(note, true);
+      scheduleEditSync();
+      return;
+    }
     if (newValue === (note.content || '')) return;
     global.BN_STORAGE.updateNote(note.id, { content: newValue });
     updateCanvasDates();
@@ -2595,14 +2609,20 @@
       if (!parsed || typeof parsed !== 'object' || (!parsed.installed && !parsed.web && !parsed.client_id)) {
         throw new Error(t('oauthImportInvalidJson'));
       }
+      const prevClientId = (state.google.clientId || '').toLowerCase();
       const norm = global.BN_GOOGLE_SYNC.normalizeGoogleCredentials(raw, '');
       state.google.clientId = norm.clientId;
-      if (norm.clientSecret) state.google.clientSecret = norm.clientSecret;
-      global.BN_STORAGE.persist(true);
       const idEl = opts.clientIdInputId ? $(opts.clientIdInputId) : null;
       const secEl = opts.secretInputId ? $(opts.secretInputId) : null;
+      if (norm.clientSecret) {
+        state.google.clientSecret = norm.clientSecret;
+        if (secEl) secEl.value = norm.clientSecret;
+      } else if (norm.clientId !== prevClientId) {
+        state.google.clientSecret = '';
+        if (secEl) secEl.value = '';
+      }
+      global.BN_STORAGE.persist(true);
       if (idEl) idEl.value = norm.clientId;
-      if (secEl && norm.clientSecret) secEl.value = norm.clientSecret;
       if (isPureWebMode && norm.clientType === 'installed') {
         const warn = t('oauthImportWarnInstalledOnWeb');
         if (errEl) { errEl.textContent = warn; errEl.style.color = 'var(--warning, #f59e0b)'; }

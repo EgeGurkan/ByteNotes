@@ -63,8 +63,13 @@
 
   function clearSessionTokens() {
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid) {
+      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthSecret(''); } catch (_) {}
+      }
     }
   }
 
@@ -134,6 +139,7 @@
             parsed.google = parsed.google || {};
             if (tok && typeof tok.accessToken === 'string' && tok.accessToken) parsed.google.accessToken = tok.accessToken;
             if (tok && typeof tok.tokenExpiry === 'number' && tok.tokenExpiry) parsed.google.tokenExpiry = tok.tokenExpiry;
+            if (tok && typeof tok.clientSecret === 'string' && tok.clientSecret) parsed.google.clientSecret = tok.clientSecret;
           }
         } catch (_) {}
       }
@@ -164,11 +170,18 @@
         }
       } catch (_) {}
     }
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try {
-        const g = stateObj && stateObj.google;
-        global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
-      } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid) {
+      const g = stateObj && stateObj.google;
+      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+        try {
+          global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+        } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
+        try {
+          global.ByteNotesAndroid.saveOAuthSecret(String((g && g.clientSecret) || ''));
+        } catch (_) {}
+      }
     }
     if (isDesktop) {
       // Desktop host encrypts google.accessToken & google.clientSecret via Windows DPAPI
