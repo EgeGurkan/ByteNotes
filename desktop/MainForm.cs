@@ -1324,7 +1324,9 @@ public sealed class MainForm : Form
                 if (item is not JsonObject n) continue;
                 string Str(string k) => n[k]?.ToString() ?? "";
                 bool BoolVal(string k) => n[k] != null && n[k]!.GetValueKind() == JsonValueKind.True;
-                bool isLocal = BoolVal("isLocalOnly") || !string.IsNullOrEmpty(Str("localFilePath")) || BoolVal("isCompare");
+                // Shared notes are cloud notes (kept only in the volatile cache) even though they carry isLocalOnly
+                bool isShared = n["share"] is JsonObject sh && !string.IsNullOrEmpty(sh["sheetId"]?.ToString());
+                bool isLocal = !isShared && (BoolVal("isLocalOnly") || !string.IsNullOrEmpty(Str("localFilePath")) || BoolVal("isCompare"));
 
                 if (isSyncMode && !isLocal)
                 {

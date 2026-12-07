@@ -57,7 +57,10 @@
   const SESSION_TOKEN_KEY = 'bytenotes_session_google_tokens';
   const SESSION_SYNC_CACHE_KEY = 'bytenotes_session_sync_cache';
 
+  // Shared notes carry isLocalOnly (they stay out of the personal sheet) but they are cloud notes too:
+  // like every synced note they are never stored on the device for good (rebuilt from Drive on sync).
   function isCloudSyncedNote(n) {
+    if (n && n.share && n.share.sheetId) return true;
     return !!(n && !n.isLocalOnly && !n.isCompare && !n.localFilePath);
   }
 
