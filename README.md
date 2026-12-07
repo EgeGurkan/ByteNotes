@@ -124,7 +124,8 @@ A built-in, local-only diff workspace.
 - Adjustable font size, line height and editor width, and three levels of animation intensity (full, subtle, off).
 - **Defaults on a fresh install:** System theme, White background, font size 15, line spacing 1.7, horizontal margin 15, acrylic blur 30 and opacity 75 %, custom background opacity 50 %, line/dot opacity 15 %, widget opacity 85 % and widget text size 15.
 - **Tidy top bar.** In the Windows app and in wide browser windows the note buttons sit behind `⋯` at the top right: click to open, click again to close (it also closes by itself after 5 seconds). On phones they collapse into `⋯` when they do not fit.
-- **Quick buttons.** + New Note, + New Group, + New Reminder and + New Compare sit at the top of the sidebar.
+- **Sidebar sections.** A *Notes* section holds every group, with + New Note / + New Group right under its header; + New Reminder sits right under *Calendar* and + New Compare right under *Compare*, so the buttons never move down as items are added.
+- **Adding sync later.** Signing in (or turning sync back on) does not bring this device's blank starter note into the account; notes written while sync was off are added to the account and never deleted.
 - **Default tag for new notes (Windows app).** *Settings › Desktop* chooses whether new notes start as `#Local` or as `#GoogleDrive` (synced).
 - **Bilingual UI** in English and Turkish. On first launch the language follows the system language.
 

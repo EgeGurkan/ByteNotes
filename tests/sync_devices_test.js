@@ -375,6 +375,38 @@ function check(cond, msg) {
   await sleep(3); await syncAll([desk, web, phone]); await syncAll();
   check((web.note(T1).tags || []).includes('iş') && (phone.note(T1).tags || []).includes('iş') && (desk.note(T1).tags || []).includes('iş'), 'custom tag on every device');
 
+  console.log('27. Sync added later: blank starter notes stay out, filled local notes join the account');
+  const fresh = makeDevice('fresh', { isDesktop: true, loadPortableState: async () => null });
+  await fresh.S.init();
+  const fst = fresh.S.getState();
+  fst.notes = fst.notes.filter((n) => !n.isDefaultWelcome);
+  if (!fresh.S.getActiveNotes().length) fresh.S.createNote({ title: '', content: '', select: true });
+  const blank = fresh.S.getActiveNotes()[0];
+  check(blank && blank.isLocalOnly && !blank.title && !blank.content, 'fresh desktop starts with a blank #Local note');
+  const filled = fresh.S.createNote({ title: 'offline', content: 'written before sync', select: true });
+  check(filled.isLocalOnly && filled.tags.includes('Local'), 'note written before sync is #Local');
+  const cloudBefore = sheetRows.slice(1).filter((r) => r[13] !== 'true').length;
+  Object.assign(fst.google, { accessToken: 'tok', folderId: 'f1', mediaFolderId: 'm1', attachmentsFolderId: 'a1', spreadsheetId: 's1' });
+  fst.mode = 'sync';
+  await fresh.sync(); await sleep(3);
+  check(!fresh.note(blank.id) && !inSheet(blank.id), 'blank starter note neither kept nor uploaded');
+  check(fresh.has(filled.id) && !fresh.note(filled.id).isLocalOnly && fresh.note(filled.id).tags.includes('GoogleDrive') && !fresh.note(filled.id).tags.includes('Local'), 'filled note now a #GoogleDrive note');
+  check(inSheet(filled.id) && fresh.has(T1), 'filled note added to the account and the account notes arrived');
+  check(sheetRows.slice(1).filter((r) => r[13] !== 'true').length === cloudBefore + 1, 'no other cloud note removed or added');
+  await syncAll([web, phone]);
+  check(web.has(filled.id) && phone.has(filled.id), 'other devices received the note written before sync');
+  await sleep(3);
+  const keptLocal = fresh.S.createNote({ title: 'kept local', content: 'local on purpose', select: true });
+  await sleep(3); await fresh.sync();
+  check(!inSheet(keptLocal.id) && fresh.note(keptLocal.id).isLocalOnly, 'a #Local note made while sync is on stays local');
+  fst.mode = 'local'; fst.google.joinPending = true; // Settings: switch to local (keep notes)
+  await sleep(3);
+  const offline2 = fresh.S.createNote({ title: 'offline 2', content: 'while sync was off', select: true });
+  fst.mode = 'sync'; await sleep(3); await fresh.sync();
+  check(inSheet(offline2.id) && !fresh.note(offline2.id).isLocalOnly, 'note made while sync was off joins when sync is back');
+  check(!inSheet(keptLocal.id) && fresh.note(keptLocal.id).isLocalOnly, 'earlier #Local note still local');
+  check(!fst.google.joinPending, 'join flag cleared after the sync');
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 

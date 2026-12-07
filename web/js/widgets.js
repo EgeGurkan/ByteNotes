@@ -141,7 +141,7 @@
 
   function scheduleSync() {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => syncNow(false), 600);
+    timer = setTimeout(() => syncNow(false), 200);
   }
 
   // Add a widget for a note (desktop: new widget window, Android: pin to home screen)

@@ -826,10 +826,11 @@
     if (!noteShortcutsSupported()) return '';
     const esc = global.BN_SEARCH.escapeHtml, sc = getNoteShortcuts();
     const rows = NOTE_SHORTCUT_ACTIONS.map((a) => {
-      const slots = [0, 1].map((i) => {
+      // Three bindings per action (Windows app and browsers; the Android app has no shortcut card)
+      const slots = [0, 1, 2].map((i) => {
         const c = sc[a][i] || '';
         const rec = recordingShortcut && recordingShortcut.action === a && recordingShortcut.slot === i;
-        return `<span class="sc-slot"><button type="button" class="bn-btn sm sc-key ${rec ? 'recording' : ''} ${c ? '' : 'empty'}" data-sc-rec="${a}:${i}">${esc(rec ? t('scPress') : (c ? prettyCombo(c) : t('scAdd')))}</button>${c && !rec ? `<button type="button" class="sc-clear" data-sc-clear="${a}:${i}" title="${esc(t('scClear'))}">×</button>` : ''}</span>`;
+        return `<span class="sc-slot"><button type="button" class="bn-btn sm sc-key ${rec ? 'recording' : ''} ${c ? '' : 'empty'}" data-sc-rec="${a}:${i}"${c ? ' title="' + esc(prettyCombo(c)) + '"' : ''}>${esc(rec ? t('scPress') : (c ? prettyCombo(c) : t('scAdd')))}</button>${c && !rec ? `<button type="button" class="sc-clear" data-sc-clear="${a}:${i}" title="${esc(t('scClear'))}">×</button>` : '<span class="sc-clear sc-clear-ph" aria-hidden="true">×</span>'}</span>`;
       }).join('');
       return `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${esc(t('sc_' + a))}</div><div class="sc-slots">${slots}</div></div>`;
     }).join('');
@@ -855,7 +856,7 @@
         const sc = getNoteShortcuts();
         const clash = NOTE_SHORTCUT_ACTIONS.find((a) => sc[a].includes(combo) && !(a === action && sc[a][Number(slot)] === combo));
         if (clash) NOTE_SHORTCUT_ACTIONS.forEach((a) => { sc[a] = sc[a].filter((x) => x !== combo); });
-        const list = sc[action].slice(0, 2);
+        const list = sc[action].slice(0, 3);
         list[Number(slot)] = combo;
         sc[action] = list.filter(Boolean).filter((x, i, arr) => arr.indexOf(x) === i);
         save(sc);
@@ -1298,14 +1299,17 @@
       return out;
     }
 
-    // Quick buttons on top of the sidebar: + New Note, + New Group, + New Reminder, + New Compare
+    // Each section starts with its own add button(s) right under its header, so they never move down as items
+    // are added: Notes (all groups) -> + New Note / + New Group, Calendar -> + New Reminder, Compare -> + New Compare
     const quickBtn = (id, label) => `<button id="${id}" class="sidebar-mini-btn" type="button"><span>+</span><span class="sidebar-mini-label">${label}</span></button>`;
-    let html = `<div class="sidebar-actions-row top">` +
-      quickBtn('btnSidebarNewNote', t('newNote')) + quickBtn('btnSidebarNewGroup', t('newGroup')) +
-      (global.BN_CALENDAR ? quickBtn('btnSidebarNewReminder', t('calNewReminder')) : '') +
-      quickBtn('btnSidebarNewCompare', t('newCompare')) +
-      `</div>`;
-    html += renderGroupTree(null, 0);
+    const chevronSvg = '<svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+    const notesCollapsed = !searchQuery.trim() && !!state.notesCollapsed;
+    let html = `<div class="folder-group notes-section ${notesCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
+      `<div class="folder-header section-header" id="btnToggleNotesSection"><div class="folder-header-left">${chevronSvg}${iconHtml('svg:folder')}<span>${t('notesSection')}</span></div><span class="folder-count">${activeNotes.length}</span></div>` +
+      `<div class="folder-children notes-section-children">` +
+      `<div class="sidebar-actions-row top">` + quickBtn('btnSidebarNewNote', t('newNote')) + quickBtn('btnSidebarNewGroup', t('newGroup')) + `</div>` +
+      renderGroupTree(null, 0) +
+      `</div></div>`;
 
 
     // Calendar (between the notes and Compare): reminders without a note
@@ -1317,6 +1321,7 @@
       html += `<div class="archive-divider calendar-divider"><div class="folder-group ${calCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
         `<div class="folder-header calendar-header ${calActive ? 'active' : ''}" id="btnOpenCalendar"><div class="folder-header-left"><svg class="folder-chevron" id="btnToggleCalendarSection" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml('svg:calendar')}<span>${t('calendarSection')}</span></div><span class="folder-count">${global.BN_STORAGE.getCalendarItems().filter((x) => x.active !== false).length}</span></div>` +
         `<div class="folder-children">` +
+        `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewReminder', t('calNewReminder')) + `</div>` +
         (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.escapeHtml(e.item.title || t('untitled'))}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('')
           : `<div class="calendar-up-empty">${t('calNoUpcoming')}</div>`) +
         `</div></div></div>`;
@@ -1329,6 +1334,7 @@
     html += `<div class="archive-divider"><div class="folder-group ${cmpCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
       `<div class="folder-header" id="btnToggleCompareSection"><div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${cmpSectionIcon}<span>${t('compareGroup')}</span></div><span class="folder-count">${cmpJobs.length}</span></div>` +
       `<div class="folder-children">` +
+      `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewCompare', t('newCompare')) + `</div>` +
       cmpJobs.map((j) => {
         const jIcon = iconHtml(j.icon || (j.kind === 'folders' ? 'svg:folder' : 'svg:doc'));
         return `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${j.id}"><span class="compare-job-title">${jIcon}<span>${global.BN_SEARCH.escapeHtml(j.title || t('newCompare'))}${global.BN_COMPARE.hasUnsavedDrafts(j) ? ' <span class="cmp-unsaved-dot" title="' + t('cmpDraftUnsaved') + '">●</span>' : ''}</span></span><button type="button" class="compare-job-close" data-cmp-close="${j.id}" title="${t('close')}">×</button></div>`;
@@ -1581,6 +1587,9 @@
     bindTouchLongPressDrag(listEl, clearDropMarks);
 
     if ($('btnSidebarNewNote')) $('btnSidebarNewNote').addEventListener('click', () => createAndOpenNewNote());
+    if ($('btnToggleNotesSection')) $('btnToggleNotesSection').addEventListener('click', () => {
+      const st = global.BN_STORAGE.getState(); st.notesCollapsed = !st.notesCollapsed; global.BN_STORAGE.persist(); renderSidebar();
+    });
     if ($('btnOpenCalendar')) {
       $('btnOpenCalendar').addEventListener('click', (ev) => {
         if (ev.target.closest('#btnToggleCalendarSection')) {
@@ -3160,6 +3169,22 @@
     updateCanvasDates();
     saveLocalFileSmart(note, true);
     scheduleEditSync();
+    scheduleLivePreviews();
+  }
+
+  // Cards (text, colours) and widgets follow edits right away instead of on the next full refresh
+  let livePreviewTimer = 0;
+  function scheduleLivePreviews() {
+    if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
+    if (!isCardsView() || $('sidebar').classList.contains('tabs-mode')) return;
+    if (livePreviewTimer) clearTimeout(livePreviewTimer);
+    livePreviewTimer = setTimeout(() => {
+      livePreviewTimer = 0;
+      const sc = $('sidebarTree') || $('sidebarNotesList');
+      const top = sc ? sc.scrollTop : 0;
+      renderSidebar();
+      if (sc) sc.scrollTop = top;
+    }, 250);
   }
 
   // ------------------------------------------------------------------------
@@ -3642,13 +3667,14 @@
         global.BN_STORAGE.updateNote(note.id, { color: cleanColor(b.getAttribute('data-ncolor')) });
         renderSidebar();
         scheduleEditSync();
+        if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
       });
     });
     menu.querySelectorAll('[data-color-pick]').forEach((b) => {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         closeContextMenu();
-        openColorWheel(note.color, (hex) => { global.BN_STORAGE.updateNote(note.id, { color: hex }); renderSidebar(); scheduleEditSync(); });
+        openColorWheel(note.color, (hex) => { global.BN_STORAGE.updateNote(note.id, { color: hex }); renderSidebar(); scheduleEditSync(); if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false); });
       });
     });
     menu.querySelectorAll('[data-cact]').forEach((b) => {
@@ -4757,8 +4783,8 @@
           title: t('switchLocalTitle'), body: t('switchLocalBody'),
           buttons: [
             { label: t('cancel') },
-            { label: t('switchLocalNoSave'), variant: 'danger', onClick: () => { state.mode = 'local'; state.notes = state.notes.filter((n) => n.isLocalOnly || n.localFilePath); if (!state.notes.length) global.BN_STORAGE.createNote({ title: '', content: '', select: true }); global.BN_BRIDGE.clearSyncTempCache(); global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); loadActiveNoteIntoEditor(true); renderSettingsSync(body); } },
-            { label: t('switchLocalSave'), variant: 'primary', onClick: () => { state.mode = 'local'; global.BN_BRIDGE.clearSyncTempCache(); global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); renderInlineTagBar(); renderSettingsSync(body); } }
+            { label: t('switchLocalNoSave'), variant: 'danger', onClick: () => { state.mode = 'local'; state.google.joinPending = true; state.notes = state.notes.filter((n) => n.isLocalOnly || n.localFilePath); if (!state.notes.length) global.BN_STORAGE.createNote({ title: '', content: '', select: true }); global.BN_BRIDGE.clearSyncTempCache(); global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); loadActiveNoteIntoEditor(true); renderSettingsSync(body); } },
+            { label: t('switchLocalSave'), variant: 'primary', onClick: () => { state.mode = 'local'; state.google.joinPending = true; global.BN_BRIDGE.clearSyncTempCache(); global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSidebar(); renderInlineTagBar(); renderSettingsSync(body); } }
           ]
         });
       } else {

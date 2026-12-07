@@ -542,6 +542,7 @@
     state.google.accessToken = ''; state.google.tokenExpiry = 0;
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
     state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.attachmentsFolderId = ''; state.google.spreadsheetId = '';
+    state.google.joinPending = true; // the next sign-in joins this device's notes to the account again
     storeExpectedOAuthState('');
     resetRemoteSyncCache();
     if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
@@ -881,6 +882,41 @@
       }
     });
 
+    // 3.6.3: first sync after this device was used without sync (a new sign-in, another account, or sync
+    // turned back on). A blank note made here (the empty starter note, also when it only carries the automatic
+    // #Local / #GoogleDrive tag) is not brought into an account that already has notes, and filled notes the
+    // desktop app made #Local by default while sync was off are added to the account instead of staying behind.
+    const joinStamps = state.google.syncedNoteStamps;
+    const joiningAccount = !!state.google.joinPending || !(joinStamps && joinStamps.sheet === spreadsheetId);
+    if (joiningAccount) {
+      const calId0 = global.BN_STORAGE.CALENDAR_NOTE_ID;
+      const autoTag = (x) => /^(local|googledrive)$/i.test(String(x));
+      const plainNote = (n) => !!(n && !n.deleted && !n.isCompare && n.id !== calId0 && !isSharedNote(n) &&
+        !n.localFilePath && !n.fileExt && !n.sourceProvider && !n.isSessionEphemeral);
+      const richEmpty = (h) => !/<img|<video|<iframe/i.test(String(h || '')) &&
+        !String(h || '').replace(/<[^>]*>|&nbsp;|&#160;|\s/gi, '');
+      const isBlankNote = (n) => plainNote(n) && !n.archived && !n.pinned &&
+        !String(n.title || '').trim() && !String(n.content || '').trim() && richEmpty(n.richHtml) &&
+        (!Array.isArray(n.media) || !n.media.length) && (!Array.isArray(n.attachments) || !n.attachments.length) &&
+        !n.grid && (n.tags || []).every(autoTag);
+      const remoteHasNotes = Array.from(remoteMap.values()).some((r) => !r.deleted && r.id !== calId0);
+      if (remoteHasNotes) state.notes = state.notes.filter((n) => remoteMap.has(n.id) || !isBlankNote(n));
+      const desktopLocalDefault = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop) &&
+        !(state.settings && state.settings.desktopNewNoteTag === 'sync');
+      if (desktopLocalDefault) {
+        const since = Date.parse(state.google.lastSyncAt || 0) || 0;
+        state.notes.forEach((n) => {
+          if (!plainNote(n) || !n.isLocalOnly || remoteMap.has(n.id) || isBlankNote(n)) return;
+          if (!(n.tags || []).some((x) => /^local$/i.test(String(x)))) return;
+          if ((Date.parse(n.createdAt || 0) || 0) < since) return; // made while sync was on: kept #Local on purpose
+          n.isLocalOnly = false;
+          n.tags = (n.tags || []).filter((x) => !autoTag(x)).concat(['GoogleDrive']);
+          pendingDeleteSet.delete(n.id);
+          state.pendingRemoteDeletes = (state.pendingRemoteDeletes || []).filter((x) => x !== n.id);
+        });
+      }
+    }
+
     // Drop untouched startup starter/blank notes not present remotely when remote already has notes
     if (remoteMap.size > 0) {
       state.notes = state.notes.filter((n) => remoteMap.has(n.id) || !isUntouchedStartupNote(n));
@@ -1176,6 +1212,7 @@
     }
 
     state.google.lastSyncAt = new Date().toISOString();
+    state.google.joinPending = false;
     global.BN_STORAGE.persist(true);
     return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten, sharedErrors, sharedNeedsScope, groupsChanged: groupsChanged || comparesChanged, comparesChanged };
   }

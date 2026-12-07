@@ -53,6 +53,7 @@
       activeCompareId: null,
       activeView: '',
       calendarCollapsed: false,
+      notesCollapsed: false,
       compareJobs: [],
       pendingRemoteDeletes: [],
       groups: defaultGroups(),
