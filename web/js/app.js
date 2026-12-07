@@ -174,7 +174,8 @@
         if (pill && active && pill.firstChild && pill.firstChild.nodeType === 3) pill.firstChild.nodeValue = originBadge(active).label;
       } catch (_) {}
     }, SERVICE_LABEL_SHORTEN_MS + 50);
-    applySidebarWidth(state.sidebarWidth || 248);
+    if (!(Number(state.sidebarWidth) > 96)) state.sidebarWidth = 248; // old compact-tabs width
+    applySidebarWidth(state.sidebarWidth);
     applyAllAppearance();
     applyDesktopPreferences();
     await verifyPersistedLocalFilesOnStartup();
@@ -615,13 +616,14 @@
   // ------------------------------------------------------------------------
   // Resizable Sidebar -> Compact Tabs Mode (<= 96px)
   // ------------------------------------------------------------------------
+  // The sidebar no longer turns into small tab boxes: dragging it narrower than SIDEBAR_HIDE_AT hides it
+  // (like the sidebar button) and the note fills the window; it opens again at its last width.
+  const SIDEBAR_MIN_W = 160, SIDEBAR_HIDE_AT = 120;
   function applySidebarWidth(width) {
-    const w = Math.max(58, Math.min(420, Number(width) || 248));
-    const sidebar = $('sidebar');
-    const isTabs = w <= 96;
-    sidebar.classList.toggle('tabs-mode', isTabs);
-    document.documentElement.style.setProperty('--sidebar-width', (isTabs ? 64 : w) + 'px');
-    return isTabs;
+    const w = Math.max(SIDEBAR_MIN_W, Math.min(420, Number(width) || 248));
+    $('sidebar').classList.remove('tabs-mode');
+    document.documentElement.style.setProperty('--sidebar-width', w + 'px');
+    return false;
   }
 
   function initSidebarResizer() {
@@ -631,13 +633,23 @@
       ev.preventDefault();
       document.body.classList.add('resizing-sidebar');
       const state = global.BN_STORAGE.getState();
-      let prevTabs = $('sidebar').classList.contains('tabs-mode');
+      const startW = Math.max(SIDEBAR_MIN_W, Number(state.sidebarWidth) || 248);
+      let hidden = false;
 
       const onMove = (mv) => {
-        const nextW = Math.max(58, Math.min(420, mv.clientX));
+        if (hidden) return;
+        if (mv.clientX < SIDEBAR_HIDE_AT) {
+          // Hide instead of shrinking further; keep the width it had before this drag
+          hidden = true;
+          state.sidebarWidth = startW;
+          applySidebarWidth(startW);
+          onUp();
+          if (!state.sidebarCollapsed) toggleSidebar();
+          return;
+        }
+        const nextW = Math.max(SIDEBAR_MIN_W, Math.min(420, mv.clientX));
         state.sidebarWidth = nextW;
-        const nowTabs = applySidebarWidth(nextW);
-        if (nowTabs !== prevTabs) { prevTabs = nowTabs; renderSidebar(); }
+        applySidebarWidth(nextW);
       };
       const onUp = () => {
         document.body.classList.remove('resizing-sidebar');

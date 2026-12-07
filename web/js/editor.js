@@ -929,7 +929,7 @@
       bar.className = 'media-toolbar' + (behind ? ' media-float' : '');
       const btn = (act, label, title, disabled, cls) => `<button type="button" data-mact="${act}"${cls ? ` class="${cls}"` : ''} title="${escA(title)}" aria-label="${escA(title)}"${disabled ? ' disabled' : ''}>${label}</button>`;
       bar.innerHTML =
-        (behind ? btn('move', '✥', t('mediaMove'), locked, 'grip') : '') +
+        btn('move', '✥', t('mediaMove'), locked, 'grip') +
         btn('lock', locked ? '🔒' : '🔓', t(locked ? 'mediaUnlock' : 'mediaLock'), false, locked ? 'on' : '') +
         btn('front', '↑', t('mediaBringFront'), locked || pos === lastPos) +
         btn('back', '↓', t('mediaSendBack'), locked || pos === 0) +
