@@ -749,6 +749,7 @@
     const note = getNoteById(id);
     if (!note) return null;
     note.archived = !note.archived;
+    if (note.archived) fileNoteReleased(note);
     note.updatedAt = new Date().toISOString();
     if (note.archived && state.activeNoteId === id) {
       const next = getActiveNotes()[0];
@@ -759,9 +760,18 @@
     return note;
   }
 
+  // Notes of opened files (desktop): told when the note is trashed / archived / removed, so the app can hand the
+  // file back to the program that opened it (e.g. 7-Zip asks to update the archive)
+  let fileNoteHook = null;
+  function onFileNoteReleased(fn) { fileNoteHook = typeof fn === 'function' ? fn : null; }
+  function fileNoteReleased(note, opts) {
+    if (fileNoteHook && note && note.localFilePath) { try { fileNoteHook(note, opts || {}); } catch (_) {} }
+  }
+
   function moveNoteToTrash(id) {
     const note = getNoteById(id);
     if (!note) return;
+    fileNoteReleased(note);
     note.deleted = true;
     note.updatedAt = new Date().toISOString();
     if (state.activeNoteId === id) {
@@ -783,6 +793,7 @@
   }
   function deleteNoteForever(id) {
     const n = getNoteById(id);
+    if (n && !n.deleted) fileNoteReleased(n, { noSave: true });
     if (n && !n.isLocalOnly && !n.isCompare) {
       if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
       if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
@@ -1013,7 +1024,7 @@
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
     createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
-    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash,
+    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, calendarOccurrences,

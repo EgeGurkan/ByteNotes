@@ -230,6 +230,8 @@
   function openDefaultAppsSettings() { return isDesktop ? invokeDesktop('openDefaultAppsSettings', {}) : Promise.resolve({ ok: false }); }
   function fileExistsAndRead(path) { return isDesktop ? invokeDesktop('fileExistsAndRead', { path }) : Promise.resolve({ exists: false }); }
   function saveLocalFile(path, content) { return isDesktop ? invokeDesktop('saveLocalFile', { path, content }) : Promise.resolve({ ok: false }); }
+  // Desktop: the note of an opened file is saved / closed / deleted -> an archiver (7-Zip …) waiting on it may update the archive
+  function localFileDone(path) { return isDesktop ? invokeDesktop('localFileDone', { path }) : Promise.resolve({ ok: false }); }
   function saveLocalFileBase64(path, base64) { return isDesktop ? invokeDesktop('saveLocalFileBase64', { path, base64 }) : Promise.resolve({ ok: false }); }
   function runLocalScript(path, mode) { return isDesktop ? invokeDesktop('runLocalScript', { path, mode }) : Promise.resolve({ ok: false }); }
   // Note command lines: kind = cmd | bat | ps1 | run; opens a terminal (or Win+R style start) on the desktop app
@@ -473,7 +475,7 @@
     isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
-    openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, saveLocalFileBase64, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
+    openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
     openExternalUrl, prepareEmailSend, printCurrentDocument,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetSetNote,

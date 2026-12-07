@@ -488,6 +488,14 @@
       } catch (_) {}
       global.BN_BRIDGE.notifyExitFlushDone();
     });
+    global.BN_BRIDGE.onHostEvent('releaseLocalFiles', () => { releaseAllLocalFiles(); });
+    global.BN_STORAGE.onFileNoteReleased((note, opts) => { releaseLocalFile(note, opts); });
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key || '').toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveShortcut();
+      }
+    }, true);
     global.BN_BRIDGE.onHostEvent('openLocalFile', async (payload) => {
       if (!payload || !payload.path) return;
       global.BN_STORAGE.selectCompareJob(null);
@@ -2027,27 +2035,62 @@
     }
   }
 
+  let localFileSavePending = null; // the not-yet-written save of the debounce timer
   function saveLocalFileSmart(note, debounced) {
-    if (!note || !note.localFilePath || !global.BN_BRIDGE.isDesktop) return;
+    if (!note || !note.localFilePath || !global.BN_BRIDGE.isDesktop) return Promise.resolve();
     const run = () => {
       const ext = getFileExtLower(note.localFilePath);
       if (ext === '.xlsx' && note.grid && global.BN_OFFICE) {
         const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildXlsxBytes(note.grid));
-        global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
+        return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
       } else if (ext === '.docx' && global.BN_OFFICE) {
         const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildDocxBytes(note.title, note.content, note.grid));
-        global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
+        return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
       } else if ((ext === '.csv' || ext === '.tsv') && note.grid && global.BN_OFFICE) {
-        global.BN_BRIDGE.saveLocalFile(note.localFilePath, global.BN_OFFICE.buildCsvText(note.grid)).catch(() => {});
-      } else {
-        global.BN_BRIDGE.saveLocalFile(note.localFilePath, note.content || '').catch(() => {});
+        return global.BN_BRIDGE.saveLocalFile(note.localFilePath, global.BN_OFFICE.buildCsvText(note.grid)).catch(() => {});
       }
+      return global.BN_BRIDGE.saveLocalFile(note.localFilePath, note.content || '').catch(() => {});
     };
     if (debounced) {
       if (localFileSaveTimer) clearTimeout(localFileSaveTimer);
-      localFileSaveTimer = setTimeout(run, 600);
+      localFileSavePending = run;
+      localFileSaveTimer = setTimeout(() => { localFileSaveTimer = null; localFileSavePending = null; run(); }, 600);
+      return Promise.resolve();
+    }
+    return run();
+  }
+  // Writes a still-waiting debounced save right away
+  function flushLocalFileSave() {
+    if (!localFileSavePending) return Promise.resolve();
+    const run = localFileSavePending;
+    localFileSavePending = null;
+    if (localFileSaveTimer) { clearTimeout(localFileSaveTimer); localFileSaveTimer = null; }
+    return run();
+  }
+  // The note of an opened file is done (Ctrl+S, deleted, archived, window closed): write pending edits first,
+  // then tell the Windows app, so an archiver (7-Zip …) waiting on that file asks to update the archive now.
+  async function releaseLocalFile(note, opts) {
+    if (!note || !note.localFilePath || !global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.localFileDone) return;
+    if (!(opts && opts.noSave)) await flushLocalFileSave();
+    try { await global.BN_BRIDGE.localFileDone(note.localFilePath); } catch (_) {}
+  }
+  async function releaseAllLocalFiles() {
+    await flushLocalFileSave();
+    for (const n of global.BN_STORAGE.getState().notes) {
+      if (n && n.localFilePath) { try { await global.BN_BRIDGE.localFileDone(n.localFilePath); } catch (_) {} }
+    }
+  }
+  // Ctrl+S: notes save by themselves; on an opened file it writes the file now and ends the editing session
+  async function handleSaveShortcut() {
+    const note = global.BN_STORAGE.getActiveNote();
+    global.BN_STORAGE.persist(true);
+    if (note && note.localFilePath && global.BN_BRIDGE.isDesktop) {
+      await flushLocalFileSave();
+      await saveLocalFileSmart(note, false);
+      await releaseLocalFile(note, { noSave: true });
+      showMiniPopup(t('appName'), t('fileSavedToast'), 'info');
     } else {
-      run();
+      showMiniPopup(t('appName'), t('noteSavedToast'), 'info');
     }
   }
 

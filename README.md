@@ -125,6 +125,7 @@ A built-in, local-only diff workspace.
 - **Defaults on a fresh install:** System theme, White background, font size 15, line spacing 1.7, horizontal margin 15, acrylic blur 30 and opacity 75 %, custom background opacity 50 %, line/dot opacity 15 %, widget opacity 85 % and widget text size 15.
 - **Tidy top bar.** In the Windows app and in wide browser windows the note buttons sit behind `⋯` at the top right: click to open, click again to close (it also closes by itself after 5 seconds). On phones they collapse into `⋯` when they do not fit.
 - **Sidebar sections.** A *Notes* section holds every group, with + New Note / + New Group right under its header; + New Reminder sits right under *Calendar* and + New Compare right under *Compare*, so the buttons never move down as items are added.
+- **Files from archives (7-Zip, WinRAR…).** When Byte Notes is the archiver's editor, it asks to update the archive as soon as you press **Ctrl+S**, delete or archive that note, or close the window — not only when Byte Notes quits. Edits are written to the file automatically; Ctrl+S also works on any note.
 - **Adding sync later.** Signing in (or turning sync back on) does not bring this device's blank starter note into the account; notes written while sync was off are added to the account and never deleted.
 - **Default tag for new notes (Windows app).** *Settings › Desktop* chooses whether new notes start as `#Local` or as `#GoogleDrive` (synced).
 - **Bilingual UI** in English and Turkish. On first launch the language follows the system language.

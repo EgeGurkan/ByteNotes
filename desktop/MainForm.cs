@@ -427,6 +427,8 @@ public sealed class MainForm : Form
             e.Cancel = true;
             _trayIcon.Visible = true;
             Hide();
+            // Closing the window counts as "done editing": an archiver waiting on an opened file may now update it
+            if (_webReady) DispatchToWeb("releaseLocalFiles", new { });
             return;
         }
         // Real exit: let the web layer flush pending unsaved edits to Google Drive first (max 8s),
@@ -930,6 +932,13 @@ public sealed class MainForm : Form
                     if (string.IsNullOrWhiteSpace(fp)) { SendBridgeReply(id, false, null, "Invalid path."); break; }
                     await WriteTurkishSafeFileAsync(fp, content);
                     SendBridgeReply(id, true, new { saved = true });
+                    break;
+                }
+                case "localFileDone":
+                {
+                    var fp = payload.TryGetProperty("path", out var pp) ? pp.GetString() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(fp)) Program.SignalFileDone(fp);
+                    SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
                 case "saveLocalFileBase64":

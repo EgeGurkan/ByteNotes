@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 37" in gradle_text, "android/app/build.gradle versionCode must be 37")
+    assert_true("versionCode 38" in gradle_text, "android/app/build.gradle versionCode must be 38")
     assert_true("theme: 'system'" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "lineHeight: 1.7," in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "defaultsV358" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8"), "3.5.8 defaults (system theme, white, 15 px, 1.7) missing")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
@@ -299,6 +299,9 @@ def run_tests() -> None:
     # 3.6.2: stable cross-device sidebar order, shared-note placement, invite dialog kept open, top quick row
     rt_362 = (ROOT / "web" / "js" / "richtext.js").read_text(encoding="utf-8")
     assert_true("sc-clear-ph" in app_js3, "shortcut slots stay aligned when a slot is empty")
+    prog_cs = (ROOT / "desktop" / "Program.cs").read_text(encoding="utf-8")
+    assert_true("IsArchiverTempFile" in prog_cs and "SignalFileDone" in prog_cs and "WaitUntilReleased" in prog_cs, "archiver temp files: launching process waits until the note is done")
+    assert_true("releaseLocalFile(" in app_js3 and "handleSaveShortcut" in app_js3 and "onFileNoteReleased" in app_js3, "Ctrl+S / delete / archive / window close release an opened file")
     assert_true("scheduleLivePreviews();" in app_js3 and "function scheduleLivePreviews" in app_js3, "cards and widgets follow colour/text edits right away")
     gs_363 = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
     assert_true("joiningAccount" in gs_363 and "state.google.joinPending = true" in gs_363, "sync added later: blank notes skipped, local notes joined")
