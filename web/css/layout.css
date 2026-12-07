@@ -378,6 +378,10 @@ body.touch-dragging, body.touch-dragging * { user-select: none !important; -webk
   opacity: 0 !important; pointer-events: none; transform: scale(0.9);
 }
 .app-shell.sidebar-collapsed.sidebar-peek .sidebar .window-dots { display: none; }
+/* Desktop app and large-screen browsers: toggle sits next to the arrows; the hidden floating button stays
+   hoverable so the peek panel never flickers open/closed while the pointer rests on it */
+body.toggle-by-arrows .app-shell.sidebar-collapsed.sidebar-peek .zen-reveal-btn { pointer-events: auto; }
+body.toggle-by-arrows #btnSidebarCloseMobile.sidebar-non-desktop-toggle { left: 0 !important; top: 0 !important; margin-right: 2px; }
 .app-shell.sidebar-collapsed.sidebar-peek #btnSidebarCloseMobile.sidebar-non-desktop-toggle {
   display: inline-flex; position: relative; left: -7px; top: -11.5px; /* ~2px inside the panel from where #zenRevealBtn was */
 }

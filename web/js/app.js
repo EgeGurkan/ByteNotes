@@ -523,10 +523,27 @@
     document.body.classList.toggle('compact-ui', on);
     return true;
   }
+  // Desktop app and large-screen browsers: the in-sidebar toggle lives next to the back/forward arrows
+  // (its original place). Phone browsers and the APK keep it on the floating button's spot.
+  function placeSidebarToggle() {
+    const tgl = $('btnSidebarCloseMobile'), bar = document.querySelector('.sidebar-topbar');
+    const acts = bar && bar.querySelector('.topbar-actions');
+    if (!tgl || !acts) return;
+    const wide = !global.BN_BRIDGE.isAndroid && (global.BN_BRIDGE.isDesktop ||
+      !(window.matchMedia && window.matchMedia('(max-width: 768px)').matches));
+    document.body.classList.toggle('toggle-by-arrows', wide);
+    if (wide) { if (tgl.parentNode !== acts) acts.insertBefore(tgl, acts.firstChild); }
+    else if (tgl.parentNode !== bar) bar.insertBefore(tgl, bar.firstChild);
+  }
   function initDesktopResizeGrips() {
     if (global.BN_BRIDGE.isAndroid) document.body.classList.add('is-android');
     syncCompactUiClass();
     window.addEventListener('resize', () => { if (syncCompactUiClass()) updateCanvasDates(); });
+    placeSidebarToggle();
+    if (!global.BN_BRIDGE.isAndroid && window.matchMedia) {
+      const mq = window.matchMedia('(max-width: 768px)');
+      if (mq.addEventListener) mq.addEventListener('change', placeSidebarToggle);
+    }
     if (!global.BN_BRIDGE.isDesktop) return;
     document.body.classList.add('is-desktop');
     ['resize-n', 'resize-s', 'resize-e', 'resize-w', 'resize-nw', 'resize-ne', 'resize-sw', 'resize-se'].forEach((dir) => {

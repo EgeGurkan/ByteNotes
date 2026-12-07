@@ -152,17 +152,19 @@
     const opt = (v, k) => `<option value="${v}" ${rep === v ? 'selected' : ''}>${esc(t(k))}</option>`;
     modal.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t(item ? 'calEditReminder' : 'calNewReminder'))}</h3><button type="button" class="icon-btn" id="calDlgClose">✕</button></div>` +
       `<div class="modal-body cal-form">` +
-      `<label class="setting-label">${esc(t('calTitleLabel'))}</label><input id="calFTitle" class="bn-input" maxlength="300" placeholder="${esc(t('calTitlePh'))}" value="${esc(item ? item.title : '')}" />` +
-      `<div class="cal-form-row"><div><label class="setting-label">${esc(t('calDateLabel'))}</label><input id="calFDate" class="bn-input" type="date" value="${date}" /></div>` +
-      `<div><label class="setting-label">${esc(t('calTimeLabel'))}</label><input id="calFTime" class="bn-input" type="time" value="${time}" /></div></div>` +
-      `<div class="cal-form-row"><div><label class="setting-label">${esc(t('remindRepeat'))}</label><select id="calFRepeat" class="bn-select">${opt('once', 'remindOnce')}${opt('daily', 'remindDaily')}${opt('weekly', 'remindWeekly')}${opt('monthly', 'remindMonthly')}${opt('yearly', 'remindYearly')}</select></div>` +
-      `<div id="calFEveryWrap"><label class="setting-label">${esc(t('calEveryLabel'))}</label><span class="cal-every"><input id="calFEvery" class="bn-input" type="number" min="1" max="999" value="${item ? item.every : 1}" /><span id="calFUnit"></span></span></div></div>` +
-      `<label class="setting-label">${esc(t('calNoteLabel'))}</label><textarea id="calFMsg" class="bn-input" rows="2" maxlength="2000">${esc(item ? item.msg : '')}</textarea>` +
+      `<label class="cal-lbl" for="calFTitle">${esc(t('calTitleLabel'))}:</label><input id="calFTitle" class="bn-input cal-in-wide" maxlength="300" placeholder="${esc(t('calTitlePh'))}" value="${esc(item ? item.title : '')}" />` +
+      `<div class="cal-fields">` +
+      `<div class="cal-field"><label class="cal-lbl" for="calFDate">${esc(t('calDateLabel'))}:</label><input id="calFDate" class="bn-input cal-in" type="date" value="${date}" /></div>` +
+      `<div class="cal-field"><label class="cal-lbl" for="calFTime">${esc(t('calTimeLabel'))}:</label><input id="calFTime" class="bn-input cal-in" type="time" value="${time}" /></div>` +
+      `<div class="cal-field"><label class="cal-lbl" for="calFRepeat">${esc(t('remindRepeat'))}:</label><select id="calFRepeat" class="bn-select cal-in">${opt('once', 'remindOnce')}${opt('daily', 'remindDaily')}${opt('weekly', 'remindWeekly')}${opt('monthly', 'remindMonthly')}${opt('yearly', 'remindYearly')}</select></div>` +
+      `<div class="cal-field" id="calFEveryWrap"><label class="cal-lbl" for="calFEvery">${esc(t('calEveryLabel'))}:</label><input id="calFEvery" class="bn-input cal-in cal-in-num" type="number" min="1" max="999" value="${item ? item.every : 1}" /><span id="calFUnit" class="cal-unit"></span></div>` +
+      `</div>` +
+      `<label class="cal-lbl" for="calFMsg">${esc(t('calNoteLabel'))}:</label><textarea id="calFMsg" class="bn-input cal-in-wide" rows="2" maxlength="2000">${esc(item ? item.msg : '')}</textarea>` +
       `</div><div class="modal-footer"><button type="button" class="bn-btn" id="calDlgCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="calDlgSave">${esc(t('remindSetBtn'))}</button></div></div>`;
     const close = () => cb.closeModal && cb.closeModal('confirmModal');
     const syncUnit = () => {
       const v = modal.querySelector('#calFRepeat').value;
-      modal.querySelector('#calFEveryWrap').style.visibility = v === 'once' ? 'hidden' : 'visible';
+      modal.querySelector('#calFEveryWrap').style.display = v === 'once' ? 'none' : '';
       modal.querySelector('#calFUnit').textContent = t({ daily: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
     };
     syncUnit();
