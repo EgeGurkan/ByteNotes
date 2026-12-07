@@ -706,15 +706,25 @@
   // meta_json (column V) also carries the note id: older app versions only write A:U, so a row they
   // reorder can never give its color to another note. Locked notes need no column: the content
   // itself is the self-describing "BNENC1:" envelope.
+  // Position inside its group ("o") travels only after a manual reorder ("oa" = when), so untouched
+  // rows stay byte-identical to what older versions write.
   function metaCell(note) {
-    if (!note.color) return '';
-    return JSON.stringify({ id: note.id || '', c: String(note.color) });
+    const hasOrder = !!note.orderAt && typeof note.order === 'number' && isFinite(note.order);
+    if (!note.color && !hasOrder) return '';
+    const o = { id: note.id || '' };
+    if (note.color) o.c = String(note.color);
+    if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
+    return JSON.stringify(o);
   }
   function parseMetaCell(raw, id) {
     if (!raw) return { color: undefined };
     try {
       const o = JSON.parse(raw);
-      if (o && o.id === id) return { color: typeof o.c === 'string' ? o.c : '' };
+      if (o && o.id === id) {
+        const res = { color: typeof o.c === 'string' ? o.c : '' };
+        if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
+        return res;
+      }
     } catch (_) {}
     return { color: undefined };
   }
@@ -763,6 +773,7 @@
       icon: row[19] || '',
       richHtml: rich.richHtml, richFor: rich.richFor,
       color: meta.color,
+      order: meta.order, orderAt: meta.orderAt,
       tags: Array.isArray(tags) ? tags : [],
       media: Array.isArray(media) ? media : [],
       attachments: Array.isArray(attachments) ? attachments : [],
@@ -935,6 +946,12 @@
       const lNote = localMap.get(id);
       if (!lNote) {
         await downloadMissingMedia(rNote);
+        if (typeof rNote.order !== 'number') {
+          // No synced position yet: show it on top of its group, like a note created here
+          const inGroup = state.notes.filter((n) => !n.deleted && n.groupId === rNote.groupId && typeof n.order === 'number');
+          rNote.order = inGroup.length ? Math.min(...inGroup.map((n) => n.order)) - 1 : 0;
+          delete rNote.orderAt;
+        }
         state.notes.push(rNote);
         localMap.set(id, rNote);
         updatedNoteIds.push(id);
@@ -970,6 +987,13 @@
         // default group. Prefer the real group so every device converges on it.
         lNote.groupId = rNote.groupId;
       }
+    }
+
+    // 2-order. Position inside the group merges on its own clock: the later manual reorder wins
+    for (const [id, rNote] of remoteMap.entries()) {
+      const lNote = localMap.get(id);
+      if (!lNote || lNote === rNote || isLocalNote(lNote) || typeof rNote.order !== 'number' || !rNote.orderAt) continue;
+      if (String(rNote.orderAt) > String(lNote.orderAt || '')) { lNote.order = rNote.order; lNote.orderAt = rNote.orderAt; }
     }
 
     state.notes = dedupeNotesById(state.notes);

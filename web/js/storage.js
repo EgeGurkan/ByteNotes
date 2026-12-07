@@ -679,7 +679,10 @@
     const tIdx = siblings.findIndex((n) => n.id === targetNoteId);
     const insertAt = position === 'above' ? Math.max(0, tIdx) : tIdx + 1;
     siblings.splice(insertAt, 0, drag);
-    siblings.forEach((n, idx) => { n.order = idx; });
+    // The whole group's order is stamped so every device converges on the same list (synced via meta_json)
+    const orderAt = new Date().toISOString();
+    siblings.forEach((n, idx) => { n.order = idx; n.orderAt = orderAt; });
+    if (!movedToLocal) notifyCloudDirty();
     persist();
     return movedToLocal;
   }

@@ -21,12 +21,60 @@
     { id: 'cmd', trigger: '/cmd', labelKey: 'slashCmd', insert: '/cmd ', cursorOffset: 0 },
     { id: 'ps1', trigger: '/ps1', aliases: ['/powershell'], labelKey: 'slashPs1', insert: '/ps1 ', cursorOffset: 0 },
     { id: 'bat', trigger: '/bat', labelKey: 'slashBat', insert: '/bat ', cursorOffset: 0 },
-    { id: 'run', trigger: '/run', aliases: ['/calistir'], labelKey: 'slashRun', insert: '/run ', cursorOffset: 0 }
+    { id: 'run', trigger: '/run', aliases: ['/calistir'], labelKey: 'slashRun', insert: '/run ', cursorOffset: 0 },
+    // Live chips: "/calc 12*(3+4)" shows "= 42"; "/weather Place @lat,lon" shows the current weather
+    { id: 'calc', trigger: '/calc', aliases: ['/hesap'], labelKey: 'slashCalc', insert: '/calc ', cursorOffset: 0 },
+    { id: 'weather', trigger: '/weather', aliases: ['/hava'], labelKey: 'slashWeather', action: 'weather' }
   ];
   const CMD_LINE_RE = /^[ \t]*\/(cmd|bat|ps1|run)(?:[ \t]+(.*))?$/i;
+  const CALC_LINE_RE = /^[ \t]*\/calc[ \t]+(.+?)[ \t]*$/i;
+  const WEATHER_LINE_RE = /^[ \t]*\/weather[ \t]+(.+?)[ \t]+@(-?\d{1,3}(?:\.\d+)?),[ \t]*(-?\d{1,3}(?:\.\d+)?)[ \t]*$/i;
+
+  // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
+  function evalCalc(expr) {
+    const src = String(expr || '').replace(/\s+/g, '').replace(/[x×]/gi, '*').replace(/[÷:]/g, '/').replace(/=+$/, '');
+    if (!src || src.length > 300) return null;
+    let i = 0;
+    const peek = () => src[i];
+    function number() {
+      const m = /^\d+(?:[.,]\d+)?|^[.,]\d+/.exec(src.slice(i));
+      if (!m) throw new Error('num');
+      i += m[0].length;
+      return parseFloat(m[0].replace(',', '.'));
+    }
+    function factor() {
+      if (peek() === '-') { i++; return -factor(); }
+      if (peek() === '+') { i++; return factor(); }
+      if (peek() === '(') { i++; const v = sum(); if (peek() !== ')') throw new Error('paren'); i++; return v; }
+      return number();
+    }
+    function product() {
+      let v = factor();
+      while (peek() === '*' || peek() === '/') {
+        const op = src[i++]; const r = factor();
+        v = op === '*' ? v * r : v / r;
+      }
+      return v;
+    }
+    function sum() {
+      let v = product();
+      while (peek() === '+' || peek() === '-') { const op = src[i++]; const r = product(); v = op === '+' ? v + r : v - r; }
+      return v;
+    }
+    try {
+      const v = sum();
+      if (i !== src.length || !isFinite(v)) return null;
+      return Math.round(v * 1e10) / 1e10;
+    } catch (_) { return null; }
+  }
+  function formatCalc(v) {
+    const lang = (global.BN_I18N && global.BN_I18N.getLanguage() === 'tr') ? 'tr-TR' : 'en-US';
+    return new Intl.NumberFormat(lang, { maximumFractionDigits: 10 }).format(v);
+  }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
-  let onRunCommand = null, cmdRaf = 0;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null;
+  let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
   let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
@@ -123,6 +171,9 @@
     onOpenEmoji = callbacks && callbacks.onOpenEmoji;
     onFilesDropped = callbacks && callbacks.onFilesDropped;
     onRunCommand = callbacks && callbacks.onRunCommand;
+    onOpenWeather = callbacks && callbacks.onOpenWeather;
+    onWeatherChip = callbacks && callbacks.onWeatherChip;
+    onChipAction = callbacks && callbacks.onChipAction;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -138,8 +189,23 @@
     cmdLayer = document.createElement('div');
     cmdLayer.id = 'cmdRunLayer'; cmdLayer.className = 'cmd-run-layer'; cmdLayer.setAttribute('aria-hidden', 'false');
     editorStage.appendChild(cmdLayer);
-    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn')) e.preventDefault(); });
+    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip')) e.preventDefault(); });
+    // Slash commands inside formatted (rich) notes: the rich editor is created later, so listen on the stage
+    editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') checkSlashTriggerRich(); });
+    editorStage.addEventListener('keyup', (e) => { if (e.target && e.target.id === 'richEditor' && /^(Arrow|Home|End)/.test(e.key) && !slashOpen) checkSlashTriggerRich(); });
+    // Capture phase: runs before the rich editor's own Enter/Tab handling
+    editorStage.addEventListener('keydown', (e) => {
+      if (!(e.target && e.target.id === 'richEditor' && slashOpen && slashHost === 'rich')) return;
+      if (/^(ArrowDown|ArrowUp|Enter|Tab|Escape)$/.test(e.key)) { handleKeyDown(e); e.stopPropagation(); }
+    }, true);
+    editorStage.addEventListener('focusout', (e) => { if (e.target && e.target.id === 'richEditor') setTimeout(closeSlashMenu, 140); });
     cmdLayer.addEventListener('click', (e) => {
+      const chip = e.target.closest('.inline-chip');
+      if (chip) {
+        e.preventDefault(); e.stopPropagation();
+        if (typeof onChipAction === 'function') onChipAction({ type: chip.dataset.type, value: chip.dataset.value || '', lat: chip.dataset.lat, lon: chip.dataset.lon });
+        return;
+      }
       const btn = e.target.closest('.cmd-run-btn');
       if (!btn) return;
       e.preventDefault(); e.stopPropagation();
@@ -312,11 +378,42 @@
     return out;
   }
 
+  function parseInlineChips(text) {
+    const t = global.BN_I18N.t;
+    const lines = String(text || '').split('\n');
+    const out = [];
+    let offset = 0, fence = false;
+    for (let i = 0; i < lines.length && out.length < 40; i++) {
+      const line = lines[i];
+      const end = offset + line.length;
+      offset += line.length + 1;
+      if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
+      if (fence) continue;
+      let m = CALC_LINE_RE.exec(line);
+      if (m) {
+        const v = evalCalc(m[1]);
+        out.push(v == null
+          ? { type: 'calc', pos: end, text: '= ?', bad: true, title: t('calcInvalid') }
+          : { type: 'calc', pos: end, text: '= ' + formatCalc(v), value: String(v), title: t('calcCopyHint') });
+        continue;
+      }
+      m = WEATHER_LINE_RE.exec(line);
+      if (m) {
+        const lat = Number(m[2]), lon = Number(m[3]);
+        if (Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
+        const w = typeof onWeatherChip === 'function' ? onWeatherChip(lat, lon) : null;
+        out.push({ type: 'weather', pos: end, lat, lon, text: (w && w.text) || '…', loading: !w || !!w.loading, bad: !!(w && w.error), title: (w && w.title) || t('weatherRefreshHint') });
+      }
+    }
+    return out;
+  }
+
   function renderCommandButtons() {
     if (!cmdLayer || !textarea) return;
     const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
     const blocks = (richOn || activeCodeLang) ? [] : parseCommandBlocks(textarea.value);
-    if (!blocks.length) { if (cmdLayer.firstChild) cmdLayer.textContent = ''; return; }
+    const chips = (richOn || activeCodeLang) ? [] : parseInlineChips(textarea.value);
+    if (!blocks.length && !chips.length) { if (cmdLayer.firstChild) cmdLayer.textContent = ''; return; }
     const t = global.BN_I18N.t;
     const desktop = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
     const width = textarea.clientWidth || 0;
@@ -334,6 +431,20 @@
       btn.style.top = Math.round(c.y + Math.max(0, (c.lh - 20) / 2)) + 'px';
       placed.push({ btn, x: c.x });
       frag.appendChild(btn);
+    });
+    chips.forEach((ch) => {
+      const c = measureCaretCoords(ch.pos);
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'inline-chip ' + ch.type + '-chip' + (ch.bad ? ' bad' : '') + (ch.loading ? ' loading' : '');
+      el.dataset.type = ch.type;
+      el.dataset.value = ch.value || '';
+      if (ch.lat != null) { el.dataset.lat = ch.lat; el.dataset.lon = ch.lon; }
+      el.title = ch.title || '';
+      el.textContent = ch.text;
+      el.style.top = Math.round(c.y + Math.max(0, (c.lh - 22) / 2)) + 'px';
+      placed.push({ btn: el, x: c.x });
+      frag.appendChild(el);
     });
     cmdLayer.textContent = '';
     cmdLayer.appendChild(frag);
@@ -461,8 +572,8 @@
 
   function handleKeyDown(e) {
     if (slashOpen) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx + 1) % filteredSlash.length; renderSlashMenu(); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx - 1 + filteredSlash.length) % filteredSlash.length; renderSlashMenu(); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx + 1) % filteredSlash.length; renderSlashMenu(); scrollSlashActiveIntoView(); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx - 1 + filteredSlash.length) % filteredSlash.length; renderSlashMenu(); scrollSlashActiveIntoView(); return; }
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySlashCommand(filteredSlash[slashSelectedIdx]); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeSlashMenu(); return; }
     }
@@ -527,16 +638,60 @@
     const match = textarea.value.slice(0, pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöç]*)$/i);
     if (!match) { closeSlashMenu(); return; }
     slashStartPos = pos - match[1].length;
-    const q = match[1].toLowerCase();
-    filteredSlash = SLASH_COMMANDS.filter((c) => c.trigger.startsWith(q) || (c.aliases && c.aliases.some((a) => a.startsWith(q))));
+    slashHost = 'ta'; slashRich = null;
+    const c = measureCaretCoords(pos);
+    const tr = textarea.getBoundingClientRect(), sr = editorStage.getBoundingClientRect();
+    openSlashMenu(match[1].toLowerCase(), { x: c.x + tr.left - sr.left, y: c.y + tr.top - sr.top, lh: c.lh });
+  }
+
+  // Same menu for formatted notes: the "/query" sits in a text node of the rich editor
+  function checkSlashTriggerRich() {
+    const rich = global.BN_RICH && global.BN_RICH.element;
+    const sel = document.getSelection();
+    if (!rich || !sel || !sel.rangeCount || !sel.isCollapsed) { if (slashHost === 'rich') closeSlashMenu(); return; }
+    const r = sel.getRangeAt(0);
+    const node = r.startContainer;
+    if (node.nodeType !== 3 || !rich.contains(node)) { if (slashHost === 'rich') closeSlashMenu(); return; }
+    const before = (node.nodeValue || '').slice(0, r.startOffset).replace(/ /g, ' ');
+    const match = before.match(/(?:^|\s)(\/[a-z0-9ğüşıöç]*)$/i);
+    if (!match) { if (slashHost === 'rich') closeSlashMenu(); return; }
+    slashHost = 'rich';
+    slashRich = { node, start: r.startOffset - match[1].length, end: r.startOffset };
+    const rect = r.getClientRects()[0] || r.getBoundingClientRect();
+    const sr = editorStage.getBoundingClientRect();
+    const lh = parseFloat(getComputedStyle(rich).lineHeight) || 24;
+    openSlashMenu(match[1].toLowerCase(), { x: rect.left - sr.left, y: (rect.top || sr.top) - sr.top, lh: rect.height || lh });
+  }
+
+  // Coords are relative to the editor stage. The menu opens below the line, or above it when the
+  // window / phone keyboard leaves too little room below; long lists scroll inside the menu.
+  function openSlashMenu(q, coords) {
+    // Commands whose own name matches come first (e.g. "/ca" → /calc before /run's alias /calistir)
+    filteredSlash = SLASH_COMMANDS.filter((c) => c.trigger.startsWith(q) || (c.aliases && c.aliases.some((a) => a.startsWith(q))))
+      .sort((a, b) => (b.trigger.startsWith(q) ? 1 : 0) - (a.trigger.startsWith(q) ? 1 : 0));
     if (!filteredSlash.length) { closeSlashMenu(); return; }
     slashOpen = true;
     slashSelectedIdx = Math.min(slashSelectedIdx, filteredSlash.length - 1);
-    const coords = measureCaretCoords(pos);
-    slashMenu.style.left = Math.min(coords.x, Math.max(0, textarea.clientWidth - 220)) + 'px';
-    slashMenu.style.top = (coords.y + coords.lh + 6) + 'px';
     renderSlashMenu();
+    const sr = editorStage.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const viewTop = vv ? vv.offsetTop : 0;
+    const viewBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    const lineTop = sr.top + coords.y, lineBottom = lineTop + coords.lh;
+    const below = viewBottom - lineBottom - 12, above = lineTop - viewTop - 60;
+    const placeAbove = below < 200 && above > below;
+    slashMenu.style.maxHeight = Math.max(120, Math.min(340, placeAbove ? above : below)) + 'px';
+    slashMenu.style.left = Math.max(0, Math.min(coords.x, editorStage.clientWidth - 230)) + 'px';
     slashMenu.classList.add('visible');
+    const h = slashMenu.offsetHeight || 200;
+    slashMenu.style.top = (placeAbove ? coords.y - h - 6 : coords.y + coords.lh + 6) + 'px';
+    scrollSlashActiveIntoView();
+  }
+  function scrollSlashActiveIntoView() {
+    const a = slashMenu.querySelector('.slash-item.active');
+    if (!a) return;
+    if (a.offsetTop < slashMenu.scrollTop) slashMenu.scrollTop = a.offsetTop - 4;
+    else if (a.offsetTop + a.offsetHeight > slashMenu.scrollTop + slashMenu.clientHeight) slashMenu.scrollTop = a.offsetTop + a.offsetHeight - slashMenu.clientHeight + 4;
   }
 
   function renderSlashMenu() {
@@ -545,9 +700,56 @@
     slashMenu.querySelectorAll('.slash-item').forEach((btn) => btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); applySlashCommand(filteredSlash[Number(btn.getAttribute('data-idx'))]); }));
   }
 
+  // Formatted note: replace the "/query" in its text node, then run the command
+  function applySlashCommandRich(cmd) {
+    const rich = global.BN_RICH && global.BN_RICH.element;
+    const s = slashRich;
+    closeSlashMenu();
+    if (!rich || !s || !s.node.isConnected) return;
+    rich.focus();
+    const sel = document.getSelection();
+    const r = document.createRange();
+    r.setStart(s.node, Math.min(s.start, s.node.nodeValue.length));
+    r.setEnd(s.node, Math.min(s.end, s.node.nodeValue.length));
+    sel.removeAllRanges(); sel.addRange(r);
+    const insertion = cmd.action ? '' : (typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert);
+    if (insertion) document.execCommand('insertText', false, insertion);
+    else document.execCommand('delete');
+    const caretRect = (sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect()) || rich.getBoundingClientRect();
+    if (cmd.action === 'emoji' && typeof onOpenEmoji === 'function') onOpenEmoji({ left: caretRect.left, top: caretRect.top, bottom: caretRect.bottom });
+    else if (cmd.action === 'remind' && typeof onOpenReminder === 'function') onOpenReminder();
+    else if (cmd.action === 'grid' && typeof onCreateGrid === 'function') onCreateGrid();
+    else if (cmd.action === 'weather' && typeof onOpenWeather === 'function') {
+      const saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      onOpenWeather((text) => {
+        rich.focus();
+        if (saved) { const ss = document.getSelection(); ss.removeAllRanges(); ss.addRange(saved); }
+        document.execCommand('insertText', false, text);
+      });
+    }
+  }
+
   function applySlashCommand(cmd) {
     if (!cmd) return;
+    if (slashHost === 'rich') { applySlashCommandRich(cmd); return; }
     const pos = textarea.selectionStart;
+    if (cmd.action === 'weather') {
+      const before = textarea.value.slice(0, slashStartPos);
+      textarea.value = before + textarea.value.slice(pos);
+      textarea.setSelectionRange(before.length, before.length);
+      closeSlashMenu(); handleInput();
+      const at = before.length;
+      if (typeof onOpenWeather === 'function') {
+        onOpenWeather((text) => {
+          const p = Math.min(at, textarea.value.length);
+          textarea.value = textarea.value.slice(0, p) + text + textarea.value.slice(p);
+          textarea.focus();
+          textarea.setSelectionRange(p + text.length, p + text.length);
+          handleInput();
+        });
+      }
+      return;
+    }
     if (cmd.action === 'emoji') {
       const before = textarea.value.slice(0, slashStartPos);
       textarea.value = before + textarea.value.slice(pos);
@@ -584,7 +786,7 @@
     closeSlashMenu(); handleInput(); textarea.focus();
   }
 
-  function closeSlashMenu() { slashOpen = false; slashMenu.classList.remove('visible'); }
+  function closeSlashMenu() { slashOpen = false; slashMenu.classList.remove('visible'); if (slashHost === 'rich') { slashHost = 'ta'; slashRich = null; } }
 
   // ------------------------------------------------------------------------
   // Free-Positioned Photo Renderer & Drag/Resize Interaction
@@ -729,5 +931,5 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, refreshLineMetrics, getTextareaSelectionRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, refreshLineMetrics, getTextareaSelectionRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

@@ -349,6 +349,26 @@ function check(cond, msg) {
   desk.S.updateNote(C1, { color: '' }); await sleep(3); await syncAll([desk, web, phone]);
   check(web.note(C1).color === '' && phone.note(C1).color === '', 'clearing a color syncs too');
 
+  console.log('25. Manual note order inside a group syncs (later reorder wins) without redundant writes');
+  const og = web.S.createGroup('Ordered'); const ogid = og.id || og;
+  const O = ['o1', 'o2', 'o3'].map((tt) => web.S.createNote({ title: tt, content: tt, tags: ['GoogleDrive'], groupId: ogid, select: false }).id);
+  await sleep(3); await syncAll([web, phone, desk]);
+  const orderOf = (d) => d.S.getState().notes.filter((n) => !n.deleted && n.groupId === ogid).sort((x, y) => (x.order || 0) - (y.order || 0)).map((n) => n.title).join(',');
+  web.S.reorderNote(O[0], O[2], 'below'); // o1 to the end
+  const wantA = orderOf(web);
+  await sleep(3); await syncAll([web, phone, desk]);
+  check(orderOf(phone) === wantA && orderOf(desk) === wantA, `order reached phone and desktop (${wantA})`);
+  check(web.note(O[0]).updatedAt === phone.note(O[0]).updatedAt, 'reordering does not count as a content edit');
+  await sleep(3);
+  const idOf = (tt) => O[['o1', 'o2', 'o3'].indexOf(tt)];
+  const curP = orderOf(phone).split(',');
+  phone.S.reorderNote(idOf(curP[2]), idOf(curP[0]), 'above'); // last note to the top
+  const wantB = orderOf(phone);
+  await sleep(3); await syncAll([phone, web, desk]);
+  check(wantB !== wantA && orderOf(web) === wantB && orderOf(desk) === wantB, `later reorder won everywhere (${wantB})`);
+  await syncAll(); const sw2 = sheetWrites; await syncAll(); await syncAll();
+  check(sheetWrites === sw2, 'steady state: no redundant sheet writes after reorders');
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 

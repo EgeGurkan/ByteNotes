@@ -710,3 +710,11 @@
 .alarm-stop { flex-shrink: 0; }
 @keyframes bnAlarmIn { from { opacity: 0; transform: translate(-50%, -12px) scale(0.97); } to { opacity: 1; transform: translate(-50%, 0) scale(1); } }
 @keyframes bnAlarmRing { 0%, 100% { transform: rotate(0); } 15% { transform: rotate(14deg); } 30% { transform: rotate(-12deg); } 45% { transform: rotate(8deg); } 60% { transform: rotate(-5deg); } 75% { transform: rotate(0); } }
+/* /weather place search */
+.wx-results { display: flex; flex-direction: column; gap: 3px; margin-top: 10px; max-height: 300px; overflow-y: auto; }
+.wx-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 10px; border-radius: 9px; border: 1px solid transparent; background: transparent; color: var(--modal-text); cursor: pointer; text-align: left; }
+.wx-item:hover, .wx-item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.wx-name { font-weight: 600; font-size: 13px; }
+.wx-sub { font-size: 11.5px; opacity: 0.7; }
+.wx-empty { padding: 12px 6px; font-size: 12.5px; opacity: 0.7; text-align: center; }
+.wx-source { margin-top: 10px; font-size: 11px; opacity: 0.6; }

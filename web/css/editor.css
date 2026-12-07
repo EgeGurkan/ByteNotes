@@ -255,8 +255,10 @@ body.anim-subtle .newline-soft-glow { display: none; }
   border-radius: 10px; background: var(--modal-bg); border: 1px solid var(--modal-border);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34); backdrop-filter: blur(18px);
   display: none; flex-direction: column; gap: 2px; animation: bnPopIn 180ms var(--ease-spring);
+  overflow-y: auto; overscroll-behavior: contain; max-height: 340px;
 }
 .slash-menu.visible { display: flex; }
+.slash-item { flex-shrink: 0; }
 .slash-item { display: flex; align-items: center; justify-content: space-between; padding: 7px 9px; border-radius: 7px; border: none; background: transparent; color: var(--modal-text); font-size: 12.5px; cursor: pointer; text-align: left; }
 .slash-item:hover, .slash-item.active { background: var(--accent-soft); color: var(--accent); }
 .slash-item code { font-family: var(--font-mono); font-size: 11px; opacity: 0.7; }
@@ -399,6 +401,20 @@ body.compact-ui .rich-format-bar button { min-width: 36px; height: 36px; font-si
 .cmd-run-btn:active { transform: scale(0.95); }
 .cmd-run-btn.unavailable { opacity: 0.45; filter: grayscale(0.6); }
 .editor-stage.rich-mode .cmd-run-layer { display: none; }
+/* Inline result chips: /calc and /weather */
+.inline-chip {
+  position: absolute; height: 20px; display: inline-flex; align-items: center; gap: 4px; padding: 0 9px;
+  border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--canvas-bg, rgba(0, 0, 0, 0.2)));
+  color: inherit; font: 600 11.5px/1 var(--font-ui, inherit); white-space: nowrap; cursor: pointer; pointer-events: auto;
+  transition: background 0.18s ease, transform 0.15s ease, opacity 0.2s ease;
+}
+.inline-chip:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); transform: scale(1.04); }
+.inline-chip:active { transform: scale(0.96); }
+.inline-chip.bad { border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.inline-chip.loading { opacity: 0.6; }
+.weather-chip { border-color: color-mix(in srgb, #38bdf8 50%, transparent); background: color-mix(in srgb, #38bdf8 14%, var(--canvas-bg, rgba(0, 0, 0, 0.2))); }
+.lock-gate-keep { justify-content: center; font-size: 12.5px; margin-top: 4px; }
 
 /* ---- Password-locked note gate ---- */
 .editor-scroll.note-locked .editor-body-wrap,

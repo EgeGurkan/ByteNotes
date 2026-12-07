@@ -120,7 +120,10 @@
       onCreateGrid: createOrFocusGrid,
       onOpenEmoji: (anchorRect) => openEmojiPickerPopover(anchorRect),
       onFilesDropped: (cap) => handleExternalDrop(cap, 'editor'),
-      onRunCommand: (cmd) => runNoteCommand(cmd)
+      onRunCommand: (cmd) => runNoteCommand(cmd),
+      onOpenWeather: (insert) => openWeatherSearch(insert),
+      onWeatherChip: (lat, lon) => weatherChip(lat, lon),
+      onChipAction: (chip) => handleInlineChip(chip)
     });
     if (global.BN_RICH) {
       global.BN_RICH.init({
@@ -1855,6 +1858,8 @@
   // ------------------------------------------------------------------------
   const NL = () => global.BN_NOTELOCK;
   let lockShownNoteId = null, lockSealTimer = null, lockSealNoteId = null;
+  // Memory only: cleared when the window/app/tab is closed or reloaded
+  const lockUnlockCount = new Map(), lockKeepSession = new Set();
   function isNoteLocked(note) { return !!(NL() && NL().isLocked(note)); }
   function plainView(note) {
     if (!isNoteLocked(note)) return note;
@@ -1890,6 +1895,7 @@
   // Leaving an unlocked note: write pending text, then forget its key (it asks again next time)
   function relockNote(noteId) {
     if (!noteId || !NL() || !NL().hasSession(noteId)) return;
+    if (lockKeepSession.has(noteId)) { sealLockedNow(noteId); return; } // "don't ask again this session"
     if (lockSealTimer && lockSealNoteId === noteId) {
       clearTimeout(lockSealTimer); lockSealTimer = null;
       sealLockedNow(noteId).finally(() => NL().forget(noteId));
@@ -1909,6 +1915,7 @@
       `<div class="lock-gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path><circle cx="12" cy="15.5" r="1.2" fill="currentColor"></circle></svg></div>` +
       `<div class="lock-gate-title">${esc(t('lockedTitle'))}</div><div class="lock-gate-desc">${esc(t('lockedDesc'))}</div>` +
       `<div class="lock-gate-row"><input id="lockGateInput" class="bn-input" type="password" autocomplete="current-password" placeholder="${esc(t('lockPw'))}" /><button type="submit" class="bn-btn primary" id="lockGateBtn">${esc(t('lockOpenBtn'))}</button></div>` +
+      ((lockUnlockCount.get(note.id) || 0) >= 1 ? `<label class="bn-check-row lock-gate-keep"><input type="checkbox" id="lockGateKeep" /> <span>${esc(t('lockKeepSession'))}</span></label>` : '') +
       `<div id="lockGateErr" class="lock-gate-err" aria-live="polite"></div></form>`;
     const anchor = $('editorBodyWrap');
     anchor.parentNode.insertBefore(gate, anchor);
@@ -1927,6 +1934,9 @@
         return;
       }
       input.value = '';
+      lockUnlockCount.set(note.id, (lockUnlockCount.get(note.id) || 0) + 1);
+      const keep = gate.querySelector('#lockGateKeep');
+      if (keep && keep.checked) lockKeepSession.add(note.id);
       const cur = global.BN_STORAGE.getActiveNote();
       if (cur && cur.id === note.id) loadActiveNoteIntoEditor(false);
     });
@@ -1983,6 +1993,7 @@
     if (lockSealTimer && lockSealNoteId === note.id) { clearTimeout(lockSealTimer); lockSealTimer = null; }
     global.BN_STORAGE.updateNote(note.id, { content: p.c, richHtml: p.h, richFor: p.f });
     NL().forget(note.id);
+    lockKeepSession.delete(note.id); lockUnlockCount.delete(note.id);
     if (lockShownNoteId === note.id) lockShownNoteId = null;
     renderSidebar();
     const active = global.BN_STORAGE.getActiveNote();
@@ -2066,7 +2077,132 @@
     try { if (navigator.vibrate) navigator.vibrate(0); } catch (_) {}
   }
 
-  // Notes whose reminder is due within the hour: every 30 s a light shake + red flash in the sidebar
+  // ------------------------------------------------------------------------
+  // Inline chips: /calc result (click copies) and /weather live conditions (Open-Meteo, no key)
+  // ------------------------------------------------------------------------
+  const weatherCache = new Map(); // "lat,lon" -> { data, at, loading, error, stale }
+  const WX_CODES = [[[0], '☀️', 'wxClear'], [[1], '🌤️', 'wxMainlyClear'], [[2], '⛅', 'wxPartly'], [[3], '☁️', 'wxOvercast'],
+    [[45, 48], '🌫️', 'wxFog'], [[51, 53, 55], '🌦️', 'wxDrizzle'], [[56, 57, 66, 67], '🧊', 'wxFreezing'], [[61, 63, 65], '🌧️', 'wxRain'],
+    [[71, 73, 75, 77], '🌨️', 'wxSnow'], [[80, 81, 82], '🌦️', 'wxShowers'], [[85, 86], '🌨️', 'wxSnowShowers'], [[95, 96, 99], '⛈️', 'wxThunder']];
+  function wxInfo(code, isDay) {
+    const c = Number(code);
+    const row = WX_CODES.find((r) => r[0].indexOf(c) >= 0);
+    let icon = row ? row[1] : '🌡️';
+    if (!isDay && (c === 0 || c === 1)) icon = '🌙';
+    return { icon, desc: row ? t(row[2]) : '' };
+  }
+  async function httpJson(url) {
+    const res = await global.BN_BRIDGE.httpFetch(url, { headers: { Accept: 'application/json' } });
+    if (!res || !res.ok) throw new Error('HTTP ' + (res && res.status));
+    return JSON.parse(res.body);
+  }
+  function weatherKey(lat, lon) { return Number(lat).toFixed(4) + ',' + Number(lon).toFixed(4); }
+  function fetchWeather(key, lat, lon) {
+    const entry = weatherCache.get(key) || {};
+    weatherCache.set(key, entry);
+    if (entry.loading) return;
+    entry.loading = true; entry.stale = false;
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + encodeURIComponent(lat) + '&longitude=' + encodeURIComponent(lon) +
+      '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m,is_day&timezone=auto';
+    httpJson(url).then((j) => {
+      if (!j || !j.current) throw new Error('no data');
+      entry.data = j.current; entry.error = false;
+    }).catch(() => { entry.error = true; })
+      .finally(() => { entry.loading = false; entry.at = Date.now(); global.BN_EDITOR.refreshCommandButtons(); });
+  }
+  function weatherChip(lat, lon) {
+    const key = weatherKey(lat, lon);
+    const e = weatherCache.get(key);
+    if (!e || (!e.loading && (e.stale || Date.now() - (e.at || 0) > 30 * 60000))) fetchWeather(key, lat, lon);
+    const cur = weatherCache.get(key);
+    if (!cur.data) {
+      if (cur.error && !cur.loading) return { text: '⚠ ' + t('weatherError'), error: true, title: t('weatherRefreshHint') };
+      return { text: '… ' + t('weatherLoading'), loading: true, title: t('weatherLoading') };
+    }
+    const d = cur.data, w = wxInfo(d.weather_code, d.is_day);
+    const locale = global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US';
+    const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(cur.at || Date.now()));
+    return {
+      text: w.icon + ' ' + Math.round(d.temperature_2m) + '°C' + (w.desc ? ' · ' + w.desc : ''),
+      loading: !!cur.loading,
+      title: t('weatherDetail', { feels: Math.round(d.apparent_temperature) + '°C', wind: Math.round(d.wind_speed_10m) + ' km/h', hum: d.relative_humidity_2m + '%', time }) + '\n' + t('weatherRefreshHint')
+    };
+  }
+  // Entering a note refreshes its weather lines (cached values stay visible until the new data arrives)
+  function markWeatherStale() { weatherCache.forEach((e) => { if (Date.now() - (e.at || 0) > 60000) e.stale = true; }); }
+  function handleInlineChip(chip) {
+    if (!chip) return;
+    if (chip.type === 'calc') {
+      if (!chip.value) return;
+      const done = () => showMiniPopup(t('appName'), t('calcCopied', { v: chip.value }), 'info');
+      try { navigator.clipboard.writeText(chip.value).then(done, done); } catch (_) { done(); }
+    } else if (chip.type === 'weather') {
+      fetchWeather(weatherKey(chip.lat, chip.lon), chip.lat, chip.lon);
+      global.BN_EDITOR.refreshCommandButtons();
+    }
+  }
+  function openWeatherSearch(insert) {
+    const esc = global.BN_SEARCH.escapeHtml;
+    $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🌤️ ${esc(t('weatherSearchTitle'))}</h3><button type="button" class="icon-btn" id="btnWxClose">✕</button></div>` +
+      `<div class="modal-body"><input id="wxQuery" class="bn-input" type="search" autocomplete="off" spellcheck="false" placeholder="${esc(t('weatherSearchPh'))}" />` +
+      `<div id="wxResults" class="wx-results" role="listbox"></div><div class="setting-desc wx-source">${esc(t('weatherSource'))}</div></div></div>`;
+    const close = () => closeModal('confirmModal');
+    $('btnWxClose').addEventListener('click', close);
+    const input = $('wxQuery'), list = $('wxResults');
+    let timer = null, seq = 0, items = [], active = 0;
+    const labelOf = (r) => {
+      const parts = [];
+      [r.name, r.admin2, r.admin1, r.country].forEach((p) => { if (p && parts.indexOf(p) < 0) parts.push(p); });
+      return parts;
+    };
+    const pick = (r) => {
+      if (!r) return;
+      const label = labelOf(r).join(', ').replace(/[@\r\n]/g, ' ');
+      close();
+      if (typeof insert === 'function') insert('/weather ' + label + ' @' + Number(r.latitude).toFixed(4) + ',' + Number(r.longitude).toFixed(4));
+    };
+    const render = (msg) => {
+      if (msg) { list.innerHTML = `<div class="wx-empty">${esc(msg)}</div>`; return; }
+      list.innerHTML = items.map((r, i) => {
+        const p = labelOf(r);
+        return `<button type="button" class="wx-item${i === active ? ' active' : ''}" data-i="${i}" role="option"><span class="wx-name">${esc(p[0] || '')}</span><span class="wx-sub">${esc(p.slice(1).join(', '))}</span></button>`;
+      }).join('');
+      list.querySelectorAll('.wx-item').forEach((b) => b.addEventListener('click', () => pick(items[Number(b.dataset.i)])));
+    };
+    const search = async (q) => {
+      const my = ++seq;
+      if (q.length < 2) { items = []; render(t('weatherSearchHint')); return; }
+      render(t('weatherSearching'));
+      try {
+        const lang = global.BN_I18N.getLanguage() === 'tr' ? 'tr' : 'en';
+        // "Kadıköy, İstanbul" / "Paris, France": search the first part, narrow by the rest (province, country)
+        const parts = q.split(',').map((s) => s.trim()).filter(Boolean);
+        const name = parts[0] || q, filters = parts.slice(1).map((s) => s.toLocaleLowerCase('tr'));
+        const j = await httpJson('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(name) + '&count=' + (filters.length ? 30 : 10) + '&language=' + lang + '&format=json');
+        if (my !== seq) return;
+        items = (j && Array.isArray(j.results)) ? j.results.filter((r) => isFinite(r.latitude) && isFinite(r.longitude)) : [];
+        if (filters.length) {
+          items = items.filter((r) => {
+            const hay = [r.admin1, r.admin2, r.admin3, r.admin4, r.country, r.country_code].filter(Boolean).join(' ').toLocaleLowerCase('tr');
+            return filters.every((f) => hay.indexOf(f) >= 0);
+          }).slice(0, 10);
+        }
+        active = 0;
+        if (!items.length) render(t('weatherNoResults')); else render();
+      } catch (_) { if (my === seq) { items = []; render(t('weatherError')); } }
+    };
+    input.addEventListener('input', () => { clearTimeout(timer); const q = input.value.trim(); timer = setTimeout(() => search(q), 320); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); active = (active + 1) % items.length; render(); }
+      else if (e.key === 'ArrowUp' && items.length) { e.preventDefault(); active = (active - 1 + items.length) % items.length; render(); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (items.length) pick(items[active]); else { clearTimeout(timer); search(input.value.trim()); } }
+    });
+    render(t('weatherSearchHint'));
+    openModal('confirmModal');
+    setTimeout(() => input.focus(), 40);
+  }
+
+  // Notes whose reminder is due within the hour: every 30 s a slow, calm red glow in the sidebar
   const NUDGE_WINDOW_MS = 60 * 60000;
   function nudgeUpcomingReminderNotes() {
     if (document.hidden) return;
@@ -2081,7 +2217,7 @@
       if (!soon) return;
       document.querySelectorAll('#sidebarNotesList [data-note-id="' + String(n.id).replace(/["\\]/g, '') + '"]').forEach((el) => {
         el.classList.remove('rem-nudge'); void el.offsetWidth; el.classList.add('rem-nudge');
-        setTimeout(() => el.classList.remove('rem-nudge'), 1400);
+        setTimeout(() => el.classList.remove('rem-nudge'), 3200);
       });
     });
   }
@@ -2089,6 +2225,7 @@
   function loadActiveNoteIntoEditor(animate) {
     const note = global.BN_STORAGE.getActiveNote(), scroll = $('editorScroll');
     const apply = () => {
+      markWeatherStale();
       if (lockShownNoteId && (!note || note.id !== lockShownNoteId)) { relockNote(lockShownNoteId); lockShownNoteId = null; }
       const locked = isNoteLocked(note);
       const plain = locked ? NL().getPlain(note) : null;
