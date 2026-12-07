@@ -1,50 +1,292 @@
-# Byte Notes
+<p align="center">
+  <strong style="font-size:2em">Byte Notes</strong><br>
+  A calm, keyboard-first, privacy-first note workspace for <b>Web</b>, <b>Windows</b> and <b>Android</b>.
+</p>
 
-**Live:** [https://egegurkan.github.io/ByteNotes/](https://egegurkan.github.io/ByteNotes/)
+<p align="center">
+  <a href="https://egegurkan.github.io/ByteNotes/"><b>Open the Web App</b></a> ·
+  <a href="https://github.com/EgeGurkan/ByteNotes/releases/tag/ByteNotes"><b>Download</b></a> ·
+  <a href="#license"><b>License</b></a> ·
+  <a href="#türkçe-özet"><b>Türkçe</b></a>
+</p>
 
-A fast, privacy-first, cross-platform note-taking workspace for **Web**, **Windows Desktop**, and **Android** with an Arc-inspired Acrylic UI, offline bundled typography, split-view file & folder comparison, and strictly private Google Drive sync.
+<p align="center">
+  <img alt="Platforms" src="https://img.shields.io/badge/platforms-Web%20%7C%20Windows%20%7C%20Android-4c8bf5">
+  <img alt="Android" src="https://img.shields.io/badge/Android-7.0%2B-3ddc84">
+  <img alt=".NET" src="https://img.shields.io/badge/.NET-10-512bd4">
+  <img alt="Languages" src="https://img.shields.io/badge/UI-English%20%7C%20T%C3%BCrk%C3%A7e-orange">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
+</p>
+
+---
+
+Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, icons and fonts) is bundled into one `index.html`. The same file runs in the browser, inside a WebView2 window on Windows and inside a WebView on Android. Your notes stay on your device. If you want sync, they go only to **your own Google Drive**. There is no Byte Notes server.
+
+## Contents
+
+- [Downloads](#downloads)
+- [Features](#features)
+  - [Writing & editing](#writing--editing)
+  - [Organizing notes](#organizing-notes)
+  - [Files, Office documents & spreadsheets](#files-office-documents--spreadsheets)
+  - [Compare](#compare)
+  - [Look & feel](#look--feel)
+  - [Widgets](#widgets)
+  - [Sync & backup](#sync--backup)
+  - [Import, export & sharing](#import-export--sharing)
+  - [Windows desktop app](#windows-desktop-app)
+  - [Android app](#android-app)
+- [Privacy & security](#privacy--security)
+- [Where your data is stored](#where-your-data-is-stored)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Google Sync setup](#google-sync-setup)
+- [Build from source](#build-from-source)
+- [Project structure](#project-structure)
+- [License](#license)
+- [Third-party notices](#third-party-notices)
+- [Türkçe özet](#türkçe-özet)
+
+## Downloads
+
+All builds are attached to the single, always-current [**ByteNotes** release](https://github.com/EgeGurkan/ByteNotes/releases/tag/ByteNotes). Every push to `main` rebuilds and replaces them automatically.
+
+| Platform | File | Notes |
+|---|---|---|
+| Web | [egegurkan.github.io/ByteNotes](https://egegurkan.github.io/ByteNotes/) | Nothing to install. Works offline after the first load. |
+| Windows x64 (.NET 10) | `ByteNotes.exe` | Small file (~3 MB). Needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0). |
+| Windows x64 (standalone) | `ByteNotes-Dotnet.exe` | Larger file (~50 MB) with .NET included. No runtime install needed. |
+| Android 7.0+ | `ByteNotes.apk` | Allow "Install unknown apps" for your browser or file manager. Newer APKs install over older ones. |
+
+Both Windows builds are portable single-file executables. They need the Microsoft Edge WebView2 Runtime, which is already part of Windows 10 and 11.
 
 ## Features
 
-- **Calm Acrylic Canvas & Bundled Offline Fonts**: Starts in Acrylic mode with 6 offline bundled fonts (Aptos, Caveat handwriting with Turkish support, Inter, Plus Jakarta Sans, JetBrains Mono, Newsreader) rendered live in the font picker — zero external CDN calls.
-- **Resizable Sidebar & Hierarchical Groups**: Drag the sidebar narrow to switch into compact vertical Tabs mode, organize notes into local nested groups, archive notes, pin favorites, and tag with sync-service suggestions.
-- **Split-View Note & Folder Compare**: Strictly local-only Compare workspace with LCS line + intra-line word diff, bidirectional `→` / `←` transfers, undo, `.diff` export, and two-folder size + SHA-256 comparison with drag-and-drop side highlighting.
-- **Code & Script Support**: Syntax highlighting for `.bat`, `.cmd`, `.ps1`, `.reg`, and `.json`, plus Turkish-safe encodings (UTF-16 LE BOM for `.reg`, UTF-8 BOM for `.ps1`, UTF-8 + `chcp 65001` for `.bat`/`.cmd`), optional decimal line numbers, word wrap, and adjustable horizontal margin.
-- **Free-Positioned Photos, Attachments & Reminders**: Paste or drag photos anywhere on the canvas, attach any file type (`ByteNotes/Attachments`), and schedule one-time, daily, weekly, or monthly notifications via `/remind` (`/hatirlat`).
-- **Windows Desktop Integration**: Portable single-file `.exe` storing all data cleanly in `%LOCALAPPDATA%\ByteNotes\` (`Settings.json`, `Notes\Notes.xlsx` OpenXML workbook, `Notes\Media`, `Notes\Attachments`, `Temp`), system tray & startup behaviors, global hotkey, and default editor registration.
-- **Browser Popout Mode**: Launch the web app in a frameless standalone popup window on any machine without installing.
-- **7-Service Import & Plugins**: Import or connect Google Keep, OneNote, Apple Notes, Notion, Obsidian, Joplin (`.jex`), and Evernote (`.enex`).
+### Writing & editing
 
-## Platforms & Downloads
+- **Distraction-free canvas.** The title is centered in the top bar, and the page scrolls together with the text.
+- **Slash commands.** Type `/` to insert a code block, to-do item, Heading 1/2, quote, divider, current date, spreadsheet grid or reminder.
+- **Syntax highlighting** for `.json`, `.xml`, `.md` (Markdown), `.bat`, `.cmd`, `.ps1` and `.reg`. Coloring never moves the text cursor.
+- **Line numbers, word wrap and horizontal margin**, each one a separate setting.
+- **Photos anywhere.** Paste or drag images onto the canvas and place them freely. Bring to front, send to back, download or remove them.
+- **File attachments** of any type, stored with the note.
+- **Reminders.** Use `/remind` (TR: `/hatirlat`) for one-time, daily, weekly or monthly notifications.
+- **Created / Modified dates** in the bottom-left corner. Created never changes. Modified updates only on real edits. On the right side, live telemetry shows encoding, size, lines and words.
+- **Turkish-safe saving of script files.** `.reg` is saved as UTF-16 LE with BOM, `.ps1` as UTF-8 with BOM, and `.bat`/`.cmd` as UTF-8 with `chcp 65001`.
 
-Download the latest binaries from [GitHub Releases](https://github.com/EgeGurkan/ByteNotes/releases):
+### Organizing notes
 
-- **Web**: Open directly at [https://egegurkan.github.io/ByteNotes/](https://egegurkan.github.io/ByteNotes/)
-- **Windows x64 (Standalone — no .NET required)**: `ByteNotes-win-x64-standalone.exe`
-- **Windows x64 (.NET 10 Runtime)**: `ByteNotes-win-x64-dotnet10.exe`
-- **Android**: `ByteNotes.apk`
+- **Sidebar with nested groups**, pinned notes, archive and trash (restore, delete forever, empty trash).
+- **Tags** with suggestions. Tags sync to the cloud.
+- **Compact tabs mode.** Drag the sidebar edge narrow to turn it into vertical tabs. Hover the left edge to peek at the collapsed sidebar.
+- **Back / forward history** between notes.
+- **Right-click menu** to rename, duplicate, archive, move, compare, send, delete or add a note as a widget.
+- **Search** across titles and content.
+- **Local-only notes and groups** that never leave the device, even in Sync mode.
 
-## Privacy & Security
+### Files, Office documents & spreadsheets
 
-- **Owner-Only Google Drive Storage**: Uses least-privilege `https://www.googleapis.com/auth/drive.file` scope with zero `/permissions` calls — `ByteNotes`, `Media`, `Attachments`, and the `ByteNotes` Sheet stay strictly private to your account.
-- **OAuth 2.0 PKCE + CSRF `state`**: Cryptographic 128-bit `state` nonce verification on Web, Desktop loopback, and Android callbacks.
-- **Protected Tokens**: Web mode never writes OAuth tokens to `localStorage` (`sessionStorage` only); Windows Desktop encrypts tokens in `Settings.json` with Windows DPAPI (`CurrentUser`).
-- **Full Local Reset**: One-click *Reset App & Delete All Data* wipes all local notes, attachments, settings, and sessions.
+- **Open common formats:** `.txt`, `.md`, `.json`, `.xml`, `.html`, `.bat`, `.cmd`, `.ps1`, `.reg`.
+- **Office import:** `.docx`, `.doc` (best-effort text), `.xlsx`, `.xls`, `.csv` and `.tsv`.
+- **Spreadsheet grid in any note.** It supports multiple sheets, adding and removing rows and columns, renaming sheets, and the formulas `SUM`, `AVERAGE`/`AVG`, `MIN`, `MAX` and `COUNT`.
+- **Per-note export** to `.txt`, `.md`, `.html`, `.json`, `.xml`, `.docx`, `.xlsx` and `.csv`.
+- **Drag & drop.** Drop files on the window to open them as notes. Drop two files at once to choose between comparing them and opening both.
 
-## Build From Source
+### Compare
+
+A built-in, local-only diff workspace.
+
+- **Note / file compare** with line diff (LCS) and word-level highlights inside changed lines.
+- **Filters:** all, differences only, similarities only. Options to ignore whitespace and ignore case.
+- **Transfers.** Copy changes left-to-right or right-to-left line by line or all at once, with undo and swap sides.
+- **Safe drafts.** The original notes are untouched until you save.
+- **Folder compare** by size and SHA-256 hash, showing identical, modified, left-only and right-only files.
+- Drop files or folders onto the left or right half to load each side, then export the result as a `.diff` file.
+
+### Look & feel
+
+- **App themes:** System, Light, Dark, OLED.
+- **Canvas backgrounds:** Paper, White, Acrylic (adjustable blur and opacity), Black, a custom image with opacity control, animated **Seasons** (auto, spring, summer, autumn, winter) and a coding **Matrix** background.
+- **Per-note style window.** Change the color, font and background of a single note without opening Settings. Note text color is separate from the UI button colors.
+- **Six offline fonts** shown live in the picker (Aptos, Caveat, Inter, Plus Jakarta Sans, JetBrains Mono, Newsreader), plus any installed font by name. No font CDN calls.
+- Adjustable font size, line height and editor width, and three levels of animation intensity (full, subtle, off).
+- **Responsive top bar.** On narrow screens the buttons collapse into a `⋯` menu, which closes by itself after 5 seconds.
+- **Bilingual UI** in English and Turkish. On first launch the language follows the system language.
+
+### Widgets
+
+- **Windows desktop widgets.** Right-click a note and choose *Add as Widget* to show it in a small floating window. You can edit the text directly (it saves in about 1 second), keep the widget always on top, adjust opacity from 50 to 100 %, and double-click the title to open the note.
+- **Android home-screen widgets.** Pick any note for the widget. Tap it to open the note.
+- Widget theme (follow app, light, dark), text size and title visibility can be changed. The custom background image also applies to widgets.
+
+### Sync & backup
+
+- **Two storage modes,** chosen at first launch and switchable later:
+  - **Local mode:** fast and private. Notes stay on this device.
+  - **Google Sync mode:** notes are saved to a `ByteNotes` Google Sheet in **your own** Google Drive, with media in `Drive/ByteNotes/Media`.
+- **Automatic sync.** Changes are sent 5 seconds after you stop typing (adjustable). While the app is visible it also checks for remote changes every 15 seconds.
+- **Light on your Google quota.** A background check costs a single metadata request when nothing changed, and the Sheet is written only when data really changed. On rate-limit or server errors, retries back off from 30 s up to 5 min. Polling pauses when your session expires.
+- **Live updates.** A note edited on another device refreshes in the open editor and keeps your scroll position.
+- **Pull to refresh** on mobile, a manual *Sync Now* button, and a status label that shows Local / Synced.
+- Deletes and trash actions sync too, so deleted notes do not come back.
+- **Plugins & external sync** (Settings › Sync › Manage Plugins) for Google Keep, OneNote, Apple Notes, Notion, Obsidian, Joplin (`.jex`) and Evernote (`.enex`).
+
+### Import, export & sharing
+
+- One-time import from the 7 services above, during first launch or at any time later.
+- Export all notes as **JSON**, **Markdown** or **CSV**.
+- **Send a note** with system share, copy content, save to file, or **email**. Email opens Gmail, Outlook.com, Outlook 365, Yahoo, Yandex, Proton or the system `mailto:` handler in your default browser, either with the text pasted in or with the note as an attachment.
+- **Popout mode** on the web opens the app in a frameless standalone window.
+
+### Windows desktop app
+
+- **Native frameless window** with modern rounded corners and an always-on-top option.
+- **System tray** with a custom menu (open, new note, sync, settings, exit). Close and minimize can each go to the tray.
+- **Launch on Windows startup** in a normal, minimized or tray-hidden window.
+- **Global hotkey** to show or hide Byte Notes from anywhere.
+- **Default editor role.** Register Byte Notes per user (no admin needed) for `.txt`, `.json`, `.xml`, `.md`, `.bat`, `.cmd`, `.ps1` and `.reg`. Files opened from Explorer can stay in the Local group or show only for the session.
+- **Run scripts** from the right-click menu: `.ps1` in PowerShell, `.bat`/`.cmd` in CMD, and `.reg` into the Registry Editor after a confirmation. *Open File Location* is also available.
+- Notes are stored in a real **OpenXML workbook** (`Notes.xlsx`) that you can open in Excel.
+- **Reset App** wipes all local data and sign-ins in one click.
+
+### Android app
+
+- Edge-to-edge layout for Android 15. The status bar area takes the active note's background, and status bar icon colors adapt automatically.
+- The editor resizes cleanly around the on-screen keyboard.
+- **Gestures:** swipe from the left edge to open the sidebar, swipe left to close it, pull down to refresh.
+- The sidebar is open on first launch. Opening from a widget goes straight to its note.
+- Compact phone layout: settings rows stack vertically, the top bar menu shifts to fit the screen, and the date and telemetry lines use a smaller font so both fit on one line.
+
+## Privacy & security
+
+- **No Byte Notes server.** The app talks only to Google APIs, and only when you turn on Google Sync.
+- **Least-privilege Google scopes:** `openid`, `email`, `profile` and `drive.file`. Byte Notes can see only the files it created and never calls the Drive permissions API, so your `ByteNotes` folder and Sheet stay private to your account.
+- **OAuth 2.0 with PKCE and a random 128-bit `state` value** checked on web, desktop loopback and Android callbacks to block CSRF.
+- **Protected tokens.** The web app keeps tokens only in `sessionStorage`, never in `localStorage`. The Windows app encrypts them with Windows DPAPI (CurrentUser).
+- **Synced notes are a display cache on desktop.** They are never written to `Notes.xlsx` or `Settings.json`.
+- **No external CDNs.** Fonts, icons and scripts are bundled, so the app works offline.
+- **Web storage warning.** In Local mode, browser notes are lost if you clear site data. The app warns about this and offers Google Sync.
+
+## Where your data is stored
+
+| Platform | Location |
+|---|---|
+| Web | Browser storage for this site (`localStorage`) |
+| Windows | `%LOCALAPPDATA%\ByteNotes\`: `Settings.json`, `Notes\Notes.xlsx`, `Notes\Media`, `Notes\Attachments`, `Temp`. Nothing is written next to the `.exe`. |
+| Android | The app's private storage. It is removed when you uninstall the app. |
+| Google Sync | Your Google Drive: `ByteNotes` Sheet and `ByteNotes/Media` |
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl` + `,` | Open Settings |
+| `Ctrl` + `\` | Show / hide sidebar |
+| `/` | Slash command menu |
+| `Delete` / `Backspace` | Move the selected note to trash (in the sidebar) |
+| Custom global hotkey | Show / hide the Windows app from anywhere |
+
+## Google Sync setup
+
+Google Sync uses your own Google Cloud OAuth client:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), enable the **Google Drive API** and **Google Sheets API**.
+2. Create an OAuth client:
+   - **Web:** type *Web application*. Add the Origin and Redirect URI shown in *Settings › Sync*.
+   - **Windows / Android:** type *Desktop app*, or a *Web application* client that allows `http://127.0.0.1:51823/callback`.
+3. In Byte Notes, open *Settings › Sync* and paste the Client ID, or choose **Import OAuth JSON**. Then select *Sign in with Google*.
+
+## Build from source
+
+Requirements: Python 3.10+ with `pillow`, `fonttools` and `brotli`. The Windows app needs the .NET 10 SDK. The Android app needs JDK 17 and Gradle 8.11 (Android SDK 35).
 
 ```bash
-# Build standalone index.html + platform icons
+pip install pillow fonttools brotli
+
+# 1. Bundle offline fonts and build the single-file index.html
+#    (also copied to desktop/Assets and android/app/src/main/assets)
+python scripts/bundle_fonts.py
 python scripts/build.py
 
-# Run verification & Owner-ACL security tests
+# 2. Run the checks
 python tests/verify_app.py
 python tests/e2e_google_drive.py
 
-# Publish Windows x64 single-file standalone executable
+# 3a. Windows, framework-dependent (.NET 10 runtime required)
+dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true
+
+# 3b. Windows, standalone (no runtime required)
 dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+
+# 4. Android
+cd android && gradle assembleRelease
+```
+
+GitHub Actions does all of this on every push to `main`:
+- `build-apk.yml` builds the APK and both EXEs and uploads them to the `ByteNotes` release.
+- `deploy-pages.yml` publishes the web app to GitHub Pages.
+
+## Project structure
+
+```
+web/                 Source of the web app
+  index.template.html  Page template
+  css/                 Layout, editor, modal, compare and theme styles
+  js/                  app, editor, storage, googleSync, compare, office,
+                       backgrounds, widgets, plugins, parsers, search, i18n, bridge
+desktop/             Windows app (.NET 10 WinForms + WebView2): window, tray, widgets, XLSX storage
+android/             Android app (Java WebView + home-screen widget)
+scripts/             build.py, bundle_fonts.py, icon generation
+tests/               verify_app.py, e2e_google_drive.py
+index.html           Built single-file app (served by GitHub Pages)
 ```
 
 ## License
 
-MIT
+Byte Notes is released under the **MIT License**. See [`LICENSE`](LICENSE).
+
+In short, you may use, copy, modify, merge, publish, distribute, sublicense and sell copies of the software, provided the copyright notice and license text are included. The software is provided **"as is", without warranty of any kind**.
+
+## Third-party notices
+
+Byte Notes bundles or depends on the following components. They are covered by their own licenses, not by the MIT License above.
+
+| Component | Used for | License |
+|---|---|---|
+| [Inter](https://github.com/rsms/inter) | UI / editor font | SIL Open Font License 1.1 |
+| [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) | Editor font | SIL Open Font License 1.1 |
+| [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | Code font | SIL Open Font License 1.1 |
+| [Newsreader](https://github.com/productiontype/Newsreader) | Serif font | SIL Open Font License 1.1 |
+| [Caveat](https://github.com/googlefonts/caveat) | Handwriting font | SIL Open Font License 1.1 |
+| Aptos | Default font | Microsoft font, © Microsoft Corporation. It is embedded only when the build machine has it installed. Otherwise Plus Jakarta Sans is used under the Aptos name. |
+| [Microsoft Edge WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2) | Windows app web host | Microsoft WebView2 SDK license |
+| [.NET](https://github.com/dotnet/runtime) | Windows app runtime | MIT |
+| [AndroidX](https://developer.android.com/jetpack/androidx) (appcompat, activity, core) | Android app | Apache License 2.0 |
+
+Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, Apple Notes, Notion, Obsidian, Joplin, Evernote, Yahoo, Yandex and Proton are trademarks of their respective owners. Byte Notes is not affiliated with or endorsed by them.
+
+---
+
+## Türkçe özet
+
+**Byte Notes**, Web, Windows ve Android'de çalışan, gizliliğe önem veren, sade bir not uygulamasıdır. Uygulamanın tamamı tek bir `index.html` dosyasıdır. Notlarınız cihazınızda kalır. Senkron açarsanız yalnızca **kendi Google Drive'ınıza** gider. Byte Notes'un bir sunucusu yoktur.
+
+**İndir:**
+- [ByteNotes sürümü](https://github.com/EgeGurkan/ByteNotes/releases/tag/ByteNotes):
+  - `ByteNotes.exe`: .NET 10 gerekir, küçük dosya.
+  - `ByteNotes-Dotnet.exe`: kurulum gerektirmez, büyük dosya.
+  - `ByteNotes.apk`: Android 7.0 ve üstü.
+- [Web sürümü](https://egegurkan.github.io/ByteNotes/)
+
+**Öne çıkanlar:**
+- **Yazma:** `/` komutları (kod, yapılacak, başlık, tarih, tablo, `/hatirlat` hatırlatıcı), `.json` `.xml` `.md` `.bat` `.cmd` `.ps1` `.reg` için renklendirme, satır numarası, fotoğraf ve dosya ekleme.
+- **Düzen:** iç içe gruplar, sabitleme, etiket, arşiv, çöp kutusu, sekme görünümü ve arama.
+- **Office:** `.docx`, `.doc`, `.xlsx`, `.xls`, `.csv` ve `.tsv` açma. Çok sayfalı tablo (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`). `.docx`, `.xlsx` ve `.csv` olarak dışa aktarma.
+- **Karşılaştır:** not, dosya ve klasör karşılaştırma (satır ve kelime farkı, SHA-256), iki yöne aktarma ve geri alma.
+- **Görünüm:** Sistem, Açık, Koyu ve OLED temalar. Kâğıt, Akrilik, özel resim, animasyonlu mevsimler ve Matrix arka planları. Nota özel stil ve 6 çevrimdışı yazı tipi.
+- **Widget'lar:** Windows masaüstü widget'ları (doğrudan düzenlenir) ve Android ana ekran widget'ları.
+- **Senkron:** Google Drive'daki `ByteNotes` tablosuna senkron. Yazmayı bıraktıktan 5 sn sonra gönderir, 15 sn'de bir değişiklik kontrol eder. Kota dostudur. Açık not başka cihazdan değişince anında yenilenir.
+- **Windows:** sistem tepsisi, başlangıçta açılma, genel kısayol tuşu, varsayılan düzenleyici olma ve script çalıştırma. Veriler `%LOCALAPPDATA%\ByteNotes\` altında tutulur.
+- **Android:** Android 15 tam ekran uyumu, klavyeye göre yeniden boyutlanma, kaydırma hareketleri ve aşağı çekip yenileme.
+- **Gizlilik:** en az yetkili Google izinleri (`drive.file`), PKCE ve CSRF koruması, tarayıcıda yalnızca `sessionStorage`, Windows'ta DPAPI şifreleme. Harici CDN kullanılmaz.
+
+**Lisans:** MIT, ayrıntılar [`LICENSE`](LICENSE) dosyasında. Paketlenen yazı tipleri ve kütüphaneler kendi lisanslarına tabidir; yukarıdaki *Third-party notices* bölümüne bakın.
