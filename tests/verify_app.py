@@ -319,7 +319,7 @@ assert(threw, 'invalid client ID must throw');
     console,
     addEventListener: () => {},
     removeEventListener: () => {},
-    document: { body: { classList: { toggle: () => {}, remove: () => {} } } },
+    document: { addEventListener: () => {}, removeEventListener: () => {}, body: { classList: { toggle: () => {}, remove: () => {} } } },
     location: { protocol: 'file:', origin: 'null', pathname: '/android_asset/index.html' },
     Date,
     Set,
