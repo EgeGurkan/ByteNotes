@@ -90,8 +90,9 @@ html, body {
 }
 
 .zen-reveal-btn {
-  position: fixed; top: calc(10px + var(--safe-top)); left: calc(12px + var(--safe-left)); z-index: 140; width: 30px; height: 30px;
-  border-radius: 8px; border: 1px solid var(--canvas-border);
+  /* Same 27×27 square as the topbar "⋯"/"✕" and sidebar buttons, vertically centred on the 42px topbar */
+  position: fixed; top: calc(8.5px + var(--safe-top)); left: calc(14px + var(--safe-left)); z-index: 140; width: 27px; height: 27px; padding: 0;
+  border-radius: 7px; border: 1px solid var(--canvas-border);
   background: rgba(128, 128, 128, 0.16); color: var(--canvas-text);
   display: none; align-items: center; justify-content: center;
   cursor: pointer; opacity: 0.48; backdrop-filter: blur(12px);
@@ -347,7 +348,13 @@ body:not(.is-desktop) .window-dots { display: none !important; }
   display: inline-flex; align-items: center; gap: 6px;
 }
 /* "⋯" only exists when the action buttons no longer fit next to the title (JS adds .actions-compact by measuring) */
-.canvas-chip-btn.mobile-actions-toggle { display: none; min-width: 30px; font-size: 14px; font-weight: 700; }
+.canvas-chip-btn.mobile-actions-toggle { display: none; font-size: 14px; font-weight: 700; line-height: 1; }
+/* Square 27×27 buttons: "⋯"/"✕" toggle and the sidebar toggles share one size */
+.canvas-topbar .canvas-chip-btn.mobile-actions-toggle,
+.canvas-topbar #btnToggleSidebar {
+  width: 27px; min-width: 27px; height: 27px; padding: 0 !important; flex: 0 0 27px;
+}
+#btnSidebarCloseMobile.sidebar-non-desktop-toggle { width: 27px; height: 27px; }
 .canvas-topbar.actions-compact .canvas-chip-btn.mobile-actions-toggle { display: inline-flex; }
 .canvas-topbar.actions-compact .canvas-action-buttons { display: none; }
 .canvas-topbar.actions-compact.mobile-actions-open .canvas-action-buttons { display: inline-flex; gap: 4px; }
@@ -638,7 +645,7 @@ body.is-desktop .desktop-resize-grip { display: block; }
   #btnSidebarCloseMobile.sidebar-non-desktop-toggle { display: inline-flex; }
   .canvas-topbar { height: calc(46px + var(--safe-top)); padding: var(--safe-top) 12px 0 12px; }
   .canvas-topbar-left { min-width: 30px; } /* room for the floating sidebar toggle */
-  .zen-reveal-btn { top: calc(9px + var(--safe-top)); left: calc(10px + var(--safe-left)); opacity: 0.85; }
+  .zen-reveal-btn { top: calc(9.5px + var(--safe-top)); left: calc(12px + var(--safe-left)); opacity: 0.85; }
 }
 
 /* Keep collapsed topbar actions accessible only on touch-only screens without hover */
