@@ -9,6 +9,11 @@
   display: flex; justify-content: center;
   scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
   transition: opacity var(--dur-fast) var(--ease-smooth);
+  /* Text scrolling up under the floating topbar (sidebar toggle, title, action buttons) fades out
+     instead of running into them: invisible behind the buttons, fully visible from the title line down */
+  --fade-from: calc(34px + var(--safe-top, 0px)); --fade-to: calc(50px + var(--safe-top, 0px));
+  -webkit-mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to));
+  mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to));
 }
 .editor-scroll.note-switching { opacity: 0; transform: translateY(4px); }
 .editor-scroll::-webkit-scrollbar { width: 6px; background: transparent; }
@@ -128,8 +133,8 @@ body.show-line-rules.show-line-numbers .line-number-gutter {
 }
 body.show-line-rules.rules-dots .editor-stage,
 body.show-line-rules.rules-dots.show-line-numbers .line-number-gutter {
-  background-image: radial-gradient(circle at 50% calc(100% - 1.5px), var(--rule-c) 1.1px, transparent 1.7px);
-  background-size: 7px calc(var(--canvas-font-size) * var(--canvas-line-height));
+  background-image: radial-gradient(circle at 50% calc(100% - 1.5px), var(--rule-c) 0.6px, transparent 1.05px);
+  background-size: 6px calc(var(--canvas-font-size) * var(--canvas-line-height));
   background-repeat: repeat;
 }
 .editor-stage { position: relative; flex: 1; min-width: 0; min-height: 60vh; }
@@ -342,7 +347,7 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .bn-grid-tab-close:hover { opacity: 1; color: var(--danger); }
 
 @media (max-width: 768px) {
-  .editor-scroll { padding-top: calc(56px + var(--safe-top, 0px)); }
+  .editor-scroll { padding-top: calc(56px + var(--safe-top, 0px)); --fade-from: calc(38px + var(--safe-top, 0px)); --fade-to: calc(56px + var(--safe-top, 0px)); }
 }
 
 /* ---- Rich text notes (bold / italic / underline / overline / size) ---- */

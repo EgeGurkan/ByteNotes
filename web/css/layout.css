@@ -387,7 +387,7 @@ body.toggle-by-arrows .app-shell.sidebar-collapsed.sidebar-peek .zen-reveal-btn 
 .line-rule-row .segmented button { display: inline-flex; align-items: center; gap: 6px; }
 .rule-swatch { display: inline-block; width: 16px; height: 8px; }
 .rule-swatch-line { border-bottom: 1.5px solid currentColor; }
-.rule-swatch-dots { background: radial-gradient(circle at 50% calc(100% - 1.5px), currentColor 1.1px, transparent 1.6px) 0 0 / 5px 100% repeat-x; }
+.rule-swatch-dots { background: radial-gradient(circle at 50% calc(100% - 1.5px), currentColor 0.8px, transparent 1.25px) 0 0 / 4px 100% repeat-x; }
 .line-rule-op { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px; font-size: 13px; color: var(--sidebar-muted); }
 .line-rule-op input[type=range] { flex: 1; min-width: 80px; }
 .line-rule-op .mono { width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
