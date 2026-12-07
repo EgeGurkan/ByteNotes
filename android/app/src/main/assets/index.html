@@ -4884,6 +4884,12 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
   }
 
   function getState() { return state; }
+  function notifyCloudDirty() {
+    if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') {
+      global.BN_GOOGLE_SYNC.markLocalDirty();
+    }
+  }
+
   function persist(immediate) {
     if (saveTimer) clearTimeout(saveTimer);
     if (immediate) global.BN_BRIDGE.savePortableState(state);
@@ -5160,6 +5166,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       const next = getActiveNotes()[0];
       if (next) state.activeNoteId = next.id;
     }
+    if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
     persist();
     return note;
   }
@@ -5173,12 +5180,42 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       const next = getActiveNotes()[0];
       state.activeNoteId = next ? next.id : createNote({ title: '', content: '' }).id;
     }
+    if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
     persist();
   }
 
-  function restoreNote(id) { const n = getNoteById(id); if (n) { n.deleted = false; n.updatedAt = new Date().toISOString(); persist(); } }
-  function deleteNoteForever(id) { state.notes = state.notes.filter((n) => n.id !== id); persist(); }
-  function emptyTrash() { state.notes = state.notes.filter((n) => !n.deleted); persist(); }
+  function restoreNote(id) {
+    const n = getNoteById(id);
+    if (n) {
+      n.deleted = false;
+      n.updatedAt = new Date().toISOString();
+      if (!n.isLocalOnly && !n.isCompare) notifyCloudDirty();
+      persist();
+    }
+  }
+  function deleteNoteForever(id) {
+    const n = getNoteById(id);
+    if (n && !n.isLocalOnly && !n.isCompare) {
+      if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
+      if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+      notifyCloudDirty();
+    }
+    state.notes = state.notes.filter((x) => x.id !== id);
+    persist();
+  }
+  function emptyTrash() {
+    if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
+    let hadCloud = false;
+    state.notes.forEach((n) => {
+      if (n && n.deleted && !n.isLocalOnly && !n.isCompare) {
+        if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+        hadCloud = true;
+      }
+    });
+    if (hadCloud) notifyCloudDirty();
+    state.notes = state.notes.filter((n) => !n.deleted);
+    persist();
+  }
 
   function getOriginLabel(note) {
     if (!note) return 'Local';
@@ -5366,7 +5403,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon,
@@ -10627,6 +10664,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
 
   let lastUserTypeAt = 0;
   let bgSyncBackoffMs = 0;
+  let bgSyncAuthPaused = false;
   let lastFocusSyncAt = 0;
   let launchedViaWidgetNote = false;
   let ptrBound = false;
@@ -10895,7 +10933,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
           const dataUrl = await global.BN_BACKGROUNDS.compressImageFile(file, 1920, 0.86);
           const state = global.BN_STORAGE.getState();
           state.settings.globalStyle.customBgDataUrl = dataUrl;
-          state.settings.updatedAt = new Date().toISOString();
+          state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
           if (customBgTargetScope === 'note') {
             const active = global.BN_STORAGE.getActiveNote();
             if (active) {
@@ -13303,7 +13341,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       const st = global.BN_STORAGE.getState();
       restartPeriodicSync();
       if (st.mode !== 'sync' || !st.google || !st.google.accessToken) return;
-      if (Number(st.settings.syncIntervalMin) === 0) return;
+      if (Number(st.settings.syncIntervalMin) === 0 || bgSyncAuthPaused) return;
       const now = Date.now();
       if (now - lastFocusSyncAt < 5000) return;
       lastFocusSyncAt = now;
@@ -13327,12 +13365,12 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
     if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
     const st = global.BN_STORAGE.getState();
     const mins = Number(st.settings.syncIntervalMin);
-    if (mins === 0 || document.hidden) return;
+    if (mins === 0 || document.hidden || bgSyncAuthPaused) return;
     const delayMs = bgSyncBackoffMs > 0 ? bgSyncBackoffMs : 15000;
     periodicSyncTimer = setTimeout(async () => {
       periodicSyncTimer = null;
       const cur = global.BN_STORAGE.getState();
-      if (!document.hidden && cur.mode === 'sync' && cur.google && cur.google.accessToken && Number(cur.settings.syncIntervalMin) !== 0) {
+      if (!document.hidden && !bgSyncAuthPaused && cur.mode === 'sync' && cur.google && cur.google.accessToken && Number(cur.settings.syncIntervalMin) !== 0) {
         await runFullSync(false, { background: true });
       }
       restartPeriodicSync();
@@ -13352,6 +13390,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       deleted: !!prevActive.deleted,
       archived: !!prevActive.archived
     } : null;
+    if (manual) bgSyncAuthPaused = false;
     if (!o.background) {
       $('syncPulseBar').classList.add('active');
       $('btnSyncNow').classList.add('spinning');
@@ -13362,6 +13401,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       if (state.mode === 'sync') {
         const res = await global.BN_GOOGLE_SYNC.syncNow({ background: !!o.background, force: !!o.force || !!manual });
         bgSyncBackoffMs = 0;
+        bgSyncAuthPaused = false;
         if (res && res.skippedUnchanged) {
           updateSyncStatusUI('synced');
           return;
@@ -13397,9 +13437,13 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       if (manual && state.mode === 'sync') showMiniPopup(t('syncSuccessTitle'), t('syncSuccessMsg'), 'info');
     } catch (err) {
       const msg = (err && err.message) ? err.message : String(err);
-      if (/(429|500|502|503|504)|rateLimitExceeded|userRateLimitExceeded|quota/i.test(msg)) {
+      if (/\b(429|500|502|503|504)\b|rateLimitExceeded|userRateLimitExceeded|quota/i.test(msg)) {
         bgSyncBackoffMs = bgSyncBackoffMs === 0 ? 30000 : (bgSyncBackoffMs < 60000 ? 60000 : (bgSyncBackoffMs < 120000 ? 120000 : 300000));
         restartPeriodicSync();
+      }
+      if (o.background && (/\b401\b|Not signed in|Invalid Credentials|UNAUTHENTICATED/i.test(msg))) {
+        bgSyncAuthPaused = true;
+        if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
       }
       if (state.mode === 'sync' && global.BN_STORAGE.getActiveNotes().length === 0) {
         global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
@@ -13515,7 +13559,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
         try {
           const secEl = $('obGoogleSecretInput');
           await global.BN_GOOGLE_SYNC.signIn($('obGoogleClientIdInput').value, $('obGoogleTokenInput').value, secEl ? secEl.value : '');
-          state.mode = 'sync'; state.onboarded = true; global.BN_STORAGE.persist(true); closeModal('onboardingModal'); runFullSync(true);
+          bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; state.onboarded = true; global.BN_STORAGE.persist(true); closeModal('onboardingModal'); restartPeriodicSync(); runFullSync(true);
         } catch (err) { $('obGoogleErr').textContent = err.message || String(err); }
       });
     }
@@ -13561,7 +13605,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
 
     const updateTargetStyle = (key, val, rerender) => {
       if (isNote) { global.BN_STORAGE.updateNote(note.id, { [key]: val }); updateCanvasDates(); scheduleEditSync(); }
-      else { state.settings.globalStyle[key] = val; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); }
+      else { state.settings.globalStyle[key] = val; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); }
       applyCanvasStyle(); if (rerender !== false) renderSettingsAppearance(body);
     };
 
@@ -13604,7 +13648,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
         g.customBgDataUrl = '';
         if (g.bgStyle === 'custom') g.bgStyle = 'acrylic';
         state.notes.forEach((n) => { if (n.bgStyle === 'custom') n.bgStyle = null; });
-        state.settings.updatedAt = new Date().toISOString();
+        state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
         global.BN_STORAGE.persist();
         applyCanvasStyle();
         if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(true);
@@ -13614,14 +13658,14 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
     $('customBgOpRange').addEventListener('input', (e) => {
       g.customBgOpacity = Math.round(Number(e.target.value) * 100) / 100;
       $('customBgOpVal').textContent = Math.round(g.customBgOpacity * 100) + '%';
-      state.settings.updatedAt = new Date().toISOString();
+      state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
       global.BN_STORAGE.persist();
       applyCanvasStyle();
       if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(true);
     });
     body.querySelectorAll('[data-season-pick]').forEach((b) => b.addEventListener('click', () => {
       g.seasonalMode = b.getAttribute('data-season-pick');
-      state.settings.updatedAt = new Date().toISOString();
+      state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
       global.BN_STORAGE.persist();
       applyCanvasStyle();
       renderSettingsAppearance(body);
@@ -13632,11 +13676,11 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
     body.querySelectorAll('[data-color-pick]').forEach((b) => b.addEventListener('click', () => updateTargetStyle('fontColor', b.getAttribute('data-color-pick'))));
     $('customColorPicker').addEventListener('input', (e) => { body.querySelectorAll('[data-color-pick]').forEach((d) => d.classList.remove('active')); updateTargetStyle('fontColor', e.target.value, false); });
     $('fontSizeRange').addEventListener('input', (e) => { const v = Number(e.target.value); $('fontSizeVal').textContent = v + 'px'; updateTargetStyle('fontSize', v, false); });
-    $('lineHeightRange').addEventListener('input', (e) => { g.lineHeight = Number(e.target.value); $('lineHeightVal').textContent = String(g.lineHeight); state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('marginXRange').addEventListener('input', (e) => { g.marginX = Number(e.target.value); $('marginXVal').textContent = g.marginX + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('maxWidthRange').addEventListener('input', (e) => { g.maxWidth = Number(e.target.value); $('maxWidthVal').textContent = g.maxWidth + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('lineHeightRange').addEventListener('input', (e) => { g.lineHeight = Number(e.target.value); $('lineHeightVal').textContent = String(g.lineHeight); state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('marginXRange').addEventListener('input', (e) => { g.marginX = Number(e.target.value); $('marginXVal').textContent = g.marginX + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('maxWidthRange').addEventListener('input', (e) => { g.maxWidth = Number(e.target.value); $('maxWidthVal').textContent = g.maxWidth + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('chkLineNumbers').addEventListener('change', (e) => { state.settings.showLineNumbers = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('chkWordWrap').addEventListener('change', (e) => { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
   }
@@ -13686,7 +13730,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
     if (!$('btnAddWidget')) return;
     const s = global.BN_STORAGE.getState().settings;
     const w = global.BN_WIDGETS.getSettings();
-    const save = () => { s.widget = w; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); global.BN_WIDGETS.syncNow(true); };
+    const save = () => { s.widget = w; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); global.BN_WIDGETS.syncNow(true); };
     body.querySelectorAll('[data-wtheme]').forEach((b) => b.addEventListener('click', () => { w.theme = b.getAttribute('data-wtheme'); save(); rerender(); }));
     $('widgetOpacityRange').addEventListener('input', (e) => { w.opacity = Math.round(Number(e.target.value) * 100) / 100; $('widgetOpacityVal').textContent = Math.round(w.opacity * 100) + '%'; save(); });
     $('widgetFontRange').addEventListener('input', (e) => { w.fontSize = Number(e.target.value); $('widgetFontVal').textContent = w.fontSize + 'px'; save(); });
@@ -13717,15 +13761,15 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       renderEmailSettingsCard(s) +
       renderWidgetSettingsCard();
     bindWidgetSettingsCard(body, () => renderSettingsGeneral(body));
-    body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
-    body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(); }));
-    body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
+    body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
+    body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(); }));
+    body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
     if ($('chkAlwaysTop')) $('chkAlwaysTop').addEventListener('change', (e) => { s.alwaysOnTop = e.target.checked; global.BN_STORAGE.persist(); global.BN_BRIDGE.setAlwaysOnTop(s.alwaysOnTop); });
-    if ($('emailProviderSelect')) $('emailProviderSelect').addEventListener('change', (e) => { s.email.provider = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); });
-    if ($('emailCustomUrlInput')) $('emailCustomUrlInput').addEventListener('input', (e) => { s.email.customUrl = e.target.value.trim(); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); });
-    if ($('emailDefaultToInput')) $('emailDefaultToInput').addEventListener('input', (e) => { s.email.defaultTo = e.target.value.trim(); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); });
-    body.querySelectorAll('[data-email-mode]').forEach((b) => b.addEventListener('click', () => { s.email.mode = b.getAttribute('data-email-mode'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); }));
-    if ($('emailFormatSelect')) $('emailFormatSelect').addEventListener('change', (e) => { s.email.format = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.persist(); });
+    if ($('emailProviderSelect')) $('emailProviderSelect').addEventListener('change', (e) => { s.email.provider = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); });
+    if ($('emailCustomUrlInput')) $('emailCustomUrlInput').addEventListener('input', (e) => { s.email.customUrl = e.target.value.trim(); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
+    if ($('emailDefaultToInput')) $('emailDefaultToInput').addEventListener('input', (e) => { s.email.defaultTo = e.target.value.trim(); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
+    body.querySelectorAll('[data-email-mode]').forEach((b) => b.addEventListener('click', () => { s.email.mode = b.getAttribute('data-email-mode'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); }));
+    if ($('emailFormatSelect')) $('emailFormatSelect').addEventListener('change', (e) => { s.email.format = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
   }
 
   async function renderSettingsDesktop(body) {
@@ -13849,7 +13893,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
         });
       } else {
         if (!state.google.accessToken) { closeModal('settingsModal'); openOnboardingModal('google_sync'); }
-        else { state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); runFullSync(true); }
+        else { bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); }
       }
     });
     if ($('btnSyncImportOAuthJson')) $('btnSyncImportOAuthJson').addEventListener('click', () => { $('syncOAuthJsonFileInput').value = ''; $('syncOAuthJsonFileInput').click(); });
@@ -13857,8 +13901,8 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       const f = e.target.files && e.target.files[0];
       if (f) importOAuthJsonFile(f, { clientIdInputId: 'syncClientIdInput', secretInputId: 'syncClientSecretInput', errElId: 'syncOAuthWarn' });
     });
-    if ($('btnGoogleSignIn')) $('btnGoogleSignIn').addEventListener('click', async () => { try { const secEl = $('syncClientSecretInput'); await global.BN_GOOGLE_SYNC.signIn($('syncClientIdInput').value, '', secEl ? secEl.value : ''); state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); runFullSync(true); } catch (err) { if ($('syncOAuthWarn')) { $('syncOAuthWarn').style.color = 'var(--danger)'; $('syncOAuthWarn').textContent = err.message || String(err); } showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
-    if ($('btnGoogleSwitch')) $('btnGoogleSwitch').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signIn(g.clientId, '', g.clientSecret, 'select_account consent'); state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
+    if ($('btnGoogleSignIn')) $('btnGoogleSignIn').addEventListener('click', async () => { try { const secEl = $('syncClientSecretInput'); await global.BN_GOOGLE_SYNC.signIn($('syncClientIdInput').value, '', secEl ? secEl.value : ''); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { if ($('syncOAuthWarn')) { $('syncOAuthWarn').style.color = 'var(--danger)'; $('syncOAuthWarn').textContent = err.message || String(err); } showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
+    if ($('btnGoogleSwitch')) $('btnGoogleSwitch').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signIn(g.clientId, '', g.clientSecret, 'select_account consent'); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
     if ($('btnGoogleSignOut')) $('btnGoogleSignOut').addEventListener('click', () => { global.BN_GOOGLE_SYNC.signOut(); updateSyncStatusUI(); renderSettingsSync(body); });
     if ($('btnCopyOriginUri')) $('btnCopyOriginUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(webOrigin); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnCopyRedirectUri')) $('btnCopyRedirectUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(liveUri); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
@@ -13878,9 +13922,9 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('resetAppTitle')}</div><div class="setting-desc">${t('resetAppDesc')}</div></div><button type="button" class="bn-btn danger sm" id="btnResetAllData">${t('resetAppBtn')}</button></div></div>`;
     body.querySelectorAll('[data-export]').forEach((b) => b.addEventListener('click', () => { const exp = global.BN_STORAGE.exportAll(b.getAttribute('data-export')); downloadFile(exp.filename, exp.content, exp.mime); }));
     $('btnDataImport').addEventListener('click', () => { pendingImportService = ''; $('importFileInput').accept = '.md,.txt,.json,.html,.htm,.mht,.rtf,.csv,.jex,.enex'; $('importFileInput').click(); });
-    body.querySelectorAll('[data-restore-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreNote(b.getAttribute('data-restore-trash')); renderSidebar(); renderSettingsData(body); }));
-    body.querySelectorAll('[data-del-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.deleteNoteForever(b.getAttribute('data-del-trash')); renderSettingsData(body); }));
-    if ($('btnEmptyTrash')) $('btnEmptyTrash').addEventListener('click', () => { global.BN_STORAGE.emptyTrash(); renderSettingsData(body); });
+    body.querySelectorAll('[data-restore-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreNote(b.getAttribute('data-restore-trash')); renderSidebar(); renderSettingsData(body); scheduleEditSync(); }));
+    body.querySelectorAll('[data-del-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.deleteNoteForever(b.getAttribute('data-del-trash')); renderSettingsData(body); scheduleEditSync(); }));
+    if ($('btnEmptyTrash')) $('btnEmptyTrash').addEventListener('click', () => { global.BN_STORAGE.emptyTrash(); renderSettingsData(body); scheduleEditSync(); });
     if ($('btnResetAllData')) {
       $('btnResetAllData').addEventListener('click', () => {
         openConfirmDialog({

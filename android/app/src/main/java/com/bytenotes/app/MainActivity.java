@@ -14,6 +14,8 @@ import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.util.Base64;
 import androidx.core.app.NotificationCompat;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -109,18 +111,21 @@ public class MainActivity extends AppCompatActivity {
             getWindow().setNavigationBarContrastEnforced(false);
         }
 
+        FrameLayout root = new FrameLayout(this);
         webView = new WebView(this);
-        setContentView(webView);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
 
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, insets) -> {
+        ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
-            int imeBottom = Math.max(0, ime.bottom - sys.bottom);
-            v.setPadding(0, 0, 0, imeBottom);
+            v.setPadding(0, 0, 0, ime.bottom);
 
             float density = Math.max(1f, getResources().getDisplayMetrics().density);
             int topCss = Math.round(sys.top / density);
-            int bottomCss = Math.round(sys.bottom / density);
+            int bottomCss = ime.bottom > 0 ? 0 : Math.round(sys.bottom / density);
             int leftCss = Math.round(sys.left / density);
             int rightCss = Math.round(sys.right / density);
             if (topCss != safeInsetTopCss || bottomCss != safeInsetBottomCss || leftCss != safeInsetLeftCss || rightCss != safeInsetRightCss) {
@@ -132,7 +137,7 @@ public class MainActivity extends AppCompatActivity {
             }
             return insets;
         });
-        ViewCompat.requestApplyInsets(webView);
+        ViewCompat.requestApplyInsets(root);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);

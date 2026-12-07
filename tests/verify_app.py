@@ -192,7 +192,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 10" in gradle_text, "android/app/build.gradle versionCode must be 10")
+    assert_true("versionCode 11" in gradle_text, "android/app/build.gradle versionCode must be 11")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
     assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")
@@ -226,6 +226,13 @@ def run_tests() -> None:
     assert_true("markLocalDirty" in gs_js and "skippedUnchanged" in gs_js and "sheetRowsEqual" in gs_js and "updatedNoteIds" in gs_js, "googleSync.js missing Drive-safe sync & updatedNoteIds")
     wf_yml = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
     assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and "gh release upload ByteNotes" in wf_yml and "v3.3.0" not in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to single ByteNotes release")
+
+    # Final audit fixes: FrameLayout IME root, (429) word-boundary backoff regex + 401 pause, permanent trash pendingRemoteDeletes + notifyCloudDirty
+    assert_true("FrameLayout root = new FrameLayout(this)" in main_java and "v.setPadding(0, 0, 0, ime.bottom)" in main_java and "ime.bottom > 0 ? 0 : Math.round(sys.bottom / density)" in main_java, "MainActivity.java missing FrameLayout IME container resizing")
+    assert_true(r"/\b(429|500|502|503|504)\b|rateLimitExceeded|userRateLimitExceeded|quota/i" in app_js, "app.js backoff regex must use literal \\b word boundaries to match 'Google API (429): ...'")
+    assert_true("\x08" not in app_js, "app.js must not contain raw backspace control char (\\x08)")
+    assert_true("bgSyncAuthPaused = true" in app_js and "bgSyncAuthPaused = false" in app_js, "app.js missing 401 background sync pause flag")
+    assert_true("function notifyCloudDirty()" in storage_js and "state.pendingRemoteDeletes.push(n.id)" in storage_js, "storage.js missing notifyCloudDirty or permanent trash pendingRemoteDeletes")
     for inp_id in ["obGoogleClientIdInput", "obGoogleSecretInput", "obGoogleTokenInput", "syncClientIdInput", "syncClientSecretInput"]:
         m_inp = re.search(rf'id="{inp_id}"[^>]*autocapitalize="off"[^>]*autocorrect="off"[^>]*autocomplete="off"[^>]*spellcheck="false"', app_js)
         assert_true(m_inp is not None, f"Input #{inp_id} missing autocapitalize/autocorrect/autocomplete/spellcheck attributes")
@@ -425,6 +432,35 @@ assert(threw, 'invalid client ID must throw');
   assert(s3.ok && !s3.skippedUnchanged && s3.updatedNoteIds.includes('n_live'), 'Remote edit must be reported in updatedNoteIds');
   assert(sandbox.BN_STORAGE.getNoteById('n_live').content === 'Version 2 from phone', 'Active note content must update from remote edit');
   assert(clearPutCalls === 0, 'Pull-only remote edit must not trigger redundant sheet clear/PUT');
+
+
+  // 8. Backoff regex matches 'Google API (429): ...' and 'Google API (503): ...'; deleteNoteForever & emptyTrash mark dirty + queue pendingRemoteDeletes
+  const backoffRe = /\b(429|500|502|503|504)\b|rateLimitExceeded|userRateLimitExceeded|quota/i;
+  assert(backoffRe.test('Google API (429): Too Many Requests'), 'backoff regex must match (429)');
+  assert(backoffRe.test('Google API (503): Service Unavailable'), 'backoff regex must match (503)');
+  assert(!backoffRe.test('Google API (401): Unauthorized'), 'backoff regex must not match (401)');
+
+  let dirtyCalls = 0;
+  const origMark = sandbox.BN_GOOGLE_SYNC.markLocalDirty;
+  sandbox.BN_GOOGLE_SYNC.markLocalDirty = () => { dirtyCalls++; origMark(); };
+  sandbox._mockLoaded = { mode: 'sync', onboarded: true, google: { accessToken: 'tok', spreadsheetId: 's1' }, notes: [], pendingRemoteDeletes: [] };
+  await sandbox.BN_STORAGE.init();
+  const c1 = sandbox.BN_STORAGE.createNote({ title: 'Cloud Trash 1', content: 'x', select: true });
+  const c2 = sandbox.BN_STORAGE.createNote({ title: 'Cloud Trash 2', content: 'y', select: false });
+  const loc = sandbox.BN_STORAGE.createNote({ title: 'Local Only', content: 'z', isLocalOnly: true, select: false });
+  assert(dirtyCalls >= 2, 'createNote must call markLocalDirty for cloud notes');
+  const beforeDelDirty = dirtyCalls;
+  sandbox.BN_STORAGE.deleteNoteForever(c1.id);
+  assert(sandbox.BN_STORAGE.getState().pendingRemoteDeletes.includes(c1.id), 'deleteNoteForever must push cloud note id into pendingRemoteDeletes');
+  assert(dirtyCalls > beforeDelDirty, 'deleteNoteForever must call markLocalDirty');
+  sandbox.BN_STORAGE.moveNoteToTrash(c2.id);
+  sandbox.BN_STORAGE.moveNoteToTrash(loc.id);
+  const beforeEmptyDirty = dirtyCalls;
+  sandbox.BN_STORAGE.emptyTrash();
+  assert(sandbox.BN_STORAGE.getState().pendingRemoteDeletes.includes(c2.id), 'emptyTrash must push cloud trash note id into pendingRemoteDeletes');
+  assert(!sandbox.BN_STORAGE.getState().pendingRemoteDeletes.includes(loc.id), 'emptyTrash must NOT push local-only note id into pendingRemoteDeletes');
+  assert(dirtyCalls > beforeEmptyDirty, 'emptyTrash must call markLocalDirty');
+  sandbox.BN_GOOGLE_SYNC.markLocalDirty = origMark;
 
   console.log('[verify-node] JS unit tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

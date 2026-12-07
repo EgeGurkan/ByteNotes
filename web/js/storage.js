@@ -239,6 +239,12 @@
   }
 
   function getState() { return state; }
+  function notifyCloudDirty() {
+    if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') {
+      global.BN_GOOGLE_SYNC.markLocalDirty();
+    }
+  }
+
   function persist(immediate) {
     if (saveTimer) clearTimeout(saveTimer);
     if (immediate) global.BN_BRIDGE.savePortableState(state);
@@ -515,6 +521,7 @@
       const next = getActiveNotes()[0];
       if (next) state.activeNoteId = next.id;
     }
+    if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
     persist();
     return note;
   }
@@ -528,12 +535,42 @@
       const next = getActiveNotes()[0];
       state.activeNoteId = next ? next.id : createNote({ title: '', content: '' }).id;
     }
+    if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
     persist();
   }
 
-  function restoreNote(id) { const n = getNoteById(id); if (n) { n.deleted = false; n.updatedAt = new Date().toISOString(); persist(); } }
-  function deleteNoteForever(id) { state.notes = state.notes.filter((n) => n.id !== id); persist(); }
-  function emptyTrash() { state.notes = state.notes.filter((n) => !n.deleted); persist(); }
+  function restoreNote(id) {
+    const n = getNoteById(id);
+    if (n) {
+      n.deleted = false;
+      n.updatedAt = new Date().toISOString();
+      if (!n.isLocalOnly && !n.isCompare) notifyCloudDirty();
+      persist();
+    }
+  }
+  function deleteNoteForever(id) {
+    const n = getNoteById(id);
+    if (n && !n.isLocalOnly && !n.isCompare) {
+      if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
+      if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+      notifyCloudDirty();
+    }
+    state.notes = state.notes.filter((x) => x.id !== id);
+    persist();
+  }
+  function emptyTrash() {
+    if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
+    let hadCloud = false;
+    state.notes.forEach((n) => {
+      if (n && n.deleted && !n.isLocalOnly && !n.isCompare) {
+        if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+        hadCloud = true;
+      }
+    });
+    if (hadCloud) notifyCloudDirty();
+    state.notes = state.notes.filter((n) => !n.deleted);
+    persist();
+  }
 
   function getOriginLabel(note) {
     if (!note) return 'Local';
@@ -721,7 +758,7 @@
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon,
