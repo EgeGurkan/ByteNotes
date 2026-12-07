@@ -301,6 +301,7 @@
     const siblings = state.groups.filter((g) => (g.parentId || null) === (parentId || null));
     const grp = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: parentId || null, order: siblings.length, collapsed: false, icon: '' };
     state.groups.push(grp);
+    notifyCloudDirty();
     persist();
     return grp;
   }
@@ -311,6 +312,7 @@
     if (!g || !clean || g.system) return null;
     g.name = clean;
     state.notes.forEach((n) => { if (n.groupId === id) n.folder = clean; });
+    notifyCloudDirty();
     persist();
     return g;
   }
@@ -345,6 +347,7 @@
       siblings.splice(insertAt, 0, drag);
       siblings.forEach((g, idx) => { g.order = idx; });
     }
+    notifyCloudDirty();
     persist();
     return true;
   }
@@ -356,6 +359,7 @@
     state.groups.forEach((child) => { if (child.parentId === id) child.parentId = g.parentId || null; });
     state.notes.forEach((n) => { if (n.groupId === id) { n.groupId = fallbackParent; n.folder = getGroupName(fallbackParent); } });
     state.groups = state.groups.filter((x) => x.id !== id);
+    notifyCloudDirty();
     persist();
     return true;
   }
@@ -502,6 +506,7 @@
     note.folder = getGroupName(groupId);
     note.archived = false;
     note.updatedAt = new Date().toISOString();
+    notifyCloudDirty();
     persist();
     return false;
   }
@@ -513,6 +518,7 @@
     const movedToLocal = target.groupId === LOCAL_GROUP_ID && !drag.isLocalOnly;
     if (movedToLocal) moveNoteToLocalGroup(dragId);
     else {
+      if (drag.groupId !== target.groupId) { drag.updatedAt = new Date().toISOString(); notifyCloudDirty(); }
       drag.groupId = target.groupId;
       drag.folder = getGroupName(target.groupId);
       drag.archived = target.archived;
@@ -726,6 +732,7 @@
     const g = getGroupById(id);
     if (!g) return null;
     g.icon = String(icon || '');
+    notifyCloudDirty();
     persist();
     return g;
   }

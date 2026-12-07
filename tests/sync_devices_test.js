@@ -13,6 +13,8 @@ const syncSrc = fs.readFileSync(path.join(root, 'web/js/googleSync.js'), 'utf8')
 let sheetRows = null; // shared cloud sheet (null until first write)
 let modCounter = 0;
 let sheetWrites = 0;
+let groupsCell = '';   // Settings!B5 (groups_json)
+let groupWrites = 0;
 
 function makeDevice(name, flags) {
   const sb = {
@@ -38,6 +40,8 @@ function makeDevice(name, flags) {
         return { ok: true, status: 200, body: '{}' };
       }
       if (url.includes('Notes!A1:U')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
+      if (url.includes('Settings!A5:B5') && o.method === 'PUT') { groupsCell = JSON.parse(o.body).values[0][1]; modCounter++; groupWrites++; return { ok: true, status: 200, body: '{}' }; }
+      if (url.includes('Settings!A1:B') && o.method !== 'PUT') return { ok: true, status: 200, body: JSON.stringify({ values: groupsCell ? [['key', 'value'], [], [], [], ['groups_json', groupsCell]] : [] }) };
       if (url.includes('Settings!A1:B')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
       return { ok: true, status: 200, body: '{}' };
     },
@@ -189,6 +193,47 @@ function check(cond, msg) {
   const w0 = sheetWrites;
   await syncAll();
   check(sheetWrites === w0, 'no redundant sheet writes');
+
+  console.log('13. Groups, subgroups and icons made on the desktop show up on phone and browser');
+  const G1 = desk.S.createGroup('İş'); desk.S.setGroupIcon(G1.id, '💼');
+  const G2 = desk.S.createGroup('Proje', G1.id); desk.S.setGroupIcon(G2.id, 'svg:folder');
+  desk.S.moveNoteToGroup(E, G2.id); await sleep(3);
+  await syncAll([desk, phone, web]);
+  for (const d of [phone, web]) {
+    const g1 = d.S.getGroupById(G1.id), g2 = d.S.getGroupById(G2.id);
+    check(g1 && g1.name === 'İş' && g1.icon === '💼' && g2 && g2.parentId === G1.id && g2.icon === 'svg:folder', `${d.name}: groups + icons + nesting arrived`);
+    check(d.note(E).groupId === G2.id, `${d.name}: note E sits in subgroup Proje`);
+  }
+
+  console.log('14. Phone renames a group and changes its icon; browser drags E back to Personal');
+  phone.S.renameGroup(G1.id, 'Work'); phone.S.setGroupIcon(G1.id, '🏢'); await sleep(3);
+  await syncAll([phone, desk, web]);
+  check(desk.S.getGroupById(G1.id).name === 'Work' && desk.S.getGroupById(G1.id).icon === '🏢' && web.S.getGroupById(G1.id).name === 'Work', 'rename + icon reached desktop and browser');
+  web.S.moveNoteToGroup(E, web.S.PERSONAL_GROUP_ID); await sleep(3);
+  await syncAll([web, desk, phone]);
+  check(desk.note(E).groupId === desk.S.PERSONAL_GROUP_ID && phone.note(E).groupId === phone.S.PERSONAL_GROUP_ID, 'move back to Personal synced');
+
+  console.log('15. Desktop deletes the subgroup -> its notes fall back to the parent group everywhere');
+  desk.S.moveNoteToGroup(E, G2.id); await sleep(3);
+  await syncAll([desk, phone, web]);
+  check(phone.note(E).groupId === G2.id, 'E in Proje on phone');
+  desk.S.deleteGroup(G2.id); await sleep(3);
+  await syncAll([desk, phone, web, desk]);
+  check(!phone.S.getGroupById(G2.id) && !web.S.getGroupById(G2.id), 'Proje deleted on phone and browser');
+  check(phone.note(E).groupId === G1.id && web.note(E).groupId === G1.id && desk.note(E).groupId === G1.id, 'E moved to parent Work on every device');
+
+  console.log('16. A device on an old app version writes the default group back -> real group wins again');
+  sheetRows = sheetRows.map((r, i) => (i && r[0] === E ? r.map((c, j) => (j === 17 ? 'grp_personal' : c)) : r));
+  await syncAll([phone, desk, web]);
+  check(phone.note(E).groupId === G1.id && desk.note(E).groupId === G1.id, 'E stays in Work');
+  check(sheetRows.find((r) => r[0] === E)[17] === G1.id, 'sheet repaired to the real group');
+
+  console.log('17. Steady state for groups: no further writes');
+  await syncAll();
+  const gw0 = groupWrites, sw0 = sheetWrites;
+  await syncAll();
+  check(groupWrites === gw0 && sheetWrites === sw0, 'no redundant group/sheet writes');
+  check(phone.S.getState().groups.filter((g) => g.id === phone.S.PERSONAL_GROUP_ID).length === 1, 'Personal kept exactly once');
 
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

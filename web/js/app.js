@@ -480,7 +480,8 @@
     });
     global.BN_BRIDGE.onHostEvent('androidBack', () => {
       for (const id of ['confirmModal', 'pluginsModal', 'settingsModal', 'onboardingModal']) { if ($(id).classList.contains('open')) { closeModal(id); return; } }
-      if (!global.BN_STORAGE.getState().sidebarCollapsed && window.innerWidth <= 720) toggleSidebar();
+      // The phone's edge "back" swipe toggles the sidebar: closes it when open, opens it again when closed
+      if (window.innerWidth <= 720) toggleSidebar();
     });
     global.BN_BRIDGE.onHostEvent('oauthCallback', async (payload) => {
       try {
@@ -3134,7 +3135,7 @@
     // Chrome swallow it), so a swipe to the right that starts anywhere in the left 45% of the screen opens the
     // sidebar, and a swipe to the left anywhere closes it.
     let tracking = false, startX = 0, startY = 0, startT = 0, wasCollapsed = false, edgeOnly = false;
-    const openZone = () => Math.max(60, Math.round(window.innerWidth * 0.45));
+    const openZone = () => window.innerWidth; // with word wrap on a rightward swipe anywhere opens the sidebar
     document.addEventListener('touchstart', (e) => {
       if (!isCompactUi()) return;
       if (!e.touches || e.touches.length !== 1) return;
@@ -3152,22 +3153,31 @@
       tracking = true;
     }, { passive: true });
 
+    // Decide during the move as well: Android WebView often ends a sideways swipe with touchcancel (it hands
+    // the gesture to scrolling), so waiting only for touchend made "swipe right to open" silently fail.
+    const decide = (pt, final) => {
+      if (!tracking || touchDragActive) return false;
+      const dx = pt.clientX - startX;
+      const dy = pt.clientY - startY;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.4) return false;
+      if (Date.now() - startT > 900) { if (final) tracking = false; return false; }
+      const ta = $('noteContentInput');
+      if (ta && document.activeElement === ta && ta.selectionStart !== ta.selectionEnd) return false;
+      const sel = document.getSelection && document.getSelection();
+      if (sel && !sel.isCollapsed && String(sel).length) return false;
+      const st = global.BN_STORAGE.getState();
+      if (wasCollapsed && st.sidebarCollapsed && dx >= 64) { tracking = false; toggleSidebar(); return true; }
+      if (!wasCollapsed && !st.sidebarCollapsed && dx <= -56) { tracking = false; toggleSidebar(); return true; }
+      return false;
+    };
+    document.addEventListener('touchmove', (e) => {
+      if (tracking && e.touches && e.touches.length === 1) decide(e.touches[0], false);
+    }, { passive: true });
+
     document.addEventListener('touchend', (e) => {
       if (!tracking || !e.changedTouches || !e.changedTouches.length) return;
+      decide(e.changedTouches[0], true);
       tracking = false;
-      if (touchDragActive) return;
-      const dx = e.changedTouches[0].clientX - startX;
-      const dy = e.changedTouches[0].clientY - startY;
-      if (Math.abs(dx) <= Math.abs(dy) * 1.4) return;
-      if (Date.now() - startT > 900) return; // slow drags are text selection, not a swipe
-      const ta = $('noteContentInput');
-      if (ta && document.activeElement === ta && ta.selectionStart !== ta.selectionEnd) return;
-      const st = global.BN_STORAGE.getState();
-      if (wasCollapsed && st.sidebarCollapsed && dx >= 64) {
-        toggleSidebar();
-      } else if (!wasCollapsed && !st.sidebarCollapsed && dx <= -56) {
-        toggleSidebar();
-      }
     }, { passive: true });
 
     document.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });

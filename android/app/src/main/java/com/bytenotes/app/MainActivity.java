@@ -139,6 +139,19 @@ public class MainActivity extends AppCompatActivity {
         });
         ViewCompat.requestApplyInsets(root);
 
+        // Let a swipe that starts at the left screen edge reach the page (it opens the sidebar) instead of
+        // Android's back gesture, in a 200dp band around the middle of the screen (the system maximum).
+        if (Build.VERSION.SDK_INT >= 29) {
+            webView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                float d = Math.max(1f, getResources().getDisplayMetrics().density);
+                int band = Math.round(200 * d), w = Math.round(28 * d), h = b - t;
+                int top = Math.max(0, h / 2 - band / 2);
+                java.util.List<android.graphics.Rect> rects = new java.util.ArrayList<>();
+                rects.add(new android.graphics.Rect(0, top, w, Math.min(h, top + band)));
+                v.setSystemGestureExclusionRects(rects);
+            });
+        }
+
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

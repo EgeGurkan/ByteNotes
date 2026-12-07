@@ -70,6 +70,87 @@
     if (!expected) return false;
     return typeof returnedState === 'string' && returnedState.length >= 16 && returnedState === expected;
   }
+  // ---- Group sync -------------------------------------------------------------------------------
+  const GROUPS_ROW = 'Settings!A5:B5';
+  const PERSONAL_GID = () => global.BN_STORAGE.PERSONAL_GROUP_ID;
+  const groupRecord = (g) => ({ name: String(g.name || ''), parentId: g.parentId || null, order: Number(g.order) || 0, icon: String(g.icon || '') });
+  const sameRecord = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && a.parentId === b.parentId && a.order === b.order && a.icon === b.icon);
+  function parseGroupsRaw(raw) {
+    if (!raw) return null;
+    try {
+      const obj = JSON.parse(raw);
+      const out = {};
+      (Array.isArray(obj && obj.groups) ? obj.groups : []).forEach((g) => { if (g && typeof g.id === 'string' && g.id) out[g.id] = groupRecord(g); });
+      return out;
+    } catch (_) { return null; }
+  }
+  // base = groups as this device last saw them in the cloud. Per group: unchanged here -> take the cloud
+  // version (incl. deletion); changed here -> keep ours. System groups (Personal) are never removed.
+  function mergeGroups(state, raw, sheetId) {
+    const remote = parseGroupsRaw(raw);
+    const baseBox = state.google.groupsBase;
+    const base = (baseBox && baseBox.sheet === sheetId && baseBox.groups && typeof baseBox.groups === 'object') ? baseBox.groups : {};
+    const local = {};
+    const localById = new Map();
+    (state.groups || []).forEach((g) => { if (g && g.id) { local[g.id] = groupRecord(g); localById.set(g.id, g); } });
+    const merged = {};
+    if (remote) {
+      const ids = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base)]);
+      ids.forEach((id) => {
+        const l = local[id], r = remote[id], b = base[id];
+        let pick = sameRecord(l, b) ? r : l;
+        const lg = localById.get(id);
+        if (!pick && lg && lg.system) pick = l;
+        if (pick) merged[id] = pick;
+      });
+    } else Object.assign(merged, local);
+    // Parent must exist and must not create a cycle
+    Object.keys(merged).forEach((id) => {
+      let p = merged[id].parentId, guard = 0;
+      while (p && guard++ < 40) { if (p === id || !merged[p]) { merged[id] = Object.assign({}, merged[id], { parentId: null }); break; } p = merged[p].parentId; }
+    });
+    let localChanged = false;
+    const nextGroups = [];
+    Object.keys(merged).forEach((id) => {
+      const rec = merged[id];
+      const prev = localById.get(id);
+      if (!prev || !sameRecord(local[id], rec)) localChanged = true;
+      nextGroups.push(Object.assign({}, prev || { collapsed: false }, { id }, rec));
+    });
+    if (nextGroups.length !== localById.size) localChanged = true;
+    if (localChanged) {
+      state.groups = nextGroups.sort((a, b) => (a.order || 0) - (b.order || 0));
+    }
+    const list = state.groups.map((g) => Object.assign({ id: g.id }, groupRecord(g), g.system ? { system: g.system } : {}));
+    const nextRaw = JSON.stringify({ v: 1, groups: list });
+    const nextMap = {};
+    list.forEach((g) => { nextMap[g.id] = groupRecord(g); });
+    let push = !remote;
+    if (remote) {
+      const rk = Object.keys(remote), nk = Object.keys(nextMap);
+      push = rk.length !== nk.length || nk.some((id) => !sameRecord(remote[id], nextMap[id]));
+    }
+    // hint: where vanished groups used to hang (for re-homing their notes under the nearest surviving parent)
+    const hint = Object.assign({}, local, remote || {}, base);
+    return { localChanged, push, raw: nextRaw, base: nextMap, hint };
+  }
+  // Notes pointing at a group this device does not have (deleted elsewhere / never synced) -> parent or Personal
+  function fixNoteGroups(state, hint) {
+    const h = hint || {};
+    const known = new Set((state.groups || []).map((g) => g.id));
+    const fallbackFor = (gid) => {
+      let p = h[gid] && h[gid].parentId, guard = 0;
+      while (p && !known.has(p) && guard++ < 40) p = h[p] && h[p].parentId;
+      return p && known.has(p) ? p : PERSONAL_GID();
+    };
+    (state.notes || []).forEach((n) => {
+      if (!n || n.isCompare || n.groupId === global.BN_STORAGE.LOCAL_GROUP_ID) return;
+      if (!n.groupId || !known.has(n.groupId)) n.groupId = fallbackFor(n.groupId);
+      const g = state.groups.find((x) => x.id === n.groupId);
+      if (g) n.folder = g.name;
+    });
+  }
+
   const NOTES_HEADERS = [
     'id', 'title', 'content', 'folder',
     'bg_style', 'font_family', 'font_color', 'font_size',
@@ -537,7 +618,7 @@
     const attMeta = (note.attachments || []).map((a) => ({
       id: a.id, name: a.name || '', mimeType: a.mimeType || 'application/octet-stream', size: a.size || 0, driveFileId: a.driveFileId || ''
     }));
-    // Group titles stay strictly local-only (#4); tags sync with cloud!
+    // Group membership syncs (group definitions + icons live in Settings!A5:B5 groups_json); tags sync too.
     return [
       note.id || '', note.title || '', isExternal ? '' : (note.content || ''),
       'Personal',
@@ -547,7 +628,7 @@
       JSON.stringify(note.tags || []),
       isExternal ? '[]' : JSON.stringify(mediaMeta),
       note.archived ? 'true' : 'false',
-      global.BN_STORAGE.PERSONAL_GROUP_ID,
+      (note.groupId && note.groupId !== global.BN_STORAGE.LOCAL_GROUP_ID) ? note.groupId : global.BN_STORAGE.PERSONAL_GROUP_ID,
       isExternal ? '[]' : JSON.stringify(attMeta),
       note.icon || '',
       richCell(note, isExternal)
@@ -572,7 +653,7 @@
       attachments: Array.isArray(attachments) ? attachments : [],
       reminders: [],
       archived: row[16] === 'true',
-      groupId: global.BN_STORAGE.PERSONAL_GROUP_ID,
+      groupId: String(row[17] || '').trim() || global.BN_STORAGE.PERSONAL_GROUP_ID,
       isLocalOnly: false, localFilePath: '', fileExt: '', isSessionEphemeral: false
     };
   }
@@ -686,6 +767,22 @@
     const stampsBox = state.google.syncedNoteStamps;
     const syncedStamps = (stampsBox && stampsBox.sheet === spreadsheetId && stampsBox.ids && typeof stampsBox.ids === 'object') ? stampsBox.ids : {};
 
+    // 1b. Settings tab (settings, shared registry, groups). Groups merge first so pulled notes find their group.
+    let remoteSettingsJson = '', remoteUpdatedAt = '', sharedRegistryRaw = '', groupsRaw = null, settingsReadOk = false;
+    try {
+      const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
+      settingsReadOk = true;
+      (remoteSettingsRes.values || []).forEach((r) => {
+        if (r && r[0] === 'settings_json' && r[1]) remoteSettingsJson = r[1];
+        if (r && r[0] === 'updated_at' && r[1]) remoteUpdatedAt = r[1];
+        if (r && r[0] === 'shared_notes_json' && r[1]) sharedRegistryRaw = r[1];
+        if (r && r[0] === 'groups_json' && r[1]) groupsRaw = r[1];
+      });
+    } catch (_) {}
+    let gres = null;
+    if (settingsReadOk) { try { gres = mergeGroups(state, groupsRaw, spreadsheetId); } catch (_) { gres = null; } }
+    const knownGroupIds = new Set((state.groups || []).map((g) => g.id));
+
     // 2a. A note that is Local on this device but still/again in the cloud:
     //     cloud copy newer -> it was moved back to a sync service elsewhere, so adopt it here too;
     //     local copy newer -> the cloud row is a stale re-upload, remove it from the sheet again.
@@ -723,6 +820,7 @@
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
         lNote.icon = rNote.icon || '';
         lNote.tags = rNote.tags;
+        if (rNote.groupId) lNote.groupId = rNote.groupId;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
         lNote.media = (rNote.media || []).map((m) => Object.assign({}, m, { dataUrl: m.dataUrl || prevDataById.get(m.id) || '' }));
         const prevAttById = new Map((lNote.attachments || []).map((x) => [x.id, x.dataUrl]));
@@ -733,6 +831,12 @@
         if (!lNote.createdAt && rNote.createdAt) lNote.createdAt = rNote.createdAt;
         lNote.updatedAt = rNote.updatedAt; lNote.deleted = rNote.deleted;
         lNote.isDefaultWelcome = false;
+      } else if (!isLocalNote(lNote) && rNote.groupId && rNote.groupId !== lNote.groupId && tsOf(rNote) === tsOf(lNote) &&
+        knownGroupIds.has(rNote.groupId) && (!knownGroupIds.has(lNote.groupId) || lNote.groupId === PERSONAL_GID() ||
+        (rNote.groupId !== PERSONAL_GID() && rNote.groupId > lNote.groupId))) {
+        // Same edit, different group: an older app version (or a device that never synced groups) wrote the
+        // default group. Prefer the real group so every device converges on it.
+        lNote.groupId = rNote.groupId;
       }
     }
 
@@ -785,6 +889,8 @@
       }
     }
 
+    fixNoteGroups(state, gres && gres.hint);
+
     // 4. Conditionally write Notes!A1:U ONLY if rows actually changed or pendingRemoteDeletes exist
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
     const remoteRawRows = remote.values || [];
@@ -806,14 +912,7 @@
 
     // 5. Pull/Push Settings tab (skip Settings PUT when unchanged or older)
     let settingsPulled = false;
-    let remoteSettingsJson = '', remoteUpdatedAt = '', sharedRegistryRaw = '';
     try {
-      const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
-      (remoteSettingsRes.values || []).forEach((r) => {
-        if (r && r[0] === 'settings_json' && r[1]) remoteSettingsJson = r[1];
-        if (r && r[0] === 'updated_at' && r[1]) remoteUpdatedAt = r[1];
-        if (r && r[0] === 'shared_notes_json' && r[1]) sharedRegistryRaw = r[1];
-      });
       if (remoteSettingsJson && (Date.parse(remoteUpdatedAt || 0) || 0) > (Date.parse(state.settings.updatedAt || state.google.lastSyncAt || 0) || 0)) {
         const parsed = JSON.parse(remoteSettingsJson);
         if (parsed && typeof parsed === 'object') {
@@ -860,6 +959,21 @@
       }
     }
 
+    // 5b. Groups, subgroups and their icons (3-way merge against what this device last synced)
+    let groupsChanged = false;
+    if (gres) {
+      try {
+        groupsChanged = gres.localChanged;
+        if (gres.push) {
+          await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/${GROUPS_ROW}?valueInputOption=RAW`, {
+            method: 'PUT', body: { range: GROUPS_ROW, majorDimension: 'ROWS', values: [['groups_json', gres.raw]] }
+          });
+          settingsWritten = true;
+        }
+        state.google.groupsBase = { sheet: spreadsheetId, groups: gres.base };
+      } catch (_) {}
+    }
+
     // 6. Shared (co-edited) notes: registry across own devices + one row per shared spreadsheet
     let sharedErrors = [], sharedNeedsScope = false;
     if (state.google.shareScopeGranted || state.notes.some(isSharedNote) || sharedRegistryRaw || Object.keys(state.google.sharedDetached || {}).length) {
@@ -886,7 +1000,7 @@
 
     state.google.lastSyncAt = new Date().toISOString();
     global.BN_STORAGE.persist(true);
-    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten, sharedErrors, sharedNeedsScope };
+    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten, sharedErrors, sharedNeedsScope, groupsChanged };
   }
 
   // ------------------------------------------------------------------------
