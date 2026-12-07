@@ -80,7 +80,14 @@
     try {
       const obj = JSON.parse(raw);
       const out = {};
-      (Array.isArray(obj && obj.groups) ? obj.groups : []).forEach((g) => { if (g && typeof g.id === 'string' && g.id) out[g.id] = groupRecord(g); });
+      const legacy = !obj || obj.v !== 2;
+      (Array.isArray(obj && obj.groups) ? obj.groups : []).forEach((g) => {
+        if (!g || typeof g.id !== 'string' || !g.id) return;
+        const rec = groupRecord(g);
+        // Pre-3.4.5 devices wrote the default group as 'Personal'; it is now unnamed (localized label)
+        if (legacy && g.id === PERSONAL_GID() && rec.name === 'Personal') rec.name = '';
+        out[g.id] = rec;
+      });
       return out;
     } catch (_) { return null; }
   }
@@ -122,7 +129,7 @@
       state.groups = nextGroups.sort((a, b) => (a.order || 0) - (b.order || 0));
     }
     const list = state.groups.map((g) => Object.assign({ id: g.id }, groupRecord(g), g.system ? { system: g.system } : {}));
-    const nextRaw = JSON.stringify({ v: 1, groups: list });
+    const nextRaw = JSON.stringify({ v: 2, groups: list });
     const nextMap = {};
     list.forEach((g) => { nextMap[g.id] = groupRecord(g); });
     let push = !remote;

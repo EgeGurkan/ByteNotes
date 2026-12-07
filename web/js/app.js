@@ -93,6 +93,8 @@
 
   const $ = (id) => document.getElementById(id);
   const t = (key, vars) => global.BN_I18N.t(key, vars);
+  // The default group shows a localized name (Default / Varsayılan) until the user gives it one
+  const groupLabel = (g) => (!g ? t('folderDefault') : (g.name || (g.system ? t('folderDefault') : '')));
 
   async function bootstrap() {
     await global.BN_STORAGE.init();
@@ -1008,7 +1010,7 @@
         const collapsed = !searchQuery.trim() && !!grp.collapsed;
         out += `<div class="folder-group ${collapsed ? 'collapsed' : ''}" style="--depth:${depth}" data-group-id="${grp.id}">`;
         out += `<div class="folder-header" draggable="${!grp.system}" data-group-header="${grp.id}">`;
-        out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon)}<span>${global.BN_SEARCH.escapeHtml(grp.name)}</span></div>`;
+        out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon)}<span>${global.BN_SEARCH.escapeHtml(groupLabel(grp))}</span></div>`;
         out += `<span class="folder-count">${grpNotes.length}</span></div>`;
         out += `<div class="folder-children">`;
         grpNotes.forEach((note) => {
@@ -1714,7 +1716,7 @@
     const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
     const activeTitle = (note.title && note.title.trim()) || t('untitled');
     $('btnNoteFolder').textContent = activeTitle;
-    $('btnNoteFolder').title = global.BN_STORAGE.getGroupName(note.groupId) + ' — ' + t('folderModalTitle');
+    $('btnNoteFolder').title = groupLabel(global.BN_STORAGE.getGroupById(note.groupId)) + ' — ' + t('folderModalTitle');
     const pinBtn = $('btnNotePin');
     pinBtn.classList.toggle('active', !!note.pinned);
     pinBtn.title = note.pinned ? t('tooltipUnpin') : t('tooltipPin');
@@ -2812,9 +2814,9 @@
     let html =
       `<button type="button" data-gact="icon">✨ ${grp.icon ? t('ctxChangeIcon') : t('ctxSetIcon')}</button>` +
       `<button type="button" data-gact="sub">📁 ${t('ctxAddSubgroup')}</button>`;
+    html += `<button type="button" data-gact="ren">✏️ ${t('ctxRenameGroup')}</button>`;
     if (!grp.system) {
-      html += `<button type="button" data-gact="ren">✏️ ${t('ctxRenameGroup')}</button>` +
-        `<div class="ctx-sep"></div><button type="button" class="danger" data-gact="del">🗑 ${t('ctxDeleteGroup')}</button>`;
+      html += `<div class="ctx-sep"></div><button type="button" class="danger" data-gact="del">🗑 ${t('ctxDeleteGroup')}</button>`;
     }
     const menu = $('contextMenu');
     menu.innerHTML = html;
@@ -2931,8 +2933,8 @@
 
   function openRenameGroupDialog(grp) {
     const host = $('confirmModal');
-    host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('ctxRenameGroup')}</h3><button type="button" class="icon-btn" id="btnCloseGrpDlg">✕</button></div><div class="modal-body"><input id="grpNameInput" class="bn-input" value="${global.BN_SEARCH.escapeHtml(grp.name)}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelGrp">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveGrp">${t('save')}</button></div></div>`;
-    const commit = () => { const v = $('grpNameInput').value.trim(); if (v) { global.BN_STORAGE.renameGroup(grp.id, v); renderSidebar(); updateCanvasChips(); } closeModal('confirmModal'); };
+    host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('ctxRenameGroup')}</h3><button type="button" class="icon-btn" id="btnCloseGrpDlg">✕</button></div><div class="modal-body"><input id="grpNameInput" class="bn-input" value="${global.BN_SEARCH.escapeHtml(groupLabel(grp))}" placeholder="${global.BN_SEARCH.escapeHtml(grp.system ? t('folderDefault') : '')}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelGrp">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveGrp">${t('save')}</button></div></div>`;
+    const commit = () => { let v = $('grpNameInput').value.trim(); if (grp.system && v === t('folderDefault') && !grp.name) v = ''; if (v || grp.system) { global.BN_STORAGE.renameGroup(grp.id, v); renderSidebar(); updateCanvasChips(); } closeModal('confirmModal'); };
     $('btnCloseGrpDlg').addEventListener('click', () => closeModal('confirmModal'));
     $('btnCancelGrp').addEventListener('click', () => closeModal('confirmModal'));
     $('btnSaveGrp').addEventListener('click', commit);
@@ -2944,7 +2946,7 @@
     const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
     const groups = global.BN_STORAGE.getState().groups;
     const host = $('confirmModal');
-    host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('folderModalTitle')}</h3><button type="button" class="icon-btn" id="btnCloseFolderDlg">✕</button></div><div class="modal-body"><div style="display:flex;flex-wrap:wrap;gap:6px;">${groups.map((g) => `<button type="button" class="bn-btn sm ${note.groupId === g.id ? 'primary' : ''}" data-pick-grp="${g.id}">${global.BN_SEARCH.escapeHtml(g.name)}</button>`).join('')}</div><div style="display:flex;gap:8px;margin-top:6px;"><input id="newFolderNameInput" class="bn-input" style="flex:1;" placeholder="${t('folderNamePlaceholder')}" /><button type="button" class="bn-btn primary sm" id="btnCreateFolder">${t('newFolder')}</button></div></div></div>`;
+    host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('folderModalTitle')}</h3><button type="button" class="icon-btn" id="btnCloseFolderDlg">✕</button></div><div class="modal-body"><div style="display:flex;flex-wrap:wrap;gap:6px;">${groups.map((g) => `<button type="button" class="bn-btn sm ${note.groupId === g.id ? 'primary' : ''}" data-pick-grp="${g.id}">${global.BN_SEARCH.escapeHtml(groupLabel(g))}</button>`).join('')}</div><div style="display:flex;gap:8px;margin-top:6px;"><input id="newFolderNameInput" class="bn-input" style="flex:1;" placeholder="${t('folderNamePlaceholder')}" /><button type="button" class="bn-btn primary sm" id="btnCreateFolder">${t('newFolder')}</button></div></div></div>`;
     const moveTo = (gid) => {
       const movedFromCloud = global.BN_STORAGE.moveNoteToGroup(note.id, gid);
       if (movedFromCloud) { showMiniPopup(t('appName'), t('localFileMovedToast'), 'info'); scheduleEditSync(); }

@@ -23,7 +23,7 @@
 
   function defaultGroups() {
     return [
-      { id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' }
+      { id: PERSONAL_GROUP_ID, name: '', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' }
     ];
   }
 
@@ -140,14 +140,16 @@
   function ensureSystemGroups(groups) {
     const arr = Array.isArray(groups) ? groups.filter((g) => g && g.id !== LOCAL_GROUP_ID) : [];
     if (!arr.some((g) => g.id === PERSONAL_GROUP_ID)) {
-      arr.unshift({ id: PERSONAL_GROUP_ID, name: 'Personal', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' });
+      arr.unshift({ id: PERSONAL_GROUP_ID, name: '', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' });
     }
-    arr.forEach((g) => { if (typeof g.icon !== 'string') g.icon = ''; });
+    arr.forEach((g) => { if (typeof g.icon !== 'string') g.icon = ''; if (typeof g.name !== 'string') g.name = ''; });
     return arr;
   }
 
   function findOrCreateGroupByName(name) {
-    const clean = (name || 'Personal').trim() || 'Personal';
+    const clean = (name || '').trim();
+    // Legacy / unnamed default group names map to the default group (unless a group is really called that)
+    if (!clean || ((clean === 'Personal' || clean === 'Default') && !state.groups.some((g) => g.name === clean))) return PERSONAL_GROUP_ID;
     const existing = state.groups.find((g) => g.name.toLowerCase() === clean.toLowerCase());
     if (existing) return existing.id;
     const g = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: null, order: state.groups.length, collapsed: false };
@@ -175,6 +177,12 @@
       merged.plugins[k] = Object.assign({}, base.plugins[k], (loaded.plugins && loaded.plugins[k]) || {});
     });
     merged.groups = ensureSystemGroups(loaded.groups);
+    // 3.4.5: the default group has no fixed name (shown as Default / Varsayılan until the user renames it)
+    if (!merged.settings.defaultGroupNameV1) {
+      const pg = merged.groups.find((g) => g.id === PERSONAL_GROUP_ID);
+      if (pg && pg.name === 'Personal') pg.name = '';
+      merged.settings.defaultGroupNameV1 = true;
+    }
     merged.pendingRemoteDeletes = Array.isArray(loaded.pendingRemoteDeletes) ? loaded.pendingRemoteDeletes : [];
     merged.compareJobs = Array.isArray(loaded.compareJobs) ? loaded.compareJobs : [];
     if (!merged.compareIcon || typeof merged.compareIcon !== 'string') merged.compareIcon = 'svg:compare';
@@ -293,7 +301,7 @@
 
   // Group helpers
   function getGroupById(id) { return state.groups.find((g) => g.id === id) || null; }
-  function getGroupName(id) { const g = getGroupById(id); return g ? g.name : 'Personal'; }
+  function getGroupName(id) { const g = getGroupById(id); return g ? (g.name || 'Default') : 'Default'; }
 
   function createGroup(name, parentId) {
     const clean = (name || '').trim();
@@ -309,9 +317,10 @@
   function renameGroup(id, newName) {
     const g = getGroupById(id);
     const clean = (newName || '').trim();
-    if (!g || !clean || g.system) return null;
+    // The default group can be renamed (empty = back to the localized default name); it can never be deleted
+    if (!g || (!clean && !g.system)) return null;
     g.name = clean;
-    state.notes.forEach((n) => { if (n.groupId === id) n.folder = clean; });
+    state.notes.forEach((n) => { if (n.groupId === id) n.folder = getGroupName(id); });
     notifyCloudDirty();
     persist();
     return g;

@@ -235,6 +235,19 @@ function check(cond, msg) {
   check(groupWrites === gw0 && sheetWrites === sw0, 'no redundant group/sheet writes');
   check(phone.S.getState().groups.filter((g) => g.id === phone.S.PERSONAL_GROUP_ID).length === 1, 'Personal kept exactly once');
 
+  console.log('18. Default group: unnamed by default, renamable on one device, rename syncs; legacy "Personal" stays default');
+  check(desk.S.getGroupById(desk.S.PERSONAL_GROUP_ID).name === '', 'default group has no fixed name (localized label)');
+  check(desk.S.renameGroup(desk.S.PERSONAL_GROUP_ID, 'Kişisel') && desk.S.getGroupById(desk.S.PERSONAL_GROUP_ID).name === 'Kişisel', 'default group can be renamed');
+  await sleep(3); await syncAll([desk, phone, web]);
+  check(phone.S.getGroupById(phone.S.PERSONAL_GROUP_ID).name === 'Kişisel' && web.S.getGroupById(web.S.PERSONAL_GROUP_ID).name === 'Kişisel', 'default group rename reached phone and browser');
+  check(phone.S.deleteGroup(phone.S.PERSONAL_GROUP_ID) === false && !!phone.S.getGroupById(phone.S.PERSONAL_GROUP_ID), 'default group still cannot be deleted');
+  phone.S.renameGroup(phone.S.PERSONAL_GROUP_ID, ''); await sleep(3); await syncAll([phone, desk, web]);
+  check(desk.S.getGroupById(desk.S.PERSONAL_GROUP_ID).name === '', 'clearing the name returns to the default label everywhere');
+  const legacy = JSON.parse(groupsCell); legacy.v = 1; legacy.groups.forEach((g) => { if (g.id === 'grp_personal') g.name = 'Personal'; });
+  groupsCell = JSON.stringify(legacy); modCounter++;
+  await syncAll([desk, phone]);
+  check(desk.S.getGroupById(desk.S.PERSONAL_GROUP_ID).name === '' && phone.S.getGroupById(phone.S.PERSONAL_GROUP_ID).name === '', 'old app version writing "Personal" does not rename the default group');
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 
