@@ -23,6 +23,9 @@
 
 Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, icons and fonts) is bundled into one `index.html`. The same file runs in the browser, inside a WebView2 window on Windows and inside a WebView on Android. Your notes stay on your device. If you want sync, they go only to **your own Google Drive**. There is no Byte Notes server.
 
+<img width="1078" height="718" alt="1" src="https://github.com/user-attachments/assets/19312b47-d975-4b1d-9c87-c82210ea692f" />
+<img width="1078" height="718" alt="2" src="https://github.com/user-attachments/assets/2d2c6501-80d6-4d54-82ba-c9b162008f6f" />
+
 ## Contents
 
 - [Downloads](#downloads)
