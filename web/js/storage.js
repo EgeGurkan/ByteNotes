@@ -395,6 +395,9 @@
       createdAt: o.createdAt || now,
       updatedAt: o.updatedAt || now
     };
+    // Desktop default-local notes are created with the #Local tag (the sync-service tag the user can swap later)
+    const desktopDefaultLocal = typeof o.isLocalOnly !== 'boolean' && !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
+    if (desktopDefaultLocal && !note.tags.some((x) => String(x).toLowerCase() === 'local')) note.tags.push('Local');
     state.notes.unshift(note);
     if (o.select !== false) selectNote(note.id, true);
     if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();

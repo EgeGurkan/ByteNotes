@@ -1559,8 +1559,13 @@
   // ------------------------------------------------------------------------
   // Inline Origin & Custom Tag Bar with Sync-Service Suggestions (#10)
   // ------------------------------------------------------------------------
+  const LOCAL_SERVICE_TAG = 'Local';
+  function findServiceTag(tagName) {
+    const low = String(tagName || '').toLowerCase();
+    return SYNC_SERVICE_TAGS.find((s) => s.tag.toLowerCase() === low) || null;
+  }
   function applyServiceTagBinding(note, tagName) {
-    const match = SYNC_SERVICE_TAGS.find((s) => s.tag.toLowerCase() === tagName.toLowerCase());
+    const match = findServiceTag(tagName);
     if (!match) return;
     if (match.provider === 'local') {
       const wasCloud = !note.isLocalOnly;
@@ -1590,7 +1595,14 @@
     bar.querySelectorAll('[data-rm-tag]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const rm = btn.getAttribute('data-rm-tag');
-        global.BN_STORAGE.updateNote(note.id, { tags: (note.tags || []).filter((x) => x !== rm) });
+        const rest = (note.tags || []).filter((x) => x !== rm);
+        const rmService = findServiceTag(rm);
+        // Removing a sync-service tag (GoogleDrive, Notion, …) never leaves the note untagged or deletes it:
+        // it falls back to #Local and keeps the note on this device. On desktop #Local itself always stays.
+        const needsLocal = !rest.some((x) => findServiceTag(x)) &&
+          ((rmService && rmService.provider !== 'local') || (rmService && rmService.provider === 'local' && global.BN_BRIDGE.isDesktop));
+        global.BN_STORAGE.updateNote(note.id, { tags: needsLocal ? rest.concat([LOCAL_SERVICE_TAG]) : rest });
+        if (needsLocal) applyServiceTagBinding(note, LOCAL_SERVICE_TAG);
         renderInlineTagBar(); renderSidebar(); scheduleEditSync();
       });
     });
@@ -1602,7 +1614,12 @@
     const commitTag = (rawVal) => {
       const val = String(rawVal || '').replace(/^#/, '').trim();
       if (!val) return;
-      if (!(note.tags || []).includes(val)) {
+      const svc = findServiceTag(val);
+      if (svc) {
+        // One sync-service tag per note: #GoogleDrive replaces #Local (and vice versa)
+        const others = (note.tags || []).filter((x) => !findServiceTag(x));
+        global.BN_STORAGE.updateNote(note.id, { tags: others.concat([svc.tag]) });
+      } else if (!(note.tags || []).includes(val)) {
         global.BN_STORAGE.updateNote(note.id, { tags: (note.tags || []).concat([val]) });
       }
       applyServiceTagBinding(note, val);
