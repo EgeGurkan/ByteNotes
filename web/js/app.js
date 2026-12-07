@@ -202,11 +202,11 @@
     if ($('btnMobileActionsToggle')) {
       $('btnMobileActionsToggle').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        const tb = $('canvasTopbar');
-        const open = tb.classList.toggle('mobile-actions-open');
-        $('btnMobileActionsToggle').textContent = open ? '✕' : '⋯';
-        updateTopbarTitleBounds();
+        setMobileActionsOpen(!$('canvasTopbar').classList.contains('mobile-actions-open'));
       });
+      // Any tap inside the opened bar restarts the 5 s auto-close countdown
+      const actsEl = $('canvasActionButtons');
+      if (actsEl) actsEl.addEventListener('pointerdown', () => { if ($('canvasTopbar').classList.contains('mobile-actions-open')) scheduleMobileActionsAutoClose(); });
     }
     initTopbarCompaction();
 
@@ -371,9 +371,7 @@
       if (!ev.target.closest('#emojiPickerPopover') && !ev.target.closest('#btnInsertEmoji')) closeEmojiPickerPopover();
       const tb = $('canvasTopbar');
       if (tb && tb.classList.contains('mobile-actions-open') && !ev.target.closest('#canvasTopbar')) {
-        tb.classList.remove('mobile-actions-open');
-        if ($('btnMobileActionsToggle')) $('btnMobileActionsToggle').textContent = '⋯';
-        updateTopbarTitleBounds();
+        setMobileActionsOpen(false);
       }
     });
     $('btnSyncPopupClose').addEventListener('click', hideMiniPopup);
@@ -477,6 +475,7 @@
   }
 
   function initDesktopResizeGrips() {
+    if (global.BN_BRIDGE.isAndroid) document.body.classList.add('is-android');
     if (!global.BN_BRIDGE.isDesktop) return;
     document.body.classList.add('is-desktop');
     ['resize-n', 'resize-s', 'resize-e', 'resize-w', 'resize-nw', 'resize-ne', 'resize-sw', 'resize-se'].forEach((dir) => {
@@ -1208,11 +1207,57 @@
     const compact = needed > avail || avail <= 545;
     tb.classList.toggle('actions-compact', compact);
     if (compact && wasCompact && wasOpen) tb.classList.add('mobile-actions-open');
+    else if (wasOpen) clearMobileActionsAutoClose();
     const tgl = $('btnMobileActionsToggle');
     if (tgl) tgl.textContent = tb.classList.contains('mobile-actions-open') ? '✕' : '⋯';
+    fitOpenTopbarActions();
     updateTopbarTitleBounds(immediate);
     updateCanvasDatesCompact();
   }
+  // Opened "⋯" bar: closes by itself after 5 s (countdown restarts on taps inside it,
+  // and waits while one of its menus is open), and never runs past the right screen edge.
+  const MOBILE_ACTIONS_AUTO_CLOSE_MS = 5000;
+  let mobileActionsTimer = null;
+  function clearMobileActionsAutoClose() { if (mobileActionsTimer) { clearTimeout(mobileActionsTimer); mobileActionsTimer = null; } }
+  function scheduleMobileActionsAutoClose() {
+    clearMobileActionsAutoClose();
+    mobileActionsTimer = setTimeout(() => {
+      mobileActionsTimer = null;
+      const tb = $('canvasTopbar');
+      if (!tb || !tb.classList.contains('mobile-actions-open')) return;
+      const subMenuOpen = tb.classList.contains('io-open') || tb.classList.contains('style-open') || tb.classList.contains('emoji-open');
+      if (subMenuOpen) { scheduleMobileActionsAutoClose(); return; }
+      setMobileActionsOpen(false);
+    }, MOBILE_ACTIONS_AUTO_CLOSE_MS);
+  }
+  function setMobileActionsOpen(open) {
+    const tb = $('canvasTopbar'); if (!tb) return;
+    tb.classList.toggle('mobile-actions-open', !!open);
+    const tgl = $('btnMobileActionsToggle');
+    if (tgl) tgl.textContent = open ? '✕' : '⋯';
+    if (open) scheduleMobileActionsAutoClose(); else clearMobileActionsAutoClose();
+    fitOpenTopbarActions();
+    updateTopbarTitleBounds();
+  }
+  function fitOpenTopbarActions() {
+    const tb = $('canvasTopbar'); if (!tb) return;
+    const right = tb.querySelector('.canvas-topbar-right'); if (!right) return;
+    tb.classList.remove('actions-shifted', 'actions-tight');
+    right.style.removeProperty('right');
+    if (!tb.classList.contains('mobile-actions-open')) return;
+    const cs = getComputedStyle(tb);
+    const padR = parseFloat(cs.paddingRight) || 12, padL = parseFloat(cs.paddingLeft) || 12;
+    const tbRect = tb.getBoundingClientRect();
+    const innerRight = tbRect.right - padR, innerLeft = tbRect.left + padL;
+    const r = right.getBoundingClientRect();
+    if (r.right <= innerRight + 0.5) return;            // already fits
+    // Slide the whole group left so the last button keeps the normal right margin
+    tb.classList.add('actions-shifted');
+    right.style.right = padR + 'px';
+    // Still wider than the bar? tighten button padding/gaps so every button stays on screen
+    if (right.getBoundingClientRect().left < innerLeft - 0.5) tb.classList.add('actions-tight');
+  }
+
   function initTopbarCompaction() {
     const tb = $('canvasTopbar'); if (!tb) return;
     tb.addEventListener('pointerenter', () => { topbarHovered = true; updateTopbarTitleBounds(); });
@@ -1284,12 +1329,14 @@
     return dot !== -1 ? s.slice(dot).toLowerCase() : '';
   }
 
-  function formatNoteDateTime(iso) {
+  function formatNoteDateTime(iso, canvasLine) {
     if (!iso) return '—';
     const d = new Date(iso);
     if (isNaN(d.getTime())) return '—';
     const pad = (n) => String(n).padStart(2, '0');
-    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    // Phone app: no seconds, so dates + format info fit on one line
+    const secs = (canvasLine && global.BN_BRIDGE.isAndroid) ? '' : `:${pad(d.getSeconds())}`;
+    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}${secs}`;
   }
 
   function updateCanvasDatesCompact() {
@@ -1299,7 +1346,8 @@
     if (!el.textContent) return;
     const paneW = pane.clientWidth || window.innerWidth;
     const telW = tel ? tel.offsetWidth : 190;
-    const maxSameLineW = paneW - telW - 52;
+    // margins left/right + a visible gap between dates and format info (tighter on the phone app)
+    const maxSameLineW = paneW - telW - (global.BN_BRIDGE.isAndroid ? 40 : 52);
     if (paneW <= 760 || el.scrollWidth > maxSameLineW) {
       el.classList.add('dates-compact');
     }
@@ -1314,9 +1362,9 @@
     if (!note) { el.innerHTML = ''; return; }
     const esc = global.BN_SEARCH.escapeHtml;
     el.innerHTML =
-      `<span class="canvas-date-part"><span class="canvas-date-lbl">${esc(t('noteCreatedLabel'))}: </span>${esc(formatNoteDateTime(note.createdAt))}</span>` +
+      `<span class="canvas-date-part"><span class="canvas-date-lbl">${esc(t('noteCreatedLabel'))}: </span>${esc(formatNoteDateTime(note.createdAt, true))}</span>` +
       `<span class="canvas-date-sep"> / </span>` +
-      `<span class="canvas-date-part"><span class="canvas-date-lbl">${esc(t('noteModifiedLabel'))}: </span>${esc(formatNoteDateTime(note.updatedAt))}</span>`;
+      `<span class="canvas-date-part"><span class="canvas-date-lbl">${esc(t('noteModifiedLabel'))}: </span>${esc(formatNoteDateTime(note.updatedAt, true))}</span>`;
     updateCanvasDatesCompact();
   }
 
