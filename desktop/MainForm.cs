@@ -454,8 +454,11 @@ public sealed class MainForm : Form
             e.Cancel = true;
             _exitFlushStarted = true;
             _forceExit = true;
+            // Quit feels instant: windows, widgets and the tray icon go away now; the last save runs in the background
+            try { _widgets?.HideAllForExit(); } catch { }
+            try { Hide(); _trayIcon.Visible = false; } catch { }
             DispatchToWeb("appExitFlush", new { });
-            var fallback = new System.Windows.Forms.Timer { Interval = 8000 };
+            var fallback = new System.Windows.Forms.Timer { Interval = 6000 };
             fallback.Tick += (_, _) => { fallback.Stop(); fallback.Dispose(); Close(); };
             fallback.Start();
             return;

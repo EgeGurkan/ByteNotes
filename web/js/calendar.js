@@ -99,12 +99,15 @@
     const dayTitle = new Intl.DateTimeFormat(locale(), { weekday: 'long', day: 'numeric', month: 'long' }).format(selDate);
     const dayList = dayEntries.length ? dayEntries.map((e) => {
       const msg = e.kind === 'cal' ? e.item.msg : '';
+      // A reminder set on a note (right-click → Set Reminder) can also open that note
+      const linkedTitle = e.kind === 'cal' && e.item.noteId && cb.noteTitle ? cb.noteTitle(e.item.noteId) : '';
       const actions = e.kind === 'cal'
-        ? `<button type="button" class="icon-btn cal-act" data-cal-edit="${esc(e.item.id)}" title="${esc(t('calEditReminder'))}">✏️</button><button type="button" class="icon-btn cal-act" data-cal-del="${esc(e.item.id)}" title="${esc(t('ctxDelete'))}">🗑</button>`
+        ? (linkedTitle ? `<button type="button" class="bn-btn sm" data-cal-note="${esc(e.item.noteId)}">${esc(t('calOpenNote'))}</button>` : '') +
+          `<button type="button" class="icon-btn cal-act" data-cal-edit="${esc(e.item.id)}" title="${esc(t('calEditReminder'))}">✏️</button><button type="button" class="icon-btn cal-act" data-cal-del="${esc(e.item.id)}" title="${esc(t('ctxDelete'))}">🗑</button>`
         : `<button type="button" class="bn-btn sm" data-cal-note="${esc(e.note.id)}">${esc(t('calOpenNote'))}</button>`;
-      return `<div class="cal-item ${e.past ? 'is-past' : ''} ${e.kind === 'note' ? 'is-note' : ''}"><span class="cal-item-time">${esc(timeOf(e.at))}</span>` +
-        `<span class="cal-item-main"><span class="cal-item-title">${e.kind === 'note' ? '📝 ' : ''}${esc(e.item.title || t('untitled'))}</span>` +
-        `<span class="cal-item-sub">${esc(e.kind === 'note' ? t('calFromNote') : repeatLabel(e.item))}${e.past ? ' · ' + esc(t('calPast')) : ''}${msg ? ' · ' + esc(msg) : ''}</span></span>` +
+      return `<div class="cal-item ${e.past ? 'is-past' : ''} ${e.kind === 'note' || linkedTitle ? 'is-note' : ''}"><span class="cal-item-time">${esc(timeOf(e.at))}</span>` +
+        `<span class="cal-item-main"><span class="cal-item-title">${e.kind === 'note' || linkedTitle ? '📝 ' : ''}${esc(e.item.title || t('untitled'))}</span>` +
+        `<span class="cal-item-sub">${esc(e.kind === 'note' ? t('calFromNote') : repeatLabel(e.item))}${linkedTitle ? ' · ' + esc(linkedTitle) : ''}${e.past ? ' · ' + esc(t('calPast')) : ''}${msg ? ' · ' + esc(msg) : ''}</span></span>` +
         `<span class="cal-item-actions">${actions}</span></div>`;
     }).join('') : `<div class="cal-empty">${esc(t('calNoItems'))}</div>`;
 
@@ -113,14 +116,13 @@
       `<button type="button" class="bn-btn sm" id="calToday">${esc(t('calToday'))}</button><span class="cal-spacer"></span>` +
       `<button type="button" class="bn-btn primary sm" id="calAdd">+ ${esc(t('calNewReminder'))}</button></div>` +
       `<div class="cal-grid">${head}${cells}</div>` +
-      `<div class="cal-day"><div class="cal-day-head"><span>${esc(dayTitle)}</span><button type="button" class="bn-btn sm" id="calAddDay">+ ${esc(t('calNewReminder'))}</button></div>${dayList}</div>` +
+      `<div class="cal-day"><div class="cal-day-head"><span>${esc(dayTitle)}</span></div>${dayList}</div>` +
       `</div>`;
 
     host.querySelector('#calPrev').addEventListener('click', () => { viewMonth--; if (viewMonth < 0) { viewMonth = 11; viewYear--; } render(); });
     host.querySelector('#calNext').addEventListener('click', () => { viewMonth++; if (viewMonth > 11) { viewMonth = 0; viewYear++; } render(); });
     host.querySelector('#calToday').addEventListener('click', () => { const n = new Date(); viewYear = n.getFullYear(); viewMonth = n.getMonth(); selectedDay = dayKey(n); render(); });
     host.querySelector('#calAdd').addEventListener('click', () => openEditor(null, selectedDay));
-    host.querySelector('#calAddDay').addEventListener('click', () => openEditor(null, selectedDay));
     host.querySelectorAll('[data-day]').forEach((el) => {
       el.addEventListener('click', () => {
         const k = el.getAttribute('data-day');
@@ -137,7 +139,10 @@
     }));
     host.querySelectorAll('[data-cal-del]').forEach((b) => b.addEventListener('click', () => {
       const id = b.getAttribute('data-cal-del');
-      if (!global.confirm || global.confirm(t('calDeleteConfirm'))) { S().deleteCalendarItem(id); changed(); }
+      const doDelete = () => { S().deleteCalendarItem(id); changed(); };
+      // The app's own dialog (like every other popup), not the browser's confirm box
+      if (cb.confirm) cb.confirm(t('calDeleteTitle'), t('calDeleteConfirm'), doDelete);
+      else doDelete();
     }));
     host.querySelectorAll('[data-cal-note]').forEach((b) => b.addEventListener('click', () => { if (cb.openNote) cb.openNote(b.getAttribute('data-cal-note')); }));
   }
@@ -147,9 +152,12 @@
     if (cb.onChanged) cb.onChanged();
   }
 
-  function openEditor(item, day) {
+  // link = { noteId, title } for a reminder set on a note (right-click → Set Reminder)
+  function openEditor(item, day, link) {
     const modal = document.getElementById('confirmModal');
     if (!modal) return;
+    const noteId = item ? (item.noteId || '') : (link && link.noteId) || '';
+    const noteName = noteId && cb.noteTitle ? cb.noteTitle(noteId) : '';
     const now = new Date();
     let date = day || dayKey(now), time = timeOf(new Date(now.getTime() + 10 * 60000));
     if (item) { const d = new Date(item.start); date = dayKey(d); time = timeOf(d); }
@@ -160,7 +168,8 @@
     const daySel = item && Array.isArray(item.days) ? item.days.slice() : [new Date((date || dayKey(now)) + 'T12:00').getDay()];
     modal.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t(item ? 'calEditReminder' : 'calNewReminder'))}</h3><button type="button" class="icon-btn" id="calDlgClose">✕</button></div>` +
       `<div class="modal-body cal-form">` +
-      `<label class="cal-lbl" for="calFTitle">${esc(t('calTitleLabel'))}:</label><input id="calFTitle" class="bn-input cal-in-wide" maxlength="300" placeholder="${esc(t('calTitlePh'))}" value="${esc(item ? item.title : '')}" />` +
+      (noteName ? `<div class="cal-linked-note">📝 ${esc(noteName)}</div>` : '') +
+      `<label class="cal-lbl" for="calFTitle">${esc(t('calTitleLabel'))}:</label><input id="calFTitle" class="bn-input cal-in-wide" maxlength="300" placeholder="${esc(t('calTitlePh'))}" value="${esc(item ? item.title : (link && link.title) || '')}" />` +
       `<div class="cal-fields">` +
       `<div class="cal-field"><label class="cal-lbl" for="calFDate">${esc(t('calDateLabel'))}:</label><input id="calFDate" class="bn-input cal-in" type="date" value="${date}" /></div>` +
       `<div class="cal-field"><label class="cal-lbl" for="calFTime">${esc(t('calTimeLabel'))}:</label><input id="calFTime" class="bn-input cal-in" type="time" value="${time}" /></div>` +
@@ -197,7 +206,7 @@
       const repeat = modal.querySelector('#calFRepeat').value;
       const days = Array.from(modal.querySelectorAll('.cal-day-chip.on')).map((b) => parseInt(b.getAttribute('data-day'), 10));
       if (repeat === 'days' && !days.length) { if (cb.toast) cb.toast(t('calPickDays')); return; }
-      S().upsertCalendarItem(Object.assign(item ? { id: item.id } : {}, {
+      S().upsertCalendarItem(Object.assign(item ? { id: item.id } : {}, noteId ? { noteId } : {}, {
         title, msg: modal.querySelector('#calFMsg').value.trim(),
         start: start.toISOString(), repeat, days: repeat === 'days' ? days : undefined,
         every: parseInt(modal.querySelector('#calFEvery').value, 10) || 1, active: true,

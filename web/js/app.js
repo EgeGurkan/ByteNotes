@@ -96,7 +96,11 @@
   // The default group shows a localized name (Default / Varsayılan) until the user gives it one
   // The default group shows a notes icon until the user picks one (display-only, nothing is written)
   const DEFAULT_GROUP_ICON = 'svg:doc';
-  const groupLabel = (g) => (!g ? t('folderDefault') : (g.name || (g.system ? t('folderDefault') : '')));
+  const groupLabel = (g) => (!g ? t('folderDefault') : (g.id === global.BN_STORAGE.ROOT_GROUP_ID ? t('notesUngrouped') : (g.name || (g.system ? t('folderDefault') : ''))));
+  // Group header the user clicked last: "New Note" goes there (cleared when a note, the calendar or a compare is opened)
+  let selectedGroupId = null;
+  const FOLDER_PLUS_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2.2h7.5A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><line x1="12" y1="10.6" x2="12" y2="16.2"/><line x1="9.2" y1="13.4" x2="14.8" y2="13.4"/></svg>';
+  const OPEN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><line x1="20" y1="4" x2="11" y2="13"/><path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/></svg>';
 
   async function bootstrap() {
     await global.BN_STORAGE.init();
@@ -110,6 +114,8 @@
       }
     }
     const state = global.BN_STORAGE.getState();
+    // Every start opens on an empty canvas: no note, calendar or comparison is selected
+    global.BN_STORAGE.clearSelection();
 
     global.BN_I18N.setLanguage(state.settings.language || 'en');
     global.BN_EDITOR.init({
@@ -183,7 +189,9 @@
       popup: (title, msg, alarm) => { showMiniPopup(title, msg, 'info'); if (alarm) startAlarm(title, msg); },
       toast: (msg) => showMiniPopup(t('calendarSection'), msg, 'info'),
       openNote: (id) => handleSelectNote(id),
-      onChanged: () => { renderSidebar(); scheduleEditSync(); }
+      confirm: (title, body, onYes) => openConfirmDialog({ title, body, buttons: [{ label: t('cancel') }, { label: t('ctxDelete'), variant: 'danger', onClick: onYes }] }),
+      noteTitle: (id) => { const n = global.BN_STORAGE.getNoteById(id); return n && !n.deleted ? (n.title || t('untitled')) : ''; },
+      onChanged: () => { renderSidebar(); renderRemindersBar(); scheduleEditSync(); }
     });
 
     if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
@@ -302,7 +310,7 @@
       let n = global.BN_STORAGE.getActiveNote();
       if (!n) {
         if (!e.target.value) return;
-        n = global.BN_STORAGE.createNote({ title: e.target.value, content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+        n = global.BN_STORAGE.createNote({ title: e.target.value, content: '', groupId: newNoteTargetGroup(), select: true });
         renderSidebar(); updateCanvasChips(); updateCanvasDates(); scheduleEditSync();
         return;
       }
@@ -486,6 +494,7 @@
         const st = global.BN_STORAGE.getState();
         const hadPending = !!editSyncTimer;
         if (editSyncTimer) { clearTimeout(editSyncTimer); editSyncTimer = null; }
+        try { flushLocalFileSave(); } catch (_) {}
         global.BN_STORAGE.persist(true);
         if (hadPending && st.mode === 'sync' && st.google && st.google.accessToken) {
           await Promise.race([runFullSync(false), new Promise((r) => setTimeout(r, 6000))]);
@@ -1294,6 +1303,7 @@
         .sort(global.BN_STORAGE.compareGroupsForList);
       let out = '';
       children.forEach((grp) => {
+        if (grp.id === global.BN_STORAGE.ROOT_GROUP_ID) return; // its notes sit right under "Notes"
         const grpNotes = activeNotes
           .filter((n) => n.groupId === grp.id && (!searchQuery.trim() || resultByNoteId.has(n.id)))
           .sort(global.BN_STORAGE.compareNotesForList);
@@ -1302,7 +1312,7 @@
 
         const collapsed = !searchQuery.trim() && !!grp.collapsed;
         out += `<div class="folder-group ${collapsed ? 'collapsed' : ''}" style="--depth:${depth}" data-group-id="${grp.id}">`;
-        out += `<div class="folder-header" draggable="${!grp.system}" data-group-header="${grp.id}"${colorAttr(grp.color)}>`;
+        out += `<div class="folder-header${grp.id === selectedGroupId ? ' group-selected' : ''}" draggable="${!grp.system}" data-group-header="${grp.id}"${colorAttr(grp.color)}>`;
         out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon || (grp.system ? DEFAULT_GROUP_ICON : ''))}<span>${global.BN_SEARCH.escapeHtml(groupLabel(grp))}</span></div>`;
         out += `<span class="folder-count">${grpNotes.length}</span></div>`;
         out += `<div class="folder-children">`;
@@ -1318,13 +1328,22 @@
 
     // Each section starts with its own add button(s) right under its header, so they never move down as items
     // are added: Notes (all groups) -> + New Note / + New Group, Calendar -> + New Reminder, Compare -> + New Compare
-    const quickBtn = (id, label) => `<button id="${id}" class="sidebar-mini-btn" type="button"><span>+</span><span class="sidebar-mini-label">${label}</span></button>`;
+    const quickBtn = (id, label) => `<button id="${id}" class="sidebar-mini-btn" type="button" title="${global.BN_SEARCH.escapeHtml(label)}"><span class="sidebar-mini-plus">+</span><span class="sidebar-mini-label">${label}</span></button>`;
+    // Small icon button inside a section header (left of the count)
+    const hdrBtn = (id, title, svg) => `<button type="button" id="${id}" class="section-hdr-btn" title="${global.BN_SEARCH.escapeHtml(title)}" aria-label="${global.BN_SEARCH.escapeHtml(title)}">${svg}</button>`;
     const chevronSvg = '<svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>';
     const notesCollapsed = !searchQuery.trim() && !!state.notesCollapsed;
+    const ROOT_GID = global.BN_STORAGE.ROOT_GROUP_ID;
+    const rootNotes = activeNotes
+      .filter((n) => n.groupId === ROOT_GID && (!searchQuery.trim() || resultByNoteId.has(n.id)))
+      .sort(global.BN_STORAGE.compareNotesForList);
+    // The "Notes" header is also the drop target that takes a note out of its group
     let html = `<div class="folder-group notes-section ${notesCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
-      `<div class="folder-header section-header" id="btnToggleNotesSection"><div class="folder-header-left">${chevronSvg}${iconHtml('svg:folder')}<span>${t('notesSection')}</span></div><span class="folder-count">${activeNotes.length}</span></div>` +
+      `<div class="folder-header section-header" id="btnToggleNotesSection" data-group-header="${ROOT_GID}" draggable="false"><div class="folder-header-left">${chevronSvg}${iconHtml(state.notesIcon || 'svg:folder')}<span>${t('notesSection')}</span></div>${hdrBtn('btnSidebarNewGroup', t('newGroup'), FOLDER_PLUS_SVG)}<span class="folder-count">${activeNotes.length}</span></div>` +
       `<div class="folder-children notes-section-children">` +
-      `<div class="sidebar-actions-row top">` + quickBtn('btnSidebarNewNote', t('newNote')) + quickBtn('btnSidebarNewGroup', t('newGroup')) + `</div>` +
+      `<div class="sidebar-actions-row top">` + quickBtn('btnSidebarNewNote', t('newNote')) + `</div>` +
+      // Notes without a group come first, right under "Notes" (above the group headers)
+      rootNotes.map((note) => renderNoteListItem(note, (resultByNoteId.get(note.id) || { snippetHtml: '' }).snippetHtml, state.activeNoteId)).join('') +
       renderGroupTree(null, 0) +
       `</div></div>`;
 
@@ -1336,12 +1355,10 @@
       const fmtUp = (d) => new Intl.DateTimeFormat(global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d);
       const calActive = state.activeView === 'calendar';
       html += `<div class="archive-divider calendar-divider"><div class="folder-group ${calCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
-        `<div class="folder-header calendar-header ${calActive ? 'active' : ''}" id="btnToggleCalendarSection"><div class="folder-header-left">${chevronSvg}${iconHtml('svg:calendar')}<span>${t('calendarSection')}</span></div><span class="folder-count">${global.BN_STORAGE.getCalendarItems().filter((x) => x.active !== false).length}</span></div>` +
+        `<div class="folder-header calendar-header ${calActive ? 'active' : ''}" id="btnToggleCalendarSection"><div class="folder-header-left">${chevronSvg}${iconHtml(state.calendarIcon || 'svg:calendar')}<span>${t('calendarSection')}</span></div>${hdrBtn('btnOpenCalendar', t('calOpenCalendar'), OPEN_SVG)}<span class="folder-count">${global.BN_STORAGE.getCalendarItems().filter((x) => x.active !== false).length}</span></div>` +
         `<div class="folder-children">` +
-        `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewReminder', t('calNewReminder')) +
-        `<button id="btnOpenCalendar" class="sidebar-mini-btn" type="button">${iconHtml('svg:calendar')}<span class="sidebar-mini-label">${t('calOpenCalendar')}</span></button></div>` +
-        (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.escapeHtml(e.item.title || t('untitled'))}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('')
-          : `<div class="calendar-up-empty">${t('calNoUpcoming')}</div>`) +
+        `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewReminder', t('calNewReminder')) + `</div>` +
+        (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.escapeHtml(e.item.title || t('untitled'))}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('') : '') +
         `</div></div></div>`;
     }
 
@@ -1417,7 +1434,7 @@
         showMiniPopup(t('appName'), t('localFileMovedToast'), 'info');
         scheduleEditSync();
       }
-    } else if (dragPayload.kind === 'group' && dragPayload.id !== gid) {
+    } else if (dragPayload.kind === 'group' && dragPayload.id !== gid && gid !== global.BN_STORAGE.ROOT_GROUP_ID) {
       const pos = relY <= 0.25 ? 'above' : relY >= 0.75 ? 'below' : 'inside';
       global.BN_STORAGE.moveGroup(dragPayload.id, gid, pos);
     }
@@ -1541,7 +1558,20 @@
     // Group headers: click collapse, right-click context menu, drag & drop
     listEl.querySelectorAll('[data-group-header]').forEach((hdr) => {
       const gid = hdr.getAttribute('data-group-header');
-      hdr.addEventListener('click', () => { global.BN_STORAGE.toggleGroupCollapsed(gid); renderSidebar(); });
+      if (gid === global.BN_STORAGE.ROOT_GROUP_ID) {
+        // "Notes" header: dropping a note here takes it out of its group
+        hdr.addEventListener('dragover', (ev) => {
+          if (!dragPayload || dragPayload.kind !== 'note') return;
+          ev.preventDefault(); clearDropMarks(); hdr.classList.add('drag-over-inside');
+        });
+        hdr.addEventListener('dragleave', () => hdr.classList.remove('drag-over-inside'));
+        hdr.addEventListener('drop', (ev) => {
+          ev.preventDefault();
+          if (dragPayload && dragPayload.kind === 'note') dropOnGroupHeader(gid, 0.5); else { dragPayload = null; clearDropMarks(); }
+        });
+        return;
+      }
+      hdr.addEventListener('click', () => { selectedGroupId = gid; global.BN_STORAGE.toggleGroupCollapsed(gid); renderSidebar(); });
       hdr.addEventListener('contextmenu', (ev) => {
         if (Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
         openGroupContextMenu(ev, gid);
@@ -1605,22 +1635,28 @@
     bindTouchLongPressDrag(listEl, clearDropMarks);
 
     if ($('btnSidebarNewNote')) $('btnSidebarNewNote').addEventListener('click', () => createAndOpenNewNote());
-    if ($('btnToggleNotesSection')) $('btnToggleNotesSection').addEventListener('click', () => {
-      const st = global.BN_STORAGE.getState(); st.notesCollapsed = !st.notesCollapsed; global.BN_STORAGE.persist(); renderSidebar();
-    });
-    // Calendar header folds the section like Notes and Compare; "Calendar" in its action row opens the calendar
-    if ($('btnToggleCalendarSection')) $('btnToggleCalendarSection').addEventListener('click', () => {
-      const st = global.BN_STORAGE.getState(); st.calendarCollapsed = !st.calendarCollapsed; global.BN_STORAGE.persist(); renderSidebar();
-    });
-    if ($('btnOpenCalendar')) $('btnOpenCalendar').addEventListener('click', () => openCalendarView());
+    if ($('btnToggleNotesSection')) {
+      $('btnToggleNotesSection').addEventListener('click', () => {
+        const st = global.BN_STORAGE.getState(); st.notesCollapsed = !st.notesCollapsed; global.BN_STORAGE.persist(); renderSidebar();
+      });
+      $('btnToggleNotesSection').addEventListener('contextmenu', (ev) => openSectionIconMenu(ev, 'notes'));
+    }
+    // Calendar header folds the section like Notes and Compare; the ↗ button in it opens the calendar
+    if ($('btnToggleCalendarSection')) {
+      $('btnToggleCalendarSection').addEventListener('click', () => {
+        const st = global.BN_STORAGE.getState(); st.calendarCollapsed = !st.calendarCollapsed; global.BN_STORAGE.persist(); renderSidebar();
+      });
+      $('btnToggleCalendarSection').addEventListener('contextmenu', (ev) => openSectionIconMenu(ev, 'calendar'));
+    }
+    if ($('btnOpenCalendar')) $('btnOpenCalendar').addEventListener('click', (ev) => { ev.stopPropagation(); openCalendarView(); });
     listEl.querySelectorAll('[data-cal-day]').forEach((el) => el.addEventListener('click', () => openCalendarView(el.getAttribute('data-cal-day'))));
     if ($('btnSidebarNewReminder')) $('btnSidebarNewReminder').addEventListener('click', () => { openCalendarView(); global.BN_CALENDAR.openEditor(null); });
-    if ($('btnSidebarNewGroup')) $('btnSidebarNewGroup').addEventListener('click', () => openCreateGroupDialog(null));
+    if ($('btnSidebarNewGroup')) $('btnSidebarNewGroup').addEventListener('click', (ev) => { ev.stopPropagation(); openCreateGroupDialog(null); });
     if ($('btnToggleCompareSection')) {
       $('btnToggleCompareSection').addEventListener('click', () => {
         const state = global.BN_STORAGE.getState(); state.compareCollapsed = !state.compareCollapsed; global.BN_STORAGE.persist(); renderSidebar();
       });
-      $('btnToggleCompareSection').addEventListener('contextmenu', (ev) => openCompareSectionContextMenu(ev));
+      $('btnToggleCompareSection').addEventListener('contextmenu', (ev) => openSectionIconMenu(ev, 'compare'));
     }
     if ($('btnSidebarNewCompare')) $('btnSidebarNewCompare').addEventListener('click', () => {
       global.BN_STORAGE.createCompareJob({ kind: 'notes', title: t('newCompare') });
@@ -1629,6 +1665,7 @@
     listEl.querySelectorAll('[data-cmp-id]').forEach((el) => {
       el.addEventListener('click', (ev) => {
         if (ev.target.closest('[data-cmp-close]')) return;
+        selectedGroupId = null;
         global.BN_STORAGE.selectCompareJob(el.getAttribute('data-cmp-id'));
         renderSidebar(); renderActiveWorkspace(false);
       });
@@ -1675,15 +1712,32 @@
     global.BN_STORAGE.selectCompareJob(null);
     const note = global.BN_STORAGE.selectNote(id, true);
     if (!note) return;
+    selectedGroupId = null;
     const stillExists = await verifySingleLocalFile(note);
     if (!stillExists) return;
     renderSidebar(); renderActiveWorkspace(true);
     if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
   }
 
+  // Where "New Note" goes: the group the user clicked, else the group of the open note, else right under
+  // "Notes" (no group) — e.g. when the calendar or a comparison is open or nothing is selected
+  function newNoteTargetGroup() {
+    const S = global.BN_STORAGE, st = S.getState();
+    if (selectedGroupId && S.getGroupById(selectedGroupId)) return selectedGroupId;
+    const inNotes = !S.getActiveCompareJob() && st.activeView !== 'calendar';
+    const cur = inNotes ? S.getActiveNote() : null;
+    if (cur && !cur.archived && cur.groupId && cur.groupId !== S.LOCAL_GROUP_ID && S.getGroupById(cur.groupId)) return cur.groupId;
+    return S.ROOT_GROUP_ID;
+  }
+
   function createAndOpenNewNote(groupId) {
+    const target = groupId || newNoteTargetGroup();
     global.BN_STORAGE.selectCompareJob(null);
-    global.BN_STORAGE.createNote({ title: '', content: '', groupId: groupId || global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+    const grp = global.BN_STORAGE.getGroupById(target);
+    if (grp && grp.collapsed && target !== global.BN_STORAGE.ROOT_GROUP_ID) global.BN_STORAGE.toggleGroupCollapsed(target);
+    if (global.BN_STORAGE.getState().notesCollapsed) global.BN_STORAGE.getState().notesCollapsed = false;
+    global.BN_STORAGE.createNote({ title: '', content: '', groupId: target, select: true });
+    selectedGroupId = null;
     renderSidebar(); renderActiveWorkspace(true);
     // Mobile / narrow: the sidebar covers the canvas, so close it and drop the user straight into the new note
     if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
@@ -1799,6 +1853,7 @@
   }
 
   function openCalendarView(day) {
+    selectedGroupId = null;
     global.BN_STORAGE.openCalendar();
     if (day) global.BN_CALENDAR.showDay(day);
     renderSidebar(); renderActiveWorkspace(false);
@@ -2661,7 +2716,8 @@
   }
 
   function updateCanvasChips() {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note) { if ($('btnNoteFolder')) { $('btnNoteFolder').textContent = ''; $('btnNoteFolder').title = ''; } return; } // empty canvas
     const activeTitle = (note.title && note.title.trim()) || t('untitled');
     $('btnNoteFolder').textContent = activeTitle;
     $('btnNoteFolder').title = groupLabel(global.BN_STORAGE.getGroupById(note.groupId)) + ' — ' + t('folderModalTitle');
@@ -2868,14 +2924,33 @@
     const bar = $('noteRemindersBar'), note = global.BN_STORAGE.getActiveNote();
     if (!bar) return;
     const rems = (note && Array.isArray(note.reminders)) ? note.reminders.filter((r) => r.active !== false) : [];
-    if (!rems.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+    // Reminders set on this note from its right-click menu live in the calendar (all repeat options)
+    const calRems = (note && global.BN_CALENDAR) ? global.BN_STORAGE.getCalendarItems().filter((x) => x.noteId === note.id && x.active !== false) : [];
+    if (!rems.length && !calRems.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
     bar.style.display = 'flex';
     const esc = global.BN_SEARCH.escapeHtml;
-    bar.innerHTML = rems.map((r) => {
+    const lang = global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US';
+    const fmtWhen = (iso) => { const d = new Date(iso); return isNaN(d.getTime()) ? String(iso || '') : new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d); };
+    bar.innerHTML = calRems.map((c) =>
+      `<span class="rem-chip cal-linked" data-cal-open="${esc(c.id)}" title="${esc(t('calEditReminder'))}">${c.alarm ? '⏰' : '📅'} <span>${esc(fmtWhen(c.next))} · ${esc(global.BN_CALENDAR.repeatLabel(c))}${c.title ? ' · ' + esc(c.title) : ''}</span><button type="button" class="del" data-cal-rm="${esc(c.id)}" title="${esc(t('ctxDelete'))}">×</button></span>`
+    ).join('') + rems.map((r) => {
       const dt = new Date(r.triggerAt);
       const label = isNaN(dt.getTime()) ? r.triggerAt : dt.toLocaleString();
       return `<span class="rem-chip">${r.alarm ? '⏰' : '🔔'} <span>${esc(label)} (${esc(r.repeat || 'once')})${r.message ? ' · ' + esc(r.message) : ''}</span><button type="button" class="del" data-rem-rm="${r.id}">×</button></span>`;
     }).join('');
+    bar.querySelectorAll('[data-cal-open]').forEach((chip) => chip.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-cal-rm]')) return;
+      const it = global.BN_STORAGE.getCalendarItems().find((x) => x.id === chip.getAttribute('data-cal-open'));
+      if (it) global.BN_CALENDAR.openEditor(it);
+    }));
+    bar.querySelectorAll('[data-cal-rm]').forEach((b) => b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const id = b.getAttribute('data-cal-rm');
+      openConfirmDialog({ title: t('calDeleteTitle'), body: t('calDeleteConfirm'), buttons: [{ label: t('cancel') }, { label: t('ctxDelete'), variant: 'danger', onClick: () => {
+        global.BN_STORAGE.deleteCalendarItem(id); renderRemindersBar(); renderSidebar(); scheduleEditSync();
+        if (global.BN_CALENDAR.isVisible()) global.BN_CALENDAR.render();
+      } }] });
+    }));
     bar.querySelectorAll('[data-rem-rm]').forEach((b) => {
       b.addEventListener('click', () => {
         const rid = b.getAttribute('data-rem-rm');
@@ -2885,8 +2960,15 @@
     });
   }
 
-  function openReminderModal() {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+  // Reminder on a note: the full calendar reminder editor (every repeat option), linked to the note
+  function openReminderModal(noteId) {
+    const note = (typeof noteId === 'string' && noteId) ? global.BN_STORAGE.getNoteById(noteId) : global.BN_STORAGE.getActiveNote();
+    if (!note) return;
+    if (global.BN_CALENDAR) { global.BN_CALENDAR.openEditor(null, null, { noteId: note.id, title: note.title || '' }); return; }
+    openLegacyReminderModal(note);
+  }
+
+  function openLegacyReminderModal(note) {
     const defDt = new Date(Date.now() + 5 * 60000);
     const localIso = new Date(defDt.getTime() - defDt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🔔 ${t('remindTitle')}</h3><button type="button" class="icon-btn" id="btnCloseRem">✕</button></div>` +
@@ -3249,7 +3331,7 @@
     let note = global.BN_STORAGE.getActiveNote();
     if (!note) {
       if (!newValue) return;
-      note = global.BN_STORAGE.createNote({ title: '', content: newValue, groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+      note = global.BN_STORAGE.createNote({ title: '', content: newValue, groupId: newNoteTargetGroup(), select: true });
       renderSidebar(); updateCanvasChips(); updateCanvasDates();
       saveLocalFileSmart(note, true);
       scheduleEditSync();
@@ -3747,6 +3829,7 @@
       `<button type="button" data-cact="send">📤 ${t('ctxSend')}</button>` +
       `<button type="button" data-cact="share">🤝 ${t('shareNote')}</button>` +
       `<button type="button" data-cact="print">🖨️ ${t('ctxPrint')}</button>` +
+      `<button type="button" data-cact="remind">⏰ ${t('ctxSetReminder')}</button>` +
       (global.BN_WIDGETS && global.BN_WIDGETS.isSupported() ? `<button type="button" data-cact="widget">🪟 ${t('ctxAddWidget')}</button>` : '') +
       (isNoteLocked(note) ? `<button type="button" data-cact="unlock">🔓 ${t('ctxUnlockRemove')}</button>`
         : (canLockNote(note) ? `<button type="button" data-cact="lock">🔒 ${t('ctxLockNote')}</button>` : '')) +
@@ -3794,6 +3877,7 @@
           renderSidebar(); updateCanvasChips(); scheduleEditSync();
         }
         else if (act === 'ren') { openRenameNoteDialog(note); }
+        else if (act === 'remind') { openReminderModal(note.id); }
         else if (act === 'icon') {
           openIconPickerPopover(anchorPos, note.icon || '', (picked) => {
             global.BN_STORAGE.updateNote(note.id, { icon: picked }, { silentTimestamp: true });
@@ -3881,17 +3965,18 @@
     positionContextMenu(ev);
   }
 
-  function openCompareSectionContextMenu(ev) {
+  // Right-click on the Notes / Calendar / Compare section headers: change the section icon
+  function openSectionIconMenu(ev, section) {
+    if (Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
     ev.preventDefault(); ev.stopPropagation(); closeNoteIoMenu(); closeIconPickerPopover();
-    const state = global.BN_STORAGE.getState();
     const anchorPos = { clientX: ev.clientX, clientY: ev.clientY };
     const menu = $('contextMenu');
     menu.innerHTML = `<button type="button" data-csact="icon">✨ ${t('ctxChangeIcon')}</button>`;
     menu.querySelector('[data-csact="icon"]').addEventListener('click', (e) => {
       e.stopPropagation();
       closeContextMenu();
-      openIconPickerPopover(anchorPos, state.compareIcon || 'svg:compare', (picked) => {
-        global.BN_STORAGE.setCompareSectionIcon(picked || 'svg:compare');
+      openIconPickerPopover(anchorPos, global.BN_STORAGE.getSectionIcon(section), (picked) => {
+        global.BN_STORAGE.setSectionIcon(section, picked);
         renderSidebar();
       });
     });

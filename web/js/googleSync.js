@@ -735,7 +735,8 @@
     const mediaMeta = (note.media || []).map((m) => ({
       id: m.id, x: m.x, y: m.y, width: m.width, height: m.height, zIndex: m.zIndex || 1,
       name: m.name || '', mimeType: m.mimeType || 'image/png', driveFileId: m.driveFileId || '',
-      ...(m.behind ? { behind: true } : {})
+      ...(m.behind ? { behind: true } : {}),
+      ...(m.locked ? { locked: true } : {})
     }));
     const attMeta = (note.attachments || []).map((a) => ({
       id: a.id, name: a.name || '', mimeType: a.mimeType || 'application/octet-stream', size: a.size || 0, driveFileId: a.driveFileId || ''

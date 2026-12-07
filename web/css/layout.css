@@ -206,7 +206,7 @@ body:not(.is-desktop) .window-dots { display: none !important; }
 .sidebar-actions-row {
   display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: 4px;
 }
-.sidebar-actions-row.top { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 4px; margin: 0 0 4px; }
+.sidebar-actions-row.top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px 4px; margin: 0 0 4px; }
 .sidebar-actions-row.top .sidebar-mini-btn { min-width: 0; justify-content: flex-start; }
 /* Add button right under the Calendar / Compare headers (stays on top as items are added) */
 .sidebar-actions-row.section { display: flex; margin: 0 0 2px; padding-left: 8px; }
@@ -214,13 +214,27 @@ body:not(.is-desktop) .window-dots { display: none !important; }
 /* "Notes" is the parent section of every group */
 .notes-section > .notes-section-children { padding-left: 10px; }
 .notes-section > .notes-section-children > .sidebar-actions-row.top { margin: 0 0 2px; }
-.sidebar-actions-row.top .sidebar-mini-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Sidebar labels stay on one line and end in "…" when the sidebar is narrow */
+.sidebar-mini-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-mini-plus { flex: 0 0 auto; }
 .sidebar-mini-btn {
   border: none; border-radius: 7px; padding: 5px 8px; background: transparent;
   color: var(--sidebar-muted); font-family: var(--font-ui); font-size: 12px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap;
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
+/* Icon buttons in a section header: + folder (new group) next to Notes, ↗ (open) next to Calendar */
+.section-hdr-btn {
+  margin-left: auto; margin-right: 6px; flex: 0 0 auto; width: 22px; height: 22px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 6px; background: transparent;
+  color: var(--sidebar-muted); cursor: pointer; opacity: 0.8;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease, opacity var(--dur-fast) ease;
+}
+.section-hdr-btn svg { width: 15px; height: 15px; display: block; }
+.section-hdr-btn:hover { opacity: 1; color: var(--accent); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.section-hdr-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.folder-header.group-selected { background: var(--sidebar-hover); }
 .sidebar-mini-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-text); }
 
 /* Nested Hierarchical Groups + Drag & Drop Indicators */

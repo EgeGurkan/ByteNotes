@@ -182,6 +182,7 @@ internal sealed class NoteWidgetForm : Form
     private string _fontFamily = "Segoe UI";
     private float _fontPx = 15f;
     private bool _formatted;
+    private Font? _ownedFont;
     private string _bgCachedB64 = "";
     private double _bgCachedOpacity = -1;
     private Color _bgCachedBack = Color.Empty;
@@ -305,9 +306,13 @@ internal sealed class NoteWidgetForm : Form
         if (fontChanged || _editor.Font.Size != px || _editor.Font.Name != family)
         {
             _fontFamily = family; _fontPx = px;
-            var old = _editor.Font;
-            _editor.Font = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
-            if (!ReferenceEquals(old, Control.DefaultFont)) old.Dispose();
+            var old = _ownedFont;
+            var nf = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
+            _editor.Font = nf;
+            // RichTextBox keeps its current font when the new one looks the same: only release a font of ours
+            // that the editor no longer uses (disposing the font in use crashed with "Parameter is not valid")
+            if (ReferenceEquals(_editor.Font, nf)) { _ownedFont = nf; if (old != null && !ReferenceEquals(old, nf)) old.Dispose(); }
+            else nf.Dispose();
             _runsSig = "~"; // re-apply the formatting on the new font
         }
         if (!IsUserEditing && _editor.Text != text)
@@ -364,7 +369,29 @@ internal sealed class NoteWidgetForm : Form
                 _editor.SelectionColor = c;
             }
         }
-        _editor.Select(Math.Min(selStart, total), Math.Min(selLen, Math.Max(0, total - selStart)));    }
+        int keepStart = Math.Min(selStart, total);
+        int keepLen = Math.Min(selLen, Math.Max(0, total - keepStart));
+        if (!_editor.Focused && keepLen >= total) { keepStart = 0; keepLen = 0; } // never leave the whole note selected
+        _editor.Select(keepStart, keepLen);
+    }
+
+    // Opening a widget must not show the whole note selected (like after Ctrl+A)
+    private void CollapseFullSelection()
+    {
+        try
+        {
+            int total = _editor.TextLength;
+            if (total > 0 && _editor.SelectionLength >= total) _editor.Select(0, 0);
+        }
+        catch { }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        CollapseFullSelection();
+        BeginInvoke(new Action(CollapseFullSelection));
+    }
 
     // Formatted text drawn straight onto the custom background (the editor itself cannot be transparent)
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -498,6 +525,8 @@ internal sealed class NoteWidgetForm : Form
         _editTimer.Stop();
         _editTimer.Start();
     }
+
+    public void FlushPendingEdit() => FlushEdit();
 
     private void FlushEdit()
     {
@@ -814,8 +843,12 @@ internal sealed class NoteWidgetManager
 
     private void Apply(NoteWidgetForm f)
     {
-        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? _theme : _theme.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
-        else f.SetData(_theme, "", "…", false, true, false);
+        try
+        {
+            if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? _theme : _theme.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
+            else f.SetData(_theme, "", "…", false, true, false);
+        }
+        catch { } // a widget refresh must never bring down the app
     }
 
     public string Add(string noteId)
@@ -899,5 +932,11 @@ internal sealed class NoteWidgetManager
     {
         foreach (var f in _forms.Values.ToList()) { try { f.Close(); } catch { } }
         _forms.Clear();
+    }
+
+    /// <summary>Quitting: hand pending widget edits to the app, then hide the widgets at once.</summary>
+    public void HideAllForExit()
+    {
+        foreach (var f in _forms.Values.ToList()) { try { f.FlushPendingEdit(); f.Hide(); } catch { } }
     }
 }

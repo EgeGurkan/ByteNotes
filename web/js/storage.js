@@ -6,6 +6,8 @@
 
   const PERSONAL_GROUP_ID = 'grp_personal';
   const LOCAL_GROUP_ID = 'grp_local';
+  // Hidden group for notes that sit right under "Notes" (no group). It is never shown as a group header.
+  const ROOT_GROUP_ID = 'grp_root';
   const DEFAULT_WELCOME_TITLE = 'Welcome to Byte Notes';
   const DEFAULT_WELCOME_CONTENT =
     'A calm, keyboard-first writing canvas.\n\n' +
@@ -23,7 +25,8 @@
 
   function defaultGroups() {
     return [
-      { id: PERSONAL_GROUP_ID, name: '', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' }
+      { id: PERSONAL_GROUP_ID, name: '', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' },
+      { id: ROOT_GROUP_ID, name: '', parentId: null, order: -1, collapsed: false, icon: '', system: 'root' }
     ];
   }
 
@@ -50,6 +53,8 @@
       archiveCollapsed: true,
       compareCollapsed: false,
       compareIcon: 'svg:compare',
+      notesIcon: 'svg:folder',
+      calendarIcon: 'svg:calendar',
       activeCompareId: null,
       activeView: '',
       calendarCollapsed: false,
@@ -148,6 +153,9 @@
     if (!arr.some((g) => g.id === PERSONAL_GROUP_ID)) {
       arr.unshift({ id: PERSONAL_GROUP_ID, name: '', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' });
     }
+    const root = arr.find((g) => g.id === ROOT_GROUP_ID);
+    if (!root) arr.push({ id: ROOT_GROUP_ID, name: '', parentId: null, order: -1, collapsed: false, icon: '', system: 'root' });
+    else { root.system = 'root'; root.parentId = null; }
     arr.forEach((g) => { if (typeof g.icon !== 'string') g.icon = ''; if (typeof g.name !== 'string') g.name = ''; if (typeof g.color !== 'string') g.color = ''; });
     return arr;
   }
@@ -209,6 +217,8 @@
     merged.pendingRemoteDeletes = Array.isArray(loaded.pendingRemoteDeletes) ? loaded.pendingRemoteDeletes : [];
     merged.compareJobs = Array.isArray(loaded.compareJobs) ? loaded.compareJobs : [];
     if (!merged.compareIcon || typeof merged.compareIcon !== 'string') merged.compareIcon = 'svg:compare';
+    if (!merged.notesIcon || typeof merged.notesIcon !== 'string') merged.notesIcon = 'svg:folder';
+    if (!merged.calendarIcon || typeof merged.calendarIcon !== 'string') merged.calendarIcon = 'svg:calendar';
     merged.compareJobs.forEach((j) => { if (j && typeof j.icon !== 'string') j.icon = ''; });
     const isSyncLinked = loaded.mode === 'sync' && !!(loaded.google && (loaded.google.accessToken || loaded.google.spreadsheetId || loaded.google.lastSyncAt || loaded.google.clientId));
     if (!Array.isArray(merged.notes) || merged.notes.length === 0) {
@@ -303,6 +313,7 @@
     const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
     const out = { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
     if (x.alarm) out.alarm = true;
+    if (typeof x.noteId === 'string' && x.noteId) out.noteId = x.noteId.slice(0, 120); // reminder set on a note
     if (repeat === 'days') {
       const days = Array.from(new Set((Array.isArray(x.days) ? x.days : []).map((v) => parseInt(v, 10)).filter((v) => v >= 0 && v <= 6))).sort();
       if (days.length) out.days = days; else out.repeat = 'once';
@@ -446,7 +457,17 @@
   function getTrashNotes() { return state.notes.filter((n) => n.deleted && !isCalendarNote(n)); }
   function getNoteById(id) { return state.notes.find((n) => n.id === id) || null; }
 
+  // Empty canvas (app start): no note is open until the user picks or creates one
+  let blankCanvas = false;
+  function clearSelection() {
+    blankCanvas = true;
+    state.activeNoteId = null;
+    state.activeCompareId = null;
+    if (state.activeView === 'calendar') state.activeView = '';
+  }
+
   function getActiveNote() {
+    if (blankCanvas && !state.activeNoteId) return null;
     let note = state.notes.find((n) => n.id === state.activeNoteId && !n.deleted && !isCalendarNote(n));
     if (!note) {
       note = state.notes.find((n) => !n.deleted && !n.archived && !isCalendarNote(n)) || state.notes.find((n) => !n.deleted && !isCalendarNote(n));
@@ -458,6 +479,7 @@
   function selectNote(id, pushHistory) {
     const note = state.notes.find((n) => n.id === id && !n.deleted && !isCalendarNote(n));
     if (!note) return null;
+    blankCanvas = false;
     state.activeNoteId = note.id;
     state.activeView = '';
     if (pushHistory !== false && navHistory[navIndex] !== note.id) {
@@ -995,6 +1017,19 @@
     return state.compareIcon;
   }
 
+  // Icons of the sidebar sections (Notes, Calendar, Compare)
+  const SECTION_ICONS = { notes: ['notesIcon', 'svg:folder'], calendar: ['calendarIcon', 'svg:calendar'], compare: ['compareIcon', 'svg:compare'] };
+  function setSectionIcon(section, icon) {
+    const def = SECTION_ICONS[section]; if (!def) return '';
+    state[def[0]] = String(icon || def[1]);
+    persist();
+    return state[def[0]];
+  }
+  function getSectionIcon(section) {
+    const def = SECTION_ICONS[section]; if (!def) return '';
+    return state[def[0]] || def[1];
+  }
+
   function getActiveCompareJob() {
     if (!state.activeCompareId) return null;
     return state.compareJobs.find((j) => j.id === state.activeCompareId) || null;
@@ -1019,7 +1054,7 @@
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,

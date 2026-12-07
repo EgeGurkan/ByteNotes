@@ -887,98 +887,74 @@
     mediaLayer.innerHTML = '';
     const items = (note && Array.isArray(note.media)) ? note.media : [];
     const t = global.BN_I18N.t;
-    // Stacking rank among the photos (keeps the CSS z-index small: 10..10+n, below menus)
-    const rank = new Map(items.slice().sort((a, b) => (a.zIndex || 1) - (b.zIndex || 1)).map((x, i) => [x.id, i + 1]));
+    const escA = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const changed = () => { if (typeof onMediaUpdated === 'function') onMediaUpdated(); };
+    // Layer order from the bottom: photos behind the text, the text itself, photos above the text.
+    // "One back" / "one forward" swap a photo with its neighbour in this order: it passes the other photos
+    // one at a time and only goes behind the text once it is the lowest photo above it (and back again).
+    const TEXT = { isText: true };
+    const byZ = (a, b) => (a.zIndex || 1) - (b.zIndex || 1);
+    const layers = () => items.filter((x) => x.behind).sort(byZ).concat([TEXT], items.filter((x) => !x.behind).sort(byZ));
+    const moveLayer = (m, dir) => {
+      const order = layers();
+      const i = order.indexOf(m), j = i + dir;
+      if (i < 0 || j < 0 || j >= order.length) return;
+      order[i] = order[j]; order[j] = m;
+      const ti = order.indexOf(TEXT);
+      order.forEach((x, k) => { if (x !== TEXT) { x.zIndex = k + 1; x.behind = k < ti; } });
+      renderMedia(note);
+      changed();
+    };
+    const order = layers();
+    const lastPos = order.length - 1;
 
-    items.forEach((m) => {
+    // Paint order = layer order (photos behind the text share one z-index, so the DOM order stacks them)
+    order.forEach((m, pos) => {
+      if (m === TEXT) return;
+      const behind = !!m.behind, locked = !!m.locked;
       const box = document.createElement('div');
-      box.className = 'note-media-item';
+      box.className = 'note-media-item' + (behind ? ' behind-text' : '') + (locked ? ' locked' : '');
       box.dataset.mediaId = m.id;
-      box.style.left = Math.round(m.x || 24) + 'px';
-      box.style.top = Math.round(m.y || 24) + 'px';
-      box.style.width = Math.round(m.width || 240) + 'px';
-      box.style.height = Math.round(m.height || 180) + 'px';
-      // Photos above the text sit at 10+; photos sent behind the text sit at 0 (the text is 2)
-      box.style.zIndex = String(m.behind ? 0 : 10 + (rank.get(m.id) || 1));
-      if (m.behind) box.classList.add('behind-text');
+      // Photos above the text sit at 10+; photos behind the text sit at 0 (the text is 2)
+      box.style.zIndex = String(behind ? 0 : 10 + pos);
 
       const img = document.createElement('img');
       img.src = m.dataUrl || '';
       img.alt = m.name || 'photo';
       box.appendChild(img);
 
+      // The same buttons for every photo. A photo behind the text cannot be hovered (the text is on top),
+      // so its buttons float above the text, with a ✥ grip to drag it and a corner grip to resize it.
       const bar = document.createElement('div');
-      bar.className = 'media-toolbar';
+      bar.className = 'media-toolbar' + (behind ? ' media-float' : '');
+      const btn = (act, label, title, disabled, cls) => `<button type="button" data-mact="${act}"${cls ? ` class="${cls}"` : ''} title="${escA(title)}" aria-label="${escA(title)}"${disabled ? ' disabled' : ''}>${label}</button>`;
       bar.innerHTML =
-        `<button type="button" data-mact="front" title="${t('mediaBringFront')}">⤒</button>` +
-        `<button type="button" data-mact="back" title="${t('mediaSendBack')}">⤓</button>` +
-        `<button type="button" data-mact="download" title="${t('mediaDownload')}">⬇</button>` +
-        `<button type="button" class="del" data-mact="remove" title="${t('mediaRemove')}">✕</button>`;
-      box.appendChild(bar);
+        (behind ? btn('move', '✥', t('mediaMove'), locked, 'grip') : '') +
+        btn('lock', locked ? '🔒' : '🔓', t(locked ? 'mediaUnlock' : 'mediaLock'), false, locked ? 'on' : '') +
+        btn('front', '↑', t('mediaBringFront'), locked || pos === lastPos) +
+        btn('back', '↓', t('mediaSendBack'), locked || pos === 0) +
+        btn('download', '⬇', t('mediaDownload'), false) +
+        btn('remove', '✕', t('mediaRemove'), false, 'del');
 
-      const handle = document.createElement('div');
-      handle.className = 'media-resize-handle';
-      box.appendChild(handle);
-
-      // A photo behind the text cannot be hovered (the text is on top), so it gets a small
-      // "bring to front" chip that stays above the text
-      if (m.behind) {
-        const chip = document.createElement('button');
-        chip.type = 'button'; chip.className = 'media-behind-chip';
-        chip.title = t('mediaBringFront'); chip.textContent = '⤒';
-        chip.style.left = Math.round((m.x || 24) + (m.width || 240) - 30) + 'px';
-        chip.style.top = Math.round((m.y || 24) + 6) + 'px';
-        chip.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
-        chip.addEventListener('click', (ev) => {
-          ev.stopPropagation();
-          m.behind = false;
-          m.zIndex = Math.max(1, ...items.map((x) => x.zIndex || 1)) + 1;
-          renderMedia(note);
-          if (typeof onMediaUpdated === 'function') onMediaUpdated();
-        });
-        mediaLayer.appendChild(chip);
+      let handle = null;
+      if (!locked) {
+        handle = document.createElement('div');
+        handle.className = 'media-resize-handle' + (behind ? ' media-float-grip' : '');
       }
 
-      // Toolbar actions: "front" puts the photo above the text (and other photos),
-      // "back" sends it behind the text (and behind other photos)
-      bar.querySelector('[data-mact="front"]').addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const maxZ = Math.max(1, ...items.map((x) => x.zIndex || 1));
-        m.zIndex = maxZ + 1;
-        m.behind = false;
-        renderMedia(note);
-        if (typeof onMediaUpdated === 'function') onMediaUpdated();
-      });
-      bar.querySelector('[data-mact="back"]').addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        m.behind = true;
-        const minZ = Math.min(...items.map((x) => x.zIndex || 1));
-        if (minZ <= 1) {
-          items.forEach((x) => { if (x.id !== m.id) x.zIndex = (x.zIndex || 1) + 1; });
-          m.zIndex = 1;
-        } else {
-          m.zIndex = minZ - 1;
+      const place = () => {
+        const x = Math.round(m.x || 24), y = Math.round(m.y || 24), w = Math.round(m.width || 240), h = Math.round(m.height || 180);
+        box.style.left = x + 'px'; box.style.top = y + 'px';
+        box.style.width = w + 'px'; box.style.height = h + 'px';
+        if (behind) {
+          bar.style.left = (x + w - 6) + 'px'; bar.style.top = (y + 6) + 'px';
+          if (handle) { handle.style.left = (x + w - 12) + 'px'; handle.style.top = (y + h - 12) + 'px'; }
         }
-        renderMedia(note);
-        if (typeof onMediaUpdated === 'function') onMediaUpdated();
-      });
-      bar.querySelector('[data-mact="download"]').addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        if (!m.dataUrl) return;
-        const a = document.createElement('a');
-        a.href = m.dataUrl; a.download = m.name || 'photo.png';
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      });
-      bar.querySelector('[data-mact="remove"]').addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        note.media = note.media.filter((x) => x.id !== m.id);
-        renderMedia(note);
-        if (typeof onMediaUpdated === 'function') onMediaUpdated();
-      });
+      };
+      place();
 
-      // Drag to move
-      box.addEventListener('mousedown', (ev) => {
-        if (ev.target.closest('.media-toolbar') || ev.target === handle) return;
+      const startDrag = (ev) => {
+        if (locked) return;
         ev.preventDefault(); ev.stopPropagation();
         const startX = ev.clientX, startY = ev.clientY;
         const origX = m.x || 0, origY = m.y || 0;
@@ -986,42 +962,81 @@
         const onMove = (mv) => {
           m.x = Math.max(0, Math.round(origX + (mv.clientX - startX)));
           m.y = Math.max(0, Math.round(origY + (mv.clientY - startY)));
-          box.style.left = m.x + 'px';
-          box.style.top = m.y + 'px';
+          place();
         };
         const onUp = () => {
           box.classList.remove('dragging');
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           autoResize();
-          if (typeof onMediaUpdated === 'function') onMediaUpdated();
+          changed();
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
+      };
+
+      bar.querySelectorAll('[data-mact]').forEach((b) => {
+        const act = b.getAttribute('data-mact');
+        b.addEventListener('mousedown', (ev) => {
+          if (act === 'move') { startDrag(ev); return; }
+          ev.stopPropagation();
+          if (behind) ev.preventDefault(); // keep the caret in the text
+        });
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (act === 'lock') {
+            if (locked) delete m.locked; else m.locked = true;
+            renderMedia(note); changed();
+          } else if (act === 'front') moveLayer(m, 1);
+          else if (act === 'back') moveLayer(m, -1);
+          else if (act === 'download') {
+            if (!m.dataUrl) return;
+            const a = document.createElement('a');
+            a.href = m.dataUrl; a.download = m.name || 'photo.png';
+            document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          } else if (act === 'remove') {
+            note.media = note.media.filter((x) => x.id !== m.id);
+            renderMedia(note); changed();
+          }
+        });
+      });
+
+      // Drag to move (photos above the text: anywhere on the photo; behind it: the ✥ grip)
+      box.addEventListener('mousedown', (ev) => {
+        if (ev.target.closest('.media-toolbar') || (handle && ev.target === handle)) return;
+        if (locked) return;
+        startDrag(ev);
       });
 
       // Drag handle to resize
-      handle.addEventListener('mousedown', (ev) => {
+      if (handle) handle.addEventListener('mousedown', (ev) => {
         ev.preventDefault(); ev.stopPropagation();
         const startX = ev.clientX, startY = ev.clientY;
         const origW = m.width || 240, origH = m.height || 180;
         const onMove = (mv) => {
           m.width = Math.max(80, Math.round(origW + (mv.clientX - startX)));
           m.height = Math.max(60, Math.round(origH + (mv.clientY - startY)));
-          box.style.width = m.width + 'px';
-          box.style.height = m.height + 'px';
+          place();
         };
         const onUp = () => {
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
           autoResize();
-          if (typeof onMediaUpdated === 'function') onMediaUpdated();
+          changed();
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
       });
 
-      mediaLayer.appendChild(box);
+      if (behind) {
+        mediaLayer.appendChild(box);
+        mediaLayer.appendChild(bar);
+        if (handle) mediaLayer.appendChild(handle);
+      } else {
+        box.appendChild(bar);
+        if (handle) box.appendChild(handle);
+        mediaLayer.appendChild(box);
+      }
     });
     autoResize();
   }
