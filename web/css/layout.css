@@ -12,6 +12,9 @@
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
   margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+  /* No automatic text boosting on phones: it enlarged the note text but not the measured line rules,
+     line numbers and ▶ buttons, so they drifted away from the rows */
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
   font-family: var(--font-ui); -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale; color: var(--sidebar-text);
   background: #141920; user-select: none;
@@ -813,9 +816,17 @@ body.compact-ui .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bot
 }
 .note-card .tag-chip-sm { align-self: center; }
 
-/* Upcoming reminder: every 30 s a slow, calm red glow (blush in, fade out), no movement */
-.rem-nudge { animation: bnRemGlow 3s cubic-bezier(0.45, 0, 0.55, 1); }
+/* Upcoming reminder: every 30 s a very light shake, then a slow, calm red glow (blush in, fade out) */
+.rem-nudge { animation: bnRemShake 0.9s ease-in-out, bnRemGlow 3s cubic-bezier(0.45, 0, 0.55, 1); }
 body.anim-off .rem-nudge { animation: bnRemGlow 3s linear; }
+@keyframes bnRemShake {
+  0%, 100% { transform: translateX(0); }
+  15% { transform: translateX(-1.2px); }
+  30% { transform: translateX(1.2px); }
+  45% { transform: translateX(-0.8px); }
+  60% { transform: translateX(0.8px); }
+  75% { transform: translateX(-0.4px); }
+}
 @keyframes bnRemGlow {
   0% { box-shadow: inset 0 0 0 0 rgba(239, 68, 68, 0), 0 0 0 0 rgba(239, 68, 68, 0); }
   45% { background-color: rgba(239, 68, 68, 0.20); box-shadow: inset 0 0 18px 0 rgba(239, 68, 68, 0.22), 0 0 14px 0 rgba(239, 68, 68, 0.28); }

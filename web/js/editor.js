@@ -306,11 +306,15 @@
   // Line numbers: one number per *logical* line. With word wrap on, a long line occupies several
   // visual rows, so each number gets the measured height of its whole logical line (the old
   // "one number per row of text" gutter drifted out of sync as soon as a line wrapped).
+  // Everything else that changes how wide text is (weight, ligatures, kerning…): probes must wrap exactly like the textarea
+  function textMetricsCss(cs) {
+    return `font-weight:${cs.fontWeight};font-style:${cs.fontStyle};font-stretch:${cs.fontStretch};font-variant:${cs.fontVariant};font-feature-settings:${cs.fontFeatureSettings};font-kerning:${cs.fontKerning};text-transform:${cs.textTransform};text-rendering:${cs.textRendering};text-indent:${cs.textIndent};-webkit-text-size-adjust:100%;`;
+  }
   let lineProbe = null;
   function measureLogicalLineHeights(lines) {
     const cs = getComputedStyle(textarea);
     if (!lineProbe) { lineProbe = document.createElement('div'); lineProbe.setAttribute('aria-hidden', 'true'); }
-    lineProbe.style.cssText = `position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;box-sizing:border-box;padding:0;width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};`;
+    lineProbe.style.cssText = `position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;box-sizing:border-box;padding:0;width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};${textMetricsCss(cs)}`;
     const frag = document.createDocumentFragment();
     for (const ln of lines) { const d = document.createElement('div'); d.textContent = ln.length ? ln : '​'; frag.appendChild(d); }
     lineProbe.textContent = ''; lineProbe.appendChild(frag);
@@ -346,7 +350,17 @@
   function refreshLineMetrics() {
     if (!textarea) return;
     if (lineMetricsRaf) cancelAnimationFrame(lineMetricsRaf);
-    lineMetricsRaf = requestAnimationFrame(() => { lineMetricsRaf = 0; autoResize(); updateLineNumbers(); updateCaretPosition(); renderCommandButtons(); });
+    lineMetricsRaf = requestAnimationFrame(() => { lineMetricsRaf = 0; autoResize(); updateRulePitch(); updateLineNumbers(); updateCaretPosition(); renderCommandButtons(); });
+  }
+  // Line rules use the measured height of one real text row (not font size × line height from the
+  // settings), so the lines / dots stay under the text whatever the device does to the font.
+  let rulePitch = '';
+  function updateRulePitch() {
+    if (!textarea || !textarea.clientWidth) return;
+    const h = measureLogicalLineHeights(['x'])[0];
+    if (!(h > 4)) return;
+    const v = h.toFixed(3) + 'px';
+    if (v !== rulePitch) { rulePitch = v; document.documentElement.style.setProperty('--rule-pitch', v); }
   }
 
   // ------------------------------------------------------------------------
@@ -373,7 +387,7 @@
         multiline = true;
         if (!command.trim()) continue;
       }
-      out.push({ kind, command, multiline, pos: starts[i] + lines[i].length });
+      out.push({ kind, command, multiline, pos: starts[i] + lines[i].length, slash: starts[i] + lines[i].indexOf('/') });
     }
     return out;
   }
@@ -419,17 +433,24 @@
     const width = textarea.clientWidth || 0;
     const frag = document.createDocumentFragment();
     const placed = [];
+    if (blocks.length) cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop());
     blocks.forEach((b, idx) => {
-      const c = measureCaretCoords(b.pos);
+      // The button covers the "/cmd" prefix itself, so the command text follows it on the same row
+      const a = measureCaretCoords(b.slash);
+      const z = measureCaretCoords(b.slash + 1 + b.kind.length);
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'cmd-run-btn' + (desktop ? '' : ' unavailable');
+      btn.className = 'cmd-run-btn on-prefix' + (desktop ? '' : ' unavailable');
       btn.dataset.idx = String(idx);
       btn.dataset.kind = b.kind;
       btn.title = t('cmdRunTitle', { kind: b.kind.toUpperCase() });
       btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><span>' + b.kind + '</span>';
-      btn.style.top = Math.round(c.y + Math.max(0, (c.lh - 20) / 2)) + 'px';
-      placed.push({ btn, x: c.x });
+      const h = Math.round(Math.min(22, Math.max(18, a.lh * 0.78)));
+      btn.style.height = h + 'px';
+      btn.style.top = Math.round(a.y + Math.max(0, (a.lh - h) / 2) - 1) + 'px';
+      const sameRow = Math.abs(z.y - a.y) < 2 && z.x > a.x;
+      btn.style.width = Math.round(sameRow ? Math.max(28, z.x - a.x + 4) : 40) + 'px';
+      placed.push({ btn, left: Math.max(0, Math.round(a.x - 2)) });
       frag.appendChild(btn);
     });
     chips.forEach((ch) => {
@@ -448,10 +469,21 @@
     });
     cmdLayer.textContent = '';
     cmdLayer.appendChild(frag);
-    placed.forEach(({ btn, x }) => {
+    placed.forEach(({ btn, x, left }) => {
+      if (left != null) { btn.style.left = left + 'px'; return; }
       const w = btn.offsetWidth || 48;
       btn.style.left = Math.round(Math.max(0, Math.min(x + 10, width - w))) + 'px';
     });
+  }
+  // First (nearly) opaque background behind the editor, so the ▶ button can hide the "/cmd" text
+  function opaqueBackdrop() {
+    for (let el = editorStage; el && el !== document.documentElement; el = el.parentElement) {
+      const m = /rgba?\(([^)]+)\)/.exec(getComputedStyle(el).backgroundColor || '');
+      if (!m) continue;
+      const p = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+      if (p.length >= 3 && (p.length < 4 || p[3] >= 0.85)) return `rgb(${p[0]}, ${p[1]}, ${p[2]})`;
+    }
+    return /light|paper|sepia/.test(document.documentElement.getAttribute('data-theme') || '') ? '#ffffff' : '#1e2430';
   }
   function scheduleCommandButtons() {
     if (cmdRaf) cancelAnimationFrame(cmdRaf);
@@ -509,7 +541,7 @@
   function measureCaretCoords(pos) {
     const probe = document.createElement('div');
     const cs = getComputedStyle(textarea);
-    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};tab-size:${cs.tabSize};`;
+    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};${textMetricsCss(cs)}`;
     probe.textContent = textarea.value.slice(0, pos);
     const marker = document.createElement('span');
     marker.textContent = '\u200b';

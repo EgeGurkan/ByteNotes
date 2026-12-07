@@ -154,6 +154,9 @@ public class MainActivity extends AppCompatActivity {
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
+        // The phone's font-size setting would boost text unevenly (the note text but not the measured
+        // line rules / numbers / run buttons); the app has its own font size setting instead.
+        settings.setTextZoom(100);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
