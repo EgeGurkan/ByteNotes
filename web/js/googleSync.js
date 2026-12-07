@@ -651,6 +651,28 @@
     const localMap = new Map();
     state.notes.forEach((n) => localMap.set(n.id, n));
 
+    const tsOf = (n) => Date.parse((n && n.updatedAt) || 0) || 0;
+    const isLocalNote = (n) => !!(n && (n.isLocalOnly || n.localFilePath || (Array.isArray(n.tags) && n.tags.includes('Local'))));
+    // What this device last saw/wrote in the cloud sheet (id -> updatedAt), used to tell
+    // "another device removed this note from the cloud" apart from "this device has a new note to upload".
+    const stampsBox = state.google.syncedNoteStamps;
+    const syncedStamps = (stampsBox && stampsBox.sheet === spreadsheetId && stampsBox.ids && typeof stampsBox.ids === 'object') ? stampsBox.ids : {};
+
+    // 2a. A note that is Local on this device but still/again in the cloud:
+    //     cloud copy newer -> it was moved back to a sync service elsewhere, so adopt it here too;
+    //     local copy newer -> the cloud row is a stale re-upload, remove it from the sheet again.
+    for (const [id, rNote] of Array.from(remoteMap.entries())) {
+      const lNote = localMap.get(id);
+      if (!lNote || lNote.isCompare || !isLocalNote(lNote)) continue;
+      if (!lNote.localFilePath && tsOf(rNote) > tsOf(lNote)) {
+        lNote.isLocalOnly = false;
+        lNote.tags = (lNote.tags || []).filter((x) => x !== 'Local');
+      } else {
+        pendingDeleteSet.add(id);
+        remoteMap.delete(id);
+      }
+    }
+
     // 2. Merge remote notes (skipping any note moved to Local via pendingRemoteDeletes)
     const updatedNoteIds = [];
     for (const [id, rNote] of remoteMap.entries()) {
@@ -660,7 +682,7 @@
         state.notes.push(rNote);
         localMap.set(id, rNote);
         updatedNoteIds.push(id);
-      } else if (!lNote.isLocalOnly && (
+      } else if (!isLocalNote(lNote) && (
         (Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0) ||
         ((Date.parse(rNote.updatedAt || 0) || 0) === (Date.parse(lNote.updatedAt || 0) || 0) && rNote.deleted && !lNote.deleted)
       )) {
@@ -688,6 +710,20 @@
 
     state.notes = dedupeNotesById(state.notes);
 
+    // 2b. Cloud notes that vanished from the sheet since this device's last sync (another device moved them
+    //     to Local or deleted them forever) and were not edited here since: drop them instead of re-uploading.
+    //     Guard: a sheet without even its header row (read between an older app version's clear+write)
+    //     never removes anything.
+    const removedNoteIds = [];
+    if ((remote.values || []).length >= 1) {
+      state.notes = state.notes.filter((n) => {
+        if (!n || isLocalNote(n) || n.isCompare || remoteMap.has(n.id) || pendingDeleteSet.has(n.id)) return true;
+        const stamp = syncedStamps[n.id];
+        if (stamp && stamp === (n.updatedAt || '')) { removedNoteIds.push(n.id); return false; }
+        return true;
+      });
+    }
+
     // Safely heal cluttered sheets: if multiple active unmodified default Welcome notes exist,
     // soft-delete redundant copies beyond the oldest 1 copy (never touching user-modified notes).
     const activeDefaultWelcomes = state.notes.filter((n) =>
@@ -703,7 +739,7 @@
     }
 
     // 3. Upload missing photo binaries (ByteNotes/Media) & attachments (ByteNotes/Attachments)
-    const cloudNotes = dedupeNotesById(state.notes.filter((n) => !n.isLocalOnly && !n.isCompare && !(n.tags || []).includes('Local') && !pendingDeleteSet.has(n.id)));
+    const cloudNotes = dedupeNotesById(state.notes.filter((n) => !isLocalNote(n) && !n.isCompare && !pendingDeleteSet.has(n.id)));
     for (const n of cloudNotes) {
       if (!n.sourceProvider && Array.isArray(n.media) && n.media.length) {
         for (const m of n.media) {
@@ -726,13 +762,19 @@
     const remoteRawRows = remote.values || [];
     let sheetWritten = false;
     if (pendingDeleteSet.size > 0 || !sheetRowsEqual(remoteRawRows, values)) {
-      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T:clear`, { method: 'POST', body: {} });
+      // One atomic overwrite (no clear-then-write): leftover old rows are blanked in the same request, so
+      // other devices never read a transiently empty sheet.
+      const padded = values.slice();
+      while (padded.length < remoteRawRows.length) padded.push(NOTES_HEADERS.map(() => ''));
       await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T?valueInputOption=RAW`, {
-        method: 'PUT', body: { range: 'Notes!A1:T', majorDimension: 'ROWS', values }
+        method: 'PUT', body: { range: 'Notes!A1:T', majorDimension: 'ROWS', values: padded }
       });
       sheetWritten = true;
     }
     state.pendingRemoteDeletes = [];
+    const nextStamps = {};
+    cloudNotes.forEach((n) => { nextStamps[n.id] = n.updatedAt || ''; });
+    state.google.syncedNoteStamps = { sheet: spreadsheetId, ids: nextStamps };
 
     // 5. Pull/Push Settings tab (skip Settings PUT when unchanged or older)
     let settingsPulled = false;
@@ -803,7 +845,7 @@
 
     state.google.lastSyncAt = new Date().toISOString();
     global.BN_STORAGE.persist(true);
-    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, sheetWritten, settingsWritten };
+    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten };
   }
 
   global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };

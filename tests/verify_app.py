@@ -3,6 +3,7 @@
 Byte Notes v2.1 — Automated Verification Suite
 """
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -192,7 +193,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 16" in gradle_text, "android/app/build.gradle versionCode must be 16")
+    assert_true("versionCode 17" in gradle_text, "android/app/build.gradle versionCode must be 17")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
     assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")
@@ -223,6 +224,7 @@ def run_tests() -> None:
     assert_true(".setting-row.setting-row-stack-mobile" in modals_css and ".setting-row.trash-item-row" in modals_css and ".setting-row:has(> .segmented)" in modals_css, "modals.css missing mobile stacking rules")
     for tok in ["BN_SET_SAFE_INSETS", "initPullToRefresh", "initMobileEdgeSwipe", "initFocusVisibilitySync", "setting-row-stack-mobile", "trash-item-row", "ptrPull", "ptrRelease", "ptrRefreshing"]:
         assert_true(tok in html, f"Missing mobile/sync feature in compiled HTML: {tok}")
+    assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:T:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
     assert_true("markLocalDirty" in gs_js and "skippedUnchanged" in gs_js and "sheetRowsEqual" in gs_js and "updatedNoteIds" in gs_js, "googleSync.js missing Drive-safe sync & updatedNoteIds")
     wf_yml = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
     assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and "gh release upload ByteNotes" in wf_yml and "v3.3.0" not in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to single ByteNotes release")
@@ -239,9 +241,12 @@ def run_tests() -> None:
 
     # If node is available, run live JS unit tests for normalizeGoogleCredentials & sync dedupe
     import shutil
-    node_bin = shutil.which("node")
+    node_bin = shutil.which("node") or os.environ.get("BN_NODE", "")
     if node_bin:
         run_node_unit_tests(node_bin)
+        res = subprocess.run([node_bin, str(ROOT / "tests" / "sync_devices_test.js"), str(ROOT)], capture_output=True, text=True)
+        assert_true(res.returncode == 0, f"Multi-device sync simulation failed:\n{res.stdout}\n{res.stderr}")
+        print(res.stdout.strip().splitlines()[-1])
 
     print(f"[verify] ALL v3.3.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
