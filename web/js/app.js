@@ -199,7 +199,12 @@
           if (global.BN_STORAGE.getNoteById(id)) handleSelectNote(id);
         },
         openPicker: openWidgetNotePicker,
-        editNote: applyWidgetEdit
+        editNote: applyWidgetEdit,
+        // Widget menu "New Note": a new empty note, opened in the app and shown by that widget
+        newNote: () => {
+          createAndOpenNewNote();
+          return global.BN_STORAGE.getState().activeNoteId || '';
+        }
       });
     }
     if (state.mode === 'sync' && state.google && state.google.accessToken) {
@@ -499,19 +504,23 @@
     global.BN_BRIDGE.onHostEvent('openLocalFile', async (payload) => {
       if (!payload || !payload.path) return;
       global.BN_STORAGE.selectCompareJob(null);
+      if (await rebindArchiveNote(payload)) return;
       const ext = getFileExtLower(payload.path);
       if (payload.isBinary && payload.contentBase64 && global.BN_OFFICE) {
         const bytes = global.BN_OFFICE.base64ToUint8(payload.contentBase64);
         await openOfficeBufferAsNote(payload.path.split(/[\\/]/).pop() || 'file', bytes.buffer, payload.path, false);
+        tagArchiveNote(payload);
         return;
       }
       if ((ext === '.csv' || ext === '.tsv') && global.BN_OFFICE) {
         const grid = global.BN_OFFICE.parseCsvText(payload.content || '', ext === '.tsv' ? '\t' : undefined);
         global.BN_STORAGE.openOrCreateLocalFileNote(payload.path, '', { grid, fileExt: ext });
+        tagArchiveNote(payload);
         renderSidebar(); renderActiveWorkspace(true);
         return;
       }
       global.BN_STORAGE.openOrCreateLocalFileNote(payload.path, payload.content || '');
+      tagArchiveNote(payload);
       renderSidebar(); renderActiveWorkspace(true);
     });
     global.BN_BRIDGE.onHostEvent('osDropFolder', async (payload) => {
@@ -1327,9 +1336,10 @@
       const fmtUp = (d) => new Intl.DateTimeFormat(global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d);
       const calActive = state.activeView === 'calendar';
       html += `<div class="archive-divider calendar-divider"><div class="folder-group ${calCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
-        `<div class="folder-header calendar-header ${calActive ? 'active' : ''}" id="btnOpenCalendar"><div class="folder-header-left"><svg class="folder-chevron" id="btnToggleCalendarSection" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml('svg:calendar')}<span>${t('calendarSection')}</span></div><span class="folder-count">${global.BN_STORAGE.getCalendarItems().filter((x) => x.active !== false).length}</span></div>` +
+        `<div class="folder-header calendar-header ${calActive ? 'active' : ''}" id="btnToggleCalendarSection"><div class="folder-header-left">${chevronSvg}${iconHtml('svg:calendar')}<span>${t('calendarSection')}</span></div><span class="folder-count">${global.BN_STORAGE.getCalendarItems().filter((x) => x.active !== false).length}</span></div>` +
         `<div class="folder-children">` +
-        `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewReminder', t('calNewReminder')) + `</div>` +
+        `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewReminder', t('calNewReminder')) +
+        `<button id="btnOpenCalendar" class="sidebar-mini-btn" type="button">${iconHtml('svg:calendar')}<span class="sidebar-mini-label">${t('calOpenCalendar')}</span></button></div>` +
         (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.escapeHtml(e.item.title || t('untitled'))}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('')
           : `<div class="calendar-up-empty">${t('calNoUpcoming')}</div>`) +
         `</div></div></div>`;
@@ -1598,14 +1608,11 @@
     if ($('btnToggleNotesSection')) $('btnToggleNotesSection').addEventListener('click', () => {
       const st = global.BN_STORAGE.getState(); st.notesCollapsed = !st.notesCollapsed; global.BN_STORAGE.persist(); renderSidebar();
     });
-    if ($('btnOpenCalendar')) {
-      $('btnOpenCalendar').addEventListener('click', (ev) => {
-        if (ev.target.closest('#btnToggleCalendarSection')) {
-          const st = global.BN_STORAGE.getState(); st.calendarCollapsed = !st.calendarCollapsed; global.BN_STORAGE.persist(); renderSidebar(); return;
-        }
-        openCalendarView();
-      });
-    }
+    // Calendar header folds the section like Notes and Compare; "Calendar" in its action row opens the calendar
+    if ($('btnToggleCalendarSection')) $('btnToggleCalendarSection').addEventListener('click', () => {
+      const st = global.BN_STORAGE.getState(); st.calendarCollapsed = !st.calendarCollapsed; global.BN_STORAGE.persist(); renderSidebar();
+    });
+    if ($('btnOpenCalendar')) $('btnOpenCalendar').addEventListener('click', () => openCalendarView());
     listEl.querySelectorAll('[data-cal-day]').forEach((el) => el.addEventListener('click', () => openCalendarView(el.getAttribute('data-cal-day'))));
     if ($('btnSidebarNewReminder')) $('btnSidebarNewReminder').addEventListener('click', () => { openCalendarView(); global.BN_CALENDAR.openEditor(null); });
     if ($('btnSidebarNewGroup')) $('btnSidebarNewGroup').addEventListener('click', () => openCreateGroupDialog(null));
@@ -2036,8 +2043,16 @@
   }
 
   let localFileSavePending = null; // the not-yet-written save of the debounce timer
+  const archiveHintShownFor = {};
   function saveLocalFileSmart(note, debounced) {
     if (!note || !note.localFilePath || !global.BN_BRIDGE.isDesktop) return Promise.resolve();
+    if (note.archiveReleased) {
+      // Opened from an archive and already handed back: the archiver removed its temp copy. Keep the edit in the
+      // note; the next open of that file from the archiver brings it back into the file (see openLocalFile).
+      if (!note.archivePending) { note.archivePending = true; global.BN_STORAGE.persist(true); }
+      if (!archiveHintShownFor[note.id]) { archiveHintShownFor[note.id] = true; showMiniPopup(t('appName'), t('archiveReopenHint'), 'info'); }
+      return Promise.resolve();
+    }
     const run = () => {
       const ext = getFileExtLower(note.localFilePath);
       if (ext === '.xlsx' && note.grid && global.BN_OFFICE) {
@@ -2073,18 +2088,67 @@
     if (!note || !note.localFilePath || !global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.localFileDone) return;
     if (!(opts && opts.noSave)) await flushLocalFileSave();
     try { await global.BN_BRIDGE.localFileDone(note.localFilePath); } catch (_) {}
+    markArchiveReleased(note);
+  }
+  // An archiver asks once per opened file (after its editor finishes) and then deletes its temp copy: later edits
+  // wait in the note until the file is opened from the archive again
+  function markArchiveReleased(note) {
+    if (!note || !note.archiveKey || note.archiveReleased) return;
+    note.archiveReleased = true;
+    note.archivePending = false;
+    delete archiveHintShownFor[note.id];
+    global.BN_STORAGE.persist(true);
   }
   async function releaseAllLocalFiles() {
     await flushLocalFileSave();
     for (const n of global.BN_STORAGE.getState().notes) {
-      if (n && n.localFilePath) { try { await global.BN_BRIDGE.localFileDone(n.localFilePath); } catch (_) {} }
+      if (n && n.localFilePath && !n.archiveReleased) {
+        try { await global.BN_BRIDGE.localFileDone(n.localFilePath); } catch (_) {}
+        markArchiveReleased(n);
+      }
     }
+  }
+  // Opened from an archive (7-Zip …): every open extracts to a NEW temp folder. The same archive entry goes back to
+  // its note; edits made after the last "update archive?" are written into the new file, so Ctrl+S asks again.
+  async function rebindArchiveNote(payload) {
+    const key = String(payload.archiveKey || '');
+    if (!key) return false;
+    const path = String(payload.path || '');
+    const prev = global.BN_STORAGE.getState().notes.find((n) => !n.deleted && n.archiveKey === key && n.localFilePath && n.localFilePath.toLowerCase() !== path.toLowerCase());
+    if (!prev) return false;
+    if (!prev.archiveReleased) {
+      // Its earlier session is still open: finish it first (the archiver may ask for that copy)
+      await flushLocalFileSave();
+      try { await global.BN_BRIDGE.localFileDone(prev.localFilePath); } catch (_) {}
+    }
+    const keepNote = !!prev.archivePending;
+    prev.localFilePath = path;
+    prev.archiveReleased = false;
+    prev.archivePending = false;
+    delete archiveHintShownFor[prev.id];
+    if (!keepNote) return false; // the file content (current archive state) is loaded into the note below
+    prev.deleted = false; prev.archived = false;
+    global.BN_STORAGE.selectNote(prev.id, true);
+    global.BN_STORAGE.persist(true);
+    await saveLocalFileSmart(prev, false);
+    renderSidebar(); renderActiveWorkspace(true);
+    showMiniPopup(t('appName'), t('archiveReboundToast'), 'info');
+    return true;
+  }
+  function tagArchiveNote(payload) {
+    const key = String(payload.archiveKey || '');
+    if (!key) return;
+    const path = String(payload.path || '').toLowerCase();
+    const note = global.BN_STORAGE.getState().notes.find((n) => !n.deleted && n.localFilePath && n.localFilePath.toLowerCase() === path);
+    if (note && note.archiveKey !== key) { note.archiveKey = key; global.BN_STORAGE.persist(true); }
   }
   // Ctrl+S: notes save by themselves; on an opened file it writes the file now and ends the editing session
   async function handleSaveShortcut() {
     const note = global.BN_STORAGE.getActiveNote();
     global.BN_STORAGE.persist(true);
-    if (note && note.localFilePath && global.BN_BRIDGE.isDesktop) {
+    if (note && note.archiveReleased && global.BN_BRIDGE.isDesktop) {
+      showMiniPopup(t('appName'), t('archiveReopenHint'), 'info');
+    } else if (note && note.localFilePath && global.BN_BRIDGE.isDesktop) {
       await flushLocalFileSave();
       await saveLocalFileSmart(note, false);
       await releaseLocalFile(note, { noSave: true });
@@ -4269,6 +4333,9 @@
     if (isSyncing) return;
     const o = opts || {};
     const state = global.BN_STORAGE.getState(); isSyncing = true;
+    // Local notes are saved on this device first: pending file writes (opened files) and the local store
+    flushLocalFileSave();
+    global.BN_STORAGE.persist(true);
     const prevActive = global.BN_STORAGE.getActiveNote();
     const prevSnap = prevActive ? {
       id: prevActive.id,

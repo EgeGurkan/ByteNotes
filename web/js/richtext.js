@@ -123,45 +123,72 @@
 
   // Text-colour runs of a rich note mapped onto its plain text: [[start, length, '#rrggbb'], …].
   // Used by the native widgets, which only get the plain text. [] when the two cannot be aligned.
-  function colorRuns(html, plain) {
+  // Per-character formatting of a rich note mapped onto its plain text: [{ c: '#rrggbb'|'', f: flags, em }]
+  // (flags: 1 bold, 2 italic, 4 underline, 8 strike-through). null when the two cannot be aligned.
+  const HEAD_EM = { H1: 1.6, H2: 1.35, H3: 1.15 };
+  function charMarks(html, plain) {
     const root = document.createElement('div');
     root.innerHTML = sanitize(html);
     let txt = ''; const marks = [];
     const BLOCK = /^(DIV|P|LI|UL|OL|H1|H2|H3|BLOCKQUOTE)$/;
-    const nl = () => { txt += '\n'; marks.push(''); };
-    const walk = (node, color) => {
+    const PLAIN = { c: '', f: 0, em: 1 };
+    const nl = () => { txt += '\n'; marks.push(PLAIN); };
+    const walk = (node, st) => {
       node.childNodes.forEach((ch) => {
         if (ch.nodeType === 3) {
           const s = String(ch.nodeValue || '').replace(/​/g, '');
-          for (let i = 0; i < s.length; i++) { txt += s[i]; marks.push(color); }
+          for (let i = 0; i < s.length; i++) { txt += s[i]; marks.push(st); }
         } else if (ch.nodeType === 1) {
-          if (ch.tagName === 'BR') { nl(); return; }
-          const block = BLOCK.test(ch.tagName);
+          const tag = ch.tagName;
+          if (tag === 'BR') { nl(); return; }
+          const block = BLOCK.test(tag);
           if (block && txt && !txt.endsWith('\n')) nl();
-          const c2 = ch.hasAttribute('data-bn-c') ? (toHexColor(ch.style.color) || color) : color;
-          walk(ch, c2);
+          let f = st.f, em = st.em, c = st.c;
+          if (tag === 'B' || HEAD_EM[tag]) f |= 1;
+          if (tag === 'I') f |= 2;
+          if (tag === 'U') f |= 4;
+          if (tag === 'S') f |= 8;
+          if (HEAD_EM[tag]) em = em * HEAD_EM[tag];
+          const ownEm = ch.style && ch.style.fontSize ? parseFontSizeEm(ch.style.fontSize) : 0;
+          if (ownEm) em = em * ownEm;
+          if (ch.hasAttribute('data-bn-c')) c = toHexColor(ch.style.color) || c;
+          walk(ch, (f === st.f && em === st.em && c === st.c) ? st : { c, f, em: Math.round(em * 1000) / 1000 });
           if (block && txt && !txt.endsWith('\n')) nl();
         }
       });
     };
-    walk(root, '');
+    walk(root, PLAIN);
     const p = String(plain || '');
-    const out = new Array(p.length).fill('');
+    const out = new Array(p.length).fill(PLAIN);
     let i = 0, j = 0;
     while (i < txt.length && j < p.length) {
       const a = txt[i], b = p[j];
       if (a === b || (a === ' ' && b === ' ')) { out[j] = marks[i]; i++; j++; }
       else if (a === '\n') i++;
       else if (b === '\n' || b === '\r') j++;
-      else return [];
+      else return null;
     }
+    return out;
+  }
+  function runsOf(out, keyOf, rowOf) {
     const runs = [];
+    if (!out) return runs;
     for (let k = 0; k < out.length;) {
-      if (!out[k]) { k++; continue; }
-      let e = k; while (e < out.length && out[e] === out[k]) e++;
-      runs.push([k, e - k, out[k]]); k = e;
+      const key = keyOf(out[k]);
+      if (!key) { k++; continue; }
+      let e = k; while (e < out.length && keyOf(out[e]) === key) e++;
+      runs.push(rowOf(k, e - k, out[k])); k = e;
     }
     return runs;
+  }
+  // Text-colour runs of a rich note mapped onto its plain text: [[start, length, '#rrggbb'], …].
+  // Used by the native widgets, which only get the plain text. [] when the two cannot be aligned.
+  function colorRuns(html, plain) {
+    return runsOf(charMarks(html, plain), (m) => m.c, (s, l, m) => [s, l, m.c]);
+  }
+  // Bold / italic / underline / strike-through / size runs for the native widgets: [[start, length, flags, em], …]
+  function styleRuns(html, plain) {
+    return runsOf(charMarks(html, plain), (m) => (m.f || m.em !== 1) ? m.f + '|' + m.em : '', (s, l, m) => [s, l, m.f, m.em]);
   }
 
   // ------------------------------------------------------------------------
@@ -645,7 +672,7 @@
   }
 
   global.BN_RICH = {
-    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns,
+    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns,
     handleTextareaPaste, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

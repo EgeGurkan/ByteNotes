@@ -40,6 +40,8 @@ public sealed class MainForm : Form
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(35) };
     private readonly CancellationTokenSource _pipeCts = new();
     private readonly List<string> _pendingStartupFiles = new();
+    // Files opened from an archive: path -> archive entry key (see Program.ArchiveKeyPrefix)
+    private readonly Dictionary<string, string> _archiveKeys = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly string _appDataRoot;
     private readonly string _settingsFile;
@@ -83,8 +85,11 @@ public sealed class MainForm : Form
 
         if (startupArgs != null)
         {
+            string? startupKey = null;
             foreach (var arg in startupArgs)
             {
+                var k = Program.DecodeArchiveKey(arg);
+                if (k != null) { startupKey = k; continue; }
                 if (string.Equals(arg, "--tray", StringComparison.OrdinalIgnoreCase))
                 {
                     _startHiddenInTray = true;
@@ -97,6 +102,8 @@ public sealed class MainForm : Form
                 else if (!string.IsNullOrWhiteSpace(arg) && File.Exists(arg))
                 {
                     _pendingStartupFiles.Add(Path.GetFullPath(arg));
+                    if (startupKey != null) _archiveKeys[Path.GetFullPath(arg)] = startupKey;
+                    startupKey = null;
                 }
             }
         }
@@ -234,6 +241,7 @@ public sealed class MainForm : Form
             _widgets = new NoteWidgetManager(_appDataRoot);
             _widgets.OpenNote += noteId => { ShowAndFocus(); DispatchToWeb("widgetOpenNote", new { noteId }); };
             _widgets.PickNote += widgetId => { ShowAndFocus(); DispatchToWeb("widgetPickNote", new { widgetId }); };
+            _widgets.NewNoteFor += widgetId => { ShowAndFocus(); DispatchToWeb("widgetNewNote", new { widgetId }); };
             _widgets.NeedSync += RequestWidgetSync;
             _widgets.EditNote += (noteId, content) => { if (_webReady) DispatchToWeb("widgetEditNote", new { noteId, content }); };
             _widgets.ShowAll();
@@ -263,8 +271,14 @@ public sealed class MainForm : Form
                         ShowAndFocus();
                         if (!string.IsNullOrWhiteSpace(msg) && msg != "__ACTIVATE__")
                         {
+                            string? key = null;
                             foreach (var line in msg.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                             {
+                                var k = Program.DecodeArchiveKey(line);
+                                if (k != null) { key = k; continue; }
+                                if (line.StartsWith("--")) continue;
+                                if (key != null) { try { _archiveKeys[Path.GetFullPath(line)] = key; } catch { } }
+                                key = null;
                                 OpenLocalFileInWeb(line);
                             }
                         }
@@ -326,14 +340,15 @@ public sealed class MainForm : Form
             var full = Path.GetFullPath(filePath);
             if (!File.Exists(full)) return;
             if (!_webReady) { _pendingStartupFiles.Add(full); return; }
+            var archiveKey = _archiveKeys.TryGetValue(full, out var ak) ? ak : "";
             if (IsBinaryOfficeExt(full))
             {
                 var b64 = Convert.ToBase64String(File.ReadAllBytes(full));
-                DispatchToWeb("openLocalFile", new { path = full, content = "", isBinary = true, contentBase64 = b64 });
+                DispatchToWeb("openLocalFile", new { path = full, content = "", isBinary = true, contentBase64 = b64, archiveKey });
                 return;
             }
             var content = ReadTextSmartSync(full);
-            DispatchToWeb("openLocalFile", new { path = full, content, isBinary = false });
+            DispatchToWeb("openLocalFile", new { path = full, content, isBinary = false, archiveKey });
         }
         catch { }
     }

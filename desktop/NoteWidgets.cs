@@ -24,7 +24,7 @@ internal sealed class WidgetTheme
     public string BgStyle = "acrylic";
     public string CustomBgBase64 = "";
     public double CustomBgOpacity = 0.45;
-    public string LOpen = "Open Note", LChange = "Change Note…", LOnTop = "Always on Top", LClose = "Remove Widget",
+    public string LOpen = "Open Note", LChange = "Change Note…", LNew = "New Note", LOnTop = "Always on Top", LClose = "Remove Widget",
         LMissing = "This note was deleted or is not available.", LUntitled = "Untitled";
 
     private static Color Hex(JsonElement o, string key, Color fallback)
@@ -72,10 +72,38 @@ internal sealed class WidgetTheme
         if (payload.TryGetProperty("labels", out var lb) && lb.ValueKind == JsonValueKind.Object)
         {
             string L(string k, string fb) => lb.TryGetProperty(k, out var v) && v.GetString() is string s && s.Length > 0 ? s : fb;
-            t.LOpen = L("open", t.LOpen); t.LChange = L("change", t.LChange); t.LOnTop = L("onTop", t.LOnTop);
+            t.LOpen = L("open", t.LOpen); t.LChange = L("change", t.LChange); t.LNew = L("newNote", t.LNew); t.LOnTop = L("onTop", t.LOnTop);
             t.LClose = L("close", t.LClose); t.LMissing = L("missing", t.LMissing); t.LUntitled = L("untitled", t.LUntitled);
         }
         return t;
+    }
+}
+
+/// <summary>How the note looks in the app: colour runs, style runs (bold/italic/underline/strike + size), its font.</summary>
+internal sealed class WidgetNoteFormat
+{
+    public List<(int start, int len, string color)> Colors = new();
+    public List<(int start, int len, int flags, float em)> Styles = new();
+    public string[] Families = Array.Empty<string>();
+    public float Scale = 1f;
+    public bool HasRuns => Colors.Count > 0 || Styles.Count > 0;
+    public string Sig => Scale + "|" + string.Join(",", Families) + "|" + string.Join(";", Colors.Select(r => r.start + "," + r.len + "," + r.color)) + "|" + string.Join(";", Styles.Select(r => r.start + "," + r.len + "," + r.flags + "," + r.em));
+
+    private static HashSet<string>? _installed;
+    /// <summary>First installed family of the note's font list (CSS order), else Segoe UI.</summary>
+    public string ResolveFamily()
+    {
+        try
+        {
+            _installed ??= new HashSet<string>(FontFamily.Families.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (var f in Families)
+            {
+                var name = f switch { "serif" => "Georgia", "monospace" => "Consolas", "sans-serif" or "system-ui" => "Segoe UI", _ => f };
+                if (_installed.Contains(name)) return name;
+            }
+        }
+        catch { }
+        return "Segoe UI";
     }
 }
 
@@ -151,6 +179,9 @@ internal sealed class NoteWidgetForm : Form
     private bool _dirty;
     private string _syncedText = "";
     private string _runsSig = "";
+    private string _fontFamily = "Segoe UI";
+    private float _fontPx = 15f;
+    private bool _formatted;
     private string _bgCachedB64 = "";
     private double _bgCachedOpacity = -1;
     private Color _bgCachedBack = Color.Empty;
@@ -161,11 +192,11 @@ internal sealed class NoteWidgetForm : Form
     private readonly WidgetEditor _editor = new();
     private readonly System.Windows.Forms.Timer _editTimer = new() { Interval = 700 };
     private readonly ContextMenuStrip _menu = new();
-    private readonly ToolStripMenuItem _miOpen = new(), _miChange = new(), _miTop = new(), _miClose = new();
+    private readonly ToolStripMenuItem _miOpen = new(), _miChange = new(), _miNew = new(), _miTop = new(), _miClose = new();
 
     private bool HasCustomBg => _bgComposite != null && (_useCustomBg || _theme.BgStyle == "custom");
 
-    public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, CloseRequested, LayoutChangedByUser;
+    public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser;
     public event Action<NoteWidgetForm, string>? EditRequested;
 
     public NoteWidgetForm(WidgetRecord rec)
@@ -186,10 +217,10 @@ internal sealed class NoteWidgetForm : Form
 
         _miOpen.Click += (_, _) => OpenRequested?.Invoke(this);
         _miChange.Click += (_, _) => ChangeRequested?.Invoke(this);
+        _miNew.Click += (_, _) => NewRequested?.Invoke(this);
         _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
         _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
-        // No "Change Note" item: the widget is edited in place; "Open Note" shows the main window
-        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, new ToolStripSeparator(), _miTop, new ToolStripSeparator(), _miClose });
+        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, _miChange, _miNew, new ToolStripSeparator(), _miTop, new ToolStripSeparator(), _miClose });
         ModernTrayMenu.Apply(_menu, true);
         ContextMenuStrip = _menu;
         UpdateMenuTexts();
@@ -235,6 +266,7 @@ internal sealed class NoteWidgetForm : Form
     {
         _miOpen.Text = _theme.LOpen;
         _miChange.Text = _theme.LChange;
+        _miNew.Text = _theme.LNew;
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
     }
@@ -242,9 +274,11 @@ internal sealed class NoteWidgetForm : Form
     /// <summary>True while the user is typing here, so incoming refreshes must not overwrite the text.</summary>
     private bool IsUserEditing => _dirty || (_editor.Focused && (DateTime.UtcNow - _lastLocalEdit).TotalSeconds < 3);
 
-    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly, bool useCustomBg = false, List<(int start, int len, string color)>? runs = null)
+    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly, bool useCustomBg = false, WidgetNoteFormat? fmt = null)
     {
-        bool fontChanged = Math.Abs(theme.FontSize - _theme.FontSize) > 0.01f || theme.ShowTitle != _theme.ShowTitle;
+        var family = missing || fmt == null ? "Segoe UI" : fmt.ResolveFamily();
+        var px = Math.Clamp(theme.FontSize * (missing || fmt == null ? 1f : fmt.Scale), 8f, 72f);
+        bool fontChanged = Math.Abs(px - _fontPx) > 0.01f || family != _fontFamily || theme.ShowTitle != _theme.ShowTitle;
         _theme = theme;
         _missing = missing;
         _readOnly = missing || readOnly;
@@ -268,11 +302,13 @@ internal sealed class NoteWidgetForm : Form
         _editor.ReadOnly = _readOnly;
         _editor.Cursor = _readOnly ? Cursors.Arrow : Cursors.IBeam;
         _editor.Visible = showEditor;
-        if (fontChanged || _editor.Font.Size != theme.FontSize)
+        if (fontChanged || _editor.Font.Size != px || _editor.Font.Name != family)
         {
+            _fontFamily = family; _fontPx = px;
             var old = _editor.Font;
-            _editor.Font = new Font("Segoe UI", theme.FontSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            _editor.Font = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
             if (!ReferenceEquals(old, Control.DefaultFont)) old.Dispose();
+            _runsSig = "~"; // re-apply the formatting on the new font
         }
         if (!IsUserEditing && _editor.Text != text)
         {
@@ -282,28 +318,44 @@ internal sealed class NoteWidgetForm : Form
             _editor.SelectionLength = 0;
         }
         if (!IsUserEditing) _syncedText = _editor.Text;
-        if (!IsUserEditing) ApplyTextColors(missing ? null : runs, missing ? theme.Muted : theme.Fore);
+        if (!IsUserEditing) ApplyFormatting(missing ? null : fmt, missing ? theme.Muted : theme.Fore);
         _settingText = false;
         LayoutAll();
         _view.Invalidate();
         Invalidate();
     }
 
-    // Text colours set with the app's format bar (runs = [start, length, '#rrggbb'] on the plain text)
-    private void ApplyTextColors(List<(int start, int len, string color)>? runs, Color fore)
+    // The note's formatting from the app: text colours, bold / italic / underline / strike-through and sizes
+    // (runs on the plain text). Emoji are drawn by the system's emoji font like in the app.
+    private void ApplyFormatting(WidgetNoteFormat? fmt, Color fore)
     {
-        string sig = fore.ToArgb() + "|" + _editor.TextLength + "|" + (runs == null ? "" : string.Join(";", runs.Select(r => r.start + "," + r.len + "," + r.color)));
+        bool any = fmt != null && fmt.HasRuns;
+        string sig = fore.ToArgb() + "|" + _editor.TextLength + "|" + _fontFamily + "|" + _fontPx + "|" + (any ? fmt!.Sig : "");
         if (sig == _runsSig) return;
-        bool had = _runsSig.Length > 0 && !_runsSig.EndsWith("|");
+        bool had = _formatted || _runsSig == "~";
         _runsSig = sig;
-        if ((runs == null || runs.Count == 0) && !had) return;
+        _formatted = any;
+        if (!any && !had) return;
         int selStart = _editor.SelectionStart, selLen = _editor.SelectionLength;
         int total = _editor.TextLength;
         _editor.SelectAll();
+        _editor.SelectionFont = _editor.Font;
         _editor.SelectionColor = fore;
-        if (runs != null)
+        if (any)
         {
-            foreach (var r in runs)
+            foreach (var r in fmt!.Styles)
+            {
+                if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
+                var style = FontStyle.Regular;
+                if ((r.flags & 1) != 0) style |= FontStyle.Bold;
+                if ((r.flags & 2) != 0) style |= FontStyle.Italic;
+                if ((r.flags & 4) != 0) style |= FontStyle.Underline;
+                if ((r.flags & 8) != 0) style |= FontStyle.Strikeout;
+                float size = Math.Clamp(_fontPx * (r.em > 0 ? Math.Clamp(r.em, 0.6f, 3f) : 1f), 6f, 160f);
+                _editor.Select(r.start, Math.Min(r.len, total - r.start));
+                try { using var f = new Font(_fontFamily, size, style, GraphicsUnit.Pixel); _editor.SelectionFont = f; } catch { }
+            }
+            foreach (var r in fmt.Colors)
             {
                 if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
                 Color c;
@@ -312,7 +364,42 @@ internal sealed class NoteWidgetForm : Form
                 _editor.SelectionColor = c;
             }
         }
-        _editor.Select(Math.Min(selStart, total), Math.Min(selLen, Math.Max(0, total - selStart)));
+        _editor.Select(Math.Min(selStart, total), Math.Min(selLen, Math.Max(0, total - selStart)));    }
+
+    // Formatted text drawn straight onto the custom background (the editor itself cannot be transparent)
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct RECTI { public int Left, Top, Right, Bottom; }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct FORMATRANGE { public IntPtr hdc, hdcTarget; public RECTI rc, rcPage; public int cpMin, cpMax; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref FORMATRANGE lParam);
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessage")]
+    private static extern IntPtr SendMessageZero(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    private const int EM_FORMATRANGE = 0x0400 + 57;
+
+    private bool DrawFormattedText(Graphics g, Rectangle r)
+    {
+        if (!_formatted || !_editor.IsHandleCreated) return false;
+        IntPtr hdc = IntPtr.Zero;
+        try
+        {
+            float dx = g.DpiX, dy = g.DpiY;
+            int Tx(int px) => (int)(px * 1440 / dx);
+            int Ty(int px) => (int)(px * 1440 / dy);
+            hdc = g.GetHdc();
+            var fr = new FORMATRANGE
+            {
+                hdc = hdc, hdcTarget = hdc,
+                rc = new RECTI { Left = Tx(r.Left), Top = Ty(r.Top), Right = Tx(r.Right), Bottom = Ty(r.Bottom) },
+                rcPage = new RECTI { Left = Tx(r.Left), Top = Ty(r.Top), Right = Tx(r.Right), Bottom = Ty(r.Bottom) },
+                cpMin = 0, cpMax = -1
+            };
+            SendMessage(_editor.Handle, EM_FORMATRANGE, (IntPtr)1, ref fr);
+            SendMessageZero(_editor.Handle, EM_FORMATRANGE, IntPtr.Zero, IntPtr.Zero);
+            return true;
+        }
+        catch { return false; }
+        finally { if (hdc != IntPtr.Zero) g.ReleaseHdc(hdc); }
     }
 
     private void EnsureCustomBgComposite()
@@ -480,7 +567,7 @@ internal sealed class NoteWidgetForm : Form
     private int MeasureContentHeight()
     {
         int lineH = _editor.Font.Height;
-        if (HasCustomBg && !_editor.Visible)
+        if (HasCustomBg && !_editor.Visible && !_formatted)
         {
             int availW = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
             var txt = string.IsNullOrEmpty(_editor.Text) ? " " : _editor.Text;
@@ -562,8 +649,9 @@ internal sealed class NoteWidgetForm : Form
             int bodyY = _titleH - _scroll;
             int bodyW = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
             int bodyH = Math.Max(10, _view.ClientSize.Height - bodyY);
-            TextRenderer.DrawText(g, _editor.Text ?? "", _editor.Font, new Rectangle(PAD_X, bodyY, bodyW, bodyH), _missing ? _theme.Muted : _theme.Fore,
-                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            if (!DrawFormattedText(g, new Rectangle(PAD_X, bodyY, bodyW, bodyH)))
+                TextRenderer.DrawText(g, _editor.Text ?? "", _editor.Font, new Rectangle(PAD_X, bodyY, bodyW, bodyH), _missing ? _theme.Muted : _theme.Fore,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         }
     }
 
@@ -652,12 +740,13 @@ internal sealed class NoteWidgetManager
     private readonly List<WidgetRecord> _records = new();
     private readonly Dictionary<string, NoteWidgetForm> _forms = new();
     private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg, string color)> _notes = new();
-    private readonly Dictionary<string, List<(int start, int len, string color)>> _runs = new();
+    private readonly Dictionary<string, WidgetNoteFormat> _runs = new();
     private WidgetTheme _theme = new();
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
 
     public event Action<string>? OpenNote;          // noteId
     public event Action<string>? PickNote;          // widgetId
+    public event Action<string>? NewNoteFor;        // widgetId: create a note and show it in this widget
     public event Action? NeedSync;
     public event Action<string, string>? EditNote;  // noteId, new plain-text content
 
@@ -704,13 +793,15 @@ internal sealed class NoteWidgetManager
         var f = new NoteWidgetForm(rec);
         f.OpenRequested += w => { if (!string.IsNullOrEmpty(w.Record.NoteId)) OpenNote?.Invoke(w.Record.NoteId); };
         f.ChangeRequested += w => PickNote?.Invoke(w.Record.Id);
+        f.NewRequested += w => NewNoteFor?.Invoke(w.Record.Id);
         f.CloseRequested += w => Remove(w.Record.Id);
         f.EditRequested += (w, text) =>
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
             if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
-            _runs.Remove(nid); // edited in the widget: the colours belong to the old text
+            // Edited in the widget: the run positions belong to the old text (the font stays)
+            if (_runs.TryGetValue(nid, out var fm)) _runs[nid] = new WidgetNoteFormat { Families = fm.Families, Scale = fm.Scale };
             // Other widgets showing the same note follow the edit right away
             foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             EditNote?.Invoke(nid, text);
@@ -778,16 +869,27 @@ internal sealed class NoteWidgetManager
                 string color = n.TryGetProperty("color", out var col) && col.ValueKind == JsonValueKind.String ? col.GetString() ?? "" : "";
                 _notes[id] = (n.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
                               n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg, color);
-                var runs = new List<(int, int, string)>();
+                var fmt = new WidgetNoteFormat();
                 if (n.TryGetProperty("runs", out var ra) && ra.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var r in ra.EnumerateArray())
                     {
                         if (r.ValueKind != JsonValueKind.Array || r.GetArrayLength() < 3) continue;
-                        try { runs.Add((r[0].GetInt32(), r[1].GetInt32(), r[2].GetString() ?? "")); } catch { }
+                        try { fmt.Colors.Add((r[0].GetInt32(), r[1].GetInt32(), r[2].GetString() ?? "")); } catch { }
                     }
                 }
-                if (runs.Count > 0) _runs[id] = runs; else _runs.Remove(id);
+                if (n.TryGetProperty("styles", out var sa) && sa.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var r in sa.EnumerateArray())
+                    {
+                        if (r.ValueKind != JsonValueKind.Array || r.GetArrayLength() < 4) continue;
+                        try { fmt.Styles.Add((r[0].GetInt32(), r[1].GetInt32(), r[2].GetInt32(), (float)r[3].GetDouble())); } catch { }
+                    }
+                }
+                if (n.TryGetProperty("fontFamilies", out var fa) && fa.ValueKind == JsonValueKind.Array)
+                    fmt.Families = fa.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToArray();
+                if (n.TryGetProperty("fontScale", out var fsc) && fsc.TryGetDouble(out var sc)) fmt.Scale = (float)Math.Clamp(sc, 0.5, 3.0);
+                _runs[id] = fmt;
             }
         }
         foreach (var f in _forms.Values) Apply(f);

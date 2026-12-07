@@ -17,6 +17,11 @@ internal static class Program
     private const string MutexName = "Global\\ByteNotes_SingleInstance_Mutex_V2";
     // Added to the arguments of a main window started by a waiting editor process (see Main)
     internal const string PrimaryFlag = "--primary";
+    // "--archive-key=<base64>" before a file: which archive entry the file is (archiver window + file name), so a
+    // later open of the same entry (new temp folder) goes back to the same note
+    internal const string ArchiveKeyPrefix = "--archive-key=";
+    // Short-lived helper that starts the main window and exits at once (see Main)
+    private const string SpawnFlag = "--spawn-primary";
 
     [STAThread]
     private static void Main(string[] args)
@@ -25,6 +30,20 @@ internal static class Program
         // THIS process to exit and only then asks whether to update the archive. So this process does not become the
         // main window: it hands the file to the main window (starting one if needed) and exits as soon as that note is
         // saved (Ctrl+S), deleted, archived or the window is closed — not only when Byte Notes quits.
+        // Archivers (7-Zip) also wait for every CHILD of the editor process. The main window is therefore started
+        // through this helper, which exits right away: the window is then nobody's child, and the archiver only
+        // waits for the editor process below, which ends on Ctrl+S / delete / closing the window.
+        if (args.Any(a => string.Equals(a, SpawnFlag, StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                var sp = new ProcessStartInfo(Environment.ProcessPath ?? Application.ExecutablePath) { UseShellExecute = false };
+                foreach (var a in args) if (!string.Equals(a, SpawnFlag, StringComparison.OrdinalIgnoreCase)) sp.ArgumentList.Add(a);
+                Process.Start(sp)?.Dispose();
+            }
+            catch { }
+            return;
+        }
         bool isPrimaryStart = args.Any(a => string.Equals(a, PrimaryFlag, StringComparison.OrdinalIgnoreCase));
         var waitFiles = isPrimaryStart ? new List<string>() : args.Where(IsArchiverTempFile).Select(Path.GetFullPath).ToList();
 
@@ -34,21 +53,32 @@ internal static class Program
             if (waitFiles.Count > 0)
             {
                 var events = waitFiles.Select(p => new EventWaitHandle(false, EventResetMode.ManualReset, FileDoneEventName(p))).ToList();
-                Process? primary = null;
+                var archiverTitle = ParentWindowTitle();
+                var sendArgs = new List<string>();
+                foreach (var a in args)
+                {
+                    if (!string.IsNullOrEmpty(archiverTitle) && IsArchiverTempFile(a))
+                    {
+                        var key = archiverTitle + "|" + Path.GetFileName(a).ToLowerInvariant();
+                        sendArgs.Add(ArchiveKeyPrefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(key)));
+                    }
+                    sendArgs.Add(a);
+                }
                 if (isFirstInstance)
                 {
                     mutex.ReleaseMutex();
                     mutex.Dispose();
                     var psi = new ProcessStartInfo(Environment.ProcessPath ?? Application.ExecutablePath) { UseShellExecute = false };
-                    foreach (var a in args) psi.ArgumentList.Add(a);
+                    foreach (var a in sendArgs) psi.ArgumentList.Add(a);
                     psi.ArgumentList.Add(PrimaryFlag);
-                    try { primary = Process.Start(psi); } catch { }
+                    psi.ArgumentList.Add(SpawnFlag);
+                    try { using var helper = Process.Start(psi); helper?.WaitForExit(5000); } catch { }
                 }
                 else
                 {
-                    ForwardArgsToPrimaryInstance(args);
+                    ForwardArgsToPrimaryInstance(sendArgs.ToArray());
                 }
-                WaitUntilReleased(events, primary);
+                WaitUntilReleased(events);
                 foreach (var ev in events) ev.Dispose();
                 return;
             }
@@ -67,6 +97,40 @@ internal static class Program
         {
             try { mutex.Dispose(); } catch { }
         }
+    }
+
+    internal static string? DecodeArchiveKey(string arg)
+    {
+        if (!arg.StartsWith(ArchiveKeyPrefix, StringComparison.OrdinalIgnoreCase)) return null;
+        try { return Encoding.UTF8.GetString(Convert.FromBase64String(arg.Substring(ArchiveKeyPrefix.Length))); }
+        catch { return null; }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ProcessBasicInformation
+    {
+        public IntPtr Reserved1;
+        public IntPtr PebBaseAddress;
+        public IntPtr Reserved2_0;
+        public IntPtr Reserved2_1;
+        public IntPtr UniqueProcessId;
+        public IntPtr InheritedFromUniqueProcessId;
+    }
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(IntPtr processHandle, int processInformationClass, ref ProcessBasicInformation info, int length, out int returnLength);
+
+    // Title of the program that started this process (7-Zip shows "<archive>\<folder>\" there)
+    private static string ParentWindowTitle()
+    {
+        try
+        {
+            var pbi = new ProcessBasicInformation();
+            using var self = Process.GetCurrentProcess();
+            if (NtQueryInformationProcess(self.Handle, 0, ref pbi, System.Runtime.InteropServices.Marshal.SizeOf(pbi), out _) != 0) return "";
+            using var parent = Process.GetProcessById(pbi.InheritedFromUniqueProcessId.ToInt32());
+            return (parent.MainWindowTitle ?? "").Trim();
+        }
+        catch { return ""; }
     }
 
     private static bool IsArchiverTempFile(string arg)
@@ -115,7 +179,7 @@ internal static class Program
         return false;
     }
 
-    private static void WaitUntilReleased(List<EventWaitHandle> events, Process? primary)
+    private static void WaitUntilReleased(List<EventWaitHandle> events)
     {
         var pending = new List<EventWaitHandle>(events);
         var started = DateTime.UtcNow;
@@ -123,9 +187,8 @@ internal static class Program
         {
             int i = WaitHandle.WaitAny(pending.ToArray(), 1000);
             if (i != WaitHandle.WaitTimeout) { pending.RemoveAt(i); continue; }
-            bool primaryAlive = primary != null && !primary.HasExited;
             // Give a starting main window a few seconds to create its single-instance mutex
-            if (!primaryAlive && !PrimaryRunning() && (DateTime.UtcNow - started).TotalSeconds > 8) break;
+            if (!PrimaryRunning() && (DateTime.UtcNow - started).TotalSeconds > 8) break;
         }
     }
 

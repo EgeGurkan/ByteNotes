@@ -66,7 +66,7 @@
   function labels() {
     const t = ctx.t;
     return {
-      open: t('widgetOpenNote'), change: t('widgetChangeNote'), onTop: t('widgetAlwaysOnTop'),
+      open: t('widgetOpenNote'), change: t('widgetChangeNote'), newNote: t('widgetNewNote'), onTop: t('widgetAlwaysOnTop'),
       close: t('widgetClose'), missing: t('widgetNoteMissing'), pick: t('widgetTapToPick'), untitled: t('untitled')
     };
   }
@@ -108,10 +108,21 @@
       const limit = isDesktop() ? WIDGET_EDIT_LIMIT : 6000;
       const truncated = full.length > limit;
       // Text colours from the format bar travel as [start, length, '#rrggbb'] runs on the plain text
-      let runs = [];
-      if (!gridOnly && global.BN_RICH && n.richHtml && /data-bn-c/.test(n.richHtml) && global.BN_RICH.isRichValid(n)) {
-        try { runs = global.BN_RICH.colorRuns(n.richHtml, full).filter((r) => r[0] < limit); } catch (_) { runs = []; }
+      let runs = [], styles = [];
+      if (!gridOnly && global.BN_RICH && n.richHtml && global.BN_RICH.isRichValid(n)) {
+        if (/data-bn-c/.test(n.richHtml)) {
+          try { runs = global.BN_RICH.colorRuns(n.richHtml, full).filter((r) => r[0] < limit); } catch (_) { runs = []; }
+        }
+        // Bold, italic, underline, strike-through and text sizes from the format bar
+        if (global.BN_RICH.styleRuns) {
+          try { styles = global.BN_RICH.styleRuns(n.richHtml, full).filter((r) => r[0] < limit); } catch (_) { styles = []; }
+        }
       }
+      // The note's own font (family + size relative to the app's default size)
+      const eff = global.BN_STORAGE.getEffectiveStyle ? global.BN_STORAGE.getEffectiveStyle(n) : {};
+      const families = String(eff.fontFamily || '').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+      const baseSize = Number(g.fontSize) || 15;
+      const fontScale = n.fontSize ? Math.min(3, Math.max(0.5, Number(n.fontSize) / baseSize)) : 1;
       return Object.assign({
         id,
         missing: false,
@@ -120,8 +131,10 @@
         content: truncated ? full.slice(0, limit) : full,
         updatedAt: n.updatedAt || '',
         useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
-        color: tintHex(n.color)
-      }, runs.length ? { runs } : {});
+        color: tintHex(n.color),
+        fontFamilies: families,
+        fontScale: Math.round(fontScale * 1000) / 1000
+      }, runs.length ? { runs } : {}, styles.length ? { styles } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
   }
@@ -181,6 +194,11 @@
       });
       global.BN_BRIDGE.onHostEvent('widgetOpenNote', (p) => { if (p && p.noteId) ctx.openNote(p.noteId); });
       global.BN_BRIDGE.onHostEvent('widgetPickNote', (p) => { if (p && p.widgetId != null) ctx.openPicker((noteId) => assignWidget(p.widgetId, noteId)); });
+      global.BN_BRIDGE.onHostEvent('widgetNewNote', (p) => {
+        if (!p || p.widgetId == null || !ctx.newNote) return;
+        const id = ctx.newNote();
+        if (id) assignWidget(p.widgetId, id);
+      });
       // Text typed into a desktop widget is saved into the note (and synced like any other edit)
       global.BN_BRIDGE.onHostEvent('widgetEditNote', (p) => {
         if (!p || !p.noteId || typeof p.content !== 'string' || !ctx.editNote) return;

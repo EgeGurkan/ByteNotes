@@ -145,21 +145,62 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         for (int id : ids) render(ctx, mgr, id);
     }
 
-    /** Note text with the colours set in the app's format bar (runs = [start, length, "#rrggbb"]). */
+    /** Generic family for the note's font list (widgets can only use the system families). */
+    private static String genericFamily(JSONObject note) {
+        JSONArray fams = note.optJSONArray("fontFamilies");
+        if (fams == null) return null;
+        for (int i = 0; i < fams.length(); i++) {
+            String f = fams.optString(i, "").toLowerCase(java.util.Locale.ROOT);
+            if (f.isEmpty()) continue;
+            if (f.equals("monospace") || f.contains("mono") || f.contains("consolas") || f.contains("courier") || f.contains("menlo")) return "monospace";
+            if (f.equals("serif") || f.contains("georgia") || f.contains("times") || f.contains("cambria") || f.contains("garamond") || f.contains("merriweather") || f.contains("serif pro")) return "serif";
+            if (f.contains("sans") || f.contains("segoe") || f.contains("inter") || f.contains("aptos") || f.contains("roboto") || f.contains("arial") || f.contains("helvetica") || f.contains("system")) return null;
+        }
+        return null;
+    }
+
+    /** Note text as it looks in the app: colours (runs = [start, length, "#rrggbb"]), bold / italic / underline /
+     *  strike-through and sizes (styles = [start, length, flags, em]), its font family and size. */
     private static CharSequence coloredContent(JSONObject note) {
         String text = note.optString("content", "");
         JSONArray runs = note.optJSONArray("runs");
-        if (runs == null || runs.length() == 0) return text;
+        JSONArray styles = note.optJSONArray("styles");
+        String family = genericFamily(note);
+        double scale = note.optDouble("fontScale", 1.0);
+        boolean scaled = !Double.isNaN(scale) && Math.abs(scale - 1.0) > 0.01;
+        if ((runs == null || runs.length() == 0) && (styles == null || styles.length() == 0) && family == null && !scaled) return text;
         android.text.SpannableString sp = new android.text.SpannableString(text);
-        for (int i = 0; i < runs.length(); i++) {
-            JSONArray r = runs.optJSONArray(i);
-            if (r == null || r.length() < 3) continue;
-            int s = r.optInt(0, -1), l = r.optInt(1, 0);
-            if (s < 0 || l <= 0 || s >= text.length()) continue;
-            try {
-                int c = Color.parseColor(r.optString(2, ""));
-                sp.setSpan(new android.text.style.ForegroundColorSpan(c), s, Math.min(text.length(), s + l), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            } catch (Exception ignored) {}
+        int all = android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE;
+        if (text.length() > 0) {
+            if (family != null) sp.setSpan(new android.text.style.TypefaceSpan(family), 0, text.length(), all);
+            if (scaled) sp.setSpan(new android.text.style.RelativeSizeSpan((float) Math.max(0.5, Math.min(3.0, scale))), 0, text.length(), all);
+        }
+        if (styles != null) {
+            for (int i = 0; i < styles.length(); i++) {
+                JSONArray r = styles.optJSONArray(i);
+                if (r == null || r.length() < 4) continue;
+                int s = r.optInt(0, -1), l = r.optInt(1, 0), f = r.optInt(2, 0);
+                double em = r.optDouble(3, 1.0);
+                if (s < 0 || l <= 0 || s >= text.length()) continue;
+                int e = Math.min(text.length(), s + l), x = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE;
+                int tf = ((f & 1) != 0 ? android.graphics.Typeface.BOLD : 0) | ((f & 2) != 0 ? android.graphics.Typeface.ITALIC : 0);
+                if (tf != 0) sp.setSpan(new android.text.style.StyleSpan(tf), s, e, x);
+                if ((f & 4) != 0) sp.setSpan(new android.text.style.UnderlineSpan(), s, e, x);
+                if ((f & 8) != 0) sp.setSpan(new android.text.style.StrikethroughSpan(), s, e, x);
+                if (!Double.isNaN(em) && Math.abs(em - 1.0) > 0.01) sp.setSpan(new android.text.style.RelativeSizeSpan((float) Math.max(0.6, Math.min(3.0, em))), s, e, x);
+            }
+        }
+        if (runs != null) {
+            for (int i = 0; i < runs.length(); i++) {
+                JSONArray r = runs.optJSONArray(i);
+                if (r == null || r.length() < 3) continue;
+                int s = r.optInt(0, -1), l = r.optInt(1, 0);
+                if (s < 0 || l <= 0 || s >= text.length()) continue;
+                try {
+                    int c = Color.parseColor(r.optString(2, ""));
+                    sp.setSpan(new android.text.style.ForegroundColorSpan(c), s, Math.min(text.length(), s + l), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } catch (Exception ignored) {}
+            }
         }
         return sp;
     }
