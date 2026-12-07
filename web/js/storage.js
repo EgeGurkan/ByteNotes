@@ -146,7 +146,7 @@
     if (!arr.some((g) => g.id === PERSONAL_GROUP_ID)) {
       arr.unshift({ id: PERSONAL_GROUP_ID, name: '', parentId: null, order: 0, collapsed: false, icon: '', system: 'personal' });
     }
-    arr.forEach((g) => { if (typeof g.icon !== 'string') g.icon = ''; if (typeof g.name !== 'string') g.name = ''; });
+    arr.forEach((g) => { if (typeof g.icon !== 'string') g.icon = ''; if (typeof g.name !== 'string') g.name = ''; if (typeof g.color !== 'string') g.color = ''; });
     return arr;
   }
 
@@ -275,7 +275,9 @@
     const every = Math.max(1, Math.min(999, parseInt(x.every, 10) || 1));
     const start = isNaN(Date.parse(x.start)) ? new Date().toISOString() : new Date(x.start).toISOString();
     const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
-    return { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
+    const out = { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
+    if (x.alarm) out.alarm = true;
+    return out;
   }
   function parseCalendar(raw) {
     let items = [];
@@ -533,6 +535,7 @@
       archived: !!o.archived,
       deleted: false,
       icon: typeof o.icon === 'string' ? o.icon : '',
+      color: typeof o.color === 'string' ? o.color : '',
       tags: Array.isArray(o.tags) ? o.tags.slice() : [],
       media: Array.isArray(o.media) ? o.media.slice() : [],
       attachments: Array.isArray(o.attachments) ? o.attachments.slice() : [],
@@ -617,6 +620,7 @@
       fontColor: src.fontColor,
       fontSize: src.fontSize,
       icon: src.icon || '',
+      color: src.color || '',
       tags: src.tags.slice(),
       media: src.media.map((m) => Object.assign({}, m, { id: uid(), driveFileId: '' })),
       grid: src.grid ? JSON.parse(JSON.stringify(src.grid)) : null,
@@ -885,6 +889,15 @@
     return g;
   }
 
+  function setGroupColor(id, color) {
+    const g = getGroupById(id);
+    if (!g) return null;
+    g.color = String(color || '');
+    notifyCloudDirty();
+    persist();
+    return g;
+  }
+
   function setCompareJobIcon(id, icon) {
     const j = state.compareJobs.find((x) => x.id === id);
     if (!j) return null;
@@ -937,7 +950,7 @@
     PERSONAL_GROUP_ID, LOCAL_GROUP_ID, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
-    getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon,
+    getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
     createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote,
     toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,

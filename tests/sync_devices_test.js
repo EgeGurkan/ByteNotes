@@ -33,15 +33,15 @@ function makeDevice(name, flags) {
     httpFetch: async (url, opts) => {
       const o = opts || {};
       if (url.includes('fields=modifiedTime')) return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: 'm' + modCounter }) };
-      if (url.includes('Notes!A1:U:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
-      if (url.includes('Notes!A1:U') && o.method === 'PUT') {
+      if (url.includes('Notes!A1:V:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
+      if (url.includes('Notes!A1:V') && o.method === 'PUT') {
         // Like the Sheets API: blank cells are cleared and trailing empty rows are not returned on read
         const rows = JSON.parse(o.body).values;
         while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
         sheetRows = rows; modCounter++; sheetWrites++;
         return { ok: true, status: 200, body: '{}' };
       }
-      if (url.includes('Notes!A1:U')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
+      if (url.includes('Notes!A1:V')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
       if (url.includes('Settings!A5:B5') && o.method === 'PUT') { groupsCell = JSON.parse(o.body).values[0][1]; modCounter++; groupWrites++; return { ok: true, status: 200, body: '{}' }; }
       if (url.includes('Settings!A6:E200') && o.method === 'PUT') {
         const rows = JSON.parse(o.body).values; while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
@@ -321,6 +321,33 @@ function check(cond, msg) {
   check(desk.S.getState().compareJobs.some((x) => x.kind === 'folders'), 'desktop keeps its folder compare');
   await syncAll(); const cw0 = compareWrites, gw1 = groupWrites, sw1 = sheetWrites; await syncAll();
   check(compareWrites === cw0 && groupWrites === gw1 && sheetWrites === sw1, 'steady state: no redundant compare/calendar writes');
+
+  console.log('24. Note + group colors sync; a locked note travels as its encrypted envelope; old A:U writers cannot misplace colors');
+  const C1 = web.S.createNote({ title: 'colored', content: 'x', tags: ['GoogleDrive'], select: false }).id;
+  const C2 = web.S.createNote({ title: 'plain', content: 'y', tags: ['GoogleDrive'], select: false }).id;
+  await sleep(3); await syncAll([web, phone, desk]);
+  web.S.updateNote(C1, { color: 'green' });
+  const cg = web.S.createGroup('Tinted');
+  web.S.setGroupColor(cg.id || cg, 'purple');
+  const env = 'BNENC1:c2FsdA==:210000:aXY=:Y3Q=';
+  web.S.updateNote(C2, { content: env });
+  await sleep(3); await syncAll([web, phone, desk]);
+  const cgid = cg.id || cg;
+  check(phone.note(C1).color === 'green' && desk.note(C1).color === 'green', 'note color reached phone and desktop');
+  check(phone.S.getGroupById(cgid) && phone.S.getGroupById(cgid).color === 'purple' && desk.S.getGroupById(cgid).color === 'purple', 'group color synced');
+  check(phone.note(C2).content === env && desk.note(C2).content === env && !phone.note(C2).color, 'locked envelope synced unchanged, no stray color');
+  const rowC1 = sheetRows.find((r) => r[0] === C1);
+  check(rowC1.length === 22 && JSON.parse(rowC1[21]).id === C1, 'meta_json cell carries the note id');
+  // An older app version rewrites A:U in another order (leaves V as it was): ids no longer match V
+  const idxC1 = sheetRows.findIndex((r) => r[0] === C1), idxC2 = sheetRows.findIndex((r) => r[0] === C2);
+  const a = sheetRows[idxC1].slice(0, 21), b = sheetRows[idxC2].slice(0, 21);
+  sheetRows[idxC1] = b.concat([sheetRows[idxC1][21] || '']);
+  sheetRows[idxC2] = a.concat([sheetRows[idxC2][21] || '']);
+  modCounter++;
+  await syncAll([phone]);
+  check(phone.note(C1).color === 'green' && !phone.note(C2).color, 'shifted meta cells are ignored (id guard)');
+  desk.S.updateNote(C1, { color: '' }); await sleep(3); await syncAll([desk, web, phone]);
+  check(web.note(C1).color === '' && phone.note(C1).color === '', 'clearing a color syncs too');
 
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

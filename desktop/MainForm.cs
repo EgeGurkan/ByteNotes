@@ -991,6 +991,49 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
+                case "runCommand":
+                {
+                    // Note command lines (/cmd, /bat, /ps1, /run). The web side asks the user first.
+                    var kind = (payload.TryGetProperty("kind", out var kEl) ? kEl.GetString() : "")?.ToLowerInvariant() ?? "";
+                    var command = payload.TryGetProperty("command", out var cEl) ? cEl.GetString() ?? "" : "";
+                    command = command.Replace("\r\n", "\n").Trim('\n', ' ', '\t');
+                    if (string.IsNullOrWhiteSpace(command) || command.Length > 20000) { SendBridgeReply(id, false, null, "Empty command."); break; }
+                    var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                    try
+                    {
+                        if (kind == "ps1")
+                        {
+                            var script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" + command;
+                            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+                            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoLogo -NoExit -ExecutionPolicy Bypass -EncodedCommand {encoded}") { UseShellExecute = true, WorkingDirectory = home });
+                        }
+                        else if (kind == "cmd" || kind == "bat")
+                        {
+                            if (command.Contains('\n') || kind == "bat")
+                            {
+                                Directory.CreateDirectory(_tempDir);
+                                var batPath = Path.Combine(_tempDir, $"bn_cmd_{DateTime.Now:yyyyMMdd_HHmmss_fff}.cmd");
+                                var body = "@chcp 65001 >nul\r\n" + command.Replace("\n", "\r\n") + "\r\n";
+                                await File.WriteAllTextAsync(batPath, body, new System.Text.UTF8Encoding(false));
+                                Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{batPath}\"\"") { UseShellExecute = true, WorkingDirectory = home });
+                            }
+                            else
+                            {
+                                Process.Start(new ProcessStartInfo("cmd.exe", $"/k chcp 65001 >nul & {command}") { UseShellExecute = true, WorkingDirectory = home });
+                            }
+                        }
+                        else if (kind == "run")
+                        {
+                            // Like Start > Run: hand the line to the shell's "start" (programs, paths, URLs, ms-settings:)
+                            var line = command.Split('\n')[0].Trim();
+                            Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" {line}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home });
+                        }
+                        else { SendBridgeReply(id, false, null, "Unknown command type."); break; }
+                        SendBridgeReply(id, true, new { ok = true });
+                    }
+                    catch (Exception runEx) { SendBridgeReply(id, false, null, runEx.Message); }
+                    break;
+                }
                 case "saveFileDialog":
                 {
                     var filename = payload.TryGetProperty("filename", out var fn) ? fn.GetString() ?? "note.md" : "note.md";

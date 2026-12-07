@@ -137,7 +137,7 @@ def run_tests() -> None:
     # Google Drive Media + Attachments + External empty-content rule + pendingRemoteDeletes + userinfo
     gsync_js = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
     assert_true("isExternal ? '' : (note.content || '')" in gsync_js, "External service empty-content rule missing")
-    assert_true("Notes!A1:U" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
+    assert_true("Notes!A1:V" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
     assert_true("oauth2/v3/userinfo" in gsync_js and "openid" in gsync_js, "Missing Google userinfo/openid profile support")
     assert_true((ROOT / ".github" / "workflows" / "deploy-pages.yml").exists(), "Missing .github/workflows/deploy-pages.yml")
 
@@ -193,7 +193,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 28" in gradle_text, "android/app/build.gradle versionCode must be 28")
+    assert_true("versionCode 29" in gradle_text, "android/app/build.gradle versionCode must be 29")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
     assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")
@@ -224,7 +224,7 @@ def run_tests() -> None:
     assert_true(".setting-row.setting-row-stack-mobile" in modals_css and ".setting-row.trash-item-row" in modals_css and ".setting-row:has(> .segmented)" in modals_css, "modals.css missing mobile stacking rules")
     for tok in ["BN_SET_SAFE_INSETS", "initPullToRefresh", "initMobileEdgeSwipe", "initFocusVisibilitySync", "setting-row-stack-mobile", "trash-item-row", "ptrPull", "ptrRelease", "ptrRefreshing"]:
         assert_true(tok in html, f"Missing mobile/sync feature in compiled HTML: {tok}")
-    assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:U:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
+    assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:V:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
     assert_true("markLocalDirty" in gs_js and "skippedUnchanged" in gs_js and "sheetRowsEqual" in gs_js and "updatedNoteIds" in gs_js, "googleSync.js missing Drive-safe sync & updatedNoteIds")
     wf_yml = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
     assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and "gh release upload ByteNotes" in wf_yml and "v3.3.0" not in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to single ByteNotes release")
@@ -262,6 +262,19 @@ def run_tests() -> None:
     for needle in ("function sanitize(", "'SCRIPT'", "'IFRAME'", "execCommand('insertText'", "overline", "handleTextareaPaste", "isRichValid"):
         assert_true(needle in rich_js, f"richtext.js missing {needle}")
     assert_true("'rich_json'" in gs3 and "parseRichCell(row[20], row[0]" in gs3, "rich_json sheet column with id guard missing")
+    # 3.5.5: command lines, colors, card view, reminder nudge, alarm, password-locked notes
+    nl_js = (ROOT / "web" / "js" / "notelock.js").read_text(encoding="utf-8")
+    cs_main = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
+    cal_js5 = (ROOT / "web" / "js" / "calendar.js").read_text(encoding="utf-8")
+    assert_true('"notelock.js"' in build_py and "BN_NOTELOCK" in html, "notelock.js must be bundled")
+    for needle in ("'PBKDF2'", "'AES-GCM'", "ITERATIONS = 210000", "BNENC1:", "getRandomValues(new Uint8Array(12))"):
+        assert_true(needle in nl_js, f"notelock.js missing {needle}")
+    assert_true("isNoteLocked(note)" in app_js3 and "password not entered: nothing here may reach the stored note" in app_js3 and "relockNote(lockShownNoteId)" in app_js3, "locked notes must never store plaintext and relock on leave")
+    assert_true("'meta_json'" in gs3 and "parseMetaCell(row[21], row[0]" in gs3 and "color: String(g.color || '')" in gs3, "note/group colors must sync with an id-guarded meta cell")
+    assert_true("{ id: 'cmd', trigger: '/cmd'" in ed_js and "{ id: 'run', trigger: '/run'" in ed_js and "parseCommandBlocks" in ed_js, "command slash entries + run buttons missing")
+    assert_true('case "runCommand":' in cs_main and "-EncodedCommand" in cs_main and "/c start " in cs_main,"desktop runCommand bridge missing")
+    assert_true("sidebarView" in app_js3 and 'id="btnSidebarView"' in html and "note-card" in app_js3, "sidebar card view missing")
+    assert_true("nudgeUpcomingReminderNotes, 30000" in app_js3 and "startAlarm(title, msg)" in app_js3 and "calFAlarm" in cal_js5, "reminder nudge / alarm missing")
     assert_true("pasteFormatMode: 'ask'" in st3 and "showLineRules: false" in st3, "paste-format / line-rules defaults missing")
     assert_true("refreshLineMetrics" in ed_js and "measureLogicalLineHeights" in ed_js and "keepCaretClearOfFooter" in ed_js, "wrapped line numbers / footer-clear caret missing")
     assert_true("isLineBreakInput" in ed_js and "insertLineBreak" in ed_js, "newline glide must start from the input event (Android IME)")
@@ -363,12 +376,12 @@ assert(threw, 'invalid client ID must throw');
     ['n_w2', wTitle, wContent, 'Personal', '', '', '', '', 'false', '', '', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', 'false', '[]', '[]', 'false', 'grp_personal', '[]', ''],
   ];
   sandbox._mockFetch = async (url, opts) => {
-    if (url.includes('Notes!A1:U:clear')) return { ok: true, status: 200, body: '{}' };
-    if (url.includes('Notes!A1:U') && opts.method === 'PUT') {
+    if (url.includes('Notes!A1:V:clear')) return { ok: true, status: 200, body: '{}' };
+    if (url.includes('Notes!A1:V') && opts.method === 'PUT') {
       sheetRows = JSON.parse(opts.body).values;
       return { ok: true, status: 200, body: '{}' };
     }
-    if (url.includes('Notes!A1:U')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
+    if (url.includes('Notes!A1:V')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
     if (url.includes('Settings!A1:')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
     return { ok: true, status: 200, body: '{}' };
   };
@@ -452,12 +465,12 @@ assert(threw, 'invalid client ID must throw');
       metaCalls++;
       return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: mockModTime, headRevisionId: 'r1' }) };
     }
-    if (url.includes('Notes!A1:U:clear') || (url.includes('Notes!A1:U') && opts && opts.method === 'PUT')) {
+    if (url.includes('Notes!A1:V:clear') || (url.includes('Notes!A1:V') && opts && opts.method === 'PUT')) {
       clearPutCalls++;
       if (opts && opts.method === 'PUT') remoteRows2 = JSON.parse(opts.body).values;
       return { ok: true, status: 200, body: '{}' };
     }
-    if (url.includes('Notes!A1:U')) {
+    if (url.includes('Notes!A1:V')) {
       sheetsCalls++;
       return { ok: true, status: 200, body: JSON.stringify({ values: remoteRows2 }) };
     }

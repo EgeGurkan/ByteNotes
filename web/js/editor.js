@@ -16,10 +16,17 @@
     { id: 'h2', trigger: '/h2', labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },
     { id: 'quote', trigger: '/quote', labelKey: 'slashQuote', insert: '> ', cursorOffset: 0 },
     { id: 'hr', trigger: '/hr', labelKey: 'slashHr', insert: '\n---\n', cursorOffset: 0 },
-    { id: 'date', trigger: '/date', labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 }
+    { id: 'date', trigger: '/date', labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 },
+    // Command lines: the prefix stays in the note; a ▶ button next to the line runs it (desktop app)
+    { id: 'cmd', trigger: '/cmd', labelKey: 'slashCmd', insert: '/cmd ', cursorOffset: 0 },
+    { id: 'ps1', trigger: '/ps1', aliases: ['/powershell'], labelKey: 'slashPs1', insert: '/ps1 ', cursorOffset: 0 },
+    { id: 'bat', trigger: '/bat', labelKey: 'slashBat', insert: '/bat ', cursorOffset: 0 },
+    { id: 'run', trigger: '/run', aliases: ['/calistir'], labelKey: 'slashRun', insert: '/run ', cursorOffset: 0 }
   ];
+  const CMD_LINE_RE = /^[ \t]*\/(cmd|bat|ps1|run)(?:[ \t]+(.*))?$/i;
 
-  let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter;
+  let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
+  let onRunCommand = null, cmdRaf = 0;
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
   let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
@@ -115,6 +122,7 @@
     onCreateGrid = callbacks && callbacks.onCreateGrid;
     onOpenEmoji = callbacks && callbacks.onOpenEmoji;
     onFilesDropped = callbacks && callbacks.onFilesDropped;
+    onRunCommand = callbacks && callbacks.onRunCommand;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -127,6 +135,18 @@
     mediaLayer = document.getElementById('noteMediaLayer');
     editorStage = document.getElementById('editorStage');
     lineGutter = document.getElementById('lineNumberGutter');
+    cmdLayer = document.createElement('div');
+    cmdLayer.id = 'cmdRunLayer'; cmdLayer.className = 'cmd-run-layer'; cmdLayer.setAttribute('aria-hidden', 'false');
+    editorStage.appendChild(cmdLayer);
+    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn')) e.preventDefault(); });
+    cmdLayer.addEventListener('click', (e) => {
+      const btn = e.target.closest('.cmd-run-btn');
+      if (!btn) return;
+      e.preventDefault(); e.stopPropagation();
+      const blocks = parseCommandBlocks(textarea.value);
+      const b = blocks[Number(btn.dataset.idx)];
+      if (b && typeof onRunCommand === 'function') onRunCommand({ kind: b.kind, command: b.command, multiline: b.multiline });
+    });
 
     textarea.addEventListener('input', handleInput);
     textarea.addEventListener('keydown', handleKeyDown);
@@ -260,7 +280,71 @@
   function refreshLineMetrics() {
     if (!textarea) return;
     if (lineMetricsRaf) cancelAnimationFrame(lineMetricsRaf);
-    lineMetricsRaf = requestAnimationFrame(() => { lineMetricsRaf = 0; autoResize(); updateLineNumbers(); updateCaretPosition(); });
+    lineMetricsRaf = requestAnimationFrame(() => { lineMetricsRaf = 0; autoResize(); updateLineNumbers(); updateCaretPosition(); renderCommandButtons(); });
+  }
+
+  // ------------------------------------------------------------------------
+  // Command lines: "/cmd dir", "/bat …", "/ps1 Get-Date", "/run notepad".
+  // A prefix alone on its line takes the following lines (up to a blank line) as a script.
+  // ------------------------------------------------------------------------
+  function parseCommandBlocks(text) {
+    const lines = String(text || '').split('\n');
+    const out = [];
+    let offset = 0, fence = false;
+    const starts = lines.map((l) => { const s = offset; offset += l.length + 1; return s; });
+    for (let i = 0; i < lines.length && out.length < 40; i++) {
+      if (/^\s*(```|~~~)/.test(lines[i])) { fence = !fence; continue; }
+      if (fence) continue;
+      const m = CMD_LINE_RE.exec(lines[i]);
+      if (!m) continue;
+      const kind = m[1].toLowerCase();
+      const rest = (m[2] || '').trim();
+      let command = rest, multiline = false;
+      if (!rest) {
+        let j = i + 1;
+        while (j < lines.length && lines[j].trim() !== '' && !CMD_LINE_RE.test(lines[j])) j++;
+        command = lines.slice(i + 1, j).join('\n');
+        multiline = true;
+        if (!command.trim()) continue;
+      }
+      out.push({ kind, command, multiline, pos: starts[i] + lines[i].length });
+    }
+    return out;
+  }
+
+  function renderCommandButtons() {
+    if (!cmdLayer || !textarea) return;
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
+    const blocks = (richOn || activeCodeLang) ? [] : parseCommandBlocks(textarea.value);
+    if (!blocks.length) { if (cmdLayer.firstChild) cmdLayer.textContent = ''; return; }
+    const t = global.BN_I18N.t;
+    const desktop = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
+    const width = textarea.clientWidth || 0;
+    const frag = document.createDocumentFragment();
+    const placed = [];
+    blocks.forEach((b, idx) => {
+      const c = measureCaretCoords(b.pos);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cmd-run-btn' + (desktop ? '' : ' unavailable');
+      btn.dataset.idx = String(idx);
+      btn.dataset.kind = b.kind;
+      btn.title = t('cmdRunTitle', { kind: b.kind.toUpperCase() });
+      btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><span>' + b.kind + '</span>';
+      btn.style.top = Math.round(c.y + Math.max(0, (c.lh - 20) / 2)) + 'px';
+      placed.push({ btn, x: c.x });
+      frag.appendChild(btn);
+    });
+    cmdLayer.textContent = '';
+    cmdLayer.appendChild(frag);
+    placed.forEach(({ btn, x }) => {
+      const w = btn.offsetWidth || 48;
+      btn.style.left = Math.round(Math.max(0, Math.min(x + 10, width - w))) + 'px';
+    });
+  }
+  function scheduleCommandButtons() {
+    if (cmdRaf) cancelAnimationFrame(cmdRaf);
+    cmdRaf = requestAnimationFrame(() => { cmdRaf = 0; renderCommandButtons(); });
   }
 
   function updateTelemetry() {
@@ -623,11 +707,13 @@
     autoResize();
   }
 
-  function loadValue(content, query, note) {
+  // richSrc: optional {content, richHtml, richFor} (a decrypted locked note); defaults to the note itself
+  function loadValue(content, query, note, richSrc) {
     textarea.value = content || ''; currentQuery = query || ''; activeMatchIdx = 0; lastValueLength = textarea.value.length;
     activeCodeLang = detectCodeLang(note, content);
+    const rs = richSrc || note;
     if (global.BN_RICH) {
-      if (note && !activeCodeLang && global.BN_RICH.isRichValid(note)) global.BN_RICH.show(note.richHtml);
+      if (rs && !activeCodeLang && global.BN_RICH.isRichValid(rs)) global.BN_RICH.show(rs.richHtml);
       else global.BN_RICH.hide();
     }
     renderMedia(note);
@@ -643,5 +729,5 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, refreshLineMetrics, getTextareaSelectionRect, isCodeMode };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, refreshLineMetrics, getTextareaSelectionRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons };
 })(window);

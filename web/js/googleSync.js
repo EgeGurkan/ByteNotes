@@ -74,8 +74,8 @@
   // ---- Group sync -------------------------------------------------------------------------------
   const GROUPS_ROW = 'Settings!A5:B5';
   const PERSONAL_GID = () => global.BN_STORAGE.PERSONAL_GROUP_ID;
-  const groupRecord = (g) => ({ name: String(g.name || ''), parentId: g.parentId || null, order: Number(g.order) || 0, icon: String(g.icon || '') });
-  const sameRecord = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && a.parentId === b.parentId && a.order === b.order && a.icon === b.icon);
+  const groupRecord = (g) => ({ name: String(g.name || ''), parentId: g.parentId || null, order: Number(g.order) || 0, icon: String(g.icon || ''), color: String(g.color || '') });
+  const sameRecord = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && a.parentId === b.parentId && a.order === b.order && a.icon === b.icon && (a.color || '') === (b.color || ''));
   function parseGroupsRaw(raw) {
     if (!raw) return null;
     try {
@@ -250,7 +250,7 @@
     'bg_style', 'font_family', 'font_color', 'font_size',
     'pinned', 'source_provider', 'source_external_id',
     'created_at', 'updated_at', 'deleted',
-    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon', 'rich_json'
+    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon', 'rich_json', 'meta_json'
   ];
   const RICH_CELL_MAX = 48000; // Sheets cell limit is 50k chars; bigger formatting just stays on this device
 
@@ -703,6 +703,22 @@
     return { richHtml: null, richFor: '' };
   }
 
+  // meta_json (column V) also carries the note id: older app versions only write A:U, so a row they
+  // reorder can never give its color to another note. Locked notes need no column: the content
+  // itself is the self-describing "BNENC1:" envelope.
+  function metaCell(note) {
+    if (!note.color) return '';
+    return JSON.stringify({ id: note.id || '', c: String(note.color) });
+  }
+  function parseMetaCell(raw, id) {
+    if (!raw) return { color: undefined };
+    try {
+      const o = JSON.parse(raw);
+      if (o && o.id === id) return { color: typeof o.c === 'string' ? o.c : '' };
+    } catch (_) {}
+    return { color: undefined };
+  }
+
   function serializeNoteToSheetRow(note) {
     const isExternal = !!(note.sourceProvider && note.sourceProvider.trim());
     const mediaMeta = (note.media || []).map((m) => ({
@@ -725,7 +741,8 @@
       (note.groupId && note.groupId !== global.BN_STORAGE.LOCAL_GROUP_ID) ? note.groupId : global.BN_STORAGE.PERSONAL_GROUP_ID,
       isExternal ? '[]' : JSON.stringify(attMeta),
       note.icon || '',
-      richCell(note, isExternal)
+      richCell(note, isExternal),
+      metaCell(note)
     ];
   }
 
@@ -735,6 +752,9 @@
     try { if (row[15]) media = JSON.parse(row[15]); } catch (_) {}
     try { if (row[18]) attachments = JSON.parse(row[18]); } catch (_) {}
     const rich = parseRichCell(row[20], row[0] || '');
+    // No (matching) meta cell -> color undefined, so the merge keeps this device's color
+    // (syncNow turns an empty cell into "no color" when the sheet has the 3.5.5 meta_json header).
+    const meta = parseMetaCell(row[21], row[0] || '');
     return {
       id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: 'Personal',
       bgStyle: row[4] || null, fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
@@ -742,6 +762,7 @@
       createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
       icon: row[19] || '',
       richHtml: rich.richHtml, richFor: rich.richFor,
+      color: meta.color,
       tags: Array.isArray(tags) ? tags : [],
       media: Array.isArray(media) ? media : [],
       attachments: Array.isArray(attachments) ? attachments : [],
@@ -827,12 +848,14 @@
     // Deduplicate local state.notes by id before merge
     state.notes = dedupeNotesById(state.notes);
 
-    // 1. Pull remote rows from Notes!A1:U (deduplicating duplicate sheet rows by id)
-    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:U`);
+    // 1. Pull remote rows from Notes!A1:V (deduplicating duplicate sheet rows by id)
+    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:V`);
     const remoteMap = new Map();
+    const metaHeader = !!((remote.values || [])[0] && remote.values[0][21] === 'meta_json');
     (remote.values || []).slice(1).forEach((r) => {
       if (r && r[0] && !pendingDeleteSet.has(r[0])) {
         const parsed = deserializeRowToNote(r);
+        if (metaHeader && parsed.color === undefined && !r[21]) parsed.color = '';
         const existing = remoteMap.get(parsed.id);
         if (!existing) {
           remoteMap.set(parsed.id, parsed);
@@ -927,6 +950,7 @@
         lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize;
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
         lNote.icon = rNote.icon || '';
+        if (rNote.color !== undefined) lNote.color = rNote.color || '';
         lNote.tags = rNote.tags;
         if (rNote.groupId) lNote.groupId = rNote.groupId;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
@@ -999,7 +1023,7 @@
 
     fixNoteGroups(state, gres && gres.hint);
 
-    // 4. Conditionally write Notes!A1:U ONLY if rows actually changed or pendingRemoteDeletes exist
+    // 4. Conditionally write Notes!A1:V ONLY if rows actually changed or pendingRemoteDeletes exist
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
     const remoteRawRows = remote.values || [];
     let sheetWritten = false;
@@ -1008,8 +1032,8 @@
       // other devices never read a transiently empty sheet.
       const padded = values.slice();
       while (padded.length < remoteRawRows.length) padded.push(NOTES_HEADERS.map(() => ''));
-      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:U?valueInputOption=RAW`, {
-        method: 'PUT', body: { range: 'Notes!A1:U', majorDimension: 'ROWS', values: padded }
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:V?valueInputOption=RAW`, {
+        method: 'PUT', body: { range: 'Notes!A1:V', majorDimension: 'ROWS', values: padded }
       });
       sheetWritten = true;
     }
@@ -1184,12 +1208,12 @@
   }
 
   async function writeSharedRow(sheetId, note) {
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:U?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Notes!A1:U', majorDimension: 'ROWS', values: [NOTES_HEADERS, sharedRowFor(note)] }
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:V?valueInputOption=RAW`, {
+      method: 'PUT', body: { range: 'Notes!A1:V', majorDimension: 'ROWS', values: [NOTES_HEADERS, sharedRowFor(note)] }
     });
   }
   async function readSharedRow(sheetId) {
-    const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:U`);
+    const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:V`);
     const rows = (res.values || []).slice(1).filter((r) => r && r[0]);
     return rows.length ? deserializeRowToNote(rows[0]) : null;
   }
@@ -1198,6 +1222,7 @@
     local.title = remote.title; local.content = remote.content;
     local.richHtml = remote.richHtml || null; local.richFor = remote.richFor || '';
     local.icon = remote.icon || local.icon || '';
+    if (remote.color !== undefined) local.color = remote.color || '';
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
     local.tags = (remote.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local').concat([SHARED_TAG]);
     local.deleted = !!remote.deleted; local.archived = !!remote.archived;

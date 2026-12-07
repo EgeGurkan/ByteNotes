@@ -47,7 +47,9 @@
     const results = [];
     for (const note of notes) {
       const title = (note.title || '').toLowerCase();
-      const bodyCombined = (note.content || '') + (note.grid ? '\n' + extractGridText(note.grid) : '');
+      // Locked notes: only the title is searchable (the stored body is ciphertext)
+      const locked = !!(global.BN_NOTELOCK && global.BN_NOTELOCK.isLocked(note));
+      const bodyCombined = locked ? '' : (note.content || '') + (note.grid ? '\n' + extractGridText(note.grid) : '');
       const content = bodyCombined.toLowerCase();
       const titleMatch = title.includes(q);
       const contentMatch = content.includes(q);

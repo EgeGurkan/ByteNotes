@@ -160,6 +160,7 @@
       `<div class="cal-field" id="calFEveryWrap"><label class="cal-lbl" for="calFEvery">${esc(t('calEveryLabel'))}:</label><input id="calFEvery" class="bn-input cal-in cal-in-num" type="number" min="1" max="999" value="${item ? item.every : 1}" /><span id="calFUnit" class="cal-unit"></span></div>` +
       `</div>` +
       `<label class="cal-lbl" for="calFMsg">${esc(t('calNoteLabel'))}:</label><textarea id="calFMsg" class="bn-input cal-in-wide" rows="2" maxlength="2000">${esc(item ? item.msg : '')}</textarea>` +
+      `<label class="bn-check-row"><input type="checkbox" id="calFAlarm" ${item && item.alarm ? 'checked' : ''} /> <span>⏰ ${esc(t('remindAlarm'))}</span></label>` +
       `</div><div class="modal-footer"><button type="button" class="bn-btn" id="calDlgCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="calDlgSave">${esc(t('remindSetBtn'))}</button></div></div>`;
     const close = () => cb.closeModal && cb.closeModal('confirmModal');
     const syncUnit = () => {
@@ -181,7 +182,8 @@
       S().upsertCalendarItem(Object.assign(item ? { id: item.id } : {}, {
         title, msg: modal.querySelector('#calFMsg').value.trim(),
         start: start.toISOString(), repeat: modal.querySelector('#calFRepeat').value,
-        every: parseInt(modal.querySelector('#calFEvery').value, 10) || 1, active: true
+        every: parseInt(modal.querySelector('#calFEvery').value, 10) || 1, active: true,
+        alarm: !!modal.querySelector('#calFAlarm').checked
       }));
       selectedDay = dayKey(start); viewYear = start.getFullYear(); viewMonth = start.getMonth();
       if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
@@ -203,7 +205,7 @@
       const title = '📅 ' + (it.title || t('calendarSection'));
       const msg = it.msg || repeatLabel(it);
       try { global.BN_BRIDGE.showNotification(title, msg); } catch (_) {}
-      if (cb.popup) cb.popup(title, msg);
+      if (cb.popup) cb.popup(title, msg, !!it.alarm);
     });
     if (isVisible()) render();
     if (cb.onChanged) cb.onChanged();

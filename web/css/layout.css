@@ -147,6 +147,7 @@ body.resizing-sidebar .sidebar-resizer::after { background: var(--accent); }
   overflow-y: auto; overflow-x: visible;
 }
 .sidebar.tabs-mode .sidebar-footer { justify-content: center; width: 100%; }
+.sidebar.tabs-mode #btnSidebarView { display: none; }
 
 .tab-pill {
   width: 40px; height: 40px; border-radius: 11px; border: 1px solid rgba(255, 255, 255, 0.12);
@@ -742,3 +743,90 @@ body.compact-ui .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bot
 }
 .ptr-indicator.refreshing .ptr-spinner { animation: ptrSpin 700ms linear infinite; }
 @keyframes ptrSpin { to { transform: rotate(360deg); } }
+
+/* ---- Note & group colors (palette names -> tint) ---- */
+[data-color="red"] { --tint: #ef4444; }
+[data-color="orange"] { --tint: #f97316; }
+[data-color="yellow"] { --tint: #eab308; }
+[data-color="green"] { --tint: #22c55e; }
+[data-color="teal"] { --tint: #14b8a6; }
+[data-color="blue"] { --tint: #3b82f6; }
+[data-color="purple"] { --tint: #a855f7; }
+[data-color="pink"] { --tint: #ec4899; }
+[data-color="gray"] { --tint: #94a3b8; }
+.note-item[data-color], .folder-header[data-color] {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tint) 17%, transparent);
+  border-color: color-mix(in srgb, var(--tint) 30%, transparent);
+}
+.note-item[data-color]:hover, .folder-header[data-color]:hover { background: color-mix(in srgb, var(--tint) 25%, transparent); }
+.note-item[data-color].active { background: color-mix(in srgb, var(--tint) 31%, transparent); border-color: color-mix(in srgb, var(--tint) 62%, transparent); }
+.folder-header[data-color] { opacity: 1; }
+.folder-group > .folder-header[data-color] + .folder-children { margin-top: 3px; }
+.tab-pill[data-color] { background: color-mix(in srgb, var(--tint) 30%, var(--pill-bg)); border-color: color-mix(in srgb, var(--tint) 55%, transparent); }
+.note-lock-mark { font-size: 10px; opacity: 0.7; margin-left: 4px; flex-shrink: 0; }
+
+/* Context menu color row */
+.context-menu .ctx-color-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 7px 9px 5px; border-top: 1px solid var(--modal-border); margin-top: 3px; }
+.context-menu .ctx-swatch {
+  width: 18px; height: 18px; padding: 0; border-radius: 50%; flex: 0 0 auto;
+  background: var(--tint); border: 2px solid color-mix(in srgb, var(--tint) 55%, #fff 45%);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform var(--dur-fast) var(--ease-spring);
+}
+.context-menu .ctx-swatch:hover { background: var(--tint); transform: scale(1.18); }
+.context-menu .ctx-swatch.sel { outline: 2px solid var(--accent); outline-offset: 2px; }
+.context-menu .ctx-swatch.none {
+  --tint: transparent; border: 2px solid var(--modal-border);
+  background: linear-gradient(135deg, transparent 44%, var(--danger) 44%, var(--danger) 56%, transparent 56%);
+}
+.context-menu .ctx-swatch.none:hover { background: linear-gradient(135deg, transparent 44%, var(--danger) 44%, var(--danger) 56%, transparent 56%); }
+
+/* Sidebar footer: settings + view toggle on the left */
+.sidebar-footer-left { display: flex; align-items: center; gap: 2px; }
+#btnSidebarView.active { color: var(--accent); background: var(--accent-soft); }
+
+/* ---- Card view: every note as a rounded card with as much of its text as fits ---- */
+.sidebar-scroll.cards-view .folder-children { display: flex; flex-direction: column; gap: 7px; padding-top: 4px; padding-bottom: 4px; }
+.note-item.note-card {
+  gap: 6px; padding: 11px 13px 12px; border-radius: 14px;
+  background: color-mix(in srgb, var(--sidebar-text) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--sidebar-text) 10%, transparent);
+}
+.note-item.note-card:hover { background: color-mix(in srgb, var(--sidebar-text) 10%, transparent); }
+.note-item.note-card.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.note-item.note-card[data-color] { background: color-mix(in srgb, var(--tint) 30%, transparent); border-color: color-mix(in srgb, var(--tint) 42%, transparent); }
+.note-item.note-card[data-color]:hover { background: color-mix(in srgb, var(--tint) 38%, transparent); }
+.note-item.note-card[data-color].active { border-color: color-mix(in srgb, var(--tint) 85%, #fff 15%); background: color-mix(in srgb, var(--tint) 40%, transparent); }
+.note-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.note-card-title { font-size: 13.5px; font-weight: 700; line-height: 1.3; min-width: 0; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.note-card-head .pin-dot { margin-left: auto; flex-shrink: 0; }
+.note-card-body {
+  font-size: 12.3px; line-height: 1.45; color: var(--sidebar-text); opacity: 0.84;
+  white-space: pre-line; overflow-wrap: anywhere; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical;
+}
+.note-card-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.note-card-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; color: var(--sidebar-text); border: 1px solid color-mix(in srgb, var(--sidebar-text) 22%, transparent);
+  background: color-mix(in srgb, var(--sidebar-text) 5%, transparent);
+}
+.note-card .tag-chip-sm { align-self: center; }
+
+/* Upcoming reminder: light shake + red flash every 30 s */
+.rem-nudge { animation: bnRemNudge 1.3s ease-in-out; }
+body.anim-off .rem-nudge { animation: bnRemFlash 1.3s ease-in-out; }
+@keyframes bnRemNudge {
+  0% { transform: translateX(0); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+  8% { transform: translateX(-2.5px) rotate(-0.6deg); }
+  16% { transform: translateX(2.5px) rotate(0.6deg); background-color: rgba(239, 68, 68, 0.30); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.55); }
+  24% { transform: translateX(-2px) rotate(-0.4deg); }
+  32% { transform: translateX(2px) rotate(0.4deg); }
+  40% { transform: translateX(-1px); background-color: rgba(239, 68, 68, 0.26); }
+  48% { transform: translateX(0); }
+  100% { transform: translateX(0); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+@keyframes bnRemFlash {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+  25% { background-color: rgba(239, 68, 68, 0.30); box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.55); }
+}

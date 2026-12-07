@@ -29,6 +29,7 @@ JS_FILES = [
     WEB_DIR / "js" / "i18n.js",
     WEB_DIR / "js" / "icons.js",
     WEB_DIR / "js" / "bridge.js",
+    WEB_DIR / "js" / "notelock.js",
     WEB_DIR / "js" / "storage.js",
     WEB_DIR / "js" / "parsers.js",
     WEB_DIR / "js" / "googleSync.js",

@@ -86,6 +86,10 @@
     const notes = ids.map((id) => {
       const n = global.BN_STORAGE.getNoteById(id);
       if (!n || n.deleted) return { id, missing: true, title: '', content: '', useCustomBg: false };
+      // Password-locked notes never reach a widget in plain text
+      if (global.BN_NOTELOCK && global.BN_NOTELOCK.isLocked(n)) {
+        return { id, missing: false, readOnly: true, title: n.title || '', content: '🔒', updatedAt: n.updatedAt || '', useCustomBg: (n.bgStyle || g.bgStyle) === 'custom' };
+      }
       let full = String(n.content || '');
       let gridOnly = false;
       if (!full.trim() && n.grid && global.BN_OFFICE) {

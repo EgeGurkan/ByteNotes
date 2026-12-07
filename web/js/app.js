@@ -119,7 +119,8 @@
       onOpenReminder: openReminderModal,
       onCreateGrid: createOrFocusGrid,
       onOpenEmoji: (anchorRect) => openEmojiPickerPopover(anchorRect),
-      onFilesDropped: (cap) => handleExternalDrop(cap, 'editor')
+      onFilesDropped: (cap) => handleExternalDrop(cap, 'editor'),
+      onRunCommand: (cmd) => runNoteCommand(cmd)
     });
     if (global.BN_RICH) {
       global.BN_RICH.init({
@@ -175,7 +176,7 @@
     startReminderScheduler();
     if (global.BN_CALENDAR) global.BN_CALENDAR.init({
       openModal, closeModal,
-      popup: (title, msg) => showMiniPopup(title, msg, 'info'),
+      popup: (title, msg, alarm) => { showMiniPopup(title, msg, 'info'); if (alarm) startAlarm(title, msg); },
       toast: (msg) => showMiniPopup(t('calendarSection'), msg, 'info'),
       openNote: (id) => handleSelectNote(id),
       onChanged: () => { renderSidebar(); scheduleEditSync(); }
@@ -234,6 +235,7 @@
       });
     }
     $('btnSettings').addEventListener('click', () => openSettingsModal('appearance'));
+    $('btnSidebarView').addEventListener('click', toggleSidebarView);
     $('zenRevealBtn').addEventListener('click', toggleSidebar);
     $('btnToggleSidebar').addEventListener('click', toggleSidebar);
     if ($('btnSidebarCloseMobile')) $('btnSidebarCloseMobile').addEventListener('click', toggleSidebar);
@@ -993,10 +995,69 @@
   // ------------------------------------------------------------------------
   // Sidebar Rendering (Compact Tabs Mode vs Hierarchical Nested Groups + DnD)
   // ------------------------------------------------------------------------
+  // ------------------------------------------------------------------------
+  // Note / group colors and the sidebar card view
+  // ------------------------------------------------------------------------
+  const NOTE_COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'gray'];
+  const cleanColor = (c) => (NOTE_COLORS.includes(c) ? c : '');
+  const colorAttr = (c) => (cleanColor(c) ? ` data-color="${cleanColor(c)}"` : '');
+  function colorSwatchesHtml(current, attr) {
+    const cur = cleanColor(current);
+    return `<div class="ctx-color-row" role="group" aria-label="${global.BN_SEARCH.escapeHtml(t('ctxColor'))}">` +
+      `<button type="button" class="ctx-swatch none ${cur ? '' : 'sel'}" ${attr}="" title="${global.BN_SEARCH.escapeHtml(t('colorNone'))}"></button>` +
+      NOTE_COLORS.map((c) => `<button type="button" class="ctx-swatch ${cur === c ? 'sel' : ''}" data-color="${c}" ${attr}="${c}" title="${global.BN_SEARCH.escapeHtml(t('color' + c.charAt(0).toUpperCase() + c.slice(1)))}"></button>`).join('') +
+      `</div>`;
+  }
+  function isCardsView() { return global.BN_STORAGE.getState().settings.sidebarView === 'cards'; }
+  function applySidebarViewButton() {
+    const btn = $('btnSidebarView'); if (!btn) return;
+    const on = isCardsView();
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.title = t(on ? 'viewList' : 'viewCards');
+  }
+  function toggleSidebarView() {
+    const state = global.BN_STORAGE.getState();
+    state.settings.sidebarView = isCardsView() ? 'list' : 'cards';
+    state.settings.updatedAt = new Date().toISOString();
+    global.BN_STORAGE.notifyCloudDirty();
+    global.BN_STORAGE.persist();
+    renderSidebar();
+    scheduleEditSync();
+  }
+  // Card text: the note body (never for locked notes), checklists as boxes
+  function cardPreviewText(note) {
+    let text = String(note.content || '');
+    if (!text.trim() && note.grid && global.BN_OFFICE) text = global.BN_OFFICE.gridToPlainText(note.grid);
+    return text.slice(0, 900)
+      .replace(/^(\s*)[-*] \[[xX]\] /gm, '$1☑ ')
+      .replace(/^(\s*)[-*] \[ \] /gm, '$1☐ ')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+  function nextReminderOf(note) {
+    const rems = (note && Array.isArray(note.reminders)) ? note.reminders : [];
+    let best = null;
+    rems.forEach((r) => { if (r.active === false) return; const d = Date.parse(r.triggerAt); if (!isNaN(d) && (!best || d < best)) best = d; });
+    return best;
+  }
+  function formatReminderChip(ms) {
+    const d = new Date(ms), now = new Date();
+    const lang = global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US';
+    const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' }).format(d);
+    const dayDiff = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+    if (dayDiff === 0) return (lang === 'tr-TR' ? 'Bugün' : 'Today') + ', ' + time;
+    if (dayDiff === 1) return (lang === 'tr-TR' ? 'Yarın' : 'Tomorrow') + ', ' + time;
+    return new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short' }).format(d) + ', ' + time;
+  }
+
   function renderSidebar() {
     const state = global.BN_STORAGE.getState();
     const listEl = $('sidebarNotesList');
     const isTabs = $('sidebar').classList.contains('tabs-mode');
+    applySidebarViewButton();
+    listEl.classList.toggle('cards-view', !isTabs && isCardsView());
     const iconHtml = (id) => (global.BN_ICONS ? global.BN_ICONS.renderIconHtml(id) : '');
 
     if (isTabs) {
@@ -1011,7 +1072,7 @@
               if (leadEmoji) return global.BN_SEARCH.escapeHtml(leadEmoji);
               return global.BN_SEARCH.escapeHtml(title.replace(/[^A-Za-z0-9ğüşıöçĞÜŞİÖÇ]/g, '').slice(0, 2).toUpperCase() || 'BN');
             })();
-        return `<button type="button" class="tab-pill ${active ? 'active' : ''}" data-note-id="${n.id}" title="${global.BN_SEARCH.escapeHtml(title)}">${badgeHtml}<span class="tab-origin-dot"></span></button>`;
+        return `<button type="button" class="tab-pill ${active ? 'active' : ''}" data-note-id="${n.id}"${colorAttr(n.color)} title="${global.BN_SEARCH.escapeHtml(title)}">${badgeHtml}<span class="tab-origin-dot"></span></button>`;
       }).join('');
       html += `<button type="button" id="btnSidebarNewNote" class="tab-pill new-tab-pill" title="${t('newNote')}">+</button>`;
       listEl.innerHTML = html;
@@ -1041,7 +1102,7 @@
 
         const collapsed = !searchQuery.trim() && !!grp.collapsed;
         out += `<div class="folder-group ${collapsed ? 'collapsed' : ''}" style="--depth:${depth}" data-group-id="${grp.id}">`;
-        out += `<div class="folder-header" draggable="${!grp.system}" data-group-header="${grp.id}">`;
+        out += `<div class="folder-header" draggable="${!grp.system}" data-group-header="${grp.id}"${colorAttr(grp.color)}>`;
         out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon || (grp.system ? DEFAULT_GROUP_ICON : ''))}<span>${global.BN_SEARCH.escapeHtml(groupLabel(grp))}</span></div>`;
         out += `<span class="folder-count">${grpNotes.length}</span></div>`;
         out += `<div class="folder-children">`;
@@ -1117,8 +1178,22 @@
     const escB = global.BN_SEARCH.escapeHtml;
     // Sync-service tags (#Local, #GoogleDrive, …) are shown by the origin badge itself, never twice
     const customTags = (note.tags || []).filter((tg) => !findServiceTag(tg)).slice(0, 2).map((tg) => `<span class="tag-chip-sm">#${global.BN_SEARCH.escapeHtml(tg)}</span>`).join('');
-    return `<div class="note-item ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}">` +
-      `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span></span>` +
+    const locked = isNoteLocked(note);
+    if (isCardsView() && !$('sidebar').classList.contains('tabs-mode')) {
+      // Card view: title in bold, as much of the body as fits, the next reminder; the color fills the card
+      const hasTitle = !!(note.title && note.title.trim());
+      const body = locked ? '' : cardPreviewText(note);
+      const nextRem = nextReminderOf(note);
+      const chips = (nextRem ? `<span class="note-card-chip">🔔 ${escB(formatReminderChip(nextRem))}</span>` : '') +
+        (locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '') + customTags;
+      return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
+        ((hasTitle || !body) ? `<div class="note-card-head">${nIcon}<span class="note-card-title">${titleHtml}</span>${note.pinned ? '<span class="pin-dot">★</span>' : ''}</div>` : '') +
+        (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
+        (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
+        `</div>`;
+    }
+    return `<div class="note-item ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
+      `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span>${locked ? '<span class="note-lock-mark" aria-hidden="true">🔒</span>' : ''}</span>` +
       `<span class="note-item-meta">${note.pinned ? '<span class="pin-dot">★</span>' : ''}<span class="origin-badge ${badge.cls}" title="${escB(badge.title)}">${escB(badge.label)}</span>${customTags}</span></div>` +
       `${snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : ''}</div>`;
   }
@@ -1774,11 +1849,261 @@
     }
   }
 
+  // ------------------------------------------------------------------------
+  // Password-locked notes (BN_NOTELOCK): the stored body is an encrypted envelope.
+  // The editor only ever sees plaintext after the password was entered on this device.
+  // ------------------------------------------------------------------------
+  const NL = () => global.BN_NOTELOCK;
+  let lockShownNoteId = null, lockSealTimer = null, lockSealNoteId = null;
+  function isNoteLocked(note) { return !!(NL() && NL().isLocked(note)); }
+  function plainView(note) {
+    if (!isNoteLocked(note)) return note;
+    const p = NL().getPlain(note);
+    return p ? Object.assign({}, note, { content: p.c, richHtml: p.h, richFor: p.f }) : null;
+  }
+  function requirePlain(note) {
+    const p = plainView(note);
+    if (!p) showMiniPopup(t('appName'), t('lockOpenFirst'), 'info');
+    return p;
+  }
+  function plainTextOf(note) { const p = plainView(note); return p ? (p.content || '') : ''; }
+  function canLockNote(note) {
+    return !!note && !note.localFilePath && !note.sourceProvider && !note.isCompare && note.id !== global.BN_STORAGE.CALENDAR_NOTE_ID;
+  }
+  async function sealLockedNow(noteId) {
+    if (lockSealTimer && lockSealNoteId === noteId) { clearTimeout(lockSealTimer); lockSealTimer = null; }
+    if (!NL() || !NL().hasSession(noteId)) return;
+    const env = await NL().seal(noteId);
+    const note = global.BN_STORAGE.getNoteById(noteId);
+    // The password may have been removed meanwhile: never turn a plain note back into ciphertext
+    if (!env || !note || !isNoteLocked(note)) return;
+    global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' });
+    NL().markSealed(noteId, env);
+    scheduleEditSync();
+  }
+  function scheduleLockedSeal(noteId) {
+    if (lockSealTimer && lockSealNoteId !== noteId) { const prev = lockSealNoteId; clearTimeout(lockSealTimer); lockSealTimer = null; sealLockedNow(prev); }
+    lockSealNoteId = noteId;
+    if (lockSealTimer) clearTimeout(lockSealTimer);
+    lockSealTimer = setTimeout(() => { lockSealTimer = null; sealLockedNow(noteId); }, 400);
+  }
+  // Leaving an unlocked note: write pending text, then forget its key (it asks again next time)
+  function relockNote(noteId) {
+    if (!noteId || !NL() || !NL().hasSession(noteId)) return;
+    if (lockSealTimer && lockSealNoteId === noteId) {
+      clearTimeout(lockSealTimer); lockSealTimer = null;
+      sealLockedNow(noteId).finally(() => NL().forget(noteId));
+    } else NL().forget(noteId);
+  }
+  function setLockGate(note) {
+    const scroll = $('editorScroll');
+    let gate = $('noteLockGate');
+    if (!note) { scroll.classList.remove('note-locked'); if (gate) gate.remove(); return; }
+    scroll.classList.add('note-locked');
+    if (gate && gate.dataset.noteId === note.id) return;
+    if (gate) gate.remove();
+    const esc = global.BN_SEARCH.escapeHtml;
+    gate = document.createElement('div');
+    gate.id = 'noteLockGate'; gate.className = 'note-lock-gate'; gate.dataset.noteId = note.id;
+    gate.innerHTML = `<form class="lock-gate-card" autocomplete="off">` +
+      `<div class="lock-gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path><circle cx="12" cy="15.5" r="1.2" fill="currentColor"></circle></svg></div>` +
+      `<div class="lock-gate-title">${esc(t('lockedTitle'))}</div><div class="lock-gate-desc">${esc(t('lockedDesc'))}</div>` +
+      `<div class="lock-gate-row"><input id="lockGateInput" class="bn-input" type="password" autocomplete="current-password" placeholder="${esc(t('lockPw'))}" /><button type="submit" class="bn-btn primary" id="lockGateBtn">${esc(t('lockOpenBtn'))}</button></div>` +
+      `<div id="lockGateErr" class="lock-gate-err" aria-live="polite"></div></form>`;
+    const anchor = $('editorBodyWrap');
+    anchor.parentNode.insertBefore(gate, anchor);
+    const form = gate.querySelector('form'), input = gate.querySelector('#lockGateInput'), err = gate.querySelector('#lockGateErr'), btn = gate.querySelector('#lockGateBtn');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!input.value) { input.focus(); return; }
+      btn.disabled = true; err.textContent = t('lockWorking'); err.classList.remove('bad');
+      let plain = null;
+      try { plain = await NL().unlock(note, input.value); } catch (_) { plain = null; }
+      btn.disabled = false;
+      if (!plain) {
+        err.textContent = t('lockWrong'); err.classList.add('bad');
+        form.classList.remove('shake'); void form.offsetWidth; form.classList.add('shake');
+        input.select();
+        return;
+      }
+      input.value = '';
+      const cur = global.BN_STORAGE.getActiveNote();
+      if (cur && cur.id === note.id) loadActiveNoteIntoEditor(false);
+    });
+    setTimeout(() => { if (document.activeElement !== $('noteTitleInput')) input.focus(); }, 60);
+  }
+  function openLockNoteDialog(note) {
+    if (!canLockNote(note)) { showMiniPopup(t('appName'), t('lockUnsupported'), 'info'); return; }
+    if (!NL() || !NL().available()) { showMiniPopup(t('appName'), t('lockNoCrypto'), 'error'); return; }
+    const esc = global.BN_SEARCH.escapeHtml;
+    $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🔒 ${esc(t('lockSetTitle'))}</h3><button type="button" class="icon-btn" id="btnLockClose">✕</button></div>` +
+      `<div class="modal-body"><p class="setting-desc" style="margin:0 0 10px;line-height:1.5;">${esc(t('lockSetDesc'))}</p>` +
+      `<label class="setting-label" for="lockPw1">${esc(t('lockPw'))}</label><input id="lockPw1" class="bn-input" type="password" autocomplete="new-password" />` +
+      `<label class="setting-label" for="lockPw2">${esc(t('lockPw2'))}</label><input id="lockPw2" class="bn-input" type="password" autocomplete="new-password" />` +
+      `<div id="lockErr" class="setting-desc" style="color:var(--danger);min-height:1.3em;margin-top:6px;"></div></div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnLockCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnLockSave">🔒 ${esc(t('lockSetBtn'))}</button></div></div>`;
+    const close = () => closeModal('confirmModal');
+    $('btnLockClose').addEventListener('click', close);
+    $('btnLockCancel').addEventListener('click', close);
+    const save = async () => {
+      const p1 = $('lockPw1').value, p2 = $('lockPw2').value;
+      if (p1.length < 4) { $('lockErr').textContent = t('lockTooShort'); $('lockPw1').focus(); return; }
+      if (p1 !== p2) { $('lockErr').textContent = t('lockMismatch'); $('lockPw2').focus(); return; }
+      $('btnLockSave').disabled = true;
+      const fresh = global.BN_STORAGE.getNoteById(note.id);
+      if (!fresh || isNoteLocked(fresh)) { close(); return; }
+      try {
+        const env = await NL().lock(fresh.id, p1, { c: fresh.content || '', h: fresh.richHtml || null, f: fresh.richFor || '' });
+        global.BN_STORAGE.updateNote(fresh.id, { content: env, richHtml: null, richFor: '' });
+        NL().markSealed(fresh.id, env);
+      } catch (err) {
+        $('btnLockSave').disabled = false;
+        $('lockErr').textContent = (err && err.message) || String(err);
+        return;
+      }
+      const active = global.BN_STORAGE.getActiveNote();
+      const isActive = !!(active && active.id === fresh.id && !global.BN_STORAGE.getActiveCompareJob());
+      if (isActive) lockShownNoteId = fresh.id; else NL().forget(fresh.id);
+      close();
+      renderSidebar();
+      if (isActive) loadActiveNoteIntoEditor(false);
+      if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
+      scheduleEditSync();
+      showMiniPopup(t('appName'), t('lockSetDone'), 'info');
+    };
+    $('btnLockSave').addEventListener('click', save);
+    $('lockPw2').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+    $('lockPw1').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('lockPw2').focus(); } });
+    openModal('confirmModal');
+    setTimeout(() => { const el = $('lockPw1'); if (el) el.focus(); }, 40);
+  }
+  function removeNoteLock(note) {
+    const p = NL() && NL().getPlain(note);
+    if (!p) { showMiniPopup(t('appName'), t('lockOpenFirst'), 'info'); handleSelectNote(note.id); return; }
+    if (lockSealTimer && lockSealNoteId === note.id) { clearTimeout(lockSealTimer); lockSealTimer = null; }
+    global.BN_STORAGE.updateNote(note.id, { content: p.c, richHtml: p.h, richFor: p.f });
+    NL().forget(note.id);
+    if (lockShownNoteId === note.id) lockShownNoteId = null;
+    renderSidebar();
+    const active = global.BN_STORAGE.getActiveNote();
+    if (active && active.id === note.id) loadActiveNoteIntoEditor(false);
+    if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
+    scheduleEditSync();
+    showMiniPopup(t('appName'), t('lockRemoveDone'), 'info');
+  }
+
+  // ------------------------------------------------------------------------
+  // Command lines in notes (/cmd, /bat, /ps1, /run): ▶ runs them in a terminal (desktop app)
+  // ------------------------------------------------------------------------
+  const CMD_NOASK_KEY = 'bn_cmd_noask';
+  function runNoteCommand(cmd) {
+    if (!cmd || !cmd.command) return;
+    if (!global.BN_BRIDGE.isDesktop) { showMiniPopup(t('appName'), t('cmdDesktopOnly'), 'info'); return; }
+    const go = () => global.BN_BRIDGE.runCommand(cmd.kind, cmd.command)
+      .catch((err) => showMiniPopup(t('appName'), t('cmdFailed', { err: (err && err.message) || String(err) }), 'error'));
+    let noAsk = false;
+    try { noAsk = global.localStorage.getItem(CMD_NOASK_KEY) === '1'; } catch (_) {}
+    if (noAsk) { go(); return; }
+    const esc = global.BN_SEARCH.escapeHtml;
+    const where = t(cmd.kind === 'ps1' ? 'cmdWherePs' : cmd.kind === 'run' ? 'cmdWhereRun' : 'cmdWhereCmd');
+    $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">▶ ${esc(t('cmdConfirmTitle'))}</h3><button type="button" class="icon-btn" id="btnCmdClose">✕</button></div>` +
+      `<div class="modal-body"><p style="margin:0 0 8px;font-size:13px;">${esc(t('cmdConfirmBody', { where }))}</p>` +
+      `<pre class="cmd-preview">${esc(cmd.command)}</pre>` +
+      `<label class="bn-check-row"><input type="checkbox" id="cmdNoAskChk" /> <span>${esc(t('cmdDontAsk'))}</span></label></div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnCmdCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnCmdRun">▶ ${esc(t('cmdRunBtn'))}</button></div></div>`;
+    const close = () => closeModal('confirmModal');
+    $('btnCmdClose').addEventListener('click', close);
+    $('btnCmdCancel').addEventListener('click', close);
+    $('btnCmdRun').addEventListener('click', () => {
+      if ($('cmdNoAskChk').checked) { try { global.localStorage.setItem(CMD_NOASK_KEY, '1'); } catch (_) {} }
+      close();
+      go();
+    });
+    openModal('confirmModal');
+    setTimeout(() => { const b = $('btnCmdRun'); if (b) b.focus(); }, 40);
+  }
+
+  // ------------------------------------------------------------------------
+  // Alarm: a reminder can ring (looping beeps) until Stop, for at most a minute
+  // ------------------------------------------------------------------------
+  let alarmCtx = null, alarmTimer = null, alarmEl = null, alarmStopAt = 0;
+  function playAlarmBurst() {
+    if (!alarmCtx) return;
+    try {
+      if (alarmCtx.state === 'suspended') alarmCtx.resume().catch(() => {});
+      const t0 = alarmCtx.currentTime + 0.03;
+      [0, 0.24, 0.48].forEach((off, i) => {
+        const o = alarmCtx.createOscillator(), g = alarmCtx.createGain();
+        o.type = 'square';
+        o.frequency.value = i === 2 ? 1175 : 880;
+        g.gain.setValueAtTime(0.0001, t0 + off);
+        g.gain.exponentialRampToValueAtTime(0.16, t0 + off + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.19);
+        o.connect(g); g.connect(alarmCtx.destination);
+        o.start(t0 + off); o.stop(t0 + off + 0.21);
+      });
+    } catch (_) {}
+  }
+  function startAlarm(title, msg) {
+    stopAlarm();
+    try { const AC = global.AudioContext || global.webkitAudioContext; if (AC) alarmCtx = new AC(); } catch (_) { alarmCtx = null; }
+    alarmStopAt = Date.now() + 60000;
+    playAlarmBurst();
+    alarmTimer = setInterval(() => { if (Date.now() > alarmStopAt) { stopAlarm(); return; } playAlarmBurst(); }, 1300);
+    try { if (navigator.vibrate) navigator.vibrate([500, 250, 500, 250, 500]); } catch (_) {}
+    const esc = global.BN_SEARCH.escapeHtml;
+    alarmEl = document.createElement('div');
+    alarmEl.className = 'alarm-banner';
+    alarmEl.setAttribute('role', 'alertdialog');
+    alarmEl.innerHTML = `<div class="alarm-bell" aria-hidden="true">⏰</div><div class="alarm-text"><div class="alarm-title">${esc(title || '')}</div>${msg ? `<div class="alarm-msg">${esc(msg)}</div>` : ''}</div><button type="button" class="bn-btn primary alarm-stop">${esc(t('alarmStop'))}</button>`;
+    alarmEl.querySelector('.alarm-stop').addEventListener('click', stopAlarm);
+    document.body.appendChild(alarmEl);
+  }
+  function stopAlarm() {
+    if (alarmTimer) { clearInterval(alarmTimer); alarmTimer = null; }
+    if (alarmCtx) { try { alarmCtx.close(); } catch (_) {} alarmCtx = null; }
+    if (alarmEl) { alarmEl.remove(); alarmEl = null; }
+    try { if (navigator.vibrate) navigator.vibrate(0); } catch (_) {}
+  }
+
+  // Notes whose reminder is due within the hour: every 30 s a light shake + red flash in the sidebar
+  const NUDGE_WINDOW_MS = 60 * 60000;
+  function nudgeUpcomingReminderNotes() {
+    if (document.hidden) return;
+    const now = Date.now();
+    (global.BN_STORAGE.getState().notes || []).forEach((n) => {
+      if (!n || n.deleted || !Array.isArray(n.reminders)) return;
+      const soon = n.reminders.some((r) => {
+        if (r.active === false) return false;
+        const d = Date.parse(r.triggerAt);
+        return !isNaN(d) && d - now <= NUDGE_WINDOW_MS && d - now > -60000;
+      });
+      if (!soon) return;
+      document.querySelectorAll('#sidebarNotesList [data-note-id="' + String(n.id).replace(/["\\]/g, '') + '"]').forEach((el) => {
+        el.classList.remove('rem-nudge'); void el.offsetWidth; el.classList.add('rem-nudge');
+        setTimeout(() => el.classList.remove('rem-nudge'), 1400);
+      });
+    });
+  }
+
   function loadActiveNoteIntoEditor(animate) {
     const note = global.BN_STORAGE.getActiveNote(), scroll = $('editorScroll');
     const apply = () => {
+      if (lockShownNoteId && (!note || note.id !== lockShownNoteId)) { relockNote(lockShownNoteId); lockShownNoteId = null; }
+      const locked = isNoteLocked(note);
+      const plain = locked ? NL().getPlain(note) : null;
+      if (locked && !plain && NL().hasSession(note.id)) {
+        // The stored envelope changed (synced from another device): decrypt it with the session key
+        NL().refresh(note).then((ok) => { const cur = global.BN_STORAGE.getActiveNote(); if (ok && cur && cur.id === note.id) loadActiveNoteIntoEditor(false); });
+      }
       $('noteTitleInput').value = note ? (note.title || '') : '';
-      global.BN_EDITOR.loadValue(note ? (note.content || '') : '', searchQuery, note);
+      setLockGate(locked && !plain ? note : null);
+      if (locked && plain) {
+        lockShownNoteId = note.id;
+        global.BN_EDITOR.loadValue(plain.c, searchQuery, note, { content: plain.c, richHtml: plain.h, richFor: plain.f });
+      } else {
+        global.BN_EDITOR.loadValue(note && !locked ? (note.content || '') : '', locked ? '' : searchQuery, note);
+      }
       applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); renderAttachmentsBar(); renderRemindersBar(); renderNoteGrid();
     };
     if (animate && !document.body.classList.contains('anim-off')) {
@@ -2001,13 +2326,13 @@
     bar.innerHTML = rems.map((r) => {
       const dt = new Date(r.triggerAt);
       const label = isNaN(dt.getTime()) ? r.triggerAt : dt.toLocaleString();
-      return `<span class="rem-chip">🔔 <span>${esc(label)} (${esc(r.repeat || 'once')})${r.message ? ' · ' + esc(r.message) : ''}</span><button type="button" class="del" data-rem-rm="${r.id}">×</button></span>`;
+      return `<span class="rem-chip">${r.alarm ? '⏰' : '🔔'} <span>${esc(label)} (${esc(r.repeat || 'once')})${r.message ? ' · ' + esc(r.message) : ''}</span><button type="button" class="del" data-rem-rm="${r.id}">×</button></span>`;
     }).join('');
     bar.querySelectorAll('[data-rem-rm]').forEach((b) => {
       b.addEventListener('click', () => {
         const rid = b.getAttribute('data-rem-rm');
         global.BN_STORAGE.updateNote(note.id, { reminders: (note.reminders || []).filter((x) => x.id !== rid) });
-        renderRemindersBar();
+        renderRemindersBar(); renderSidebar();
       });
     });
   }
@@ -2021,6 +2346,7 @@
       `<label class="setting-label">${t('remindDateTime')}</label><input id="remDateTimeInput" class="bn-input" type="datetime-local" value="${localIso}" />` +
       `<label class="setting-label">${t('remindRepeat')}</label><select id="remRepeatSelect" class="bn-select"><option value="once">${t('remindOnce')}</option><option value="daily">${t('remindDaily')}</option><option value="weekly">${t('remindWeekly')}</option><option value="monthly">${t('remindMonthly')}</option></select>` +
       `<label class="setting-label">${t('remindMessage')}</label><input id="remMsgInput" class="bn-input" value="${global.BN_SEARCH.escapeHtml(note.title || '')}" />` +
+      `<label class="bn-check-row" style="margin-top:10px;"><input type="checkbox" id="remAlarmChk" /> <span>⏰ ${global.BN_SEARCH.escapeHtml(t('remindAlarm'))}</span></label>` +
       `</div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelRem">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveRem">${t('remindSetBtn')}</button></div></div>`;
     $('btnCloseRem').addEventListener('click', () => closeModal('confirmModal'));
     $('btnCancelRem').addEventListener('click', () => closeModal('confirmModal'));
@@ -2028,19 +2354,21 @@
       const val = $('remDateTimeInput').value;
       const dt = new Date(val);
       if (isNaN(dt.getTime())) return;
-      if (!Array.isArray(note.reminders)) note.reminders = [];
-      note.reminders.push({
+      // New array (not push): updateNote compares against the stored value and skips "unchanged" patches
+      const nextReminders = (Array.isArray(note.reminders) ? note.reminders : []).concat([{
         id: global.BN_STORAGE.uid(),
         triggerAt: dt.toISOString(),
         repeat: $('remRepeatSelect').value || 'once',
         message: $('remMsgInput').value.trim() || note.title || t('appName'),
-        active: true
-      });
-      global.BN_STORAGE.updateNote(note.id, { reminders: note.reminders });
+        active: true,
+        alarm: !!$('remAlarmChk').checked
+      }]);
+      global.BN_STORAGE.updateNote(note.id, { reminders: nextReminders });
+      global.BN_STORAGE.persist(true);
       if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
         try { global.Notification.requestPermission(); } catch (_) {}
       }
-      closeModal('confirmModal'); renderRemindersBar();
+      closeModal('confirmModal'); renderRemindersBar(); renderSidebar();
       showMiniPopup(t('appName'), t('remindSavedToast'), 'info');
     });
     openModal('confirmModal');
@@ -2058,9 +2386,10 @@
           const due = Date.parse(rem.triggerAt);
           if (!isNaN(due) && now >= due) {
             const title = '🔔 ' + (note.title || t('appName'));
-            const msg = rem.message || (note.content || '').slice(0, 120);
+            const msg = rem.message || plainTextOf(note).slice(0, 120);
             global.BN_BRIDGE.showNotification(title, msg);
             showMiniPopup(title, msg, 'info');
+            if (rem.alarm) startAlarm(title, msg);
             const next = new Date(due);
             if (rem.repeat === 'daily') { next.setDate(next.getDate() + 1); rem.triggerAt = next.toISOString(); }
             else if (rem.repeat === 'weekly') { next.setDate(next.getDate() + 7); rem.triggerAt = next.toISOString(); }
@@ -2070,8 +2399,10 @@
           }
         });
       });
-      if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); }
+      if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); if (isCardsView()) renderSidebar(); }
     }, 15000);
+    setInterval(nudgeUpcomingReminderNotes, 30000);
+    setTimeout(nudgeUpcomingReminderNotes, 2500);
   }
 
   // fileInfos: [{ file: File, path: string }] (path is set on Desktop)
@@ -2150,7 +2481,7 @@
   // Desktop widget edit -> note content (same save path as typing in the editor)
   function applyWidgetEdit(noteId, content) {
     const note = global.BN_STORAGE.getNoteById(noteId);
-    if (!note || note.deleted || (note.content || '') === content) return false;
+    if (!note || note.deleted || isNoteLocked(note) || (note.content || '') === content) return false;
     global.BN_STORAGE.updateNote(note.id, { content });
     if (note.localFilePath && global.BN_BRIDGE.isDesktop) saveLocalFileSmart(note, false);
     const active = global.BN_STORAGE.getActiveNote();
@@ -2375,6 +2706,17 @@
       scheduleEditSync();
       return;
     }
+    if (isNoteLocked(note)) {
+      // Locked note: keep the plaintext in memory and store only the re-encrypted envelope
+      const cur = NL().getPlain(note);
+      if (!cur) return; // password not entered: nothing here may reach the stored note
+      const next = { c: newValue, h: cur.h, f: cur.f };
+      if (richHtml !== undefined) { next.h = richHtml || null; next.f = richHtml ? global.BN_RICH.fingerprint(newValue) : ''; }
+      if (next.c === cur.c && next.h === cur.h && next.f === cur.f) return;
+      NL().setPlain(note.id, next);
+      scheduleLockedSeal(note.id);
+      return;
+    }
     const patch = { content: newValue };
     if (richHtml !== undefined) {
       patch.richHtml = richHtml || null;
@@ -2554,6 +2896,8 @@
   }
 
   function buildExportPayload(note, fmt) {
+    // Locked notes export their text only while unlocked; otherwise just a lock mark (never ciphertext)
+    note = plainView(note) || Object.assign({}, note, { content: '🔒', richHtml: null, richFor: '' });
     const safeName = (note.title || 'note').replace(/[\\/:*?"<>|]/g, '_');
     const gridText = (note.grid && global.BN_OFFICE) ? global.BN_OFFICE.gridToPlainText(note.grid) : '';
     const combinedText = [note.content || '', gridText].filter(Boolean).join('\n\n');
@@ -2780,6 +3124,8 @@
 
   function printNote(note) {
     if (!note) return;
+    note = requirePlain(note);
+    if (!note) return;
     const sheet = $('printSheet'); if (!sheet) return;
     sheet.innerHTML = buildPrintSheetHtml(note);
     const prevTitle = document.title;
@@ -2823,7 +3169,10 @@
       `<button type="button" data-cact="send">📤 ${t('ctxSend')}</button>` +
       `<button type="button" data-cact="share">🤝 ${t('shareNote')}</button>` +
       `<button type="button" data-cact="print">🖨️ ${t('ctxPrint')}</button>` +
-      (global.BN_WIDGETS && global.BN_WIDGETS.isSupported() ? `<button type="button" data-cact="widget">🪟 ${t('ctxAddWidget')}</button>` : '');
+      (global.BN_WIDGETS && global.BN_WIDGETS.isSupported() ? `<button type="button" data-cact="widget">🪟 ${t('ctxAddWidget')}</button>` : '') +
+      (isNoteLocked(note) ? `<button type="button" data-cact="unlock">🔓 ${t('ctxUnlockRemove')}</button>`
+        : (canLockNote(note) ? `<button type="button" data-cact="lock">🔒 ${t('ctxLockNote')}</button>` : '')) +
+      colorSwatchesHtml(note.color, 'data-ncolor');
 
     if (isScript && global.BN_BRIDGE.isDesktop) {
       html += `<div class="ctx-sep"></div>` +
@@ -2840,6 +3189,15 @@
 
     const menu = $('contextMenu');
     menu.innerHTML = html;
+    menu.querySelectorAll('[data-ncolor]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeContextMenu();
+        global.BN_STORAGE.updateNote(note.id, { color: cleanColor(b.getAttribute('data-ncolor')) });
+        renderSidebar();
+        scheduleEditSync();
+      });
+    });
     menu.querySelectorAll('[data-cact]').forEach((b) => {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -2863,6 +3221,8 @@
           const u = global.BN_STORAGE.toggleArchiveNote(note.id); renderSidebar(); loadActiveNoteIntoEditor(true);
           showMiniPopup(t('appName'), u && u.archived ? t('noteArchived') : t('noteUnarchived'), 'info'); scheduleEditSync();
         }
+        else if (act === 'lock') openLockNoteDialog(note);
+        else if (act === 'unlock') removeNoteLock(note);
         else if (act === 'send') openSendModal(note);
         else if (act === 'share') openShareNoteModal(note);
         else if (act === 'print') printNote(note);
@@ -2890,11 +3250,21 @@
       `<button type="button" data-gact="icon">✨ ${grp.icon ? t('ctxChangeIcon') : t('ctxSetIcon')}</button>` +
       `<button type="button" data-gact="sub">📁 ${t('ctxAddSubgroup')}</button>`;
     html += `<button type="button" data-gact="ren">✏️ ${t('ctxRenameGroup')}</button>`;
+    html += colorSwatchesHtml(grp.color, 'data-gcolor');
     if (!grp.system) {
       html += `<div class="ctx-sep"></div><button type="button" class="danger" data-gact="del">🗑 ${t('ctxDeleteGroup')}</button>`;
     }
     const menu = $('contextMenu');
     menu.innerHTML = html;
+    menu.querySelectorAll('[data-gcolor]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeContextMenu();
+        global.BN_STORAGE.setGroupColor(groupId, cleanColor(b.getAttribute('data-gcolor')));
+        renderSidebar();
+        scheduleEditSync();
+      });
+    });
     menu.querySelectorAll('[data-gact]').forEach((b) => {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -3105,6 +3475,8 @@
   }
 
   function openSendModal(note) {
+    note = requirePlain(note);
+    if (!note) return;
     const host = $('confirmModal');
     const canNativeShare = global.BN_BRIDGE.isAndroid || typeof navigator.share === 'function';
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">📤 ${t('sendTitle')}</h3><button type="button" class="icon-btn" id="btnCloseSend">✕</button></div><div class="modal-body"><div class="send-grid">` +
@@ -3708,7 +4080,7 @@
     const notes = global.BN_STORAGE.getActiveNotes();
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🪟 ${t('widgetPickTitle')}</h3><button type="button" class="icon-btn" id="btnCloseWidgetPick">✕</button></div>` +
       `<div class="modal-body"><input id="widgetPickSearch" class="bn-input" placeholder="${t('searchPlaceholder')}" style="width:100%;margin-bottom:8px;" />` +
-      `<div id="widgetPickList" class="widget-pick-list">${notes.map((n) => `<button type="button" class="widget-pick-item" data-wpick="${n.id}"><span class="widget-pick-title">${esc(n.title || t('untitled'))}</span><span class="widget-pick-snippet">${esc(String(n.content || '').split('\n').find((l) => l.trim()) || '').slice(0, 80)}</span></button>`).join('')}</div></div></div>`;
+      `<div id="widgetPickList" class="widget-pick-list">${notes.map((n) => `<button type="button" class="widget-pick-item" data-wpick="${n.id}"><span class="widget-pick-title">${esc(n.title || t('untitled'))}</span><span class="widget-pick-snippet">${isNoteLocked(n) ? '🔒' : esc(String(n.content || '').split('\n').find((l) => l.trim()) || '').slice(0, 80)}</span></button>`).join('')}</div></div></div>`;
     $('btnCloseWidgetPick').addEventListener('click', () => closeModal('confirmModal'));
     $('widgetPickSearch').addEventListener('input', (e) => {
       const q = e.target.value.trim().toLowerCase();
