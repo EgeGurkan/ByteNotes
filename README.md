@@ -1,4 +1,5 @@
 <p align="center">
+  <img src="assets/icon.png" alt="Byte Notes icon" width="112" height="112"><br>
   <strong style="font-size:2em">Byte Notes</strong><br>
   A calm, keyboard-first, privacy-first note workspace for <b>Web</b>, <b>Windows</b> and <b>Android</b>.
 </p>
@@ -64,21 +65,28 @@ Both Windows builds are portable single-file executables. They need the Microsof
 ### Writing & editing
 
 - **Distraction-free canvas.** The title is centered in the top bar, and the page scrolls together with the text.
-- **Slash commands.** Type `/` to insert a code block, to-do item, Heading 1/2, quote, divider, current date, spreadsheet grid or reminder.
+- **Slash commands.** Type `/` to insert a code block, to-do item, Heading 1/2, quote, divider, current date, emoji, spreadsheet grid or reminder. The menu opens above or below the cursor, whichever has room, and also works in formatted notes.
+- **Command lines** (Windows app). A line that starts with `/cmd`, `/bat`, `/ps1` or `/run` gets a small ▶ button over its prefix. `/cmd` and `/bat` run in CMD, `/ps1` in PowerShell, and `/run` works like the Win+R box: `/run notepad`, `/run https://…`, `/run ms-settings:` or a full path to a program, with or without quotes and with arguments, for example `/run C:\Program Files\App\app.exe --flag`. Byte Notes asks before running a command (you can turn the question off).
+- **`/calc`** (TR: `/hesap`): `/calc 12*(3+4)` shows `= 84` at the end of the line. Four operations and parentheses; click the result to copy it.
+- **`/weather`** (TR: `/hava`): pick a place and the line shows the current weather (temperature, sky, wind, humidity). Data comes live from [Open-Meteo](https://open-meteo.com/) (free, no account) and refreshes when you open the note.
+- **`/search`** (TR: `/ara`): type `/search your question` and press Enter (or click 🔎). Google Search results are summarised by Google Gemini and the short answer, with its sources, is written under the line. It needs your own free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), entered in *Settings › General › AI Search*. The key stays on that device and is never synced.
+- **Password-locked notes.** Lock a note with a password: its text is encrypted (AES-GCM) on the device before it is saved or synced. From the second unlock you can choose *Don't ask again this session*.
 - **Syntax highlighting** for `.json`, `.xml`, `.md` (Markdown), `.bat`, `.cmd`, `.ps1` and `.reg`. Coloring never moves the text cursor.
 - **Rich text.** Select text and a small toolbar appears: **bold**, *italic*, underline, overline, strikethrough, larger / smaller text and clear formatting. A note stays plain text until you format it, and *Make plain text* turns it back.
 - **Paste formatting.** When the clipboard holds formatted text, Byte Notes asks whether to keep the formatting or paste plain text (or always keep / always plain, in Settings). Pasted HTML is cleaned to a small safe subset.
 - **Line numbers, line rules (ruled paper), word wrap and horizontal margin**, each one a separate setting. Line numbers follow wrapped lines, and word wrap is on by default.
-- **Line spacing** from 1.0 to 3.0 in Settings › Appearance.
+- **Line spacing** from 1.0 to 3.0 in Settings › Appearance. Ruled lines and dots always follow the text rows, on every platform.
 - **Photos anywhere.** Paste or drag images onto the canvas and place them freely. Bring to front, send to back, download or remove them.
 - **File attachments** of any type, stored with the note.
-- **Reminders.** Use `/remind` (TR: `/hatirlat`) for one-time, daily, weekly or monthly notifications.
+- **Reminders and calendar.** Use `/remind` (TR: `/hatirlat`) for one-time, daily, weekly or monthly notifications. The **Calendar** section in the sidebar shows upcoming reminders and lets you add your own with a repeat interval (every N days, weeks, months or years) and an optional alarm. Reminders sync with your notes.
 - **Created / Modified dates** in the bottom-left corner. Created never changes. Modified updates only on real edits. On the right side, live telemetry shows encoding, size, lines and words.
 - **Turkish-safe saving of script files.** `.reg` is saved as UTF-16 LE with BOM, `.ps1` as UTF-8 with BOM, and `.bat`/`.cmd` as UTF-8 with `chcp 65001`.
 
 ### Organizing notes
 
-- **Sidebar with nested groups**, pinned notes, archive and trash (restore, delete forever, empty trash).
+- **Sidebar with nested groups**, pinned notes, archive and trash (restore, delete forever, empty trash). The order you drag notes and groups into syncs to your other devices.
+- **Colors** for notes and groups (right-click › Color), shown in the sidebar.
+- **Card view.** Switch the workspace to a grid of note cards with a short preview of each note.
 - **Tags** with suggestions. Tags sync to the cloud. Sync-service badges show the provider name (GoogleDrive, Notion…) after launch and settle to a short **Sync** label 30 seconds later.
 - **Compact tabs mode.** Drag the sidebar edge narrow to turn it into vertical tabs. Hover the left edge to peek at the collapsed sidebar.
 - **Back / forward history** between notes.
@@ -112,6 +120,7 @@ A built-in, local-only diff workspace.
 - **Per-note style window.** Change the color, font and background of a single note without opening Settings. Note text color is separate from the UI button colors.
 - **Six offline fonts** shown live in the picker (Aptos, Caveat, Inter, Plus Jakarta Sans, JetBrains Mono, Newsreader), plus any installed font by name. No font CDN calls.
 - Adjustable font size, line height and editor width, and three levels of animation intensity (full, subtle, off).
+- **Defaults on a fresh install:** System theme, White background, font size 15, line spacing 1.7, horizontal margin 15, acrylic blur 30 and opacity 75 %, custom background opacity 50 %, line/dot opacity 15 %, widget opacity 85 % and widget text size 15.
 - **Responsive top bar.** On narrow screens the buttons collapse into a `⋯` menu, which closes by itself after 5 seconds.
 - **Bilingual UI** in English and Turkish. On first launch the language follows the system language.
 
@@ -148,6 +157,7 @@ A built-in, local-only diff workspace.
 - **Launch on Windows startup** in a normal, minimized or tray-hidden window.
 - **Global hotkey** to show or hide Byte Notes from anywhere.
 - **Default editor role.** Register Byte Notes per user (no admin needed) for `.txt`, `.json`, `.xml`, `.md`, `.bat`, `.cmd`, `.ps1` and `.reg`. Files opened from Explorer can stay in the Local group or show only for the session.
+- **Command lines in notes** (`/cmd`, `/bat`, `/ps1`, `/run`) run from their ▶ button; see *Writing & editing*.
 - **Run scripts** from the right-click menu: `.ps1` in PowerShell, `.bat`/`.cmd` in CMD, and `.reg` into the Registry Editor after a confirmation. *Open File Location* is also available.
 - Notes are stored in a real **OpenXML workbook** (`Notes.xlsx`) that you can open in Excel.
 - **Reset App** wipes all local data and sign-ins in one click.
@@ -163,7 +173,7 @@ A built-in, local-only diff workspace.
 
 ## Privacy & security
 
-- **No Byte Notes server.** The app talks only to Google APIs, and only when you turn on Google Sync.
+- **No Byte Notes server.** The app talks to Google APIs only when you turn on Google Sync. Two optional commands make their own requests, only when you use them: `/weather` asks Open-Meteo for the chosen coordinates, and `/search` sends the query to the Google Gemini API with your own key.
 - **Least-privilege Google scopes:** `openid`, `email`, `profile` and `drive.file`. Byte Notes can see only the files it created, so your `ByteNotes` folder and Sheet stay private to your account. The Drive permissions API is used only by *Share & co-edit*, and only to give **one named Google account** edit access to that one shared note's spreadsheet; nothing is ever made public or link-shared. The Sheets scope (`spreadsheets`) is requested only after you share or join a co-edited note, because opening a sheet someone else created needs it.
 - **OAuth 2.0 with PKCE and a random 128-bit `state` value** checked on web, desktop loopback and Android callbacks to block CSRF.
 - **Protected tokens.** The web app keeps tokens only in `sessionStorage`, never in `localStorage`. The Windows app encrypts them with Windows DPAPI (CurrentUser).
@@ -240,9 +250,10 @@ web/                 Source of the web app
                        backgrounds, widgets, plugins, parsers, search, i18n, bridge
 desktop/             Windows app (.NET 10 WinForms + WebView2): window, tray, widgets, XLSX storage
 android/             Android app (Java WebView + home-screen widget)
-scripts/             build.py, bundle_fonts.py, icon generation
-tests/               verify_app.py, e2e_google_drive.py
-index.html           Built single-file app (served by GitHub Pages)
+assets/              App icon source (simge_source.png.b64) and icon.png; build.py makes every icon from it
+scripts/             build.py (single-file app + all icons), bundle_fonts.py
+tests/               verify_app.py, e2e_google_drive.py, sync and shared-note tests
+index.html           Built single-file app (made by build.py, not kept in git; CI builds it for Pages)
 ```
 
 ## License
@@ -283,8 +294,10 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 - [Web sürümü](https://egegurkan.github.io/ByteNotes/)
 
 **Öne çıkanlar:**
-- **Yazma:** `/` komutları (kod, yapılacak, başlık, tarih, tablo, `/hatirlat` hatırlatıcı), `.json` `.xml` `.md` `.bat` `.cmd` `.ps1` `.reg` için renklendirme, satır numarası, fotoğraf ve dosya ekleme.
-- **Düzen:** iç içe gruplar, sabitleme, etiket, arşiv, çöp kutusu, sekme görünümü ve arama.
+- **Yazma:** `/` komutları (kod, yapılacak, başlık, tarih, emoji, tablo, `/hatirlat` hatırlatıcı), `.json` `.xml` `.md` `.bat` `.cmd` `.ps1` `.reg` için renklendirme, satır numarası, fotoğraf ve dosya ekleme.
+- **Komutlar:** `/cmd`, `/bat`, `/ps1` ve `/run` satırları Windows uygulamasında ▶ ile çalışır. `/run` Win+R gibidir ve tam yol verilen bir `.exe`'yi de açar (ör. `/run C:\Program Files\Uygulama\app.exe`). `/hesap` dört işlem yapar, `/hava` anlık hava durumunu gösterir (Open-Meteo). `/ara` (`/search`) Google Arama sonuçlarının Gemini ile hazırlanan kısa özetini satırın altına yazar; *Ayarlar › Genel › Yapay Zekâ Arama* bölümüne ücretsiz bir Gemini API anahtarı girilmesi gerekir, anahtar yalnızca o cihazda kalır.
+- **Kilit:** not metni parolayla şifrelenir (AES-GCM). İkinci açılıştan itibaren "Bu oturumda tekrar sorma" seçilebilir.
+- **Düzen:** iç içe gruplar, sabitleme, renkler, etiket, arşiv, çöp kutusu, kart görünümü, sekme görünümü, arama ve takvim. Sürükleyerek verilen sıra diğer cihazlara da eşitlenir.
 - **Office:** `.docx`, `.doc`, `.xlsx`, `.xls`, `.csv` ve `.tsv` açma. Çok sayfalı tablo (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`). `.docx`, `.xlsx` ve `.csv` olarak dışa aktarma.
 - **Karşılaştır:** not, dosya ve klasör karşılaştırma (satır ve kelime farkı, SHA-256), iki yöne aktarma ve geri alma.
 - **Görünüm:** Sistem, Açık, Koyu ve OLED temalar. Kâğıt, Akrilik, özel resim, animasyonlu mevsimler ve Matrix arka planları. Nota özel stil ve 6 çevrimdışı yazı tipi.

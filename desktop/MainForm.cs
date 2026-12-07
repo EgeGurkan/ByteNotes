@@ -497,6 +497,54 @@ public sealed class MainForm : Form
         _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { @event = eventName, data }));
     }
 
+    /// <summary>
+    /// /run line: finds the file or folder the line starts with, so
+    /// C:\Program Files\App\app.exe --flag, "D:\My Tools\x.exe" arg and %LOCALAPPDATA%\x\y.exe all work.
+    /// Anything that is not a path on disk goes to the shell like the Run box (notepad, https://…, ms-settings:).
+    /// </summary>
+    internal static void StartRunLine(string line, string home)
+    {
+        line = (line ?? "").Trim();
+        if (line.Length == 0) throw new InvalidOperationException("Empty command.");
+        string target, args;
+        if (line[0] == '"')
+        {
+            var close = line.IndexOf('"', 1);
+            target = close > 0 ? line.Substring(1, close - 1) : line.Trim('"');
+            args = close > 0 ? line.Substring(close + 1).Trim() : "";
+        }
+        else
+        {
+            target = line; args = "";
+            // Longest prefix (cut at spaces) that exists on disk wins, so unquoted paths with spaces work
+            var cuts = new List<int> { line.Length };
+            for (int i = line.Length - 1; i > 0; i--) if (line[i] == ' ' && line[i - 1] != ' ') cuts.Add(i);
+            var found = false;
+            foreach (var cut in cuts)
+            {
+                var candidate = Environment.ExpandEnvironmentVariables(line.Substring(0, cut).Trim());
+                if (File.Exists(candidate) || Directory.Exists(candidate)) { target = line.Substring(0, cut).Trim(); args = line.Substring(cut).Trim(); found = true; break; }
+            }
+            if (!found)
+            {
+                var sp = line.IndexOf(' ');
+                if (sp > 0 && !line.Contains("://")) { target = line.Substring(0, sp); args = line.Substring(sp + 1).Trim(); }
+            }
+        }
+        target = Environment.ExpandEnvironmentVariables(target.Trim());
+        var looksLikePath = target.Length > 2 && (target[1] == ':' || target.StartsWith("\\\\") || target.Contains('\\'));
+        if (looksLikePath && !File.Exists(target) && !Directory.Exists(target))
+            throw new FileNotFoundException("Not found: " + target);
+        var psi = new ProcessStartInfo(target, args) { UseShellExecute = true, WorkingDirectory = home };
+        if (File.Exists(target)) psi.WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(target)) ?? home;
+        try { Process.Start(psi); }
+        catch (System.ComponentModel.Win32Exception) when (!looksLikePath)
+        {
+            // Last resort: the shell's own "start" (built-in names such as ms-settings: aliases)
+            Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" {line}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home });
+        }
+    }
+
     private void SendBridgeReply(string id, bool ok, object? data = null, string? error = null)
     {
         if (_webView.CoreWebView2 == null) return;
@@ -1024,9 +1072,10 @@ public sealed class MainForm : Form
                         }
                         else if (kind == "run")
                         {
-                            // Like Start > Run: hand the line to the shell's "start" (programs, paths, URLs, ms-settings:)
+                            // Like Start > Run: a full path to an .exe (spaces and quotes allowed, arguments after it),
+                            // a folder, a document, a program on PATH, a URL or ms-settings:
                             var line = command.Split('\n')[0].Trim();
-                            Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" {line}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home });
+                            StartRunLine(line, home);
                         }
                         else { SendBridgeReply(id, false, null, "Unknown command type."); break; }
                         SendBridgeReply(id, true, new { ok = true });

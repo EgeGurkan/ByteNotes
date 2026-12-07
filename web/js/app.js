@@ -123,7 +123,8 @@
       onRunCommand: (cmd) => runNoteCommand(cmd),
       onOpenWeather: (insert) => openWeatherSearch(insert),
       onWeatherChip: (lat, lon) => weatherChip(lat, lon),
-      onChipAction: (chip) => handleInlineChip(chip)
+      onChipAction: (chip) => handleInlineChip(chip),
+      onSearchState: (q) => ({ loading: aiSearchPending.has(String(q || '').trim().toLowerCase()) })
     });
     if (global.BN_RICH) {
       global.BN_RICH.init({
@@ -2141,7 +2142,112 @@
     } else if (chip.type === 'weather') {
       fetchWeather(weatherKey(chip.lat, chip.lon), chip.lat, chip.lon);
       global.BN_EDITOR.refreshCommandButtons();
+    } else if (chip.type === 'search') {
+      runAiSearch(chip.value, chip.lineEnd);
     }
+  }
+
+  // ------------------------------------------------------------------------
+  // /search: AI summary of a Google search (Gemini API + Google Search grounding)
+  // The key the user enters stays on this device only (never synced, never sent anywhere else).
+  // ------------------------------------------------------------------------
+  const AI_SEARCH_KEY = 'bn_ai_search_key', AI_SEARCH_MODEL = 'bn_ai_search_model', AI_SEARCH_DEFAULT_MODEL = 'gemini-flash-latest';
+  const aiSearchPending = new Set();
+  function aiSearchConfig() {
+    let key = '', model = '';
+    try { key = global.localStorage.getItem(AI_SEARCH_KEY) || ''; model = global.localStorage.getItem(AI_SEARCH_MODEL) || ''; } catch (_) {}
+    return { key: key.trim(), model: (model.trim() || AI_SEARCH_DEFAULT_MODEL).replace(/^models\//, '') };
+  }
+  function openLinkExternal(url) {
+    if (global.BN_BRIDGE.isDesktop) { global.BN_BRIDGE.openExternalUrl(url).catch(() => {}); return; }
+    try { window.open(url, '_blank', 'noopener'); } catch (_) {}
+  }
+  // Gemini answers in Markdown; notes are plain text, so keep only bullets and line breaks
+  function aiTextToNote(md) {
+    return String(md || '').replace(/\r/g, '').split('\n').map((l) => l
+      .replace(/^\s{0,3}#{1,6}\s*/, '')
+      .replace(/^(\s*)[*+]\s+/, '$1- ')
+      .replace(/\*\*(.+?)\*\*/g, '$1').replace(/__(.+?)__/g, '$1')
+      .replace(/(^|[^*])\*(?!\s)([^*\n]+?)\*(?!\*)/g, '$1$2')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\s*\[(\d+(?:,\s*\d+)*)\]/g, '')
+      .replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  async function aiSearchRequest(query, cfg) {
+    const lang = global.BN_I18N.getLanguage() === 'tr' ? 'Turkish' : 'English';
+    const prompt = 'Search Google for the query below and write a short "AI Overview" style answer in ' + lang +
+      ': a 1-2 sentence direct answer first, then up to 5 short bullet points with the key facts. ' +
+      'No preamble, no closing remarks, plain text with "- " bullets, at most 150 words.\n\nQuery: ' + query;
+    const res = await global.BN_BRIDGE.httpFetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-goog-api-key': cfg.key },
+      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }] })
+    });
+    let j = null;
+    try { j = JSON.parse((res && res.body) || ''); } catch (_) {}
+    if (!res || !res.ok) {
+      const m = j && j.error && j.error.message;
+      throw new Error(m ? String(m).split('\n')[0].slice(0, 200) : 'HTTP ' + (res && res.status));
+    }
+    const cand = j && j.candidates && j.candidates[0];
+    const text = cand && cand.content && Array.isArray(cand.content.parts) ? cand.content.parts.map((p) => p.text || '').join('') : '';
+    if (!text.trim()) throw new Error(t('searchEmpty'));
+    const gm = (cand && cand.groundingMetadata) || {};
+    const seen = new Set(), sources = [];
+    (gm.groundingChunks || []).forEach((c) => {
+      const title = String((c.web && (c.web.title || c.web.domain)) || '').trim();
+      if (title && !seen.has(title.toLowerCase()) && sources.length < 5) { seen.add(title.toLowerCase()); sources.push(title); }
+    });
+    return { text: aiTextToNote(text), sources };
+  }
+  async function runAiSearch(query, lineEnd) {
+    const q = String(query || '').trim();
+    if (!q) return;
+    const id = q.toLowerCase();
+    if (aiSearchPending.has(id)) return;
+    const cfg = aiSearchConfig();
+    if (!cfg.key) {
+      showMiniPopup(t('appName'), t('searchNeedsKey'), 'info');
+      openSettingsModal('general');
+      setTimeout(() => { const el = $('aiSearchKeyInput'); if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); } }, 120);
+      return;
+    }
+    const noteId = (global.BN_STORAGE.getActiveNote() || {}).id;
+    aiSearchPending.add(id); global.BN_EDITOR.refreshCommandButtons();
+    try {
+      const out = await aiSearchRequest(q, cfg);
+      const active = global.BN_STORAGE.getActiveNote();
+      if (!active || active.id !== noteId) { showMiniPopup(t('appName'), t('searchNoteChanged'), 'info'); return; }
+      const ta = $('noteContentInput');
+      const v = ta ? ta.value : '';
+      // Find the "/search …" line again (the user may have kept typing): closest match to where it was
+      const re = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/gim;
+      let best = -1, m;
+      while ((m = re.exec(v))) {
+        if (m[1].trim().toLowerCase() !== id) continue;
+        const end = m.index + m[0].length;
+        if (best < 0 || Math.abs(end - (lineEnd || 0)) < Math.abs(best - (lineEnd || 0))) best = end;
+      }
+      if (best < 0) best = v.length;
+      const src = out.sources.length ? '\n' + t('searchSources') + ': ' + out.sources.join(' · ') : '';
+      global.BN_EDITOR.insertTextAt(best, '\n✨ ' + out.text + src + '\n');
+    } catch (err) {
+      showMiniPopup(t('searchFailedTitle'), (err && err.message) || String(err), 'error');
+    } finally {
+      aiSearchPending.delete(id); global.BN_EDITOR.refreshCommandButtons();
+    }
+  }
+  function renderAiSearchSettingsCard() {
+    const esc = global.BN_SEARCH.escapeHtml, cfg = aiSearchConfig();
+    return `<div class="setting-card"><div class="setting-row setting-row-stack-mobile"><div><div class="setting-label">🔎 ${esc(t('searchSettingsTitle'))}</div><div class="setting-desc">${esc(t('searchSettingsDesc'))}</div></div></div>` +
+      `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${esc(t('searchKeyLabel'))}</div><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><input id="aiSearchKeyInput" class="bn-input" type="password" autocomplete="off" spellcheck="false" style="min-width:220px;" placeholder="AIza…" value="${esc(cfg.key)}" /><button type="button" class="bn-btn sm" id="btnAiSearchGetKey">${esc(t('searchGetKey'))}</button></div></div>` +
+      `<div class="setting-row setting-row-stack-mobile"><div><div class="setting-label">${esc(t('searchModelLabel'))}</div><div class="setting-desc">${esc(t('searchModelDesc'))}</div></div><input id="aiSearchModelInput" class="bn-input" type="text" autocomplete="off" spellcheck="false" style="min-width:220px;" placeholder="${AI_SEARCH_DEFAULT_MODEL}" value="${esc(cfg.model === AI_SEARCH_DEFAULT_MODEL ? '' : cfg.model)}" /></div></div>`;
+  }
+  function bindAiSearchSettingsCard() {
+    const save = (k, v) => { try { if (v) global.localStorage.setItem(k, v); else global.localStorage.removeItem(k); } catch (_) {} };
+    if ($('aiSearchKeyInput')) $('aiSearchKeyInput').addEventListener('change', (e) => save(AI_SEARCH_KEY, e.target.value.trim()));
+    if ($('aiSearchModelInput')) $('aiSearchModelInput').addEventListener('change', (e) => save(AI_SEARCH_MODEL, e.target.value.trim()));
+    if ($('btnAiSearchGetKey')) $('btnAiSearchGetKey').addEventListener('click', () => openLinkExternal('https://aistudio.google.com/apikey'));
   }
   function openWeatherSearch(insert) {
     const esc = global.BN_SEARCH.escapeHtml;
@@ -4009,9 +4115,15 @@
   }
 
   function showMiniPopup(title, message, variant) {
+    // Never show a box with only a title: a missing message used to leave an empty popup
+    const msg = message == null ? '' : String(message).trim();
+    if (!msg || msg === 'undefined' || msg === 'null') { try { console.warn('[Byte Notes] popup without message skipped:', title); } catch (_) {} return; }
     const popup = $('syncPopup'), prog = $('syncPopupProgress'), secs = Math.max(1, Number(global.BN_STORAGE.getState().settings.syncErrorPopupSec) || 5);
-    $('syncPopupTitle').textContent = title; $('syncPopupMsg').textContent = message;
-    popup.classList.toggle('info', variant === 'info'); popup.classList.add('visible');
+    $('syncPopupTitle').textContent = String(title || t('appName')); $('syncPopupMsg').textContent = msg;
+    popup.classList.toggle('info', variant === 'info');
+    // Restart from hidden so the new text is painted in a fresh frame (Android WebView could keep the
+    // old, blank frame of the box when a second popup arrived while the first one was still open)
+    popup.classList.remove('visible'); void popup.offsetWidth; popup.classList.add('visible');
     prog.style.transition = 'none'; prog.style.transform = 'scaleX(1)';
     requestAnimationFrame(() => { prog.style.transition = `transform ${secs}s linear`; prog.style.transform = 'scaleX(0)'; });
     if (popupTimer) clearTimeout(popupTimer); popupTimer = setTimeout(hideMiniPopup, secs * 1000);
@@ -4285,8 +4397,10 @@
     body.innerHTML = `<div class="setting-card"><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('themeLabel')}</div><div class="segmented">${['system', 'light', 'dark', 'oled'].map((th) => `<button type="button" class="${s.theme === th ? 'active' : ''}" data-theme-pick="${th}">${t('theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('languageLabel')}</div><div class="segmented"><button type="button" class="${s.language === 'en' ? 'active' : ''}" data-lang-pick="en">English (EN)</button><button type="button" class="${s.language === 'tr' ? 'active' : ''}" data-lang-pick="tr">Türkçe (TR)</button></div></div><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('animLabel')}</div><div class="segmented">${['full', 'subtle', 'off'].map((a) => `<button type="button" class="${s.animationIntensity === a ? 'active' : ''}" data-anim-pick="${a}">${t('anim' + a[0].toUpperCase() + a.slice(1))}</button>`).join('')}</div></div></div>` +
       (isDesk ? `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('alwaysOnTopLabel')}</div><div class="setting-desc">${t('alwaysOnTopDesc')}</div></div><label class="toggle"><input id="chkAlwaysTop" type="checkbox" ${s.alwaysOnTop ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>` : '') +
       renderEmailSettingsCard(s) +
+      renderAiSearchSettingsCard() +
       renderWidgetSettingsCard();
     bindWidgetSettingsCard(body, () => renderSettingsGeneral(body));
+    bindAiSearchSettingsCard();
     body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
     body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(); }));
     body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));

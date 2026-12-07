@@ -5,7 +5,7 @@ Decodes assets/simge_source.png.b64 via Pillow (CI) or PySide6.QtGui.QImage (loc
   - Windows multi-size desktop/Assets/ByteNotes.ico (16..256 PNG-in-ICO)
   - Web embedded <link rel="icon"> in index.html
   - Android mipmap-{mdpi..xxxhdpi}/ic_launcher.png & ic_launcher_round.png
-  - Android drawable-nodpi/ic_launcher_simge.png (192px with ~18% #f5f3e7 safe-zone inset)
+  - Android drawable-nodpi/ic_launcher_simge.png (192px with ~18% #f6f0e4 safe-zone inset)
 """
 import base64
 import io
@@ -85,11 +85,11 @@ def _render_icons_pillow(src_png: bytes) -> tuple[dict[int, bytes], dict[int, by
         out.save(buf, format="PNG", optimize=True)
         rounds[s] = buf.getvalue()
 
-    # Adaptive foreground 192x192 with ~18% #f5f3e7 safe-zone inset
+    # Adaptive foreground 192x192 with ~18% #f6f0e4 safe-zone inset
     fg_size = 192
     inset = int(round(fg_size * 0.18))
     inner = fg_size - 2 * inset
-    fg = Image.new("RGBA", (fg_size, fg_size), (0xF5, 0xF3, 0xE7, 255))
+    fg = Image.new("RGBA", (fg_size, fg_size), (0xF6, 0xF0, 0xE4, 255))
     fg.paste(base.resize((inner, inner), Image.Resampling.LANCZOS), (inset, inset), base.resize((inner, inner), Image.Resampling.LANCZOS))
     fg_buf = io.BytesIO()
     fg.save(fg_buf, format="PNG", optimize=True)
@@ -131,12 +131,12 @@ def _render_icons_pyside(src_png: bytes) -> tuple[dict[int, bytes], dict[int, by
         p.end()
         rounds[s] = to_png(out)
 
-    # Adaptive foreground 192x192 with ~18% #f5f3e7 safe-zone inset
+    # Adaptive foreground 192x192 with ~18% #f6f0e4 safe-zone inset
     fg_size = 192
     inset = int(round(fg_size * 0.18))
     inner = fg_size - 2 * inset
     fg = QImage(fg_size, fg_size, QImage.Format.Format_ARGB32)
-    fg.fill(QColor(0xF5, 0xF3, 0xE7, 255))
+    fg.fill(QColor(0xF6, 0xF0, 0xE4, 255))
     p = QPainter(fg)
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
     p.drawImage(inset, inset, base.scaled(inner, inner, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
@@ -173,6 +173,8 @@ def generate_platform_icons(squares: dict[int, bytes], rounds: dict[int, bytes],
     ico_bytes = build_ico_bytes(squares)
     ico_path.write_bytes(ico_bytes)
     print(f"[build] wrote {ico_path} ({len(ico_bytes):,} bytes)")
+    # 256 px copy for the README header
+    (ROOT / "assets" / "icon.png").write_bytes(squares[256])
 
     res_dir = ROOT / "android" / "app" / "src" / "main" / "res"
     if res_dir.exists():

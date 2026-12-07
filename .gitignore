@@ -19,3 +19,7 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+# Build outputs (scripts/build.py makes them; CI rebuilds them)
+/index.html
+desktop/Assets/index.html
+android/app/src/main/assets/index.html

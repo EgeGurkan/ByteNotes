@@ -24,10 +24,13 @@
     { id: 'run', trigger: '/run', aliases: ['/calistir'], labelKey: 'slashRun', insert: '/run ', cursorOffset: 0 },
     // Live chips: "/calc 12*(3+4)" shows "= 42"; "/weather Place @lat,lon" shows the current weather
     { id: 'calc', trigger: '/calc', aliases: ['/hesap'], labelKey: 'slashCalc', insert: '/calc ', cursorOffset: 0 },
-    { id: 'weather', trigger: '/weather', aliases: ['/hava'], labelKey: 'slashWeather', action: 'weather' }
+    { id: 'weather', trigger: '/weather', aliases: ['/hava'], labelKey: 'slashWeather', action: 'weather' },
+    // "/search question" + Enter (or the 🔎 chip): an AI summary of a Google search is written under the line
+    { id: 'search', trigger: '/search', aliases: ['/ara'], labelKey: 'slashSearch', insert: '/search ', cursorOffset: 0 }
   ];
   const CMD_LINE_RE = /^[ \t]*\/(cmd|bat|ps1|run)(?:[ \t]+(.*))?$/i;
   const CALC_LINE_RE = /^[ \t]*\/calc[ \t]+(.+?)[ \t]*$/i;
+  const SEARCH_LINE_RE = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/i;
   const WEATHER_LINE_RE = /^[ \t]*\/weather[ \t]+(.+?)[ \t]+@(-?\d{1,3}(?:\.\d+)?),[ \t]*(-?\d{1,3}(?:\.\d+)?)[ \t]*$/i;
 
   // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
@@ -73,7 +76,7 @@
   }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
-  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
@@ -174,6 +177,7 @@
     onOpenWeather = callbacks && callbacks.onOpenWeather;
     onWeatherChip = callbacks && callbacks.onWeatherChip;
     onChipAction = callbacks && callbacks.onChipAction;
+    onSearchState = callbacks && callbacks.onSearchState;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -203,7 +207,7 @@
       const chip = e.target.closest('.inline-chip');
       if (chip) {
         e.preventDefault(); e.stopPropagation();
-        if (typeof onChipAction === 'function') onChipAction({ type: chip.dataset.type, value: chip.dataset.value || '', lat: chip.dataset.lat, lon: chip.dataset.lon });
+        if (typeof onChipAction === 'function') onChipAction({ type: chip.dataset.type, value: chip.dataset.value || '', lat: chip.dataset.lat, lon: chip.dataset.lon, lineEnd: chip.dataset.lineEnd != null ? Number(chip.dataset.lineEnd) : null });
         return;
       }
       const btn = e.target.closest('.cmd-run-btn');
@@ -411,6 +415,12 @@
           : { type: 'calc', pos: end, text: '= ' + formatCalc(v), value: String(v), title: t('calcCopyHint') });
         continue;
       }
+      m = SEARCH_LINE_RE.exec(line);
+      if (m) {
+        const st = typeof onSearchState === 'function' ? onSearchState(m[1]) : null;
+        out.push({ type: 'search', pos: end, value: m[1], lineEnd: end, text: st && st.loading ? t('searchLoading') : t('searchChip'), loading: !!(st && st.loading), title: t('searchChipHint') });
+        continue;
+      }
       m = WEATHER_LINE_RE.exec(line);
       if (m) {
         const lat = Number(m[2]), lon = Number(m[3]);
@@ -463,6 +473,7 @@
       el.dataset.type = ch.type;
       el.dataset.value = ch.value || '';
       if (ch.lat != null) { el.dataset.lat = ch.lat; el.dataset.lon = ch.lon; }
+      if (ch.lineEnd != null) el.dataset.lineEnd = String(ch.lineEnd);
       el.title = ch.title || '';
       el.textContent = ch.text;
       el.style.top = Math.round(c.y + Math.max(0, (c.lh - 22) / 2)) + 'px';
@@ -657,12 +668,37 @@
     autoResize(); renderMirror(); updateTelemetry();
     lastValueLength = textarea.value.length;
     if (newline) requestAnimationFrame(() => { updateCaretPosition(); triggerNewlineAnimation(); });
+    if (newline) maybeRunSearchLine();
     caretEl.classList.add('typing');
     if (typingTimer) clearTimeout(typingTimer);
     typingTimer = setTimeout(() => caretEl.classList.remove('typing'), 420);
     updateCaretPosition(); checkSlashTrigger();
     requestAnimationFrame(keepCaretClearOfFooter);
     if (typeof onContentChanged === 'function') onContentChanged(textarea.value);
+  }
+
+  // Enter at the end of a "/search …" line starts the search; the answer goes under that line
+  function maybeRunSearchLine() {
+    if (typeof onChipAction !== 'function' || activeCodeLang) return;
+    const pos = textarea.selectionStart;
+    if (pos !== textarea.selectionEnd || pos < 2 || textarea.value[pos - 1] !== '\n') return;
+    const v = textarea.value;
+    const lineEnd = pos - 1, lineStart = v.lastIndexOf('\n', lineEnd - 1) + 1;
+    const rest = v.slice(pos, (v.indexOf('\n', pos) + 1 || v.length + 1) - 1);
+    if (rest.trim()) return;
+    const m = SEARCH_LINE_RE.exec(v.slice(lineStart, lineEnd));
+    if (m) onChipAction({ type: 'search', value: m[1], lineEnd });
+  }
+
+  // Inserts text at a position without moving the caret the user is typing at
+  function insertTextAt(pos, str) {
+    if (!textarea || str == null) return;
+    const v = textarea.value, p = Math.max(0, Math.min(v.length, Number(pos) || 0)), s = String(str);
+    const a = textarea.selectionStart, b = textarea.selectionEnd, focused = document.activeElement === textarea;
+    textarea.value = v.slice(0, p) + s + v.slice(p);
+    const shift = (x) => (x >= p ? x + s.length : x);
+    if (focused) textarea.setSelectionRange(shift(a), shift(b));
+    handleInput();
   }
 
   function handleCaretMove() { updateCaretPosition(); checkSlashTrigger(); requestAnimationFrame(keepCaretClearOfFooter); }
@@ -965,5 +1001,5 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, refreshLineMetrics, getTextareaSelectionRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, refreshLineMetrics, getTextareaSelectionRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

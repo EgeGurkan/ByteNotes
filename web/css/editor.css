@@ -429,6 +429,9 @@ body.compact-ui .rich-format-bar button { min-width: 36px; height: 36px; font-si
 .inline-chip.bad { border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .inline-chip.loading { opacity: 0.6; }
 .weather-chip { border-color: color-mix(in srgb, #38bdf8 50%, transparent); background: color-mix(in srgb, #38bdf8 14%, var(--canvas-bg, rgba(0, 0, 0, 0.2))); }
+.search-chip { border-color: color-mix(in srgb, #a78bfa 55%, transparent); background: color-mix(in srgb, #a78bfa 14%, var(--canvas-bg, rgba(0, 0, 0, 0.2))); }
+.search-chip.loading { opacity: 0.75; animation: bnSearchPulse 1.1s ease-in-out infinite; }
+@keyframes bnSearchPulse { 50% { opacity: 0.45; } }
 .lock-gate-keep { justify-content: center; font-size: 12.5px; margin-top: 4px; }
 
 /* ---- Password-locked note gate ---- */
