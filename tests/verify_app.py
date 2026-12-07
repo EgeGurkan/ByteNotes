@@ -193,7 +193,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 33" in gradle_text, "android/app/build.gradle versionCode must be 33")
+    assert_true("versionCode 34" in gradle_text, "android/app/build.gradle versionCode must be 34")
     assert_true("theme: 'system'" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "lineHeight: 1.7," in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "defaultsV358" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8"), "3.5.8 defaults (system theme, white, 15 px, 1.7) missing")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
@@ -289,6 +289,14 @@ def run_tests() -> None:
     assert_true("on-prefix" in ed_js and "slashCmd: 'Komut'," in (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8"), "run button sits on the /cmd prefix; slash labels without notes")
     assert_true("o.oa = String(note.orderAt)" in gs3 and "2-order." in gs3 and "n.orderAt = orderAt" in st3, "note order must sync")
     assert_true("'Paylaş Ve Birlikte Düzenle…'" in (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8"), "share menu label must be Title Case")
+    # 3.6.0: note shortcuts, sidebar-order prev/next, bottom fade, pin + colour wheel in the menu, centred phone popup
+    i18n_360 = (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8")
+    assert_true("persistModeSession: 'Görüntüle'," in i18n_360, "local-file button must read only 'Görüntüle'")
+    assert_true("newNote: ['Alt+N']" in app_js3 and "deleteNote: ['Alt+Delete']" in app_js3 and "nextNote: ['Alt+ArrowRight', 'Alt+ArrowUp']" in app_js3 and "prevNote: ['Alt+ArrowLeft', 'Alt+ArrowDown']" in app_js3, "default note shortcuts")
+    assert_true("noteShortcutScope" in app_js3 and "!global.BN_BRIDGE.isAndroid" in app_js3 and "renderShortcutSettingsCard" in app_js3, "shortcuts: sidebar scope, not on Android, editable in Settings")
+    assert_true("goToAdjacentNote(-1)" in app_js3 and "sidebarNoteSequence" in app_js3, "prev/next buttons follow the sidebar order")
+    assert_true('data-cact="pin"' in app_js3 and "openColorWheel" in app_js3 and "ctx-swatch picker" in app_js3, "pin entry + colour wheel in the note menu")
+    assert_true("--fade-b-to" in ed_css_356 and "conic-gradient" in lay_css_356 and "margin: 0 auto;" in (ROOT / "web" / "css" / "modals.css").read_text(encoding="utf-8"), "bottom fade, colour wheel swatch, centred phone popup")
     # 3.5.9: no empty popups, /search (Gemini + Google Search grounding), /run with full exe paths, new icon
     assert_true("popup without message skipped" in app_js3 and "backdrop-filter: blur(16px)" not in (ROOT / "web" / "css" / "modals.css").read_text(encoding="utf-8"), "mini popup must never show an empty message")
     assert_true("{ id: 'search', trigger: '/search'" in ed_js and "SEARCH_LINE_RE" in ed_js and "maybeRunSearchLine" in ed_js and "insertTextAt" in ed_js, "/search slash entry + Enter trigger missing")

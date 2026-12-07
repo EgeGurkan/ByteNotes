@@ -198,6 +198,12 @@ A built-in, local-only diff workspace.
 | `Ctrl` + `\` | Show / hide sidebar |
 | `/` | Slash command menu |
 | `Delete` / `Backspace` | Move the selected note to trash (in the sidebar) |
+| `Alt` + `N` | New note |
+| `Alt` + `Del` | Move the selected note to trash |
+| `Alt` + `→` or `Alt` + `↑` | Next note in sidebar order |
+| `Alt` + `←` or `Alt` + `↓` | Previous note in sidebar order |
+
+The `Alt` shortcuts work in the Windows app and in browsers while the sidebar is in use (your last click was in the sidebar, not inside the note). Change them in *Settings › General › Keyboard Shortcuts*. The ← → buttons at the top of the sidebar also follow the sidebar order.
 | Custom global hotkey | Show / hide the Windows app from anywhere |
 
 ## Google Sync setup

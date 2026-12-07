@@ -12,9 +12,13 @@
   /* Text scrolling up under the floating topbar (sidebar toggle, title, action buttons) fades out
      instead of running into them: invisible behind the buttons, fully visible from the title line down */
   --fade-from: calc(34px + var(--safe-top, 0px)); --fade-to: calc(50px + var(--safe-top, 0px));
-  -webkit-mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to));
-  mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to));
+  /* Same at the bottom: text fades out before it reaches the dates / format line */
+  --fade-b-from: calc(26px + var(--safe-bottom, 0px)); --fade-b-to: calc(44px + var(--safe-bottom, 0px));
+  -webkit-mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to), #000 calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
+  mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to), #000 calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
 }
+/* Phones: dates and format line can sit on two rows */
+.canvas-pane:has(.canvas-dates.dates-stacked) .editor-scroll { --fade-b-from: calc(54px + var(--safe-bottom, 0px)); --fade-b-to: calc(72px + var(--safe-bottom, 0px)); }
 .editor-scroll.note-switching { opacity: 0; transform: translateY(4px); }
 .editor-scroll::-webkit-scrollbar { width: 6px; background: transparent; }
 .editor-scroll::-webkit-scrollbar-track { background: transparent; }

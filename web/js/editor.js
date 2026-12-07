@@ -588,7 +588,8 @@
   // Phone layouts: the date + format footer floats over the bottom of the canvas. Keep the line
   // being edited scrolled above it, so the caret and the footer text never sit on top of each other.
   function keepCaretClearOfFooter() {
-    if (!textarea || document.activeElement !== textarea || !document.body.classList.contains('compact-ui')) return;
+    // The bottom of the note fades out (CSS mask) above the dates line: keep the caret line above that fade
+    if (!textarea || document.activeElement !== textarea) return;
     const scroller = document.getElementById('editorScroll');
     if (!scroller) return;
     let footerTop = Infinity;
@@ -600,10 +601,12 @@
     });
     const vv = window.visualViewport;
     if (vv) footerTop = Math.min(footerTop, vv.offsetTop + vv.height - 4);
+    const sr = scroller.getBoundingClientRect();
+    footerTop = Math.min(footerTop, sr.bottom - 24);
     if (!isFinite(footerTop)) return;
     const c = measureCaretCoords(textarea.selectionEnd || 0);
     const caretBottom = textarea.getBoundingClientRect().top + c.y + c.lh;
-    const overlap = caretBottom - (footerTop - 8);
+    const overlap = caretBottom - (footerTop - 22);
     if (overlap > 0) scroller.scrollTop += Math.ceil(overlap);
   }
 

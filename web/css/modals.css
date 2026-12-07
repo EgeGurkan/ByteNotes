@@ -618,6 +618,13 @@
   transform-origin: left center;
 }
 .sync-popup.info .sync-popup-progress { background: var(--accent); }
+/* Phones: centred at the bottom of the screen */
+body.compact-ui .sync-popup,
+body.is-android .sync-popup {
+  left: 0; right: 0; margin: 0 auto;
+  bottom: calc(14px + var(--safe-bottom, 0px));
+  width: min(360px, calc(100vw - 28px)); max-width: none;
+}
 
 @media (max-width: 680px) {
   .modal-dialog.settings-fixed {

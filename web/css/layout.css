@@ -783,6 +783,24 @@ body.compact-ui .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bot
   background: linear-gradient(135deg, transparent 44%, var(--danger) 44%, var(--danger) 56%, transparent 56%);
 }
 .context-menu .ctx-swatch.none:hover { background: linear-gradient(135deg, transparent 44%, var(--danger) 44%, var(--danger) 56%, transparent 56%); }
+/* Last swatch: a multi-colour wheel that opens the colour picker (shows the custom colour in its centre once used) */
+.context-menu .ctx-swatch.picker,
+.context-menu .ctx-swatch.picker:hover {
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  background:
+    radial-gradient(circle, var(--tint, transparent) 0 34%, transparent 36%),
+    conic-gradient(#ef4444, #f97316, #eab308, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444);
+}
+
+/* Settings: keyboard shortcut slots */
+.sc-slots { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.sc-slot { display: inline-flex; align-items: center; gap: 2px; }
+.sc-key { min-width: 92px; font-family: var(--font-mono); font-size: 12px; justify-content: center; }
+.sc-key.empty { opacity: 0.6; font-family: inherit; }
+.sc-key.recording { border-color: var(--accent); color: var(--accent); animation: bnScPulse 1.1s ease-in-out infinite; }
+@keyframes bnScPulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); } }
+.sc-clear { border: none; background: transparent; color: var(--text-muted, inherit); opacity: 0.6; cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; }
+.sc-clear:hover { opacity: 1; color: var(--danger); }
 
 /* Sidebar footer: settings + view toggle on the left */
 .sidebar-footer-left { display: flex; align-items: center; gap: 2px; }

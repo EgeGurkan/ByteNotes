@@ -221,8 +221,9 @@
     $('sidebarDragArea').addEventListener('mousedown', (e) => { if (!e.target.closest('button') && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.windowAction('drag'); });
     $('canvasTopbar').addEventListener('mousedown', (e) => { if (!e.target.closest('button') && !e.target.closest('.editor-search-bar') && global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.windowAction('drag'); });
 
-    $('btnNavBack').addEventListener('click', () => { if (global.BN_STORAGE.goBack()) { renderSidebar(); loadActiveNoteIntoEditor(true); } });
-    $('btnNavForward').addEventListener('click', () => { if (global.BN_STORAGE.goForward()) { renderSidebar(); loadActiveNoteIntoEditor(true); } });
+    // Previous / next follow the order of the notes in the sidebar
+    $('btnNavBack').addEventListener('click', () => goToAdjacentNote(-1));
+    $('btnNavForward').addEventListener('click', () => goToAdjacentNote(1));
     $('btnSyncNow').addEventListener('click', () => {
       const st = global.BN_STORAGE.getState();
       const hasPlugin = Object.values(st.plugins || {}).some((p) => p && p.enabled && (p.token || p.folderPath));
@@ -443,6 +444,14 @@
     });
 
     window.addEventListener('keydown', handleGlobalKeyDown);
+    // Note shortcuts (Alt+N, Alt+Del, Alt+arrows): capture phase, before the editor sees the keys
+    window.addEventListener('keydown', handleNoteShortcuts, true);
+    document.addEventListener('pointerdown', (e) => {
+      const el = e.target && e.target.closest ? e.target : null;
+      if (!el) return;
+      if (el.closest('#sidebar')) noteShortcutScope = true;
+      else if (el.closest('#canvasPane')) noteShortcutScope = false;
+    }, true);
     bindExternalDropAndPaste();
     if (window.matchMedia) {
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -716,6 +725,142 @@
       return !['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file'].includes(type);
     }
     return false;
+  }
+
+  // ------------------------------------------------------------------------
+  // Note shortcuts: Windows app and browsers only (not the Android app). They work while the
+  // sidebar is "in use" (last click was in the sidebar), not while you are writing inside a note.
+  // ------------------------------------------------------------------------
+  const DEFAULT_NOTE_SHORTCUTS = {
+    newNote: ['Alt+N'],
+    deleteNote: ['Alt+Delete'],
+    nextNote: ['Alt+ArrowRight', 'Alt+ArrowUp'],
+    prevNote: ['Alt+ArrowLeft', 'Alt+ArrowDown']
+  };
+  const NOTE_SHORTCUT_ACTIONS = ['newNote', 'deleteNote', 'nextNote', 'prevNote'];
+  let noteShortcutScope = true, recordingShortcut = null;
+  function noteShortcutsSupported() { return !global.BN_BRIDGE.isAndroid; }
+  function getNoteShortcuts() {
+    const saved = global.BN_STORAGE.getState().settings.shortcuts || {};
+    const out = {};
+    NOTE_SHORTCUT_ACTIONS.forEach((a) => {
+      const v = Array.isArray(saved[a]) ? saved[a].filter((x) => typeof x === 'string' && x) : null;
+      out[a] = v || DEFAULT_NOTE_SHORTCUTS[a].slice();
+    });
+    return out;
+  }
+  function comboFromEvent(e) {
+    let key = e.key;
+    if (/^Key[A-Z]$/.test(e.code || '')) key = e.code.slice(3);
+    else if (/^Digit\d$/.test(e.code || '')) key = e.code.slice(5);
+    else if (key === ' ') key = 'Space';
+    else if (key && key.length === 1) key = key.toUpperCase();
+    if (!key || ['Control', 'Alt', 'Shift', 'Meta', 'AltGraph', 'OS'].includes(key)) return '';
+    return [e.ctrlKey ? 'Ctrl' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', e.metaKey ? 'Meta' : '', key].filter(Boolean).join('+');
+  }
+  function prettyCombo(c) {
+    const map = { ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', Delete: 'Del', Backspace: '⌫', Escape: 'Esc', Meta: global.navigator && /Mac/.test(global.navigator.platform || '') ? '⌘' : 'Win' };
+    return String(c || '').split('+').map((p) => map[p] || p).join(' + ');
+  }
+  function handleNoteShortcuts(e) {
+    if (recordingShortcut || recordingHotkey || !noteShortcutsSupported() || e.repeat && e.key.length === 1) return;
+    const combo = comboFromEvent(e);
+    if (!combo) return;
+    const sc = getNoteShortcuts();
+    const action = NOTE_SHORTCUT_ACTIONS.find((a) => sc[a].includes(combo));
+    if (!action) return;
+    // Not while writing in a note, not inside dialogs or other text fields
+    if (!noteShortcutScope || anyModalOpen() || global.BN_STORAGE.getActiveCompareJob()) return;
+    const tgt = e.target;
+    if (isEditableTarget(tgt) && !(tgt && (tgt.id === 'noteContentInput' || tgt.id === 'noteTitleInput' || tgt.id === 'richEditor' || (tgt.closest && tgt.closest('#richEditor'))))) return;
+    e.preventDefault(); e.stopPropagation();
+    closeContextMenu();
+    if (action === 'newNote') { noteShortcutScope = false; createAndOpenNewNote(); return; }
+    if (action === 'nextNote') { goToAdjacentNote(1); return; }
+    if (action === 'prevNote') { goToAdjacentNote(-1); return; }
+    if (action === 'deleteNote') {
+      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      const seq = sidebarNoteSequence(), i = seq.indexOf(n.id);
+      const nextId = seq[i + 1] || seq[i - 1] || null;
+      global.BN_STORAGE.moveNoteToTrash(n.id);
+      if (nextId && global.BN_STORAGE.getNoteById(nextId)) global.BN_STORAGE.selectNote(nextId, false);
+      renderSidebar(); loadActiveNoteIntoEditor(true);
+      if (document.activeElement && document.activeElement.blur && isEditableTarget(document.activeElement)) document.activeElement.blur();
+      showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
+      scheduleEditSync();
+    }
+  }
+  // Notes in the order the sidebar shows them (groups, pinned first, drag order, search filter)
+  function sidebarNoteSequence() {
+    const list = $('sidebarNotesList'); if (!list) return [];
+    const seen = new Set(), out = [];
+    list.querySelectorAll('[data-note-id]').forEach((el) => { const id = el.getAttribute('data-note-id'); if (id && !seen.has(id)) { seen.add(id); out.push(id); } });
+    return out;
+  }
+  function goToAdjacentNote(dir) {
+    const seq = sidebarNoteSequence(); if (!seq.length) return;
+    const cur = global.BN_STORAGE.getState().activeNoteId;
+    const i = seq.indexOf(cur);
+    const target = i < 0 ? seq[dir > 0 ? 0 : seq.length - 1] : seq[i + dir];
+    if (!target || target === cur) return;
+    const keepSidebar = isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed;
+    handleSelectNote(target).then(() => {
+      if (document.activeElement && isEditableTarget(document.activeElement) && noteShortcutScope) document.activeElement.blur();
+      const row = $('sidebarNotesList') && $('sidebarNotesList').querySelector(`[data-note-id="${target}"]`);
+      if (row && row.scrollIntoView && !keepSidebar) row.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function updateNoteNavButtons() {
+    const seq = sidebarNoteSequence(), cur = global.BN_STORAGE.getState().activeNoteId, i = seq.indexOf(cur);
+    $('btnNavBack').disabled = !seq.length || i === 0 || (i < 0 && !seq.length);
+    $('btnNavForward').disabled = !seq.length || (i >= 0 && i === seq.length - 1);
+  }
+  function renderShortcutSettingsCard() {
+    if (!noteShortcutsSupported()) return '';
+    const esc = global.BN_SEARCH.escapeHtml, sc = getNoteShortcuts();
+    const rows = NOTE_SHORTCUT_ACTIONS.map((a) => {
+      const slots = [0, 1].map((i) => {
+        const c = sc[a][i] || '';
+        const rec = recordingShortcut && recordingShortcut.action === a && recordingShortcut.slot === i;
+        return `<span class="sc-slot"><button type="button" class="bn-btn sm sc-key ${rec ? 'recording' : ''} ${c ? '' : 'empty'}" data-sc-rec="${a}:${i}">${esc(rec ? t('scPress') : (c ? prettyCombo(c) : t('scAdd')))}</button>${c && !rec ? `<button type="button" class="sc-clear" data-sc-clear="${a}:${i}" title="${esc(t('scClear'))}">×</button>` : ''}</span>`;
+      }).join('');
+      return `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${esc(t('sc_' + a))}</div><div class="sc-slots">${slots}</div></div>`;
+    }).join('');
+    return `<div class="setting-card" id="shortcutCard"><div class="setting-row setting-row-stack-mobile"><div><div class="setting-label">⌨️ ${esc(t('scTitle'))}</div><div class="setting-desc">${esc(t('scDesc'))}</div></div><button type="button" class="bn-btn sm" id="btnScReset">${esc(t('scReset'))}</button></div>${rows}<div class="setting-desc" id="scMsg"></div></div>`;
+  }
+  function bindShortcutSettingsCard(body, rerender) {
+    const card = body.querySelector('#shortcutCard'); if (!card) return;
+    const s = global.BN_STORAGE.getState().settings;
+    const save = (sc) => { s.shortcuts = sc; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); };
+    card.querySelectorAll('[data-sc-rec]').forEach((b) => b.addEventListener('click', () => {
+      const [action, slot] = b.getAttribute('data-sc-rec').split(':');
+      recordingShortcut = { action, slot: Number(slot) };
+      rerender();
+      const onKey = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (e.key === 'Escape') { finish(); return; }
+        const combo = comboFromEvent(e);
+        if (!combo) return; // wait for the full combination
+        const sc = getNoteShortcuts();
+        const clash = NOTE_SHORTCUT_ACTIONS.find((a) => sc[a].includes(combo) && !(a === action && sc[a][Number(slot)] === combo));
+        if (clash) NOTE_SHORTCUT_ACTIONS.forEach((a) => { sc[a] = sc[a].filter((x) => x !== combo); });
+        const list = sc[action].slice(0, 2);
+        list[Number(slot)] = combo;
+        sc[action] = list.filter(Boolean).filter((x, i, arr) => arr.indexOf(x) === i);
+        save(sc);
+        finish(clash && clash !== action ? t('scMoved', { key: prettyCombo(combo), action: t('sc_' + clash) }) : '');
+      };
+      const finish = (msg) => { window.removeEventListener('keydown', onKey, true); recordingShortcut = null; rerender(); const m = $('scMsg'); if (m && msg) m.textContent = msg; };
+      window.addEventListener('keydown', onKey, true);
+    }));
+    card.querySelectorAll('[data-sc-clear]').forEach((b) => b.addEventListener('click', () => {
+      const [action, slot] = b.getAttribute('data-sc-clear').split(':');
+      const sc = getNoteShortcuts();
+      sc[action] = sc[action].filter((_, i) => i !== Number(slot));
+      save(sc); rerender();
+    }));
+    const reset = card.querySelector('#btnScReset');
+    if (reset) reset.addEventListener('click', () => { save(JSON.parse(JSON.stringify(DEFAULT_NOTE_SHORTCUTS))); rerender(); });
   }
 
   function anyModalOpen() {
@@ -1004,15 +1149,33 @@
   // ------------------------------------------------------------------------
   // Note / group colors and the sidebar card view
   // ------------------------------------------------------------------------
+  // Named colors plus any custom "#rrggbb" picked with the color wheel ("gray" is kept for older notes)
   const NOTE_COLORS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'gray'];
-  const cleanColor = (c) => (NOTE_COLORS.includes(c) ? c : '');
-  const colorAttr = (c) => (cleanColor(c) ? ` data-color="${cleanColor(c)}"` : '');
+  const SWATCH_COLORS = NOTE_COLORS.filter((c) => c !== 'gray');
+  const isHexColor = (c) => /^#[0-9a-f]{6}$/i.test(String(c || ''));
+  const cleanColor = (c) => (NOTE_COLORS.includes(c) ? c : (isHexColor(c) ? String(c).toLowerCase() : ''));
+  const colorAttr = (c) => { const v = cleanColor(c); if (!v) return ''; return isHexColor(v) ? ` data-color="custom" style="--tint:${v}"` : ` data-color="${v}"`; };
   function colorSwatchesHtml(current, attr) {
     const cur = cleanColor(current);
+    const custom = cur && !SWATCH_COLORS.includes(cur);
     return `<div class="ctx-color-row" role="group" aria-label="${global.BN_SEARCH.escapeHtml(t('ctxColor'))}">` +
       `<button type="button" class="ctx-swatch none ${cur ? '' : 'sel'}" ${attr}="" title="${global.BN_SEARCH.escapeHtml(t('colorNone'))}"></button>` +
-      NOTE_COLORS.map((c) => `<button type="button" class="ctx-swatch ${cur === c ? 'sel' : ''}" data-color="${c}" ${attr}="${c}" title="${global.BN_SEARCH.escapeHtml(t('color' + c.charAt(0).toUpperCase() + c.slice(1)))}"></button>`).join('') +
+      SWATCH_COLORS.map((c) => `<button type="button" class="ctx-swatch ${cur === c ? 'sel' : ''}" data-color="${c}" ${attr}="${c}" title="${global.BN_SEARCH.escapeHtml(t('color' + c.charAt(0).toUpperCase() + c.slice(1)))}"></button>`).join('') +
+      `<button type="button" class="ctx-swatch picker ${custom ? 'sel' : ''}" data-color-pick="${attr}"${custom && isHexColor(cur) ? ` style="--tint:${cur}"` : ''} title="${global.BN_SEARCH.escapeHtml(t('colorCustom'))}"></button>` +
       `</div>`;
+  }
+  // Opens the system color picker; the input lives outside the context menu so it survives the menu closing
+  function openColorWheel(current, onPick) {
+    let inp = $('bnColorWheelInput');
+    if (!inp) {
+      inp = document.createElement('input');
+      inp.type = 'color'; inp.id = 'bnColorWheelInput'; inp.tabIndex = -1;
+      inp.style.cssText = 'position:fixed;left:50%;top:40%;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;';
+      document.body.appendChild(inp);
+    }
+    inp.value = isHexColor(current) ? current : ({ red: '#ef4444', orange: '#f97316', yellow: '#eab308', green: '#22c55e', teal: '#14b8a6', blue: '#3b82f6', purple: '#a855f7', pink: '#ec4899', gray: '#94a3b8' }[current] || '#3b82f6');
+    inp.onchange = () => { if (isHexColor(inp.value)) onPick(inp.value.toLowerCase()); };
+    try { if (typeof inp.showPicker === 'function') inp.showPicker(); else inp.click(); } catch (_) { inp.click(); }
   }
   function isCardsView() { return global.BN_STORAGE.getState().settings.sidebarView === 'cards'; }
   function applySidebarViewButton() {
@@ -1087,6 +1250,7 @@
         el.addEventListener('contextmenu', (ev) => openNoteContextMenu(ev, el.getAttribute('data-note-id')));
       });
       if ($('btnSidebarNewNote')) $('btnSidebarNewNote').addEventListener('click', () => createAndOpenNewNote());
+      updateNoteNavButtons();
       return;
     }
 
@@ -1172,8 +1336,7 @@
     listEl.innerHTML = html;
     bindSidebarTreeEvents(listEl);
 
-    $('btnNavBack').disabled = !global.BN_STORAGE.canGoBack();
-    $('btnNavForward').disabled = !global.BN_STORAGE.canGoForward();
+    updateNoteNavButtons();
   }
 
   function renderNoteListItem(note, snippetHtml, activeNoteId) {
@@ -3406,6 +3569,7 @@
     const anchorPos = { clientX: ev.clientX, clientY: ev.clientY };
 
     let html =
+      `<button type="button" data-cact="pin">📌 ${note.pinned ? t('tooltipUnpin') : t('tooltipPin')}</button>` +
       `<button type="button" data-cact="ren">✏️ ${t('ctxRenameNote')}</button>` +
       `<button type="button" data-cact="icon">✨ ${note.icon ? t('ctxChangeIcon') : t('ctxSetIcon')}</button>` +
       `<button type="button" data-cact="cmp">⇄ ${t('ctxCompare')}</button>` +
@@ -3443,12 +3607,23 @@
         scheduleEditSync();
       });
     });
+    menu.querySelectorAll('[data-color-pick]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeContextMenu();
+        openColorWheel(note.color, (hex) => { global.BN_STORAGE.updateNote(note.id, { color: hex }); renderSidebar(); scheduleEditSync(); });
+      });
+    });
     menu.querySelectorAll('[data-cact]').forEach((b) => {
       b.addEventListener('click', (e) => {
         e.stopPropagation();
         const act = b.getAttribute('data-cact');
         closeContextMenu();
-        if (act === 'ren') { openRenameNoteDialog(note); }
+        if (act === 'pin') {
+          global.BN_STORAGE.updateNote(note.id, { pinned: !note.pinned });
+          renderSidebar(); updateCanvasChips(); scheduleEditSync();
+        }
+        else if (act === 'ren') { openRenameNoteDialog(note); }
         else if (act === 'icon') {
           openIconPickerPopover(anchorPos, note.icon || '', (picked) => {
             global.BN_STORAGE.updateNote(note.id, { icon: picked }, { silentTimestamp: true });
@@ -3508,6 +3683,13 @@
         global.BN_STORAGE.setGroupColor(groupId, cleanColor(b.getAttribute('data-gcolor')));
         renderSidebar();
         scheduleEditSync();
+      });
+    });
+    menu.querySelectorAll('[data-color-pick]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeContextMenu();
+        openColorWheel(grp.color, (hex) => { global.BN_STORAGE.setGroupColor(groupId, hex); renderSidebar(); scheduleEditSync(); });
       });
     });
     menu.querySelectorAll('[data-gact]').forEach((b) => {
@@ -4397,9 +4579,11 @@
     body.innerHTML = `<div class="setting-card"><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('themeLabel')}</div><div class="segmented">${['system', 'light', 'dark', 'oled'].map((th) => `<button type="button" class="${s.theme === th ? 'active' : ''}" data-theme-pick="${th}">${t('theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('languageLabel')}</div><div class="segmented"><button type="button" class="${s.language === 'en' ? 'active' : ''}" data-lang-pick="en">English (EN)</button><button type="button" class="${s.language === 'tr' ? 'active' : ''}" data-lang-pick="tr">Türkçe (TR)</button></div></div><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('animLabel')}</div><div class="segmented">${['full', 'subtle', 'off'].map((a) => `<button type="button" class="${s.animationIntensity === a ? 'active' : ''}" data-anim-pick="${a}">${t('anim' + a[0].toUpperCase() + a.slice(1))}</button>`).join('')}</div></div></div>` +
       (isDesk ? `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('alwaysOnTopLabel')}</div><div class="setting-desc">${t('alwaysOnTopDesc')}</div></div><label class="toggle"><input id="chkAlwaysTop" type="checkbox" ${s.alwaysOnTop ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>` : '') +
       renderEmailSettingsCard(s) +
+      renderShortcutSettingsCard() +
       renderAiSearchSettingsCard() +
       renderWidgetSettingsCard();
     bindWidgetSettingsCard(body, () => renderSettingsGeneral(body));
+    bindShortcutSettingsCard(body, () => { const y = body.scrollTop; renderSettingsGeneral(body); body.scrollTop = y; });
     bindAiSearchSettingsCard();
     body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
     body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(); }));
