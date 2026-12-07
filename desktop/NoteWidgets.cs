@@ -18,8 +18,8 @@ internal sealed class WidgetTheme
     public Color Fore = Color.FromArgb(232, 237, 243);
     public Color Muted = Color.FromArgb(154, 164, 178);
     public Color Border = Color.FromArgb(52, 58, 68);
-    public double Opacity = 0.96;
-    public float FontSize = 14f;
+    public double Opacity = 0.85;
+    public float FontSize = 15f;
     public bool ShowTitle = true;
     public string BgStyle = "acrylic";
     public string CustomBgBase64 = "";

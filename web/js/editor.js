@@ -356,8 +356,8 @@
   // settings), so the lines / dots stay under the text whatever the device does to the font.
   let rulePitch = '';
   function updateRulePitch() {
-    if (!textarea || !textarea.clientWidth) return;
-    const h = measureLogicalLineHeights(['x'])[0];
+    if (!textarea) return;
+    const h = measureLogicalLineHeights(['x'])[0]; // one short row: measurable even while a formatted note hides the textarea
     if (!(h > 4)) return;
     const v = h.toFixed(3) + 'px';
     if (v !== rulePitch) { rulePitch = v; document.documentElement.style.setProperty('--rule-pitch', v); }
@@ -433,7 +433,7 @@
     const width = textarea.clientWidth || 0;
     const frag = document.createDocumentFragment();
     const placed = [];
-    if (blocks.length) cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop());
+    if (blocks.length) { cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop()); cmdLayer.style.setProperty('--cmd-ink', getComputedStyle(textarea).color); }
     blocks.forEach((b, idx) => {
       // The button covers the "/cmd" prefix itself, so the command text follows it on the same row
       const a = measureCaretCoords(b.slash);
@@ -445,12 +445,14 @@
       btn.dataset.kind = b.kind;
       btn.title = t('cmdRunTitle', { kind: b.kind.toUpperCase() });
       btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><span>' + b.kind + '</span>';
-      const h = Math.round(Math.min(22, Math.max(18, a.lh * 0.78)));
+      const h = Math.round(Math.min(21, Math.max(17, a.lh * 0.72)));
       btn.style.height = h + 'px';
-      btn.style.top = Math.round(a.y + Math.max(0, (a.lh - h) / 2) - 1) + 'px';
+      btn.style.top = Math.round(a.y + Math.max(0, (a.lh - h) / 2) - 2) + 'px';
       const sameRow = Math.abs(z.y - a.y) < 2 && z.x > a.x;
-      btn.style.width = Math.round(sameRow ? Math.max(28, z.x - a.x + 4) : 40) + 'px';
-      placed.push({ btn, left: Math.max(0, Math.round(a.x - 2)) });
+      const pw = Math.round(sameRow ? Math.max(28, z.x - a.x + 3) : 40);
+      btn.style.width = pw + 'px';
+      if (pw < 36) btn.classList.add('tight'); // narrow prefixes (/run, small fonts): smaller label
+      placed.push({ btn, left: Math.max(0, Math.round(a.x - 3)) });
       frag.appendChild(btn);
     });
     chips.forEach((ch) => {

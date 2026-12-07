@@ -44,7 +44,7 @@
 
   /* Acrylic blur & opacity */
   --acrylic-blur: 28px;
-  --acrylic-opacity: 0.62;
+  --acrylic-opacity: 0.75;
 
   /* Active canvas styling (overridden dynamically by JS) */
   --canvas-bg: #ffffff;
@@ -52,8 +52,8 @@
   --canvas-muted: rgba(27, 31, 36, 0.46);
   --canvas-border: rgba(0, 0, 0, 0.08);
   --canvas-font: var(--font-ui);
-  --canvas-font-size: 16px;
-  --canvas-line-height: 1.72;
+  --canvas-font-size: 15px;
+  --canvas-line-height: 1.7;
   --canvas-max-width: 780px;
   --caret-color: #2563eb;
   --hl-bg: rgba(250, 204, 21, 0.36);

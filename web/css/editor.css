@@ -405,11 +405,16 @@ body.compact-ui .rich-format-bar button { min-width: 36px; height: 36px; font-si
 .cmd-run-btn.on-prefix {
   justify-content: center; gap: 1px; padding: 0 2px; overflow: hidden; white-space: nowrap;
   background: color-mix(in srgb, var(--accent) 24%, var(--cmd-cover, #1e2430));
+  /* Ink follows the note text colour, so it reads on white, paper and dark backgrounds alike */
+  color: color-mix(in srgb, var(--accent) 55%, var(--cmd-ink, currentColor));
 }
 .cmd-run-btn.on-prefix svg { width: 8px; height: 8px; flex-shrink: 0; }
 .cmd-run-btn.on-prefix span { font-size: 10px; line-height: 1; letter-spacing: -0.02em; }
 .cmd-run-btn.on-prefix:hover { transform: none; }
-.cmd-run-btn.on-prefix.unavailable { opacity: 1; filter: none; color: color-mix(in srgb, currentColor 55%, transparent); }
+.cmd-run-btn.on-prefix.tight { gap: 0; padding: 0 1px; }
+.cmd-run-btn.on-prefix.tight svg { width: 7px; height: 7px; }
+.cmd-run-btn.on-prefix.tight span { font-size: 8.5px; letter-spacing: -0.04em; }
+.cmd-run-btn.on-prefix.unavailable { opacity: 1; filter: none; color: color-mix(in srgb, var(--cmd-ink, currentColor) 60%, var(--cmd-cover, #1e2430)); border-color: color-mix(in srgb, var(--cmd-ink, currentColor) 30%, transparent); background: color-mix(in srgb, var(--cmd-ink, currentColor) 8%, var(--cmd-cover, #1e2430)); }
 .cmd-run-btn.on-prefix:hover { background: color-mix(in srgb, var(--accent) 38%, var(--cmd-cover, #1e2430)); }
 /* Inline result chips: /calc and /weather */
 .inline-chip {

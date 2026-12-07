@@ -505,7 +505,7 @@
       } else {
         customImgEl.style.backgroundImage = 'none';
       }
-      const op = Math.min(1, Math.max(0.05, Number(activeConfig.customBgOpacity != null ? activeConfig.customBgOpacity : 0.45)));
+      const op = Math.min(1, Math.max(0.05, Number(activeConfig.customBgOpacity != null ? activeConfig.customBgOpacity : 0.5)));
       document.documentElement.style.setProperty('--custom-bg-opacity', String(op));
       return;
     }

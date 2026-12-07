@@ -143,7 +143,7 @@ def run_tests() -> None:
 
     # Storage v3.1.0 defaults (Acrylic default, wordWrap/lineNumbers OFF, debounce 5s)
     storage_js = (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8")
-    assert_true("bgStyle: 'acrylic'" in storage_js, "Default canvas background must be acrylic")
+    assert_true("bgStyle: 'white'" in storage_js, "Default canvas background must be white")
     assert_true("showLineNumbers: false" in storage_js and "wordWrap: true" in storage_js and "wordWrapDefaultV2" in storage_js, "Line numbers default off; word wrap defaults ON (one-time migration wordWrapDefaultV2)")
     assert_true("syncDebounceSec: 5" in storage_js, "Default edit debounce must be 5s")
     assert_true("attachments: []" in storage_js and "reminders: []" in storage_js, "Attachments/reminders schema missing")
@@ -193,7 +193,8 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 31" in gradle_text, "android/app/build.gradle versionCode must be 31")
+    assert_true("versionCode 32" in gradle_text, "android/app/build.gradle versionCode must be 32")
+    assert_true("theme: 'system'" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "lineHeight: 1.7," in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "defaultsV358" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8"), "3.5.8 defaults (system theme, white, 15 px, 1.7) missing")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
     assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")

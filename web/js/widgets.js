@@ -6,7 +6,7 @@
 (function (global) {
   'use strict';
 
-  const DEFAULTS = { theme: 'app', opacity: 0.96, fontSize: 14, showTitle: true };
+  const DEFAULTS = { theme: 'app', opacity: 0.85, fontSize: 15, showTitle: true };
   const WIDGET_EDIT_LIMIT = 200000;
   let ctx = null;          // { t, openNote(id), resolveTheme(pref), openPicker(cb) }
   let lastSig = '';
@@ -50,7 +50,7 @@
     const customBgBase64 = (needCustomBg && global.BN_BACKGROUNDS)
       ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(g.customBgDataUrl, () => syncNow(true))
       : '';
-    const customBgOpacity = Math.min(1, Math.max(0.05, Number(g.customBgOpacity != null ? g.customBgOpacity : 0.45)));
+    const customBgOpacity = Math.min(1, Math.max(0.05, Number(g.customBgOpacity != null ? g.customBgOpacity : 0.5)));
     return Object.assign({
       mode,
       dark: p.dark !== undefined ? p.dark : mode !== 'light',

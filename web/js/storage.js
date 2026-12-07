@@ -58,7 +58,7 @@
       groups: defaultGroups(),
       settings: {
         language: detectDefaultLanguage(),
-        theme: 'dark',
+        theme: 'system',
         animationIntensity: 'full',
         alwaysOnTop: false,
         systemTray: true,
@@ -71,7 +71,7 @@
         showLineNumbers: false,
         showLineRules: false,
         lineRuleStyle: 'line', // 'line' | 'dots'
-        lineRuleOpacity: 0.14, // 0.05 .. 1 (share of the note text color)
+        lineRuleOpacity: 0.15, // 0.05 .. 1 (share of the note text color)
         wordWrap: true,
         wordWrapDefaultV2: true,
         pasteFormatMode: 'ask', // 'ask' | 'keep' | 'plain'
@@ -80,19 +80,19 @@
         syncIntervalMin: 1,
         syncErrorPopupSec: 5,
         email: { provider: 'gmail', customUrl: '', mode: 'text', format: 'txt', defaultTo: '' },
-        widget: { theme: 'app', opacity: 0.96, fontSize: 14, showTitle: true }, // 'app' follows the app theme
+        widget: { theme: 'app', opacity: 0.85, fontSize: 15, showTitle: true }, // 'app' follows the app theme
         globalStyle: {
-          bgStyle: 'acrylic',
+          bgStyle: 'white',
           fontFamily: "'Aptos', 'Inter', 'Segoe UI', sans-serif",
           fontColor: 'auto',
-          fontSize: 16,
-          lineHeight: 1.72,
+          fontSize: 15,
+          lineHeight: 1.7,
           maxWidth: 1120,
-          marginX: 16,
-          acrylicBlur: 28,
-          acrylicOpacity: 0.62,
+          marginX: 15,
+          acrylicBlur: 30,
+          acrylicOpacity: 0.75,
           customBgDataUrl: '',
-          customBgOpacity: 0.45,
+          customBgOpacity: 0.5,
           seasonalMode: 'auto'
         }
       },
@@ -175,6 +175,23 @@
     merged.settings.globalStyle = Object.assign({}, base.settings.globalStyle, (loaded.settings && loaded.settings.globalStyle) || {});
     merged.settings.email = Object.assign({}, base.settings.email, (loaded.settings && loaded.settings.email) || {});
     merged.settings.widget = Object.assign({}, base.settings.widget, (loaded.settings && loaded.settings.widget) || {});
+    // 3.5.8: new defaults. Existing installs take a new default only where the old default was never changed.
+    if (!merged.settings.defaultsV358) {
+      const s = merged.settings, gs = s.globalStyle, w = s.widget;
+      const swap = (obj, key, oldV, newV) => { if (obj[key] === oldV || obj[key] == null) obj[key] = newV; };
+      swap(s, 'theme', 'dark', 'system');
+      swap(s, 'lineRuleOpacity', 0.14, 0.15);
+      swap(gs, 'bgStyle', 'acrylic', 'white');
+      swap(gs, 'fontSize', 16, 15);
+      swap(gs, 'lineHeight', 1.72, 1.7);
+      swap(gs, 'marginX', 16, 15);
+      swap(gs, 'acrylicBlur', 28, 30);
+      swap(gs, 'acrylicOpacity', 0.62, 0.75);
+      swap(gs, 'customBgOpacity', 0.45, 0.5);
+      swap(w, 'opacity', 0.96, 0.85);
+      swap(w, 'fontSize', 14, 15);
+      s.defaultsV358 = true;
+    }
     merged.google = Object.assign({}, base.google, loaded.google || {});
     merged.plugins = Object.assign({}, base.plugins, loaded.plugins || {});
     Object.keys(base.plugins).forEach((k) => {
@@ -774,11 +791,11 @@
       fontSize: (n && n.fontSize) || g.fontSize,
       lineHeight: g.lineHeight,
       maxWidth: g.maxWidth,
-      marginX: g.marginX != null ? g.marginX : 16,
+      marginX: g.marginX != null ? g.marginX : 15,
       acrylicBlur: g.acrylicBlur,
       acrylicOpacity: g.acrylicOpacity,
       customBgDataUrl: g.customBgDataUrl || '',
-      customBgOpacity: g.customBgOpacity != null ? g.customBgOpacity : 0.45,
+      customBgOpacity: g.customBgOpacity != null ? g.customBgOpacity : 0.5,
       seasonalMode: g.seasonalMode || 'auto'
     };
   }

@@ -171,8 +171,8 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         int fg = parseColor(theme, "fg", dark ? Color.parseColor("#E8EDF3") : Color.parseColor("#1B1F24"));
         int muted = parseColor(theme, "muted", dark ? Color.parseColor("#9AA4B2") : Color.parseColor("#5B6470"));
         int border = parseColor(theme, "border", dark ? Color.parseColor("#343A44") : Color.parseColor("#D9DDE3"));
-        double opacity = Math.max(0.4, Math.min(1.0, theme.optDouble("opacity", 0.96)));
-        float fontSize = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 14)));
+        double opacity = Math.max(0.4, Math.min(1.0, theme.optDouble("opacity", 0.85)));
+        float fontSize = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 15)));
         boolean showTitle = theme.optBoolean("showTitle", true);
         String customBgB64 = theme.optString("customBgBase64", "");
         double customBgOp = Math.max(0.05, Math.min(1.0, theme.optDouble("customBgOpacity", 0.45)));
