@@ -63,13 +63,8 @@
 
   function clearSessionTokens() {
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
-    if (isAndroid && global.ByteNotesAndroid) {
-      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-        try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
-      }
-      if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
-        try { global.ByteNotesAndroid.saveOAuthSecret(''); } catch (_) {}
-      }
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
     }
   }
 
@@ -212,8 +207,13 @@
   async function resetAllData() {
     try { localStorage.clear(); } catch (_) {}
     try { sessionStorage.clear(); } catch (_) {}
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid) {
+      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthSecret(''); } catch (_) {}
+      }
     }
     if (isDesktop) {
       try { await invokeDesktop('resetAllData', {}); } catch (_) {}
