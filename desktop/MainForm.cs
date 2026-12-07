@@ -1299,7 +1299,8 @@ public sealed class MainForm : Form
                     ["updated_at"] = Str("updatedAt"),
                     ["deleted"] = BoolVal("deleted") ? "true" : "false",
                     ["grid_json"] = n["grid"] != null ? n["grid"]!.ToJsonString() : "",
-                    ["icon"] = Str("icon")
+                    ["icon"] = Str("icon"),
+                    ["is_local_only"] = BoolVal("isLocalOnly") ? "true" : "false"
                 });
             }
         }
@@ -1428,7 +1429,8 @@ public sealed class MainForm : Form
                     ["sourceExternalId"] = G("source_external_id"),
                     ["localFilePath"] = G("local_file_path"),
                     ["dirty"] = G("unsaved_local") == "true",
-                    ["isLocalOnly"] = !string.IsNullOrEmpty(G("local_file_path")),
+                    // Local notes stay local after restart (they sync only once a sync-service tag like #GoogleDrive is added)
+                    ["isLocalOnly"] = !string.IsNullOrEmpty(G("local_file_path")) || G("is_local_only") == "true",
                     ["createdAt"] = G("created_at"),
                     ["updatedAt"] = G("updated_at"),
                     ["deleted"] = G("deleted") == "true",

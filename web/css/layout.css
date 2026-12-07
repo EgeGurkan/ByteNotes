@@ -349,7 +349,9 @@ body:not(.is-desktop) .window-dots { display: none !important; }
 }
 /* "⋯" only exists when the action buttons no longer fit next to the title (JS adds .actions-compact by measuring) */
 .canvas-chip-btn.mobile-actions-toggle { display: none; font-size: 14px; font-weight: 700; line-height: 1; }
-/* Square 27×27 buttons: "⋯"/"✕" toggle and the sidebar toggles share one size */
+/* Square 27×27 buttons on every platform (web, desktop, Android): note actions,
+   the "⋯"/"✕" toggle and the sidebar toggles share one size */
+.canvas-topbar .canvas-action-buttons .canvas-chip-btn,
 .canvas-topbar .canvas-chip-btn.mobile-actions-toggle,
 .canvas-topbar #btnToggleSidebar {
   width: 27px; min-width: 27px; height: 27px; padding: 0 !important; flex: 0 0 27px;
@@ -365,7 +367,6 @@ body:not(.is-desktop) .window-dots { display: none !important; }
 }
 .canvas-topbar.actions-tight .canvas-action-buttons { gap: 3px !important; }
 .canvas-topbar.actions-tight .canvas-topbar-right { gap: 3px; }
-.canvas-topbar.actions-tight .canvas-chip-btn { padding: 0 6px; }
 [data-theme="light"] .canvas-pane[data-bg="acrylic"] .canvas-center-title-btn,
 [data-theme="light"] .canvas-pane[data-bg="seasonal"] .canvas-center-title-btn,
 [data-theme="light"] .canvas-pane[data-bg="custom"] .canvas-center-title-btn { opacity: 0.90; }
@@ -660,13 +661,13 @@ body.is-desktop .desktop-resize-grip { display: block; }
 @media (max-width: 470px) {
   .canvas-dates { bottom: calc(24px + var(--safe-bottom)); max-width: calc(100% - 32px); }
 }
-/* Android app: smaller date/format line so both fit side by side with a gap (falls back to two lines if not) */
-body.is-android .canvas-dates,
-body.is-android .canvas-telemetry { font-size: 9px; }
-body.is-android .canvas-dates { left: 12px; }
-body.is-android .canvas-telemetry { right: 12px; gap: 5px; }
-body.is-android .canvas-dates:not(.dates-stacked) { bottom: calc(8px + var(--safe-bottom)); max-width: none; }
-body.is-android .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bottom)); max-width: calc(100% - 24px); }
+/* Phone-sized UI (Android app, or web/desktop at phone width): smaller date/format line so both fit side by side with a gap (falls back to two lines if not) */
+body.compact-ui .canvas-dates,
+body.compact-ui .canvas-telemetry { font-size: 9px; }
+body.compact-ui .canvas-dates { left: 12px; }
+body.compact-ui .canvas-telemetry { right: 12px; gap: 5px; }
+body.compact-ui .canvas-dates:not(.dates-stacked) { bottom: calc(8px + var(--safe-bottom)); max-width: none; }
+body.compact-ui .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bottom)); max-width: calc(100% - 24px); }
 
 /* Pull-to-Refresh Indicator (Note & Side Panel) */
 .ptr-indicator {

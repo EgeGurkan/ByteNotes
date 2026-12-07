@@ -474,8 +474,18 @@
     });
   }
 
+  // Phone-sized UI (Android app, or web/desktop at phone width): compact date line like the APK
+  function isCompactUi() { return !!global.BN_BRIDGE.isAndroid || window.innerWidth <= 768; }
+  function syncCompactUiClass() {
+    const on = isCompactUi();
+    if (document.body.classList.contains('compact-ui') === on) return false;
+    document.body.classList.toggle('compact-ui', on);
+    return true;
+  }
   function initDesktopResizeGrips() {
     if (global.BN_BRIDGE.isAndroid) document.body.classList.add('is-android');
+    syncCompactUiClass();
+    window.addEventListener('resize', () => { if (syncCompactUiClass()) updateCanvasDates(); });
     if (!global.BN_BRIDGE.isDesktop) return;
     document.body.classList.add('is-desktop');
     ['resize-n', 'resize-s', 'resize-e', 'resize-w', 'resize-nw', 'resize-ne', 'resize-sw', 'resize-se'].forEach((dir) => {
@@ -1334,8 +1344,8 @@
     const d = new Date(iso);
     if (isNaN(d.getTime())) return '—';
     const pad = (n) => String(n).padStart(2, '0');
-    // Phone app: no seconds, so dates + format info fit on one line
-    const secs = (canvasLine && global.BN_BRIDGE.isAndroid) ? '' : `:${pad(d.getSeconds())}`;
+    // Phone-sized UI: no seconds, so dates + format info fit on one line
+    const secs = (canvasLine && isCompactUi()) ? '' : `:${pad(d.getSeconds())}`;
     return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}${secs}`;
   }
 
@@ -1347,7 +1357,7 @@
     const paneW = pane.clientWidth || window.innerWidth;
     const telW = tel ? tel.offsetWidth : 190;
     // margins left/right + a visible gap between dates and format info (tighter on the phone app)
-    const maxSameLineW = paneW - telW - (global.BN_BRIDGE.isAndroid ? 40 : 52);
+    const maxSameLineW = paneW - telW - (isCompactUi() ? 40 : 52);
     if (paneW <= 760 || el.scrollWidth > maxSameLineW) {
       el.classList.add('dates-compact');
     }

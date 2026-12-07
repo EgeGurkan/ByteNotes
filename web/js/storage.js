@@ -383,7 +383,9 @@
       reminders: Array.isArray(o.reminders) ? o.reminders.slice() : [],
       grid: o.grid ? JSON.parse(JSON.stringify(o.grid)) : null,
       dirty: !!o.dirty,
-      isLocalOnly: !!o.isLocalOnly,
+      // Desktop app: new notes start Local (no GoogleDrive/sync tag, never auto-synced) until the
+      // user adds a sync-service tag such as #GoogleDrive. Callers can still pass isLocalOnly explicitly.
+      isLocalOnly: typeof o.isLocalOnly === 'boolean' ? o.isLocalOnly : !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop),
       localFilePath: o.localFilePath || '',
       fileExt: o.fileExt || '',
       isSessionEphemeral: !!o.isSessionEphemeral,
