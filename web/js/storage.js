@@ -51,6 +51,8 @@
       compareCollapsed: false,
       compareIcon: 'svg:compare',
       activeCompareId: null,
+      activeView: '',
+      calendarCollapsed: false,
       compareJobs: [],
       pendingRemoteDeletes: [],
       groups: defaultGroups(),
@@ -245,13 +247,142 @@
     if (state.settings.localFilePersistence === 'session') {
       state.notes = state.notes.filter((n) => !n.isSessionEphemeral);
     }
-    if (state.mode !== 'sync' && state.notes.filter((n) => !n.deleted && !n.archived).length === 0) {
+    if (state.mode !== 'sync' && getActiveNotes().length === 0) {
       createNote({ title: '', content: '', groupId: PERSONAL_GROUP_ID, select: true });
     }
     const active = getActiveNote();
     if (active) { navHistory.length = 0; navHistory.push(active.id); navIndex = 0; }
     if (!loaded) persist(true);
     return state;
+  }
+
+
+  // ---- Calendar ---------------------------------------------------------------------------------
+  // The calendar is a hidden note with a fixed id (so it syncs like any Drive note); its content is JSON:
+  // { v: 1, items: [{ id, title, msg, start, next, repeat, every, active, u, del }] }
+  //   start  = first occurrence (ISO), next = next due time (ISO), repeat = once|daily|weekly|monthly|yearly,
+  //   every  = interval (every N days/weeks/...), u = last change (ISO, per-item merge), del = tombstone.
+  const CALENDAR_NOTE_ID = 'bn_calendar';
+  const CAL_REPEATS = ['once', 'daily', 'weekly', 'monthly', 'yearly'];
+  const CAL_TOMBSTONE_DAYS = 90;
+  function isCalendarNote(n) { return !!n && n.id === CALENDAR_NOTE_ID; }
+  function cleanCalItem(x) {
+    if (!x || typeof x.id !== 'string' || !x.id) return null;
+    if (x.del) return { id: x.id, del: true, u: String(x.u || '') };
+    const repeat = CAL_REPEATS.includes(x.repeat) ? x.repeat : 'once';
+    const every = Math.max(1, Math.min(999, parseInt(x.every, 10) || 1));
+    const start = isNaN(Date.parse(x.start)) ? new Date().toISOString() : new Date(x.start).toISOString();
+    const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
+    return { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
+  }
+  function parseCalendar(raw) {
+    let items = [];
+    try { const o = JSON.parse(raw || ''); if (o && Array.isArray(o.items)) items = o.items.map(cleanCalItem).filter(Boolean); } catch (_) {}
+    return items;
+  }
+  function serializeCalendar(items) {
+    const cutoff = Date.now() - CAL_TOMBSTONE_DAYS * 86400000;
+    const list = (items || []).map(cleanCalItem).filter((x) => x && !(x.del && (Date.parse(x.u) || 0) < cutoff));
+    list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return JSON.stringify({ v: 1, items: list });
+  }
+  // Per-item merge of two calendar contents (used when two devices changed the calendar between syncs):
+  // the newer change of each item wins, a delete wins a tie, otherwise the result is order-independent.
+  function mergeCalendarContent(aRaw, bRaw) {
+    const out = new Map();
+    const pick = (x) => {
+      const cur = out.get(x.id);
+      if (!cur) { out.set(x.id, x); return; }
+      const tx = Date.parse(x.u) || 0, tc = Date.parse(cur.u) || 0;
+      if (tx > tc || (tx === tc && (x.del && !cur.del || (!!x.del === !!cur.del && JSON.stringify(x) > JSON.stringify(cur))))) out.set(x.id, x);
+    };
+    parseCalendar(aRaw).forEach(pick);
+    parseCalendar(bRaw).forEach(pick);
+    return serializeCalendar(Array.from(out.values()));
+  }
+  function stepCal(d, repeat, every) {
+    const n = new Date(d.getTime());
+    if (repeat === 'daily') n.setDate(n.getDate() + every);
+    else if (repeat === 'weekly') n.setDate(n.getDate() + 7 * every);
+    else if (repeat === 'monthly') n.setMonth(n.getMonth() + every);
+    else if (repeat === 'yearly') n.setFullYear(n.getFullYear() + every);
+    else return null;
+    return n;
+  }
+  // Occurrences of an item between fromMs and toMs (for drawing the month grid)
+  function calendarOccurrences(item, fromMs, toMs) {
+    const it = cleanCalItem(item);
+    if (!it || it.del) return [];
+    const out = [];
+    let d = new Date(it.start), guard = 0;
+    while (d && d.getTime() <= toMs && guard++ < 2000) {
+      if (d.getTime() >= fromMs) out.push(new Date(d.getTime()));
+      d = stepCal(d, it.repeat, it.every);
+    }
+    return out;
+  }
+  function getCalendarNote(create) {
+    let n = state.notes.find(isCalendarNote) || null;
+    if (!n && create) {
+      n = createNote({ id: CALENDAR_NOTE_ID, title: 'Calendar', content: serializeCalendar([]), groupId: PERSONAL_GROUP_ID, isLocalOnly: false, select: false, tags: [] });
+    }
+    if (n && n.deleted) n.deleted = false;
+    return n;
+  }
+  function getCalendarItems(includeDeleted) {
+    const n = getCalendarNote(false);
+    const items = n ? parseCalendar(n.content) : [];
+    return includeDeleted ? items : items.filter((x) => !x.del);
+  }
+  function saveCalendarItems(items) {
+    const n = getCalendarNote(true);
+    updateNote(n.id, { content: serializeCalendar(items), dirty: false });
+    if (!n.isLocalOnly) notifyCloudDirty();
+    return n;
+  }
+  function upsertCalendarItem(item) {
+    const now = new Date().toISOString();
+    const items = getCalendarItems(true);
+    const it = cleanCalItem(Object.assign({ id: 'cal_' + uid().slice(0, 10) }, item, { u: now }));
+    if (!it) return null;
+    // A changed start date/time or repeat resets the next due time to the first occurrence after now
+    let next = new Date(it.start);
+    let guard = 0;
+    while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every);
+    it.next = (next || new Date(it.start)).toISOString();
+    it.active = it.repeat !== 'once' || Date.parse(it.start) > Date.now() - 60000 ? (item.active !== false) : false;
+    const idx = items.findIndex((x) => x.id === it.id);
+    if (idx >= 0) items[idx] = it; else items.push(it);
+    saveCalendarItems(items);
+    return it;
+  }
+  function deleteCalendarItem(id) {
+    const items = getCalendarItems(true).map((x) => (x.id === id ? { id, del: true, u: new Date().toISOString() } : x));
+    saveCalendarItems(items);
+  }
+  // Returns the items due now and moves each to its next occurrence (or deactivates a one-time item).
+  function takeDueCalendarItems(nowMs) {
+    const now = typeof nowMs === 'number' ? nowMs : Date.now();
+    const items = getCalendarItems(true);
+    const due = [];
+    items.forEach((x) => {
+      if (x.del || x.active === false) return;
+      const at = Date.parse(x.next);
+      if (isNaN(at) || at > now) return;
+      due.push(Object.assign({}, x));
+      let d = new Date(at), guard = 0;
+      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every);
+      if (d) x.next = d.toISOString(); else x.active = false;
+      // Deterministic stamp: every device that fires the same occurrence writes the same change
+      x.u = new Date(Math.max((Date.parse(x.u) || 0) + 1, at)).toISOString();
+    });
+    if (due.length) saveCalendarItems(items);
+    return due;
+  }
+  function openCalendar() {
+    state.activeCompareId = null;
+    state.activeView = 'calendar';
+    persist();
   }
 
   function getState() { return state; }
@@ -267,24 +398,26 @@
     else saveTimer = setTimeout(() => global.BN_BRIDGE.savePortableState(state), 180);
   }
 
-  function getActiveNotes() { return state.notes.filter((n) => !n.deleted && !n.archived); }
-  function getArchivedNotes() { return state.notes.filter((n) => !n.deleted && n.archived); }
-  function getTrashNotes() { return state.notes.filter((n) => n.deleted); }
+  // The calendar note is never listed as a note (it is shown as the Calendar section instead)
+  function getActiveNotes() { return state.notes.filter((n) => !n.deleted && !n.archived && !isCalendarNote(n)); }
+  function getArchivedNotes() { return state.notes.filter((n) => !n.deleted && n.archived && !isCalendarNote(n)); }
+  function getTrashNotes() { return state.notes.filter((n) => n.deleted && !isCalendarNote(n)); }
   function getNoteById(id) { return state.notes.find((n) => n.id === id) || null; }
 
   function getActiveNote() {
-    let note = state.notes.find((n) => n.id === state.activeNoteId && !n.deleted);
+    let note = state.notes.find((n) => n.id === state.activeNoteId && !n.deleted && !isCalendarNote(n));
     if (!note) {
-      note = state.notes.find((n) => !n.deleted && !n.archived) || state.notes.find((n) => !n.deleted);
+      note = state.notes.find((n) => !n.deleted && !n.archived && !isCalendarNote(n)) || state.notes.find((n) => !n.deleted && !isCalendarNote(n));
       if (note) state.activeNoteId = note.id;
     }
     return note || null;
   }
 
   function selectNote(id, pushHistory) {
-    const note = state.notes.find((n) => n.id === id && !n.deleted);
+    const note = state.notes.find((n) => n.id === id && !n.deleted && !isCalendarNote(n));
     if (!note) return null;
     state.activeNoteId = note.id;
+    state.activeView = '';
     if (pushHistory !== false && navHistory[navIndex] !== note.id) {
       navHistory.splice(navIndex + 1);
       navHistory.push(note.id);
@@ -464,6 +597,8 @@
       note.updatedAt = new Date().toISOString();
     }
     if (cleanPatch.groupId) note.folder = getGroupName(cleanPatch.groupId);
+    // Synced file compares carry a copy of local file notes: an edit there must reach the cloud too
+    if ((state.compareJobs || []).some((j) => j && j.kind === 'notes' && (j.leftNoteId === id || j.rightNoteId === id))) notifyCloudDirty();
     persist();
     return note;
   }
@@ -733,6 +868,8 @@
     };
     state.compareJobs.push(job);
     state.activeCompareId = job.id;
+    state.activeView = '';
+    if (job.kind === 'notes') notifyCloudDirty();
     persist();
     return job;
   }
@@ -750,6 +887,7 @@
     const j = state.compareJobs.find((x) => x.id === id);
     if (!j) return null;
     j.icon = String(icon || '');
+    if (j.kind === 'notes') notifyCloudDirty();
     persist();
     return j;
   }
@@ -759,6 +897,7 @@
     const clean = String(title || '').trim();
     if (!j || !clean) return null;
     j.title = clean;
+    if (j.kind === 'notes') notifyCloudDirty();
     persist();
     return j;
   }
@@ -777,11 +916,14 @@
   function selectCompareJob(id) {
     const job = state.compareJobs.find((j) => j.id === id) || null;
     state.activeCompareId = job ? job.id : null;
+    state.activeView = '';
     persist();
     return job;
   }
 
   function closeCompareJob(id) {
+    const closing = state.compareJobs.find((j) => j.id === id);
+    if (closing && closing.kind === 'notes') notifyCloudDirty();
     state.compareJobs = state.compareJobs.filter((j) => j.id !== id);
     if (state.activeCompareId === id) {
       state.activeCompareId = state.compareJobs.length ? state.compareJobs[state.compareJobs.length - 1].id : null;
@@ -797,6 +939,8 @@
     createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote,
     toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
-    getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll
+    getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
+    CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, calendarOccurrences,
+    getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, takeDueCalendarItems, openCalendar
   };
 })(window);

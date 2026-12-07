@@ -171,6 +171,13 @@
     updateSyncStatusUI();
     setInterval(() => updateSyncStatusUI(), 30000);
     startReminderScheduler();
+    if (global.BN_CALENDAR) global.BN_CALENDAR.init({
+      openModal, closeModal,
+      popup: (title, msg) => showMiniPopup(title, msg, 'info'),
+      toast: (msg) => showMiniPopup(t('calendarSection'), msg, 'info'),
+      openNote: (id) => handleSelectNote(id),
+      onChanged: () => { renderSidebar(); scheduleEditSync(); }
+    });
 
     if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
     if (isPureWebMode) consumeJoinHash(!state.onboarded);
@@ -1031,6 +1038,22 @@
       `<button id="btnSidebarNewGroup" class="sidebar-mini-btn" type="button"><span>+</span><span>${t('newGroup')}</span></button>` +
       `</div>`;
 
+
+    // Calendar (between the notes and Compare): reminders without a note
+    if (global.BN_CALENDAR) {
+      const calCollapsed = !searchQuery.trim() && !!state.calendarCollapsed;
+      const up = global.BN_CALENDAR.upcoming(3);
+      const fmtUp = (d) => new Intl.DateTimeFormat(global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d);
+      const calActive = state.activeView === 'calendar';
+      html += `<div class="archive-divider calendar-divider"><div class="folder-group ${calCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
+        `<div class="folder-header calendar-header ${calActive ? 'active' : ''}" id="btnOpenCalendar"><div class="folder-header-left"><svg class="folder-chevron" id="btnToggleCalendarSection" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml('svg:calendar')}<span>${t('calendarSection')}</span></div><span class="folder-count">${global.BN_STORAGE.getCalendarItems().filter((x) => x.active !== false).length}</span></div>` +
+        `<div class="folder-children">` +
+        (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.escapeHtml(e.item.title || t('untitled'))}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('')
+          : `<div class="calendar-up-empty">${t('calNoUpcoming')}</div>`) +
+        `<button id="btnSidebarNewReminder" class="sidebar-mini-btn" type="button"><span>+</span><span>${t('calNewReminder')}</span></button>` +
+        `</div></div></div>`;
+    }
+
     // Dedicated Compare System Group (Local-Only Job Tabs)
     const cmpJobs = state.compareJobs || [];
     const cmpCollapsed = !searchQuery.trim() && !!state.compareCollapsed;
@@ -1276,6 +1299,16 @@
     bindTouchLongPressDrag(listEl, clearDropMarks);
 
     if ($('btnSidebarNewNote')) $('btnSidebarNewNote').addEventListener('click', () => createAndOpenNewNote());
+    if ($('btnOpenCalendar')) {
+      $('btnOpenCalendar').addEventListener('click', (ev) => {
+        if (ev.target.closest('#btnToggleCalendarSection')) {
+          const st = global.BN_STORAGE.getState(); st.calendarCollapsed = !st.calendarCollapsed; global.BN_STORAGE.persist(); renderSidebar(); return;
+        }
+        openCalendarView();
+      });
+    }
+    listEl.querySelectorAll('[data-cal-day]').forEach((el) => el.addEventListener('click', () => openCalendarView(el.getAttribute('data-cal-day'))));
+    if ($('btnSidebarNewReminder')) $('btnSidebarNewReminder').addEventListener('click', () => { openCalendarView(); global.BN_CALENDAR.openEditor(null); });
     if ($('btnSidebarNewGroup')) $('btnSidebarNewGroup').addEventListener('click', () => openCreateGroupDialog(null));
     if ($('btnToggleCompareSection')) {
       $('btnToggleCompareSection').addEventListener('click', () => {
@@ -1448,9 +1481,26 @@
     updateTopbarCompaction(true);
   }
 
+  function openCalendarView(day) {
+    global.BN_STORAGE.openCalendar();
+    if (day) global.BN_CALENDAR.showDay(day);
+    renderSidebar(); renderActiveWorkspace(false);
+    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+  }
+
   function renderActiveWorkspace(animate) {
     const cmpJob = global.BN_STORAGE.getActiveCompareJob();
     const cmpView = $('compareView'), edScroll = $('editorScroll'), topbar = $('canvasTopbar');
+    const calView = $('calendarView');
+    const calOn = !cmpJob && global.BN_STORAGE.getState().activeView === 'calendar' && calView && global.BN_CALENDAR;
+    if (calView) calView.classList.toggle('active', !!calOn);
+    if (calOn) {
+      if (cmpView) cmpView.classList.remove('active');
+      edScroll.style.display = 'none';
+      topbar.style.display = 'none';
+      global.BN_CALENDAR.render();
+      return;
+    }
     if (cmpJob && cmpView) {
       edScroll.style.display = 'none';
       topbar.style.display = 'none';
@@ -3331,6 +3381,8 @@
         }
         const nextActive = global.BN_STORAGE.getActiveNote();
         renderSidebar();
+        if (global.BN_CALENDAR && global.BN_CALENDAR.isVisible()) global.BN_CALENDAR.render();
+        if (res && res.comparesChanged && global.BN_STORAGE.getActiveCompareJob()) renderActiveWorkspace(false);
         setTimeout(resumePendingJoin, 300);
         const activeIdChanged = !prevSnap || !nextActive || nextActive.id !== prevSnap.id;
         const activeUpdatedByRemote = !!(

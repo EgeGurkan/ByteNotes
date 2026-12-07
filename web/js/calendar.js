@@ -1,0 +1,227 @@
+/* ==========================================================================
+   Byte Notes — Calendar: month view + reminders without a note
+   The data lives in a hidden note (BN_STORAGE calendar helpers), so it syncs like any Drive note.
+   ========================================================================== */
+(function (global) {
+  'use strict';
+
+  const S = () => global.BN_STORAGE;
+  const t = (k, v) => global.BN_I18N.t(k, v);
+  const esc = (s) => global.BN_SEARCH.escapeHtml(String(s == null ? '' : s));
+  let cb = {};
+  let viewYear = null, viewMonth = null; // month shown in the view
+  let selectedDay = null;                 // 'YYYY-MM-DD'
+  let timer = null;
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const locale = () => (global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US');
+  const timeOf = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+  function repeatLabel(it) {
+    const every = it.every || 1;
+    if (it.repeat === 'once') return t('remindOnce');
+    if (every === 1) return t({ daily: 'remindDaily', weekly: 'remindWeekly', monthly: 'remindMonthly', yearly: 'remindYearly' }[it.repeat] || 'remindOnce');
+    const unit = t({ daily: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[it.repeat]);
+    return t('calEveryN', { n: every, unit });
+  }
+
+  // All entries (calendar reminders + note reminders) that fall between two dates
+  function entriesBetween(from, to) {
+    const out = [];
+    const fromMs = from.getTime(), toMs = to.getTime();
+    S().getCalendarItems().forEach((it) => {
+      S().calendarOccurrences(it, fromMs, toMs).forEach((d) => {
+        out.push({ kind: 'cal', item: it, at: d, past: it.active === false || d.getTime() < Date.parse(it.next) - 1000 });
+      });
+    });
+    S().getActiveNotes().forEach((n) => {
+      (Array.isArray(n.reminders) ? n.reminders : []).forEach((r) => {
+        if (!r || r.active === false) return;
+        const rep = ['daily', 'weekly', 'monthly'].includes(r.repeat) ? r.repeat : 'once';
+        S().calendarOccurrences({ id: 'n_' + r.id, start: r.triggerAt, next: r.triggerAt, repeat: rep, every: 1 }, fromMs, toMs).forEach((d) => {
+          out.push({ kind: 'note', note: n, rem: r, at: d, past: false, item: { title: r.message || n.title || t('untitled'), repeat: rep, every: 1 } });
+        });
+      });
+    });
+    out.sort((a, b) => a.at - b.at);
+    return out;
+  }
+
+  function upcoming(limit) {
+    const now = new Date();
+    const to = new Date(now.getTime() + 400 * 86400000);
+    const seen = new Set(); // next occurrence of each reminder only
+    return entriesBetween(now, to).filter((e) => e.kind === 'cal' && !e.past && !seen.has(e.item.id) && seen.add(e.item.id)).slice(0, limit || 3);
+  }
+
+  function ensureView() {
+    const now = new Date();
+    if (viewYear == null) { viewYear = now.getFullYear(); viewMonth = now.getMonth(); }
+    if (!selectedDay) selectedDay = dayKey(now);
+  }
+
+  function render() {
+    const host = document.getElementById('calendarView');
+    if (!host) return;
+    ensureView();
+    const first = new Date(viewYear, viewMonth, 1);
+    const lead = (first.getDay() + 6) % 7; // Monday first
+    const gridStart = new Date(viewYear, viewMonth, 1 - lead);
+    const gridEnd = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + 42);
+    const entries = entriesBetween(gridStart, new Date(gridEnd.getTime() - 1));
+    const byDay = new Map();
+    entries.forEach((e) => { const k = dayKey(e.at); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(e); });
+    const todayKey = dayKey(new Date());
+    const monthName = new Intl.DateTimeFormat(locale(), { month: 'long', year: 'numeric' }).format(first);
+    const wdFmt = new Intl.DateTimeFormat(locale(), { weekday: 'short' });
+    let head = '';
+    for (let i = 0; i < 7; i++) head += `<div class="cal-wd">${esc(wdFmt.format(new Date(2024, 0, 1 + i)))}</div>`;
+    let cells = '';
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+      const k = dayKey(d);
+      const list = byDay.get(k) || [];
+      const chips = list.slice(0, 2).map((e) => `<span class="cal-chip ${e.kind === 'note' ? 'is-note' : ''} ${e.past ? 'is-past' : ''}">${esc(timeOf(e.at))} ${esc(e.item.title || t('untitled'))}</span>`).join('');
+      const more = list.length > 2 ? `<span class="cal-more">+${list.length - 2}</span>` : '';
+      cells += `<button type="button" class="cal-cell ${d.getMonth() !== viewMonth ? 'other' : ''} ${k === todayKey ? 'today' : ''} ${k === selectedDay ? 'selected' : ''} ${list.length ? 'has' : ''}" data-day="${k}">` +
+        `<span class="cal-num">${d.getDate()}</span><span class="cal-chips">${chips}${more}</span><span class="cal-dot"></span></button>`;
+    }
+    const [sy, sm, sd] = selectedDay.split('-').map(Number);
+    const selDate = new Date(sy, sm - 1, sd);
+    const dayEntries = entriesBetween(selDate, new Date(sy, sm - 1, sd, 23, 59, 59, 999));
+    const dayTitle = new Intl.DateTimeFormat(locale(), { weekday: 'long', day: 'numeric', month: 'long' }).format(selDate);
+    const dayList = dayEntries.length ? dayEntries.map((e) => {
+      const msg = e.kind === 'cal' ? e.item.msg : '';
+      const actions = e.kind === 'cal'
+        ? `<button type="button" class="icon-btn cal-act" data-cal-edit="${esc(e.item.id)}" title="${esc(t('calEditReminder'))}">✏️</button><button type="button" class="icon-btn cal-act" data-cal-del="${esc(e.item.id)}" title="${esc(t('ctxDelete'))}">🗑</button>`
+        : `<button type="button" class="bn-btn sm" data-cal-note="${esc(e.note.id)}">${esc(t('calOpenNote'))}</button>`;
+      return `<div class="cal-item ${e.past ? 'is-past' : ''} ${e.kind === 'note' ? 'is-note' : ''}"><span class="cal-item-time">${esc(timeOf(e.at))}</span>` +
+        `<span class="cal-item-main"><span class="cal-item-title">${e.kind === 'note' ? '📝 ' : ''}${esc(e.item.title || t('untitled'))}</span>` +
+        `<span class="cal-item-sub">${esc(e.kind === 'note' ? t('calFromNote') : repeatLabel(e.item))}${e.past ? ' · ' + esc(t('calPast')) : ''}${msg ? ' · ' + esc(msg) : ''}</span></span>` +
+        `<span class="cal-item-actions">${actions}</span></div>`;
+    }).join('') : `<div class="cal-empty">${esc(t('calNoItems'))}</div>`;
+
+    host.innerHTML = `<div class="cal-wrap">` +
+      `<div class="cal-head"><button type="button" class="icon-btn" id="calPrev" aria-label="‹">‹</button><h2 class="cal-month">${esc(monthName)}</h2><button type="button" class="icon-btn" id="calNext" aria-label="›">›</button>` +
+      `<button type="button" class="bn-btn sm" id="calToday">${esc(t('calToday'))}</button><span class="cal-spacer"></span>` +
+      `<button type="button" class="bn-btn primary sm" id="calAdd">+ ${esc(t('calNewReminder'))}</button></div>` +
+      `<div class="cal-grid">${head}${cells}</div>` +
+      `<div class="cal-day"><div class="cal-day-head"><span>${esc(dayTitle)}</span><button type="button" class="bn-btn sm" id="calAddDay">+ ${esc(t('calNewReminder'))}</button></div>${dayList}</div>` +
+      `</div>`;
+
+    host.querySelector('#calPrev').addEventListener('click', () => { viewMonth--; if (viewMonth < 0) { viewMonth = 11; viewYear--; } render(); });
+    host.querySelector('#calNext').addEventListener('click', () => { viewMonth++; if (viewMonth > 11) { viewMonth = 0; viewYear++; } render(); });
+    host.querySelector('#calToday').addEventListener('click', () => { const n = new Date(); viewYear = n.getFullYear(); viewMonth = n.getMonth(); selectedDay = dayKey(n); render(); });
+    host.querySelector('#calAdd').addEventListener('click', () => openEditor(null, selectedDay));
+    host.querySelector('#calAddDay').addEventListener('click', () => openEditor(null, selectedDay));
+    host.querySelectorAll('[data-day]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const k = el.getAttribute('data-day');
+        const [y, m] = k.split('-').map(Number);
+        selectedDay = k;
+        if (m - 1 !== viewMonth) { viewYear = y; viewMonth = m - 1; }
+        render();
+      });
+      el.addEventListener('dblclick', () => openEditor(null, el.getAttribute('data-day')));
+    });
+    host.querySelectorAll('[data-cal-edit]').forEach((b) => b.addEventListener('click', () => {
+      const it = S().getCalendarItems().find((x) => x.id === b.getAttribute('data-cal-edit'));
+      if (it) openEditor(it);
+    }));
+    host.querySelectorAll('[data-cal-del]').forEach((b) => b.addEventListener('click', () => {
+      const id = b.getAttribute('data-cal-del');
+      if (!global.confirm || global.confirm(t('calDeleteConfirm'))) { S().deleteCalendarItem(id); changed(); }
+    }));
+    host.querySelectorAll('[data-cal-note]').forEach((b) => b.addEventListener('click', () => { if (cb.openNote) cb.openNote(b.getAttribute('data-cal-note')); }));
+  }
+
+  function changed() {
+    render();
+    if (cb.onChanged) cb.onChanged();
+  }
+
+  function openEditor(item, day) {
+    const modal = document.getElementById('confirmModal');
+    if (!modal) return;
+    const now = new Date();
+    let date = day || dayKey(now), time = timeOf(new Date(now.getTime() + 10 * 60000));
+    if (item) { const d = new Date(item.start); date = dayKey(d); time = timeOf(d); }
+    else if (day && day !== dayKey(now)) time = '09:00';
+    const rep = item ? item.repeat : 'once';
+    const opt = (v, k) => `<option value="${v}" ${rep === v ? 'selected' : ''}>${esc(t(k))}</option>`;
+    modal.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t(item ? 'calEditReminder' : 'calNewReminder'))}</h3><button type="button" class="icon-btn" id="calDlgClose">✕</button></div>` +
+      `<div class="modal-body cal-form">` +
+      `<label class="setting-label">${esc(t('calTitleLabel'))}</label><input id="calFTitle" class="bn-input" maxlength="300" placeholder="${esc(t('calTitlePh'))}" value="${esc(item ? item.title : '')}" />` +
+      `<div class="cal-form-row"><div><label class="setting-label">${esc(t('calDateLabel'))}</label><input id="calFDate" class="bn-input" type="date" value="${date}" /></div>` +
+      `<div><label class="setting-label">${esc(t('calTimeLabel'))}</label><input id="calFTime" class="bn-input" type="time" value="${time}" /></div></div>` +
+      `<div class="cal-form-row"><div><label class="setting-label">${esc(t('remindRepeat'))}</label><select id="calFRepeat" class="bn-select">${opt('once', 'remindOnce')}${opt('daily', 'remindDaily')}${opt('weekly', 'remindWeekly')}${opt('monthly', 'remindMonthly')}${opt('yearly', 'remindYearly')}</select></div>` +
+      `<div id="calFEveryWrap"><label class="setting-label">${esc(t('calEveryLabel'))}</label><span class="cal-every"><input id="calFEvery" class="bn-input" type="number" min="1" max="999" value="${item ? item.every : 1}" /><span id="calFUnit"></span></span></div></div>` +
+      `<label class="setting-label">${esc(t('calNoteLabel'))}</label><textarea id="calFMsg" class="bn-input" rows="2" maxlength="2000">${esc(item ? item.msg : '')}</textarea>` +
+      `</div><div class="modal-footer"><button type="button" class="bn-btn" id="calDlgCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="calDlgSave">${esc(t('remindSetBtn'))}</button></div></div>`;
+    const close = () => cb.closeModal && cb.closeModal('confirmModal');
+    const syncUnit = () => {
+      const v = modal.querySelector('#calFRepeat').value;
+      modal.querySelector('#calFEveryWrap').style.visibility = v === 'once' ? 'hidden' : 'visible';
+      modal.querySelector('#calFUnit').textContent = t({ daily: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
+    };
+    syncUnit();
+    modal.querySelector('#calFRepeat').addEventListener('change', syncUnit);
+    modal.querySelector('#calDlgClose').addEventListener('click', close);
+    modal.querySelector('#calDlgCancel').addEventListener('click', close);
+    modal.querySelector('#calDlgSave').addEventListener('click', () => {
+      const d = modal.querySelector('#calFDate').value, tm = modal.querySelector('#calFTime').value || '09:00';
+      const [y, m, dd] = String(d).split('-').map(Number);
+      const [hh, mi] = String(tm).split(':').map(Number);
+      if (!y || !m || !dd) { modal.querySelector('#calFDate').focus(); return; }
+      const start = new Date(y, m - 1, dd, hh || 0, mi || 0, 0, 0);
+      const title = modal.querySelector('#calFTitle').value.trim() || t('calNewReminder');
+      S().upsertCalendarItem(Object.assign(item ? { id: item.id } : {}, {
+        title, msg: modal.querySelector('#calFMsg').value.trim(),
+        start: start.toISOString(), repeat: modal.querySelector('#calFRepeat').value,
+        every: parseInt(modal.querySelector('#calFEvery').value, 10) || 1, active: true
+      }));
+      selectedDay = dayKey(start); viewYear = start.getFullYear(); viewMonth = start.getMonth();
+      if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
+        try { global.Notification.requestPermission(); } catch (_) {}
+      }
+      close();
+      changed();
+      if (cb.toast) cb.toast(t('remindSavedToast'));
+    });
+    if (cb.openModal) cb.openModal('confirmModal');
+    setTimeout(() => { const el = modal.querySelector('#calFTitle'); if (el) el.focus(); }, 40);
+  }
+
+  function tick() {
+    let due = [];
+    try { due = S().takeDueCalendarItems(Date.now()); } catch (_) { due = []; }
+    if (!due.length) return;
+    due.forEach((it) => {
+      const title = '📅 ' + (it.title || t('calendarSection'));
+      const msg = it.msg || repeatLabel(it);
+      try { global.BN_BRIDGE.showNotification(title, msg); } catch (_) {}
+      if (cb.popup) cb.popup(title, msg);
+    });
+    if (isVisible()) render();
+    if (cb.onChanged) cb.onChanged();
+  }
+
+  function isVisible() {
+    const el = document.getElementById('calendarView');
+    return !!(el && el.classList.contains('active'));
+  }
+
+  function init(callbacks) {
+    cb = callbacks || {};
+    if (timer) clearInterval(timer);
+    timer = setInterval(tick, 15000);
+    setTimeout(tick, 2000);
+  }
+
+  function showDay(k) {
+    if (k) { selectedDay = k; const [y, m] = k.split('-').map(Number); viewYear = y; viewMonth = m - 1; }
+  }
+
+  global.BN_CALENDAR = { init, render, openEditor, upcoming, repeatLabel, showDay, dayKey, isVisible, tick };
+})(window);

@@ -15,6 +15,8 @@ let modCounter = 0;
 let sheetWrites = 0;
 let groupsCell = '';   // Settings!B5 (groups_json)
 let groupWrites = 0;
+let compareRowsCloud = []; // Settings!A6:E (compares)
+let compareWrites = 0;
 
 function makeDevice(name, flags) {
   const sb = {
@@ -41,7 +43,14 @@ function makeDevice(name, flags) {
       }
       if (url.includes('Notes!A1:U')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
       if (url.includes('Settings!A5:B5') && o.method === 'PUT') { groupsCell = JSON.parse(o.body).values[0][1]; modCounter++; groupWrites++; return { ok: true, status: 200, body: '{}' }; }
-      if (url.includes('Settings!A1:B') && o.method !== 'PUT') return { ok: true, status: 200, body: JSON.stringify({ values: groupsCell ? [['key', 'value'], [], [], [], ['groups_json', groupsCell]] : [] }) };
+      if (url.includes('Settings!A6:E200') && o.method === 'PUT') {
+        const rows = JSON.parse(o.body).values; while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
+        compareRowsCloud = rows; modCounter++; compareWrites++; return { ok: true, status: 200, body: '{}' };
+      }
+      if (url.includes('Settings!A1:') && o.method !== 'PUT') {
+        const head = groupsCell ? [['key', 'value'], [], [], [], ['groups_json', groupsCell]] : (compareRowsCloud.length ? [['key', 'value'], [], [], [], []] : []);
+        return { ok: true, status: 200, body: JSON.stringify({ values: head.concat(JSON.parse(JSON.stringify(compareRowsCloud))) }) };
+      }
       if (url.includes('Settings!A1:B')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
       return { ok: true, status: 200, body: '{}' };
     },
@@ -247,6 +256,71 @@ function check(cond, msg) {
   groupsCell = JSON.stringify(legacy); modCounter++;
   await syncAll([desk, phone]);
   check(desk.S.getGroupById(desk.S.PERSONAL_GROUP_ID).name === '' && phone.S.getGroupById(phone.S.PERSONAL_GROUP_ID).name === '', 'old app version writing "Personal" does not rename the default group');
+
+  console.log('19. Calendar: reminders without a note live in a hidden note and sync to every device');
+  const day = (h) => { const d = new Date(Date.now() + 2 * 86400000); d.setHours(h, 0, 0, 0); return d.toISOString(); };
+  const c1 = desk.S.upsertCalendarItem({ title: 'Dentist', start: day(9), repeat: 'once' });
+  await sleep(3); await syncAll([desk, phone, web]);
+  check(phone.S.getCalendarItems().some((x) => x.id === c1.id && x.title === 'Dentist') && web.S.getCalendarItems().length === 1, 'desktop reminder reached phone and browser');
+  check(!phone.S.getActiveNotes().some((n) => n.id === phone.S.CALENDAR_NOTE_ID), 'calendar note is hidden from the note list');
+  check(inSheet(desk.S.CALENDAR_NOTE_ID), 'calendar travels as a Drive note row');
+
+  console.log('20. Calendar: two devices add reminders before syncing -> both kept (per-reminder merge)');
+  const c2 = phone.S.upsertCalendarItem({ title: 'Gym', start: day(18), repeat: 'weekly', every: 2 });
+  await sleep(5);
+  const c3 = web.S.upsertCalendarItem({ title: 'Call mom', start: day(20), repeat: 'daily' });
+  await sleep(3); await syncAll([phone, web, desk, phone, web]);
+  for (const d of [phone, web, desk]) {
+    const ids = d.S.getCalendarItems().map((x) => x.id).sort().join(',');
+    check(ids === [c1.id, c2.id, c3.id].sort().join(','), `${d.name}: has all three reminders`);
+  }
+  check(desk.S.getCalendarItems().find((x) => x.id === c2.id).every === 2, 'repeat interval synced');
+
+  console.log('21. Calendar: delete on one device + edit on another -> delete/edit merge per reminder');
+  phone.S.deleteCalendarItem(c1.id); await sleep(5);
+  desk.S.upsertCalendarItem(Object.assign({}, desk.S.getCalendarItems().find((x) => x.id === c3.id), { title: 'Call mom & dad' }));
+  await sleep(3); await syncAll([phone, desk, web, phone]);
+  for (const d of [phone, web, desk]) {
+    const items = d.S.getCalendarItems();
+    check(!items.some((x) => x.id === c1.id) && items.find((x) => x.id === c3.id).title === 'Call mom & dad', `${d.name}: delete and edit both applied`);
+  }
+
+  console.log('22. Calendar: due reminder fires once per device and moves to its next occurrence');
+  const past = new Date(Date.now() - 60000).toISOString();
+  const c4 = web.S.upsertCalendarItem({ title: 'Standup', start: past, repeat: 'daily' });
+  // upsert moved next into the future; force it due for the test
+  const st = web.S.getState(); const cal = web.S.getCalendarNote(false);
+  const items = web.S.parseCalendar(cal.content).map((x) => (x.id === c4.id ? Object.assign(x, { next: past }) : x));
+  cal.content = web.S.serializeCalendar(items);
+  const fired = web.S.takeDueCalendarItems(Date.now());
+  check(fired.length === 1 && fired[0].id === c4.id, 'due reminder fired');
+  check(web.S.takeDueCalendarItems(Date.now()).length === 0, 'it does not fire twice');
+  check(Date.parse(web.S.getCalendarItems().find((x) => x.id === c4.id).next) > Date.now(), 'next occurrence is in the future');
+  void st;
+
+  console.log('23. File compares sync (local file notes travel as copies); folder compares stay on their computer');
+  const fl = desk.S.createNote({ title: 'a.txt', content: 'one\ntwo', isLocalOnly: true, fileExt: '.txt', select: false });
+  const fr = desk.S.createNote({ title: 'b.txt', content: 'one\nthree', isLocalOnly: true, fileExt: '.txt', select: false });
+  const job = desk.S.createCompareJob({ kind: 'notes', leftNoteId: fl.id, rightNoteId: fr.id, title: 'a.txt vs b.txt' });
+  desk.S.createCompareJob({ kind: 'folders', title: 'C:\\x vs C:\\y' });
+  await sleep(3); await syncAll([desk, phone, web]);
+  for (const d of [phone, web]) {
+    const j = (d.S.getState().compareJobs || []).find((x) => x.id === job.id);
+    check(j && j.kind === 'notes' && j.title === 'a.txt vs b.txt', `${d.name}: file compare arrived`);
+    check(d.note(fl.id) && d.note(fl.id).content === 'one\ntwo' && d.note(fr.id).content === 'one\nthree' && d.note(fl.id).isLocalOnly, `${d.name}: both file sides arrived as local copies`);
+    check(!(d.S.getState().compareJobs || []).some((x) => x.kind === 'folders'), `${d.name}: folder compare did not sync`);
+  }
+  check(!inSheet(fl.id) && !inSheet(fr.id), 'file copies are not added to the Notes sheet');
+  desk.edit(fl.id, 'one\ntwo\nfour'); await sleep(3); await syncAll([desk, phone]);
+  check(phone.note(fl.id).content === 'one\ntwo\nfour', 'edit of a compared file reached the other device');
+  phone.S.renameCompareJob(job.id, 'Diff'); await sleep(3); await syncAll([phone, desk, web]);
+  check(desk.S.getState().compareJobs.find((x) => x.id === job.id).title === 'Diff' && web.S.getState().compareJobs.find((x) => x.id === job.id).title === 'Diff', 'rename synced back');
+  web.S.closeCompareJob(job.id); await sleep(3); await syncAll([web, desk, phone]);
+  check(!desk.S.getState().compareJobs.some((x) => x.id === job.id) && !phone.S.getState().compareJobs.some((x) => x.id === job.id), 'closing the compare removes it everywhere');
+  check(!phone.note(fl.id) && desk.note(fl.id), 'copies are cleaned up; the original file note stays on the desktop');
+  check(desk.S.getState().compareJobs.some((x) => x.kind === 'folders'), 'desktop keeps its folder compare');
+  await syncAll(); const cw0 = compareWrites, gw1 = groupWrites, sw1 = sheetWrites; await syncAll();
+  check(compareWrites === cw0 && groupWrites === gw1 && sheetWrites === sw1, 'steady state: no redundant compare/calendar writes');
 
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

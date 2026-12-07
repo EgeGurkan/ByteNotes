@@ -193,7 +193,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 23" in gradle_text, "android/app/build.gradle versionCode must be 23")
+    assert_true("versionCode 24" in gradle_text, "android/app/build.gradle versionCode must be 24")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
     assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")
@@ -369,7 +369,7 @@ assert(threw, 'invalid client ID must throw');
       return { ok: true, status: 200, body: '{}' };
     }
     if (url.includes('Notes!A1:U')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
-    if (url.includes('Settings!A1:B')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
+    if (url.includes('Settings!A1:')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
     return { ok: true, status: 200, body: '{}' };
   };
 
@@ -461,7 +461,7 @@ assert(threw, 'invalid client ID must throw');
       sheetsCalls++;
       return { ok: true, status: 200, body: JSON.stringify({ values: remoteRows2 }) };
     }
-    if (url.includes('Settings!A1:B')) {
+    if (url.includes('Settings!A1:') && opts.method !== 'PUT') {
       return { ok: true, status: 200, body: JSON.stringify({ values: [['key','value'],['settings_json', JSON.stringify(sandbox.BN_STORAGE.getState().settings)],['updated_at','2026-01-01T00:00:00Z']] }) };
     }
     return { ok: true, status: 200, body: '{}' };

@@ -983,6 +983,7 @@
     const rn = job.rightNoteId ? global.BN_STORAGE.getNoteById(job.rightNoteId) : null;
     job.title = ln || rn ? `${(ln && ln.title) || '—'} vs ${(rn && rn.title) || '—'}` : global.BN_I18N.t('newCompare');
     global.BN_STORAGE.persist();
+    global.BN_STORAGE.notifyCloudDirty(); // file compares sync (folder compares never leave this computer)
     if (callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();
   }
 
@@ -1048,7 +1049,7 @@
       job.kind = b.getAttribute('data-cmode'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
     }));
     container.querySelectorAll('[data-cfilter]').forEach((b) => b.addEventListener('click', () => {
-      job.filter = b.getAttribute('data-cfilter'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
+      job.filter = b.getAttribute('data-cfilter'); global.BN_STORAGE.persist(); if (job.kind === 'notes') global.BN_STORAGE.notifyCloudDirty(); renderCompareView(job, callbacks);
     }));
     container.querySelectorAll('[data-csvmode]').forEach((b) => b.addEventListener('click', () => {
       job.csvViewMode = b.getAttribute('data-csvmode'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
@@ -1103,8 +1104,8 @@
         rt.undoStack = [];
         updateNotesTitle(job, callbacks); rerender();
       });
-      container.querySelector('#cmpIgnoreWs').addEventListener('change', (e) => { job.ignoreWhitespace = e.target.checked; global.BN_STORAGE.persist(); rerender(); });
-      container.querySelector('#cmpIgnoreCase').addEventListener('change', (e) => { job.ignoreCase = e.target.checked; global.BN_STORAGE.persist(); rerender(); });
+      container.querySelector('#cmpIgnoreWs').addEventListener('change', (e) => { job.ignoreWhitespace = e.target.checked; global.BN_STORAGE.persist(); if (job.kind === 'notes') global.BN_STORAGE.notifyCloudDirty(); rerender(); });
+      container.querySelector('#cmpIgnoreCase').addEventListener('change', (e) => { job.ignoreCase = e.target.checked; global.BN_STORAGE.persist(); if (job.kind === 'notes') global.BN_STORAGE.notifyCloudDirty(); rerender(); });
 
       const jumpDiff = (delta) => {
         const els = Array.from(container.querySelectorAll('tr[data-diff-row="1"]'));

@@ -28,18 +28,19 @@
     hasLocalUnsyncedChanges = false;
   }
 
+  // Row order does not matter (devices keep notes in different orders); header first, then the same rows
   function sheetRowsEqual(a, b) {
     const arrA = Array.isArray(a) ? a : [];
     const arrB = Array.isArray(b) ? b : [];
     if (arrA.length !== arrB.length) return false;
-    for (let i = 0; i < arrA.length; i++) {
-      const rA = Array.isArray(arrA[i]) ? arrA[i] : [];
-      const rB = Array.isArray(arrB[i]) ? arrB[i] : [];
-      const maxLen = Math.max(rA.length, rB.length);
-      for (let j = 0; j < maxLen; j++) {
-        if (String(rA[j] == null ? '' : rA[j]) !== String(rB[j] == null ? '' : rB[j])) return false;
-      }
-    }
+    const norm = (r) => {
+      const row = (Array.isArray(r) ? r : []).map((c) => String(c == null ? '' : c));
+      while (row.length && row[row.length - 1] === '') row.pop();
+      return JSON.stringify(row);
+    };
+    if (arrA.length && norm(arrA[0]) !== norm(arrB[0])) return false;
+    const restA = arrA.slice(1).map(norm).sort(), restB = arrB.slice(1).map(norm).sort();
+    for (let i = 0; i < restA.length; i++) if (restA[i] !== restB[i]) return false;
     return true;
   }
 
@@ -140,6 +141,92 @@
     // hint: where vanished groups used to hang (for re-homing their notes under the nearest surviving parent)
     const hint = Object.assign({}, local, remote || {}, base);
     return { localChanged, push, raw: nextRaw, base: nextMap, hint };
+  }
+
+  // ---- File compare sync ------------------------------------------------------------------------
+  // Only file/note compares sync (folder compares point at paths on one computer and stay there).
+  // Settings rows 6+: ['compare', id, record_json, left_copy_json, right_copy_json]. A side that is a local
+  // (not-in-Drive) file note travels as a copy, so the other devices can show the same comparison.
+  const COMPARE_RANGE = 'Settings!A6:E200';
+  const COMPARE_COPY_MAX = 45000; // Sheets cell limit is 50k characters
+  const isLocalishNote = (n) => !!(n && (n.isLocalOnly || n.localFilePath || (Array.isArray(n.tags) && n.tags.includes('Local'))));
+  function compareSideCopy(state, id) {
+    const n = id ? (state.notes || []).find((x) => x.id === id) : null;
+    if (!n || n.deleted || !isLocalishNote(n)) return '';
+    const content = String(n.content || '');
+    const big = content.length > COMPARE_COPY_MAX;
+    return JSON.stringify({ t: String(n.title || ''), x: String(n.fileExt || ''), c: big ? '' : content, big: big || undefined });
+  }
+  function compareRecord(state, j) {
+    return [JSON.stringify({ title: String(j.title || ''), icon: String(j.icon || ''), l: j.leftNoteId || '', r: j.rightNoteId || '',
+      ws: !!j.ignoreWhitespace, ic: !!j.ignoreCase, f: j.filter || 'all' }), compareSideCopy(state, j.leftNoteId), compareSideCopy(state, j.rightNoteId)];
+  }
+  const sameCmp = (a, b) => (!a && !b) || (!!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
+  function parseCompareRows(rows) {
+    const out = {};
+    (rows || []).forEach((r) => { if (r && r[0] === 'compare' && r[1]) out[r[1]] = [String(r[2] || ''), String(r[3] || ''), String(r[4] || '')]; });
+    return out;
+  }
+  function applyCompareSide(state, id, copyRaw, fromRemote) {
+    if (!id || !copyRaw) return;
+    let cp = null; try { cp = JSON.parse(copyRaw); } catch (_) { return; }
+    if (!cp) return;
+    const S = global.BN_STORAGE;
+    const n = S.getNoteById(id);
+    if (!n) {
+      const made = S.createNote({ id, title: cp.t || '', content: cp.c || '', fileExt: cp.x || '', isLocalOnly: true, select: false, tags: [] });
+      made.compareMirror = true; made.dirty = false;
+    } else if (fromRemote && isLocalishNote(n) && !cp.big && ((n.content || '') !== (cp.c || '') || (n.title || '') !== (cp.t || ''))) {
+      S.updateNote(id, { content: cp.c || '', title: cp.t || n.title, dirty: false });
+    }
+  }
+  function mergeCompares(state, rows, sheetId, haveRows) {
+    const remote = haveRows ? parseCompareRows(rows) : null;
+    const baseBox = state.google.comparesBase;
+    const base = (baseBox && baseBox.sheet === sheetId && baseBox.jobs && typeof baseBox.jobs === 'object') ? baseBox.jobs : {};
+    const jobs = state.compareJobs || (state.compareJobs = []);
+    const local = {};
+    jobs.forEach((j) => { if (j && j.kind === 'notes' && j.id) local[j.id] = compareRecord(state, j); });
+    let localChanged = false;
+    if (remote) {
+      const ids = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base)]);
+      ids.forEach((id) => {
+        const l = local[id], r = remote[id], b = base[id];
+        if (!sameCmp(l, b) || sameCmp(l, r)) return; // changed here (keep ours) or already equal
+        localChanged = true;
+        if (!r) { // removed on another device
+          state.compareJobs = state.compareJobs.filter((j) => j.id !== id);
+          if (state.activeCompareId === id) state.activeCompareId = null;
+          return;
+        }
+        let rec = {}; try { rec = JSON.parse(r[0]) || {}; } catch (_) {}
+        let job = state.compareJobs.find((j) => j.id === id);
+        if (!job) {
+          job = { id, kind: 'notes', title: '', leftNoteId: '', rightNoteId: '', leftFolderPath: '', rightFolderPath: '', filter: 'all',
+            ignoreWhitespace: false, ignoreCase: false, folderSearch: '', icon: '', isCompare: true, isLocalOnly: true };
+          state.compareJobs.push(job);
+        }
+        job.title = String(rec.title || ''); job.icon = String(rec.icon || '');
+        job.leftNoteId = rec.l || ''; job.rightNoteId = rec.r || '';
+        job.ignoreWhitespace = !!rec.ws; job.ignoreCase = !!rec.ic; job.filter = rec.f || 'all';
+        applyCompareSide(state, job.leftNoteId, r[1], true);
+        applyCompareSide(state, job.rightNoteId, r[2], true);
+      });
+      // Mirror notes that no compare uses any more (job removed elsewhere) are cleaned up
+      const used = new Set();
+      state.compareJobs.forEach((j) => { if (j.kind === 'notes') { used.add(j.leftNoteId); used.add(j.rightNoteId); } });
+      state.notes = state.notes.filter((n) => !(n.compareMirror && !used.has(n.id)));
+    }
+    const finalMap = {};
+    (state.compareJobs || []).forEach((j) => { if (j && j.kind === 'notes' && j.id) finalMap[j.id] = compareRecord(state, j); });
+    let push = !remote ? Object.keys(finalMap).length > 0 : false;
+    if (remote) {
+      const rk = Object.keys(remote), fk = Object.keys(finalMap);
+      push = rk.length !== fk.length || fk.some((id) => !sameCmp(remote[id], finalMap[id]));
+    }
+    const ids = Object.keys(finalMap).sort();
+    const values = ids.map((id) => ['compare', id].concat(finalMap[id]));
+    return { localChanged, push, values, prevRowCount: (rows || []).length, base: finalMap };
   }
   // Notes pointing at a group this device does not have (deleted elsewhere / never synced) -> parent or Personal
   function fixNoteGroups(state, hint) {
@@ -775,10 +862,11 @@
     const syncedStamps = (stampsBox && stampsBox.sheet === spreadsheetId && stampsBox.ids && typeof stampsBox.ids === 'object') ? stampsBox.ids : {};
 
     // 1b. Settings tab (settings, shared registry, groups). Groups merge first so pulled notes find their group.
-    let remoteSettingsJson = '', remoteUpdatedAt = '', sharedRegistryRaw = '', groupsRaw = null, settingsReadOk = false;
+    let remoteSettingsJson = '', remoteUpdatedAt = '', sharedRegistryRaw = '', groupsRaw = null, settingsReadOk = false, compareRows = [];
     try {
-      const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
+      const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:E200`);
       settingsReadOk = true;
+      compareRows = (remoteSettingsRes.values || []).filter((r) => r && r[0] === 'compare');
       (remoteSettingsRes.values || []).forEach((r) => {
         if (r && r[0] === 'settings_json' && r[1]) remoteSettingsJson = r[1];
         if (r && r[0] === 'updated_at' && r[1]) remoteUpdatedAt = r[1];
@@ -805,8 +893,21 @@
       }
     }
 
+    // 2-cal. The calendar note: when both sides changed it, merge per reminder instead of last-writer-wins
+    const updatedNoteIdsPre = [];
+    const CAL_ID = global.BN_STORAGE.CALENDAR_NOTE_ID;
+    const rCal = remoteMap.get(CAL_ID), lCal = localMap.get(CAL_ID);
+    if (rCal && lCal && !isLocalNote(lCal) && (rCal.content || '') !== (lCal.content || '')) {
+      const mergedCal = global.BN_STORAGE.mergeCalendarContent(lCal.content, rCal.content);
+      lCal.content = mergedCal; lCal.deleted = false; rCal.deleted = false;
+      lCal.updatedAt = mergedCal === (rCal.content || '') ? rCal.updatedAt
+        : new Date(Math.max(Date.now(), tsOf(rCal) + 1, tsOf(lCal) + 1)).toISOString();
+      rCal.content = mergedCal; rCal.updatedAt = lCal.updatedAt;
+      if (!updatedNoteIdsPre.includes(CAL_ID)) updatedNoteIdsPre.push(CAL_ID);
+    }
+
     // 2. Merge remote notes (skipping any note moved to Local via pendingRemoteDeletes)
-    const updatedNoteIds = [];
+    const updatedNoteIds = updatedNoteIdsPre;
     for (const [id, rNote] of remoteMap.entries()) {
       const lNote = localMap.get(id);
       if (!lNote) {
@@ -966,6 +1067,26 @@
       }
     }
 
+    // 5a. File compares (folder compares stay on their computer)
+    let comparesChanged = false;
+    if (settingsReadOk) {
+      try {
+        const cres = mergeCompares(state, compareRows, spreadsheetId, true);
+        comparesChanged = cres.localChanged;
+        if (cres.push) {
+          const rows = cres.values.slice();
+          while (rows.length < cres.prevRowCount) rows.push(['', '', '', '', '']);
+          if (rows.length) {
+            await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/${COMPARE_RANGE}?valueInputOption=RAW`, {
+              method: 'PUT', body: { range: COMPARE_RANGE, majorDimension: 'ROWS', values: rows }
+            });
+            settingsWritten = true;
+          }
+        }
+        state.google.comparesBase = { sheet: spreadsheetId, jobs: cres.base };
+      } catch (_) {}
+    }
+
     // 5b. Groups, subgroups and their icons (3-way merge against what this device last synced)
     let groupsChanged = false;
     if (gres) {
@@ -1007,7 +1128,7 @@
 
     state.google.lastSyncAt = new Date().toISOString();
     global.BN_STORAGE.persist(true);
-    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten, sharedErrors, sharedNeedsScope, groupsChanged };
+    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten, sharedErrors, sharedNeedsScope, groupsChanged: groupsChanged || comparesChanged, comparesChanged };
   }
 
   // ------------------------------------------------------------------------
