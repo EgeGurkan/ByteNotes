@@ -366,7 +366,21 @@ body.touch-dragging, body.touch-dragging * { user-select: none !important; -webk
 .canvas-topbar #btnToggleSidebar {
   width: 27px; min-width: 27px; height: 27px; padding: 0 !important; flex: 0 0 27px;
 }
-#btnSidebarCloseMobile.sidebar-non-desktop-toggle { width: 27px; height: 27px; }
+#btnSidebarCloseMobile.sidebar-non-desktop-toggle {
+  width: 27px; height: 27px; flex: 0 0 27px; margin-right: auto;
+  /* Same square look as the floating #zenRevealBtn, so it reads as "the same button" inside the sidebar */
+  border-radius: 7px; border: 1px solid var(--shell-border); background: var(--pill-bg); color: var(--sidebar-text);
+}
+#btnSidebarCloseMobile.sidebar-non-desktop-toggle svg { width: 15px; height: 15px; stroke-width: 1.9; }
+/* Hover peek: the floating button fades away and the in-sidebar toggle appears at (almost) the same spot,
+   instead of the floating button hanging over the panel's rounded corner */
+.app-shell.sidebar-collapsed.sidebar-peek .zen-reveal-btn {
+  opacity: 0 !important; pointer-events: none; transform: scale(0.9);
+}
+.app-shell.sidebar-collapsed.sidebar-peek .sidebar .window-dots { display: none; }
+.app-shell.sidebar-collapsed.sidebar-peek #btnSidebarCloseMobile.sidebar-non-desktop-toggle {
+  display: inline-flex; position: relative; left: -7px; top: -11.5px; /* ~2px inside the panel from where #zenRevealBtn was */
+}
 .canvas-topbar.actions-compact .canvas-chip-btn.mobile-actions-toggle { display: inline-flex; }
 .canvas-topbar.actions-compact .canvas-action-buttons { display: none; }
 .canvas-topbar.actions-compact.mobile-actions-open .canvas-action-buttons { display: inline-flex; gap: 4px; }
@@ -654,6 +668,8 @@ body.is-desktop .desktop-resize-grip { display: block; }
   .canvas-pane { border-radius: 0; border: none; }
   #btnToggleSidebar { display: none !important; }
   #btnSidebarCloseMobile.sidebar-non-desktop-toggle { display: inline-flex; }
+  /* Opened phone sidebar: the toggle stays on the exact spot of the floating button, not next to the other icons */
+  .app-shell:not(.sidebar-collapsed) #btnSidebarCloseMobile.sidebar-non-desktop-toggle { position: relative; left: -2px; top: -3px; }
   .canvas-topbar { height: calc(46px + var(--safe-top)); padding: var(--safe-top) 12px 0 12px; }
   .canvas-topbar-left { min-width: 30px; } /* room for the floating sidebar toggle */
   .zen-reveal-btn { top: calc(9.5px + var(--safe-top)); left: calc(12px + var(--safe-left)); opacity: 0.85; }
