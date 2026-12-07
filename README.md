@@ -22,10 +22,6 @@
 
 Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, icons and fonts) is bundled into one `index.html`. The same file runs in the browser, inside a WebView2 window on Windows and inside a WebView on Android. Your notes stay on your device. If you want sync, they go only to **your own Google Drive**. There is no Byte Notes server.
 
-<img width="816" height="601" alt="1" src="https://github.com/user-attachments/assets/2dc26ed4-3c14-42cf-8df0-07c1d6a7483e" />
-<img width="816" height="601" alt="2" src="https://github.com/user-attachments/assets/acc4a8c7-a9ec-4818-9525-49507c98b132" />
-<img width="816" height="601" alt="3" src="https://github.com/user-attachments/assets/e247410c-18ab-4de9-a7cc-085e13375590" />
-
 ## Contents
 
 - [Downloads](#downloads)
@@ -70,7 +66,10 @@ Both Windows builds are portable single-file executables. They need the Microsof
 - **Distraction-free canvas.** The title is centered in the top bar, and the page scrolls together with the text.
 - **Slash commands.** Type `/` to insert a code block, to-do item, Heading 1/2, quote, divider, current date, spreadsheet grid or reminder.
 - **Syntax highlighting** for `.json`, `.xml`, `.md` (Markdown), `.bat`, `.cmd`, `.ps1` and `.reg`. Coloring never moves the text cursor.
-- **Line numbers, word wrap and horizontal margin**, each one a separate setting.
+- **Rich text.** Select text and a small toolbar appears: **bold**, *italic*, underline, overline, strikethrough, larger / smaller text and clear formatting. A note stays plain text until you format it, and *Make plain text* turns it back.
+- **Paste formatting.** When the clipboard holds formatted text, Byte Notes asks whether to keep the formatting or paste plain text (or always keep / always plain, in Settings). Pasted HTML is cleaned to a small safe subset.
+- **Line numbers, line rules (ruled paper), word wrap and horizontal margin**, each one a separate setting. Line numbers follow wrapped lines, and word wrap is on by default.
+- **Line spacing** from 1.0 to 3.0 in Settings › Appearance.
 - **Photos anywhere.** Paste or drag images onto the canvas and place them freely. Bring to front, send to back, download or remove them.
 - **File attachments** of any type, stored with the note.
 - **Reminders.** Use `/remind` (TR: `/hatirlat`) for one-time, daily, weekly or monthly notifications.
@@ -80,7 +79,7 @@ Both Windows builds are portable single-file executables. They need the Microsof
 ### Organizing notes
 
 - **Sidebar with nested groups**, pinned notes, archive and trash (restore, delete forever, empty trash).
-- **Tags** with suggestions. Tags sync to the cloud.
+- **Tags** with suggestions. Tags sync to the cloud. Sync-service badges show the provider name (GoogleDrive, Notion…) after launch and settle to a short **Sync** label 30 seconds later.
 - **Compact tabs mode.** Drag the sidebar edge narrow to turn it into vertical tabs. Hover the left edge to peek at the collapsed sidebar.
 - **Back / forward history** between notes.
 - **Right-click menu** to rename, duplicate, archive, move, compare, send, delete or add a note as a widget.
@@ -138,6 +137,7 @@ A built-in, local-only diff workspace.
 
 - One-time import from the 7 services above, during first launch or at any time later.
 - Export all notes as **JSON**, **Markdown** or **CSV**.
+- **Co-edit a note with someone else.** *Share & co-edit…* (right-click or the ⋯ menu) invites a Google account by e-mail. It starts a **new** shared note, kept in its own small spreadsheet in your ByteNotes Drive folder and shared only with that one person. Both of you edit the same note; the newer edit wins. The note carries the **Shared** tag. Removing that tag turns it back into a local note, and it can only be shared again with a new invite. The other person opens the link (…/ByteNotes/#join=<code>) or pastes the code in *Join a shared note…*. Shared notes need one extra Google permission (Sheets), asked only the first time you share or join. Photos and attachments are not shared.
 - **Send a note** with system share, copy content, save to file, or **email**. Email opens Gmail, Outlook.com, Outlook 365, Yahoo, Yandex, Proton or the system `mailto:` handler in your default browser, either with the text pasted in or with the note as an attachment.
 - **Popout mode** on the web opens the app in a frameless standalone window.
 
@@ -156,14 +156,15 @@ A built-in, local-only diff workspace.
 
 - Edge-to-edge layout for Android 15. The status bar area takes the active note's background, and status bar icon colors adapt automatically.
 - The editor resizes cleanly around the on-screen keyboard.
-- **Gestures:** swipe from the left edge to open the sidebar, swipe left to close it, pull down to refresh.
+- **Gestures:** swipe right from the left half of the screen to open the sidebar, swipe left to close it, pull down to refresh. **Press and hold** a note or group in the sidebar to drag it to a new place (a short press without moving opens its menu). The same works in mobile browsers.
+- Creating a note closes the sidebar and opens the new note. The date / format line never covers the line you are typing.
 - The sidebar is open on first launch. Opening from a widget goes straight to its note.
 - Compact phone layout: settings rows stack vertically, the top bar menu shifts to fit the screen, and the date and telemetry lines use a smaller font so both fit on one line.
 
 ## Privacy & security
 
 - **No Byte Notes server.** The app talks only to Google APIs, and only when you turn on Google Sync.
-- **Least-privilege Google scopes:** `openid`, `email`, `profile` and `drive.file`. Byte Notes can see only the files it created and never calls the Drive permissions API, so your `ByteNotes` folder and Sheet stay private to your account.
+- **Least-privilege Google scopes:** `openid`, `email`, `profile` and `drive.file`. Byte Notes can see only the files it created, so your `ByteNotes` folder and Sheet stay private to your account. The Drive permissions API is used only by *Share & co-edit*, and only to give **one named Google account** edit access to that one shared note's spreadsheet; nothing is ever made public or link-shared. The Sheets scope (`spreadsheets`) is requested only after you share or join a co-edited note, because opening a sheet someone else created needs it.
 - **OAuth 2.0 with PKCE and a random 128-bit `state` value** checked on web, desktop loopback and Android callbacks to block CSRF.
 - **Protected tokens.** The web app keeps tokens only in `sessionStorage`, never in `localStorage`. The Windows app encrypts them with Windows DPAPI (CurrentUser).
 - **Synced notes are a display cache on desktop.** They are never written to `Notes.xlsx` or `Settings.json`.

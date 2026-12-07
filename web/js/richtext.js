@@ -1,0 +1,453 @@
+/* ==========================================================================
+   Byte Notes — Rich text (bold / italic / underline / overline / strike / size)
+   - Plain notes keep the fast <textarea> editor. A note becomes "rich" the first time a
+     selection is formatted, or when formatted text is pasted with "keep formatting".
+   - Rich notes are edited in a sanitized contenteditable (#richEditor). note.content always
+     stays the plain text (search, sync to older versions, local files); note.richHtml holds the
+     sanitized HTML and note.richFor a fingerprint of the plain text it belongs to, so a copy
+     whose text was changed elsewhere (older app version) silently falls back to plain text.
+   ========================================================================== */
+(function (global) {
+  'use strict';
+
+  const TAG_MAP = {
+    B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', INS: 'u', S: 's', STRIKE: 's', DEL: 's',
+    BR: 'br', DIV: 'div', P: 'div', SPAN: 'span', FONT: 'span',
+    UL: 'ul', OL: 'ol', LI: 'li', H1: 'h1', H2: 'h2', H3: 'h3', BLOCKQUOTE: 'blockquote'
+  };
+  const BLOCKISH = new Set(['SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'MAIN', 'ASIDE', 'NAV', 'H4', 'H5', 'H6', 'PRE', 'TABLE', 'TR', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'ADDRESS', 'CENTER']);
+  const DROP = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'HEAD', 'META', 'LINK', 'TITLE', 'NOSCRIPT', 'IMG', 'PICTURE', 'VIDEO', 'AUDIO', 'CANVAS', 'INPUT', 'BUTTON', 'SELECT', 'TEXTAREA', 'FORM', 'XML']);
+  const FONT_TAG_EM = { 1: 0.63, 2: 0.82, 3: 1, 4: 1.13, 5: 1.5, 6: 2, 7: 3 };
+  const KEYWORD_EM = { 'xx-small': 0.6, 'x-small': 0.63, small: 0.82, medium: 1, large: 1.13, 'x-large': 1.5, 'xx-large': 2, 'xxx-large': 3, smaller: 0.83, larger: 1.2 };
+  const MIN_EM = 0.6, MAX_EM = 3;
+
+  const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const clampEm = (v) => Math.max(MIN_EM, Math.min(MAX_EM, v));
+
+  function parseFontSizeEm(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (!v) return 0;
+    if (KEYWORD_EM[v]) return KEYWORD_EM[v];
+    const m = v.match(/^([\d.]+)(px|pt|em|rem|%)$/);
+    if (!m) return 0;
+    const n = parseFloat(m[1]); if (!isFinite(n) || n <= 0) return 0;
+    const em = m[2] === 'px' ? n / 16 : m[2] === 'pt' ? n / 12 : m[2] === '%' ? n / 100 : n;
+    return Math.abs(em - 1) < 0.04 ? 0 : clampEm(em);
+  }
+
+  // Sanitize any HTML (pasted from the web/Word/Docs, or stored) down to a tiny safe subset.
+  function sanitize(html) {
+    const doc = new DOMParser().parseFromString('<body>' + String(html || '') + '</body>', 'text/html');
+    const out = document.createElement('div');
+    const walk = (src, dst) => {
+      src.childNodes.forEach((node) => {
+        if (node.nodeType === 3) { dst.appendChild(document.createTextNode(node.nodeValue)); return; }
+        if (node.nodeType !== 1) return;
+        const tag = node.tagName.toUpperCase();
+        if (DROP.has(tag) || tag.includes(':')) {
+          if (tag.includes(':') && !DROP.has(tag)) walk(node, dst); // Word's <o:p> etc.: keep the text
+          return;
+        }
+        const st = node.style || {};
+        let mapped = TAG_MAP[tag] || (BLOCKISH.has(tag) ? 'div' : (tag === 'TD' || tag === 'TH' ? 'span' : ''));
+        // Google Docs wraps everything in <b style="font-weight:normal">
+        if (mapped === 'b' && /^(normal|[1-5]00)$/.test(String(st.fontWeight || '').trim())) mapped = 'span';
+        let el = mapped ? document.createElement(mapped) : null;
+        let inner = el || dst;
+        if (el) dst.appendChild(el);
+        // Inline styles -> semantic wrappers / a minimal span style
+        const fw = String(st.fontWeight || '').trim();
+        const wantBold = mapped !== 'b' && (fw === 'bold' || fw === 'bolder' || (/^\d+$/.test(fw) && Number(fw) >= 600));
+        const wantItalic = mapped !== 'i' && /italic|oblique/.test(String(st.fontStyle || ''));
+        const deco = String(st.textDecorationLine || st.textDecoration || '');
+        const wantU = mapped !== 'u' && /underline/.test(deco);
+        const wantS = mapped !== 's' && /line-through/.test(deco);
+        const wantO = /overline/.test(deco);
+        let em = parseFontSizeEm(st.fontSize);
+        if (tag === 'FONT' && node.getAttribute('size')) { const fs = FONT_TAG_EM[Number(node.getAttribute('size'))]; if (fs && fs !== 1) em = fs; }
+        if (em || wantO) {
+          const sp = (mapped === 'span' && el) ? el : document.createElement('span');
+          if (em) sp.style.fontSize = em.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + 'em';
+          if (wantO) sp.style.textDecorationLine = 'overline';
+          if (sp !== el) { inner.appendChild(sp); inner = sp; }
+        }
+        [[wantBold, 'b'], [wantItalic, 'i'], [wantU, 'u'], [wantS, 's']].forEach(([on, t]) => {
+          if (!on) return; const w = document.createElement(t); inner.appendChild(w); inner = w;
+        });
+        if (mapped !== 'br') walk(node, inner);
+      });
+    };
+    walk(doc.body, out);
+    // Unwrap style-less spans, drop empty inline wrappers
+    out.querySelectorAll('span').forEach((sp) => { if (!sp.getAttribute('style')) sp.replaceWith(...Array.from(sp.childNodes)); });
+    out.querySelectorAll('b,i,u,s,span').forEach((x) => { if (!x.textContent && !x.querySelector('br')) x.remove(); });
+    return out.innerHTML;
+  }
+
+  function hasFormatting(html) {
+    const clean = sanitize(html);
+    return /<(b|i|u|s|h1|h2|h3|ul|ol|blockquote)\b|font-size|text-decoration/i.test(clean);
+  }
+
+  function segmentHtml(text) { return escHtml(text).replace(/\r\n?/g, '\n').replace(/\n/g, '<br>'); }
+  function plainToHtml(text) {
+    const t = String(text || '');
+    return segmentHtml(t) + (/\n$/.test(t) ? '<br>' : '');
+  }
+
+  // Short fingerprint of the plain text a richHtml belongs to (FNV-1a + length)
+  function fingerprint(text) {
+    const s = String(text || '');
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return s.length.toString(36) + '.' + h.toString(36);
+  }
+  function isRichValid(note) {
+    return !!(note && note.richHtml && note.richFor && note.richFor === fingerprint(note.content || ''));
+  }
+
+  // ------------------------------------------------------------------------
+  // Controller
+  // ------------------------------------------------------------------------
+  let el = null, stage = null, bodyWrap = null, textarea = null, bar = null, cb = {};
+  let active = false, savedRange = null, barHideTimer = 0, lastEmitHtml = '';
+
+  function init(opts) {
+    cb = opts || {};
+    stage = document.getElementById('editorStage');
+    bodyWrap = document.getElementById('editorBodyWrap');
+    textarea = document.getElementById('noteContentInput');
+    el = document.createElement('div');
+    el.id = 'richEditor'; el.className = 'rich-editor'; el.contentEditable = 'true'; el.spellcheck = false;
+    el.setAttribute('role', 'textbox'); el.setAttribute('aria-multiline', 'true');
+    stage.insertBefore(el, textarea.nextSibling);
+    el.addEventListener('input', emit);
+    el.addEventListener('paste', onRichPaste);
+    el.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'b' || k === 'i' || k === 'u') { e.preventDefault(); apply(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline'); }
+      }
+    });
+    buildBar();
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('resize', () => hideBar());
+    const sc = document.getElementById('editorScroll');
+    if (sc) sc.addEventListener('scroll', () => { if (bar.classList.contains('open')) positionBar(); }, { passive: true });
+  }
+
+  function isActive() { return active; }
+
+  function show(html) {
+    active = true;
+    el.innerHTML = sanitize(html);
+    lastEmitHtml = el.innerHTML;
+    stage.classList.add('rich-mode'); if (bodyWrap) bodyWrap.classList.add('rich-mode');
+  }
+  function hide() {
+    active = false;
+    el.innerHTML = ''; lastEmitHtml = '';
+    stage.classList.remove('rich-mode'); if (bodyWrap) bodyWrap.classList.remove('rich-mode');
+    hideBar(true);
+  }
+
+  function plainFromEditor() {
+    let txt = el.innerText || '';
+    txt = txt.replace(/ /g, ' ').replace(/​/g, '');
+    if (txt.endsWith('\n') && !el.innerHTML.match(/<br>\s*<br>\s*$|<div><br><\/div>\s*$/)) txt = txt.slice(0, -1);
+    return txt;
+  }
+
+  function emit() {
+    if (!active) return;
+    const html = sanitize(el.innerHTML);
+    const plain = plainFromEditor();
+    lastEmitHtml = html;
+    if (textarea) textarea.value = plain; // keeps search counts / telemetry / word count in step
+    if (typeof cb.onChange === 'function') cb.onChange(plain, html);
+  }
+
+  // ---- selection helpers ----
+  function selectionInRich() {
+    const sel = document.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const r = sel.getRangeAt(0);
+    return el.contains(r.commonAncestorContainer) ? r : null;
+  }
+  function restoreRange() {
+    if (!savedRange) return false;
+    el.focus({ preventScroll: true });
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(savedRange);
+    return true;
+  }
+  function selectNodeContents(node) {
+    const r = document.createRange(); r.selectNodeContents(node);
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    savedRange = r.cloneRange();
+  }
+
+  // Turn the plain textarea note into a rich note, keeping the current textarea selection selected.
+  function convertFromTextarea(insertHtml) {
+    const v = textarea.value || '';
+    const s = textarea.selectionStart || 0, e = textarea.selectionEnd || 0;
+    let html;
+    if (insertHtml != null) {
+      html = segmentHtml(v.slice(0, s)) + insertHtml + '<span data-bn-mark="caret"></span>' + segmentHtml(v.slice(e)) + (/\n$/.test(v.slice(e)) ? '<br>' : '');
+    } else {
+      html = segmentHtml(v.slice(0, s)) + '<span data-bn-mark="sel">' + segmentHtml(v.slice(s, e)) + '</span>' + segmentHtml(v.slice(e)) + (/\n$/.test(v) ? '<br>' : '');
+    }
+    active = true;
+    el.innerHTML = html;
+    stage.classList.add('rich-mode'); if (bodyWrap) bodyWrap.classList.add('rich-mode');
+    el.focus({ preventScroll: true });
+    const mark = el.querySelector('[data-bn-mark]');
+    if (mark && mark.getAttribute('data-bn-mark') === 'sel') {
+      const first = mark.firstChild, last = mark.lastChild;
+      mark.replaceWith(...Array.from(mark.childNodes));
+      if (first && last) {
+        const r = document.createRange(); r.setStartBefore(first); r.setEndAfter(last);
+        const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); savedRange = r.cloneRange();
+      }
+    } else if (mark) {
+      const r = document.createRange(); r.setStartBefore(mark); r.collapse(true);
+      mark.remove();
+      const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r); savedRange = r.cloneRange();
+    }
+  }
+
+  function computedEm(node) {
+    const base = parseFloat(getComputedStyle(el).fontSize) || 16;
+    const n = node && node.nodeType === 3 ? node.parentElement : node;
+    const px = parseFloat(getComputedStyle(n && el.contains(n) ? n : el).fontSize) || base;
+    return px / base;
+  }
+
+  function wrapSelection(styleFn) {
+    const sel = document.getSelection();
+    if (!sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    if (range.collapsed || !el.contains(range.commonAncestorContainer)) return null;
+    const parentEl = range.commonAncestorContainer.nodeType === 3 ? range.commonAncestorContainer.parentElement : range.commonAncestorContainer;
+    const frag = range.extractContents();
+    const span = document.createElement('span');
+    span.appendChild(frag);
+    range.insertNode(span);
+    styleFn(span, parentEl);
+    selectNodeContents(span);
+    return span;
+  }
+
+  function stepSize(dir) {
+    const r = selectionInRich(); if (!r) return;
+    const cur = computedEm(r.startContainer);
+    const target = clampEm(Math.round((dir > 0 ? cur * 1.2 : cur / 1.2) * 100) / 100);
+    wrapSelection((span) => {
+      span.querySelectorAll('span').forEach((x) => { x.style.fontSize = ''; if (!x.getAttribute('style')) x.replaceWith(...Array.from(x.childNodes)); });
+      const base = parseFloat(getComputedStyle(el).fontSize) || 16;
+      const parentPx = parseFloat(getComputedStyle(span.parentElement).fontSize) || base;
+      const em = (target * base) / parentPx;
+      if (Math.abs(target - 1) < 0.04 && Math.abs(em - 1) < 0.04) span.style.fontSize = '';
+      else span.style.fontSize = em.toFixed(3) + 'em';
+    });
+  }
+
+  function hasOverline(node) {
+    let n = node && node.nodeType === 3 ? node.parentElement : node;
+    while (n && n !== el) { if (/overline/.test(n.style && n.style.textDecorationLine || '')) return n; n = n.parentElement; }
+    return null;
+  }
+  function toggleOverline() {
+    const r = selectionInRich(); if (!r) return;
+    const owner = hasOverline(r.startContainer);
+    if (owner) {
+      owner.style.textDecorationLine = String(owner.style.textDecorationLine).replace('overline', '').trim();
+      const kids = Array.from(owner.childNodes);
+      if (!owner.getAttribute('style') || !owner.style.cssText.trim()) owner.replaceWith(...kids);
+      const r2 = document.createRange(); if (kids.length) { r2.setStartBefore(kids[0]); r2.setEndAfter(kids[kids.length - 1]); const s = document.getSelection(); s.removeAllRanges(); s.addRange(r2); savedRange = r2.cloneRange(); }
+      return;
+    }
+    wrapSelection((span) => {
+      span.querySelectorAll('span').forEach((x) => { if (/overline/.test(x.style.textDecorationLine)) { x.style.textDecorationLine = ''; if (!x.style.cssText.trim()) x.replaceWith(...Array.from(x.childNodes)); } });
+      span.style.textDecorationLine = 'overline';
+    });
+  }
+
+  function clearFormatting() {
+    const r = selectionInRich(); if (!r) return;
+    document.execCommand('removeFormat');
+    const r2 = selectionInRich(); if (!r2) return;
+    el.querySelectorAll('span,b,i,u,s,strike,font').forEach((x) => {
+      if (r2.intersectsNode(x)) x.replaceWith(...Array.from(x.childNodes));
+    });
+  }
+
+  function apply(cmd) {
+    if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
+    if (!active) {
+      if (!textarea || textarea.selectionStart === textarea.selectionEnd) return;
+      convertFromTextarea(null);
+    } else if (!selectionInRich()) {
+      restoreRange();
+    }
+    try { document.execCommand('styleWithCSS', false, false); } catch (_) {}
+    if (cmd === 'bold' || cmd === 'italic' || cmd === 'underline' || cmd === 'strikeThrough') document.execCommand(cmd);
+    else if (cmd === 'overline') toggleOverline();
+    else if (cmd === 'larger') stepSize(1);
+    else if (cmd === 'smaller') stepSize(-1);
+    else if (cmd === 'clear') clearFormatting();
+    const r = selectionInRich(); if (r) savedRange = r.cloneRange();
+    emit();
+    refreshBarState();
+    positionBar();
+  }
+
+  // ---- paste ----
+  function currentPasteMode() { return (typeof cb.getPasteMode === 'function' && cb.getPasteMode()) || 'ask'; }
+  function choosePasteMode(done) {
+    const mode = currentPasteMode();
+    if (mode === 'keep' || mode === 'plain') { done(mode); return; }
+    if (typeof cb.askPasteMode === 'function') cb.askPasteMode(done); else done('keep');
+  }
+
+  function onRichPaste(e) {
+    const cd = e.clipboardData; if (!cd) return;
+    const files = Array.from(cd.items || []).filter((it) => it.kind === 'file' && it.type && it.type.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+    if (files.length && typeof cb.onImages === 'function') { e.preventDefault(); cb.onImages(files); return; }
+    const html = cd.getData('text/html'), text = cd.getData('text/plain');
+    e.preventDefault();
+    const r = selectionInRich(); savedRange = r ? r.cloneRange() : savedRange;
+    const insertPlain = () => { restoreRange(); document.execCommand('insertText', false, text || ''); emit(); };
+    if (!html || !hasFormatting(html)) { insertPlain(); return; }
+    choosePasteMode((mode) => {
+      if (mode === 'plain') { insertPlain(); return; }
+      restoreRange(); document.execCommand('insertHTML', false, sanitize(html)); emit();
+    });
+  }
+
+  // Called by the plain-textarea paste handler. Returns true when it took over the paste.
+  function handleTextareaPaste(e) {
+    const cd = e.clipboardData; if (!cd || active) return false;
+    if (typeof cb.canFormat === 'function' && !cb.canFormat()) return false;
+    const html = cd.getData('text/html');
+    if (!html || !hasFormatting(html)) return false;
+    const mode = currentPasteMode();
+    if (mode === 'plain') return false; // native plain paste
+    e.preventDefault();
+    const text = cd.getData('text/plain');
+    const s = textarea.selectionStart, en = textarea.selectionEnd;
+    choosePasteMode((m) => {
+      textarea.focus(); textarea.setSelectionRange(s, en);
+      if (m === 'plain') { if (typeof cb.insertPlain === 'function') cb.insertPlain(text || ''); return; }
+      convertFromTextarea(sanitize(html));
+      emit();
+    });
+    return true;
+  }
+
+  // ---- floating format bar ----
+  function buildBar() {
+    bar = document.createElement('div');
+    bar.id = 'richFormatBar'; bar.className = 'rich-format-bar'; bar.setAttribute('role', 'toolbar');
+    const T = (k, fb) => (global.BN_I18N && global.BN_I18N.t ? global.BN_I18N.t(k) : fb);
+    const btns = [
+      ['bold', '<b>B</b>', 'fmtBold'], ['italic', '<i>I</i>', 'fmtItalic'], ['underline', '<u>U</u>', 'fmtUnderline'],
+      ['overline', '<span style="text-decoration:overline">O</span>', 'fmtOverline'], ['strikeThrough', '<s>S</s>', 'fmtStrike'],
+      ['sep'], ['smaller', 'A<small>−</small>', 'fmtSizeSmaller'], ['larger', 'A<sup>+</sup>', 'fmtSizeLarger'],
+      ['sep'], ['clear', '⌀', 'fmtClear'], ['plain', '¶', 'fmtPlainConvert']
+    ];
+    bar.innerHTML = btns.map((b) => b[0] === 'sep' ? '<span class="rfb-sep"></span>' : `<button type="button" data-fmt="${b[0]}" data-i18n-title="${b[2]}" title="${escHtml(T(b[2], b[0]))}" tabindex="-1">${b[1]}</button>`).join('');
+    // Keep the text selection: never let the toolbar take focus
+    bar.addEventListener('mousedown', (e) => e.preventDefault());
+    bar.addEventListener('pointerdown', (e) => { e.preventDefault(); });
+    bar.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-fmt]'); if (!b) return;
+      e.preventDefault();
+      const cmd = b.getAttribute('data-fmt');
+      if (cmd === 'plain') { if (typeof cb.onMakePlain === 'function') cb.onMakePlain(); hideBar(true); return; }
+      apply(cmd);
+    });
+    document.body.appendChild(bar);
+  }
+
+  function relabelBar() {
+    if (!bar || !global.BN_I18N) return;
+    bar.querySelectorAll('[data-i18n-title]').forEach((b) => { b.title = global.BN_I18N.t(b.getAttribute('data-i18n-title')); });
+  }
+
+  function currentSelectionRect() {
+    if (active) {
+      const r = selectionInRich(); if (!r || r.collapsed) return null;
+      const rects = r.getClientRects();
+      if (!rects.length) return r.getBoundingClientRect();
+      const a = rects[0], z = rects[rects.length - 1];
+      return { top: a.top, bottom: z.bottom, left: Math.min(a.left, z.left), right: Math.max(a.right, z.right) };
+    }
+    if (!textarea || document.activeElement !== textarea || textarea.selectionStart === textarea.selectionEnd) return null;
+    return (global.BN_EDITOR && global.BN_EDITOR.getTextareaSelectionRect) ? global.BN_EDITOR.getTextareaSelectionRect() : null;
+  }
+
+  function positionBar() {
+    const rect = currentSelectionRect();
+    if (!rect) { hideBar(); return; }
+    const bw = bar.offsetWidth || 300, bh = bar.offsetHeight || 40;
+    const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || document.body.classList.contains('compact-ui');
+    const vh = (window.visualViewport ? window.visualViewport.height : window.innerHeight);
+    // Touch screens show their own copy/paste menu above the selection, so the bar goes below it there.
+    let top = touch ? rect.bottom + 30 : rect.top - bh - 10;
+    if (!touch && top < 8) top = rect.bottom + 10;
+    if (touch && top + bh > vh - 8) top = Math.max(8, rect.top - bh - 54);
+    let left = (rect.left + rect.right) / 2 - bw / 2;
+    left = Math.max(8, Math.min(window.innerWidth - bw - 8, left));
+    bar.style.left = Math.round(left) + 'px';
+    bar.style.top = Math.round(Math.max(8, top)) + 'px';
+  }
+
+  function refreshBarState() {
+    if (!bar) return;
+    const q = (c) => { try { return document.queryCommandState(c); } catch (_) { return false; } };
+    const inRich = active && !!selectionInRich();
+    ['bold', 'italic', 'underline', 'strikeThrough'].forEach((c) => { const b = bar.querySelector(`[data-fmt="${c}"]`); if (b) b.classList.toggle('on', inRich && q(c)); });
+    const ob = bar.querySelector('[data-fmt="overline"]');
+    if (ob) { const r = selectionInRich(); ob.classList.toggle('on', !!(inRich && r && hasOverline(r.startContainer))); }
+    const pb = bar.querySelector('[data-fmt="plain"]'); if (pb) pb.style.display = active ? '' : 'none';
+    const cl = bar.querySelector('[data-fmt="clear"]'); if (cl) cl.style.display = active ? '' : 'none';
+  }
+
+  function showBar() {
+    if (barHideTimer) { clearTimeout(barHideTimer); barHideTimer = 0; }
+    refreshBarState();
+    bar.classList.add('open');
+    positionBar();
+  }
+  function hideBar(now) {
+    if (!bar) return;
+    if (barHideTimer) clearTimeout(barHideTimer);
+    if (now) { bar.classList.remove('open'); barHideTimer = 0; return; }
+    barHideTimer = setTimeout(() => { bar.classList.remove('open'); barHideTimer = 0; }, 120);
+  }
+
+  function onSelectionChange() {
+    if (!bar) return;
+    if (typeof cb.canFormat === 'function' && !cb.canFormat()) { hideBar(); return; }
+    if (active) {
+      const r = selectionInRich();
+      if (r && !r.collapsed) { savedRange = r.cloneRange(); showBar(); return; }
+      hideBar(); return;
+    }
+    if (textarea && document.activeElement === textarea && textarea.selectionStart !== textarea.selectionEnd) { showBar(); return; }
+    hideBar();
+  }
+
+  function focusEnd() {
+    if (!active) return;
+    el.focus();
+    const r = document.createRange(); r.selectNodeContents(el); r.collapse(false);
+    const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+  }
+
+  global.BN_RICH = {
+    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid,
+    handleTextareaPaste, relabelBar, focusEnd, emit, hideBar,
+    get element() { return el; }
+  };
+})(window);

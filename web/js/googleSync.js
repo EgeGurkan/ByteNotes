@@ -75,8 +75,9 @@
     'bg_style', 'font_family', 'font_color', 'font_size',
     'pinned', 'source_provider', 'source_external_id',
     'created_at', 'updated_at', 'deleted',
-    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon'
+    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon', 'rich_json'
   ];
+  const RICH_CELL_MAX = 48000; // Sheets cell limit is 50k chars; bigger formatting just stays on this device
 
   const apiHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://www.googleapis.com');
   const sheetsHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://sheets.googleapis.com');
@@ -252,6 +253,12 @@
     return { clientId, clientSecret, clientType };
   }
 
+  // Base sign-in is drive.file only; the Sheets scope is added only after the user shares or joins a co-edited note.
+  function activeScopes() {
+    const st = global.BN_STORAGE.getState();
+    return (st.google && st.google.shareScopeGranted) ? SCOPES + ' ' + SHARE_SCOPE_EXTRA : SCOPES;
+  }
+
   async function signIn(clientId, directToken, clientSecret, promptMode) {
     const state = global.BN_STORAGE.getState();
 
@@ -272,7 +279,7 @@
     }
     global.BN_STORAGE.persist(true);
     if (global.BN_BRIDGE.isDesktop) {
-      const res = await global.BN_BRIDGE.startGoogleOAuthDesktop(state.google.clientId, SCOPES, state.google.clientSecret || '');
+      const res = await global.BN_BRIDGE.startGoogleOAuthDesktop(state.google.clientId, activeScopes(), state.google.clientSecret || '');
       if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
       state.google.accessToken = res.access_token;
       state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
@@ -281,7 +288,7 @@
       return { ok: true };
     }
     if (global.BN_BRIDGE.isAndroid) {
-      const res = await global.BN_BRIDGE.startGoogleOAuthAndroid(state.google.clientId, SCOPES, state.google.clientSecret || '');
+      const res = await global.BN_BRIDGE.startGoogleOAuthAndroid(state.google.clientId, activeScopes(), state.google.clientSecret || '');
       if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
       state.google.accessToken = res.access_token;
       state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
@@ -297,7 +304,7 @@
     const promptParam = promptMode || 'select_account consent';
     const expectedState = generateOAuthState();
     storeExpectedOAuthState(expectedState);
-    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(SCOPES) + '&state=' + encodeURIComponent(expectedState) + '&prompt=' + encodeURIComponent(promptParam);
+    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=' + encodeURIComponent(state.google.clientId) + '&redirect_uri=' + encodeURIComponent(redirectUri) + '&response_type=token&scope=' + encodeURIComponent(activeScopes()) + '&include_granted_scopes=true&state=' + encodeURIComponent(expectedState) + '&prompt=' + encodeURIComponent(promptParam);
     const isMobileBrowser = /Android|iPhone|iPad|iPod|Mobile/i.test((global.navigator && global.navigator.userAgent) || '');
     const popup = isMobileBrowser ? null : global.open(authUrl, 'bytenotes_google_oauth', 'width=520,height=640');
     if (!popup) {
@@ -505,6 +512,22 @@
     }
   }
 
+  // rich_json carries the note id, so a row shifted by an older app version (that only writes A:T)
+  // can never attach formatting to the wrong note.
+  function richCell(note, isExternal) {
+    if (isExternal || !note.richHtml || !note.richFor) return '';
+    const cell = JSON.stringify({ id: note.id || '', h: note.richFor, html: note.richHtml });
+    return cell.length > RICH_CELL_MAX ? '' : cell;
+  }
+  function parseRichCell(raw, id) {
+    if (!raw) return { richHtml: null, richFor: '' };
+    try {
+      const o = JSON.parse(raw);
+      if (o && o.id === id && typeof o.html === 'string' && typeof o.h === 'string') return { richHtml: o.html, richFor: o.h };
+    } catch (_) {}
+    return { richHtml: null, richFor: '' };
+  }
+
   function serializeNoteToSheetRow(note) {
     const isExternal = !!(note.sourceProvider && note.sourceProvider.trim());
     const mediaMeta = (note.media || []).map((m) => ({
@@ -526,7 +549,8 @@
       note.archived ? 'true' : 'false',
       global.BN_STORAGE.PERSONAL_GROUP_ID,
       isExternal ? '[]' : JSON.stringify(attMeta),
-      note.icon || ''
+      note.icon || '',
+      richCell(note, isExternal)
     ];
   }
 
@@ -535,12 +559,14 @@
     try { if (row[14]) tags = JSON.parse(row[14]); } catch (_) {}
     try { if (row[15]) media = JSON.parse(row[15]); } catch (_) {}
     try { if (row[18]) attachments = JSON.parse(row[18]); } catch (_) {}
+    const rich = parseRichCell(row[20], row[0] || '');
     return {
       id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: 'Personal',
       bgStyle: row[4] || null, fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
       createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
       icon: row[19] || '',
+      richHtml: rich.richHtml, richFor: rich.richFor,
       tags: Array.isArray(tags) ? tags : [],
       media: Array.isArray(media) ? media : [],
       attachments: Array.isArray(attachments) ? attachments : [],
@@ -565,7 +591,9 @@
       const meta = await apiRequest(`${apiHost()}/drive/v3/files/${state.google.spreadsheetId}?fields=modifiedTime,headRevisionId`);
       checkedModifiedTime = (meta && typeof meta.modifiedTime === 'string') ? meta.modifiedTime : '';
       if (checkedModifiedTime && lastKnownRemoteModifiedTime && checkedModifiedTime === lastKnownRemoteModifiedTime) {
-        return { ok: true, skippedUnchanged: true, updatedNoteIds: [] };
+        let sharedUpdated = [];
+        if (state.notes.some(isSharedNote)) { try { sharedUpdated = (await syncSharedNotes(undefined, '')).updated; } catch (_) {} }
+        return { ok: true, skippedUnchanged: sharedUpdated.length === 0, updatedNoteIds: sharedUpdated };
       }
     }
 
@@ -624,8 +652,8 @@
     // Deduplicate local state.notes by id before merge
     state.notes = dedupeNotesById(state.notes);
 
-    // 1. Pull remote rows from Notes!A1:T (deduplicating duplicate sheet rows by id)
-    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T`);
+    // 1. Pull remote rows from Notes!A1:U (deduplicating duplicate sheet rows by id)
+    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:U`);
     const remoteMap = new Map();
     (remote.values || []).slice(1).forEach((r) => {
       if (r && r[0] && !pendingDeleteSet.has(r[0])) {
@@ -689,7 +717,7 @@
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
         updatedNoteIds.push(id);
         lNote.title = rNote.title;
-        if (!isExternal) lNote.content = rNote.content;
+        if (!isExternal) { lNote.content = rNote.content; lNote.richHtml = rNote.richHtml || null; lNote.richFor = rNote.richFor || ''; }
         lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
         lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize;
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
@@ -757,7 +785,7 @@
       }
     }
 
-    // 4. Conditionally write Notes!A1:T ONLY if rows actually changed or pendingRemoteDeletes exist
+    // 4. Conditionally write Notes!A1:U ONLY if rows actually changed or pendingRemoteDeletes exist
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
     const remoteRawRows = remote.values || [];
     let sheetWritten = false;
@@ -766,8 +794,8 @@
       // other devices never read a transiently empty sheet.
       const padded = values.slice();
       while (padded.length < remoteRawRows.length) padded.push(NOTES_HEADERS.map(() => ''));
-      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T?valueInputOption=RAW`, {
-        method: 'PUT', body: { range: 'Notes!A1:T', majorDimension: 'ROWS', values: padded }
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:U?valueInputOption=RAW`, {
+        method: 'PUT', body: { range: 'Notes!A1:U', majorDimension: 'ROWS', values: padded }
       });
       sheetWritten = true;
     }
@@ -778,12 +806,13 @@
 
     // 5. Pull/Push Settings tab (skip Settings PUT when unchanged or older)
     let settingsPulled = false;
-    let remoteSettingsJson = '', remoteUpdatedAt = '';
+    let remoteSettingsJson = '', remoteUpdatedAt = '', sharedRegistryRaw = '';
     try {
       const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
       (remoteSettingsRes.values || []).forEach((r) => {
         if (r && r[0] === 'settings_json' && r[1]) remoteSettingsJson = r[1];
         if (r && r[0] === 'updated_at' && r[1]) remoteUpdatedAt = r[1];
+        if (r && r[0] === 'shared_notes_json' && r[1]) sharedRegistryRaw = r[1];
       });
       if (remoteSettingsJson && (Date.parse(remoteUpdatedAt || 0) || 0) > (Date.parse(state.settings.updatedAt || state.google.lastSyncAt || 0) || 0)) {
         const parsed = JSON.parse(remoteSettingsJson);
@@ -831,6 +860,18 @@
       }
     }
 
+    // 6. Shared (co-edited) notes: registry across own devices + one row per shared spreadsheet
+    let sharedErrors = [], sharedNeedsScope = false;
+    if (state.google.shareScopeGranted || state.notes.some(isSharedNote) || sharedRegistryRaw || Object.keys(state.google.sharedDetached || {}).length) {
+      try {
+        const sres = await syncSharedNotes(sharedRegistryRaw, spreadsheetId);
+        sres.updated.forEach((id) => { if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id); });
+        sharedErrors = sres.errors;
+        sharedNeedsScope = !!sres.needsScope;
+        if (sharedRegistryRaw !== undefined) settingsWritten = true; // registry PUT may have changed the sheet
+      } catch (err) { sharedErrors.push(err.message || String(err)); }
+    }
+
     hasLocalUnsyncedChanges = false;
     if (sheetWritten || settingsWritten || !checkedModifiedTime) {
       try {
@@ -845,8 +886,207 @@
 
     state.google.lastSyncAt = new Date().toISOString();
     global.BN_STORAGE.persist(true);
-    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten };
+    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten, sharedErrors, sharedNeedsScope };
   }
 
-  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  // ------------------------------------------------------------------------
+  // Shared (co-edited) notes
+  // A shared note lives in its own small spreadsheet ("ByteNotes Shared - <title>") in the
+  // owner's ByteNotes folder, shared as writer with the invited Google account. Both sides read
+  // and write that single row; the newer updatedAt wins (same rule as the personal sheet).
+  // Opening a sheet someone else created needs the Sheets scope, which is only requested when
+  // the user actually shares or joins a note (the base sign-in stays drive.file only).
+  // Each user's personal Settings tab keeps a small registry (shared_notes_json) so all of their
+  // own devices pick up / drop the same shared notes.
+  // ------------------------------------------------------------------------
+  const SHARED_TAG = 'Shared';
+  const SHARE_SCOPE_EXTRA = 'https://www.googleapis.com/auth/spreadsheets';
+  const SHARED_REGISTRY_ROW = 'Settings!A4:B4';
+  const SHARE_LINK_BASE = 'https://egegurkan.github.io/ByteNotes/';
+
+  function isSharedNote(n) { return !!(n && n.share && n.share.sheetId); }
+
+  function parseShareCode(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    let m = s.match(/[#?&]join=([A-Za-z0-9_-]{20,})/);
+    if (m) return m[1];
+    m = s.match(/\/spreadsheets\/d\/([A-Za-z0-9_-]{20,})/);
+    if (m) return m[1];
+    m = s.match(/^([A-Za-z0-9_-]{20,})$/);
+    return m ? m[1] : '';
+  }
+  function shareLinkFor(sheetId) { return SHARE_LINK_BASE + '#join=' + sheetId; }
+
+  async function ensureShareScope() {
+    const state = global.BN_STORAGE.getState();
+    if (!state.google.accessToken) throw new Error(trMsg('shareNeedGoogle', 'Sign in with Google Drive first.'));
+    if (state.google.shareScopeGranted) return;
+    state.google.shareScopeGranted = true;
+    global.BN_STORAGE.persist(true);
+    try {
+      await signIn(undefined, undefined, undefined, 'consent');
+    } catch (err) {
+      state.google.shareScopeGranted = false;
+      global.BN_STORAGE.persist(true);
+      throw err;
+    }
+  }
+
+  function sharedRowFor(note) {
+    const copy = Object.assign({}, note, {
+      tags: (note.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local'),
+      media: [], attachments: [], sourceProvider: '', sourceExternalId: ''
+    });
+    return serializeNoteToSheetRow(copy);
+  }
+
+  async function writeSharedRow(sheetId, note) {
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:U?valueInputOption=RAW`, {
+      method: 'PUT', body: { range: 'Notes!A1:U', majorDimension: 'ROWS', values: [NOTES_HEADERS, sharedRowFor(note)] }
+    });
+  }
+  async function readSharedRow(sheetId) {
+    const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:U`);
+    const rows = (res.values || []).slice(1).filter((r) => r && r[0]);
+    return rows.length ? deserializeRowToNote(rows[0]) : null;
+  }
+
+  function adoptSharedFields(local, remote) {
+    local.title = remote.title; local.content = remote.content;
+    local.richHtml = remote.richHtml || null; local.richFor = remote.richFor || '';
+    local.icon = remote.icon || local.icon || '';
+    local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
+    local.tags = (remote.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local').concat([SHARED_TAG]);
+    local.deleted = !!remote.deleted; local.archived = !!remote.archived;
+    local.updatedAt = remote.updatedAt;
+  }
+
+  // Invite: always starts a NEW shared note (copy of the given note) in its own spreadsheet.
+  async function createSharedNote(srcNote, email) {
+    const addr = String(email || '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) throw new Error('Invalid e-mail address.');
+    await ensureShareScope();
+    const state = global.BN_STORAGE.getState();
+    const folderId = await ensureByteNotesFolder();
+    const title = String((srcNote && srcNote.title) || '').trim() || 'Untitled';
+    const created = await apiRequest(`${apiHost()}/drive/v3/files?fields=id`, {
+      method: 'POST', body: { name: 'ByteNotes Shared - ' + title.slice(0, 80), mimeType: 'application/vnd.google-apps.spreadsheet', parents: [folderId] }
+    });
+    const sheetId = created.id;
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}:batchUpdate`, {
+      method: 'POST', body: { requests: [{ updateSheetProperties: { properties: { sheetId: 0, title: 'Notes' }, fields: 'title' } }] }
+    });
+    const now = new Date().toISOString();
+    const note = global.BN_STORAGE.createNote({
+      title, content: (srcNote && srcNote.content) || '', groupId: srcNote ? srcNote.groupId : undefined,
+      tags: ((srcNote && srcNote.tags) || []).filter((x) => !/^(local|googledrive|shared)$/i.test(String(x))).concat([SHARED_TAG]),
+      icon: (srcNote && srcNote.icon) || '', isLocalOnly: true, select: true
+    });
+    note.richHtml = srcNote && srcNote.richHtml ? srcNote.richHtml : null;
+    note.richFor = srcNote && srcNote.richHtml ? (srcNote.richFor || '') : '';
+    note.share = { sheetId, role: 'owner', owner: state.google.email || '', invited: [addr], since: now };
+    note.updatedAt = now;
+    global.BN_STORAGE.persist(true);
+    await writeSharedRow(sheetId, note);
+    const link = shareLinkFor(sheetId);
+    const msg = (trMsg('shareMailBody', 'I shared a Byte Notes note with you. Open this link (or paste the code in Byte Notes > Join a shared note):') + '\n' + link + '\n\nCode: ' + sheetId);
+    await apiRequest(`${apiHost()}/drive/v3/files/${sheetId}/permissions?sendNotificationEmail=true&emailMessage=${encodeURIComponent(msg)}`, {
+      method: 'POST', body: { role: 'writer', type: 'user', emailAddress: addr }
+    });
+    markLocalDirty();
+    return { note, sheetId, link };
+  }
+
+  async function joinSharedNote(codeOrLink, opts) {
+    const sheetId = parseShareCode(codeOrLink);
+    if (!sheetId) throw new Error('Invalid invite link or code.');
+    await ensureShareScope();
+    const state = global.BN_STORAGE.getState();
+    const existing = state.notes.find((n) => isSharedNote(n) && n.share.sheetId === sheetId);
+    if (existing) { if (existing.deleted) { existing.deleted = false; global.BN_STORAGE.persist(true); } return { note: existing, sheetId, already: true }; }
+    const remote = await readSharedRow(sheetId);
+    if (!remote) throw new Error('The shared note is empty or was removed.');
+    const idTaken = state.notes.some((n) => n.id === remote.id);
+    const note = global.BN_STORAGE.createNote({ id: idTaken ? undefined : remote.id, title: remote.title, content: remote.content, isLocalOnly: true, select: !(opts && opts.noSelect) });
+    adoptSharedFields(note, remote);
+    note.share = { sheetId, role: (opts && opts.role) || 'guest', since: (opts && opts.since) || new Date().toISOString() };
+    if (state.google.sharedDetached && state.google.sharedDetached[sheetId]) delete state.google.sharedDetached[sheetId];
+    global.BN_STORAGE.persist(true);
+    markLocalDirty();
+    return { note, sheetId, already: false };
+  }
+
+  // Removing the Shared tag: the note becomes a plain local note and can only be shared again by a new invite.
+  function detachSharedNote(noteId, at) {
+    const state = global.BN_STORAGE.getState();
+    const note = state.notes.find((n) => n.id === noteId);
+    if (!isSharedNote(note)) return null;
+    const sheetId = note.share.sheetId;
+    note.share = null;
+    note.isLocalOnly = true;
+    note.tags = (note.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local').concat(['Local']);
+    note.updatedAt = new Date().toISOString();
+    const det = (state.google.sharedDetached && typeof state.google.sharedDetached === 'object' && !Array.isArray(state.google.sharedDetached)) ? state.google.sharedDetached : {};
+    det[sheetId] = at || note.updatedAt;
+    state.google.sharedDetached = det;
+    global.BN_STORAGE.persist(true);
+    markLocalDirty();
+    return note;
+  }
+
+  async function syncSharedNotes(registryRaw, personalSheetId) {
+    const state = global.BN_STORAGE.getState();
+    const updated = [], errors = [];
+    let needsScope = false;
+    // 1. Registry (only during a full sync, when the personal Settings tab was read).
+    //    Every entry carries the time of its last join/detach; the newest event wins on all devices.
+    if (registryRaw !== undefined && personalSheetId) {
+      let reg = [];
+      try { const p = JSON.parse(registryRaw || '[]'); if (Array.isArray(p)) reg = p.filter((e) => e && e.sheetId); } catch (_) {}
+      const tsOf = (v) => Date.parse(v || 0) || 0;
+      const byId = new Map(reg.map((e) => [e.sheetId, { sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '' }]));
+      const consider = (ev) => {
+        const cur = byId.get(ev.sheetId);
+        if (!cur || tsOf(ev.at) > tsOf(cur.at) || (tsOf(ev.at) === tsOf(cur.at) && ev.detached && !cur.detached)) byId.set(ev.sheetId, ev);
+      };
+      state.notes.filter(isSharedNote).forEach((n) => consider({ sheetId: n.share.sheetId, role: n.share.role || 'guest', detached: false, at: n.share.since || '' }));
+      const detMap = state.google.sharedDetached || {};
+      Object.keys(detMap).forEach((id) => consider({ sheetId: id, role: (byId.get(id) || {}).role || 'guest', detached: true, at: detMap[id] }));
+      for (const e of byId.values()) {
+        const local = state.notes.find((n) => isSharedNote(n) && n.share.sheetId === e.sheetId);
+        if (e.detached && local) { detachSharedNote(local.id, e.at); updated.push(local.id); }
+        else if (!e.detached && !local && !state.google.shareScopeGranted) needsScope = true;
+        else if (!e.detached && !local) {
+          try { const j = await joinSharedNote(e.sheetId, { noSelect: true, role: e.role, since: e.at }); updated.push(j.note.id); } catch (err) { errors.push(err.message || String(err)); }
+        }
+      }
+      const nextReg = Array.from(byId.values()).map((e) => ({ sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '' }));
+      nextReg.sort((a, b) => a.sheetId.localeCompare(b.sheetId));
+      const nextRaw = JSON.stringify(nextReg);
+      if (nextReg.length && nextRaw !== (registryRaw || '')) {
+        await apiRequest(`${sheetsHost()}/v4/spreadsheets/${personalSheetId}/values/${SHARED_REGISTRY_ROW}?valueInputOption=RAW`, {
+          method: 'PUT', body: { range: SHARED_REGISTRY_ROW, majorDimension: 'ROWS', values: [['shared_notes_json', nextRaw]] }
+        });
+      }
+      state.google.sharedDetached = {};
+    }    // 2. Each shared note: newer side wins
+    if (!state.google.shareScopeGranted) return { updated, errors, needsScope };
+    for (const n of state.notes.filter(isSharedNote)) {
+      try {
+        const remote = await readSharedRow(n.share.sheetId);
+        const lt = Date.parse(n.updatedAt || 0) || 0;
+        const rt = remote ? (Date.parse(remote.updatedAt || 0) || 0) : -1;
+        if (remote && rt > lt) { adoptSharedFields(n, remote); updated.push(n.id); }
+        else if (!remote || lt > rt) { await writeSharedRow(n.share.sheetId, n); }
+        if (n.share.error) delete n.share.error;
+      } catch (err) {
+        n.share.error = err.message || String(err);
+        errors.push(n.share.error);
+      }
+    }
+    global.BN_STORAGE.persist(true);
+    return { updated, errors, needsScope };
+  }
+  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

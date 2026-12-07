@@ -67,7 +67,10 @@
         globalHotkey: 'Alt+Space',
         localFilePersistence: 'persist', // 'persist' | 'session'
         showLineNumbers: false,
-        wordWrap: false,
+        showLineRules: false,
+        wordWrap: true,
+        wordWrapDefaultV2: true,
+        pasteFormatMode: 'ask', // 'ask' | 'keep' | 'plain'
         syncAfterEdit: true,
         syncDebounceSec: 5,
         syncIntervalMin: 1,
@@ -158,6 +161,11 @@
     const merged = Object.assign({}, base, loaded);
     merged.settings = Object.assign({}, base.settings, loaded.settings || {});
     if (merged.settings.language !== 'en' && merged.settings.language !== 'tr') merged.settings.language = base.settings.language;
+    // 3.4: word wrap is on by default on every platform; existing installs are switched on once
+    if (!(loaded.settings && loaded.settings.wordWrapDefaultV2)) {
+      merged.settings.wordWrap = true;
+      merged.settings.wordWrapDefaultV2 = true;
+    }
     merged.settings.globalStyle = Object.assign({}, base.settings.globalStyle, (loaded.settings && loaded.settings.globalStyle) || {});
     merged.settings.email = Object.assign({}, base.settings.email, (loaded.settings && loaded.settings.email) || {});
     merged.settings.widget = Object.assign({}, base.settings.widget, (loaded.settings && loaded.settings.widget) || {});
@@ -450,7 +458,7 @@
   function duplicateNote(id) {
     const src = getNoteById(id);
     if (!src) return null;
-    return createNote({
+    const dup = createNote({
       title: (src.title || 'Untitled') + ' (Copy)',
       content: src.content,
       groupId: src.groupId,
@@ -465,6 +473,8 @@
       isLocalOnly: src.isLocalOnly,
       select: true
     });
+    if (dup && src.richHtml) { dup.richHtml = src.richHtml; dup.richFor = src.richFor || ''; persist(); }
+    return dup;
   }
 
   function moveNoteToLocalGroup(noteId) {

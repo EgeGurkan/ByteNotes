@@ -1300,7 +1300,10 @@ public sealed class MainForm : Form
                     ["deleted"] = BoolVal("deleted") ? "true" : "false",
                     ["grid_json"] = n["grid"] != null ? n["grid"]!.ToJsonString() : "",
                     ["icon"] = Str("icon"),
-                    ["is_local_only"] = BoolVal("isLocalOnly") ? "true" : "false"
+                    ["is_local_only"] = BoolVal("isLocalOnly") ? "true" : "false",
+                    ["rich_html"] = Str("richHtml"),
+                    ["rich_for"] = Str("richFor"),
+                    ["share_json"] = n["share"] is JsonObject shareObj ? shareObj.ToJsonString() : ""
                 });
             }
         }
@@ -1434,8 +1437,11 @@ public sealed class MainForm : Form
                     ["createdAt"] = G("created_at"),
                     ["updatedAt"] = G("updated_at"),
                     ["deleted"] = G("deleted") == "true",
-                    ["icon"] = G("icon")
+                    ["icon"] = G("icon"),
+                    ["richHtml"] = string.IsNullOrEmpty(G("rich_html")) ? null : G("rich_html"),
+                    ["richFor"] = G("rich_for")
                 };
+                try { var sj = G("share_json"); if (!string.IsNullOrWhiteSpace(sj) && JsonNode.Parse(sj) is JsonObject shareNode) noteObj["share"] = shareNode; } catch { }
                 notesArr.Add(noteObj);
             }
             // Merge volatile in-session sync display cache if still present (deleted on exit & signOut),

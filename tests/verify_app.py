@@ -137,14 +137,14 @@ def run_tests() -> None:
     # Google Drive Media + Attachments + External empty-content rule + pendingRemoteDeletes + userinfo
     gsync_js = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
     assert_true("isExternal ? '' : (note.content || '')" in gsync_js, "External service empty-content rule missing")
-    assert_true("Notes!A1:T" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
+    assert_true("Notes!A1:U" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
     assert_true("oauth2/v3/userinfo" in gsync_js and "openid" in gsync_js, "Missing Google userinfo/openid profile support")
     assert_true((ROOT / ".github" / "workflows" / "deploy-pages.yml").exists(), "Missing .github/workflows/deploy-pages.yml")
 
     # Storage v3.1.0 defaults (Acrylic default, wordWrap/lineNumbers OFF, debounce 5s)
     storage_js = (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8")
     assert_true("bgStyle: 'acrylic'" in storage_js, "Default canvas background must be acrylic")
-    assert_true("showLineNumbers: false" in storage_js and "wordWrap: false" in storage_js, "Line numbers & Word wrap must default to false")
+    assert_true("showLineNumbers: false" in storage_js and "wordWrap: true" in storage_js and "wordWrapDefaultV2" in storage_js, "Line numbers default off; word wrap defaults ON (one-time migration wordWrapDefaultV2)")
     assert_true("syncDebounceSec: 5" in storage_js, "Default edit debounce must be 5s")
     assert_true("attachments: []" in storage_js and "reminders: []" in storage_js, "Attachments/reminders schema missing")
 
@@ -193,7 +193,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 17" in gradle_text, "android/app/build.gradle versionCode must be 17")
+    assert_true("versionCode 18" in gradle_text, "android/app/build.gradle versionCode must be 18")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
     assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")
@@ -224,7 +224,7 @@ def run_tests() -> None:
     assert_true(".setting-row.setting-row-stack-mobile" in modals_css and ".setting-row.trash-item-row" in modals_css and ".setting-row:has(> .segmented)" in modals_css, "modals.css missing mobile stacking rules")
     for tok in ["BN_SET_SAFE_INSETS", "initPullToRefresh", "initMobileEdgeSwipe", "initFocusVisibilitySync", "setting-row-stack-mobile", "trash-item-row", "ptrPull", "ptrRelease", "ptrRefreshing"]:
         assert_true(tok in html, f"Missing mobile/sync feature in compiled HTML: {tok}")
-    assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:T:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
+    assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:U:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
     assert_true("markLocalDirty" in gs_js and "skippedUnchanged" in gs_js and "sheetRowsEqual" in gs_js and "updatedNoteIds" in gs_js, "googleSync.js missing Drive-safe sync & updatedNoteIds")
     wf_yml = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
     assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and "gh release upload ByteNotes" in wf_yml and "v3.3.0" not in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to single ByteNotes release")
@@ -247,8 +247,32 @@ def run_tests() -> None:
         res = subprocess.run([node_bin, str(ROOT / "tests" / "sync_devices_test.js"), str(ROOT)], capture_output=True, text=True)
         assert_true(res.returncode == 0, f"Multi-device sync simulation failed:\n{res.stdout}\n{res.stderr}")
         print(res.stdout.strip().splitlines()[-1])
+        res = subprocess.run([node_bin, str(ROOT / "tests" / "shared_notes_test.js"), str(ROOT)], capture_output=True, text=True)
+        assert_true(res.returncode == 0, f"Shared-notes simulation failed:\n{res.stdout}\n{res.stderr}")
+        print(res.stdout.strip().splitlines()[-1])
 
-    print(f"[verify] ALL v3.3.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
+    # v3.4.0: rich text, paste formatting, line rules, shared notes, mobile gestures, stable APK signing
+    rich_js = (ROOT / "web" / "js" / "richtext.js").read_text(encoding="utf-8")
+    build_py = (ROOT / "scripts" / "build.py").read_text(encoding="utf-8")
+    ed_js = (ROOT / "web" / "js" / "editor.js").read_text(encoding="utf-8")
+    app_js3 = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    gs3 = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
+    st3 = (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8")
+    assert_true('"richtext.js"' in build_py and "BN_RICH" in html, "richtext.js must be bundled")
+    for needle in ("function sanitize(", "'SCRIPT'", "'IFRAME'", "execCommand('insertText'", "overline", "handleTextareaPaste", "isRichValid"):
+        assert_true(needle in rich_js, f"richtext.js missing {needle}")
+    assert_true("'rich_json'" in gs3 and "parseRichCell(row[20], row[0]" in gs3, "rich_json sheet column with id guard missing")
+    assert_true("pasteFormatMode: 'ask'" in st3 and "showLineRules: false" in st3, "paste-format / line-rules defaults missing")
+    assert_true("refreshLineMetrics" in ed_js and "measureLogicalLineHeights" in ed_js and "keepCaretClearOfFooter" in ed_js, "wrapped line numbers / footer-clear caret missing")
+    assert_true("isLineBreakInput" in ed_js and "insertLineBreak" in ed_js, "newline glide must start from the input event (Android IME)")
+    assert_true("SERVICE_LABEL_SHORTEN_MS = 30000" in app_js3 and "'Sync'" in app_js3, "provider badge must settle to 'Sync' after 30 s")
+    assert_true("bindTouchLongPressDrag" in app_js3 and "initMobileEdgeSwipe" in app_js3, "touch drag & swipe sidebar missing")
+    assert_true("{ tag: 'Shared', provider: 'shared' }" in app_js3 and "sharedTagManual" in app_js3, "Shared tag rules missing")
+    scopes_block = re.search(r"const SCOPES\s*=\s*\[(.*?)\]\.join", gs3, re.DOTALL).group(1)
+    assert_true("auth/spreadsheets" not in scopes_block and "SHARE_SCOPE_EXTRA = 'https://www.googleapis.com/auth/spreadsheets'" in gs3, "Sheets scope must only be an opt-in extra for shared notes")
+    assert_true("ANDROID_KEYSTORE_BASE64" in wf_yml and "keytool -genkey" not in wf_yml, "APK must be signed with the permanent key from secrets")
+    assert_true("bytenotes2026" not in gradle_text, "no hard-coded keystore password in build.gradle")
+    print(f"[verify] ALL v3.4.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 
 def run_node_unit_tests(node_bin: str) -> None:
@@ -320,12 +344,12 @@ assert(threw, 'invalid client ID must throw');
     ['n_w2', wTitle, wContent, 'Personal', '', '', '', '', 'false', '', '', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', 'false', '[]', '[]', 'false', 'grp_personal', '[]', ''],
   ];
   sandbox._mockFetch = async (url, opts) => {
-    if (url.includes('Notes!A1:T:clear')) return { ok: true, status: 200, body: '{}' };
-    if (url.includes('Notes!A1:T') && opts.method === 'PUT') {
+    if (url.includes('Notes!A1:U:clear')) return { ok: true, status: 200, body: '{}' };
+    if (url.includes('Notes!A1:U') && opts.method === 'PUT') {
       sheetRows = JSON.parse(opts.body).values;
       return { ok: true, status: 200, body: '{}' };
     }
-    if (url.includes('Notes!A1:T')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
+    if (url.includes('Notes!A1:U')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
     if (url.includes('Settings!A1:B')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
     return { ok: true, status: 200, body: '{}' };
   };
@@ -409,12 +433,12 @@ assert(threw, 'invalid client ID must throw');
       metaCalls++;
       return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: mockModTime, headRevisionId: 'r1' }) };
     }
-    if (url.includes('Notes!A1:T:clear') || (url.includes('Notes!A1:T') && opts && opts.method === 'PUT')) {
+    if (url.includes('Notes!A1:U:clear') || (url.includes('Notes!A1:U') && opts && opts.method === 'PUT')) {
       clearPutCalls++;
       if (opts && opts.method === 'PUT') remoteRows2 = JSON.parse(opts.body).values;
       return { ok: true, status: 200, body: '{}' };
     }
-    if (url.includes('Notes!A1:T')) {
+    if (url.includes('Notes!A1:U')) {
       sheetsCalls++;
       return { ok: true, status: 200, body: JSON.stringify({ values: remoteRows2 }) };
     }

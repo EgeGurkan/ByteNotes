@@ -29,15 +29,15 @@ function makeDevice(name, flags) {
     httpFetch: async (url, opts) => {
       const o = opts || {};
       if (url.includes('fields=modifiedTime')) return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: 'm' + modCounter }) };
-      if (url.includes('Notes!A1:T:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
-      if (url.includes('Notes!A1:T') && o.method === 'PUT') {
+      if (url.includes('Notes!A1:U:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
+      if (url.includes('Notes!A1:U') && o.method === 'PUT') {
         // Like the Sheets API: blank cells are cleared and trailing empty rows are not returned on read
         const rows = JSON.parse(o.body).values;
         while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
         sheetRows = rows; modCounter++; sheetWrites++;
         return { ok: true, status: 200, body: '{}' };
       }
-      if (url.includes('Notes!A1:T')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
+      if (url.includes('Notes!A1:U')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
       if (url.includes('Settings!A1:B')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
       return { ok: true, status: 200, body: '{}' };
     },

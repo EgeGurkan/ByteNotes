@@ -10,8 +10,8 @@ android {
         applicationId "com.bytenotes.app"
         minSdk 24
         targetSdk 35
-        versionCode 17
-        versionName "3.3.6"
+        versionCode 18
+        versionName "3.4.0"
     }
 
     signingConfigs {
@@ -19,9 +19,9 @@ android {
             def ksFile = file("release.keystore")
             if (ksFile.exists()) {
                 storeFile ksFile
-                storePassword System.getenv("KEYSTORE_PASSWORD") ?: "bytenotes2026"
+                storePassword System.getenv("KEYSTORE_PASSWORD") ?: ""
                 keyAlias System.getenv("KEY_ALIAS") ?: "bytenotes"
-                keyPassword System.getenv("KEY_PASSWORD") ?: "bytenotes2026"
+                keyPassword System.getenv("KEY_PASSWORD") ?: ""
             }
         }
     }

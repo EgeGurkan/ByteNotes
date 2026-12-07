@@ -161,7 +161,10 @@
       if (imageFiles.length && typeof onMediaAdded === 'function') {
         e.preventDefault();
         onMediaAdded(imageFiles);
+        return;
       }
+      // Formatted clipboard (bold, sizes…): keep / plain / ask, per the Paste Formatting setting
+      if (global.BN_RICH && global.BN_RICH.handleTextareaPaste(e)) return;
     });
 
     // Drag & drop image files onto editor stage
@@ -196,7 +199,8 @@
       const sidebarInput = document.getElementById('sidebarSearchInput');
       if (sidebarInput && sidebarInput.value) { sidebarInput.value = ''; sidebarInput.dispatchEvent(new Event('input')); }
     });
-    window.addEventListener('resize', () => { autoResize(); updateCaretPosition(); });
+    window.addEventListener('resize', () => { autoResize(); updateCaretPosition(); refreshLineMetrics(); setTimeout(keepCaretClearOfFooter, 60); });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', () => setTimeout(keepCaretClearOfFooter, 60));
   }
 
   function autoResize() {
@@ -213,12 +217,43 @@
     mirror.style.height = minH + 'px';
   }
 
+  // Line numbers: one number per *logical* line. With word wrap on, a long line occupies several
+  // visual rows, so each number gets the measured height of its whole logical line (the old
+  // "one number per row of text" gutter drifted out of sync as soon as a line wrapped).
+  let lineProbe = null;
+  function measureLogicalLineHeights(lines) {
+    const cs = getComputedStyle(textarea);
+    if (!lineProbe) { lineProbe = document.createElement('div'); lineProbe.setAttribute('aria-hidden', 'true'); }
+    lineProbe.style.cssText = `position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;box-sizing:border-box;padding:0;width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};`;
+    const frag = document.createDocumentFragment();
+    for (const ln of lines) { const d = document.createElement('div'); d.textContent = ln.length ? ln : '​'; frag.appendChild(d); }
+    lineProbe.textContent = ''; lineProbe.appendChild(frag);
+    (editorStage || document.body).appendChild(lineProbe);
+    const heights = Array.from(lineProbe.children, (d) => d.getBoundingClientRect().height);
+    lineProbe.remove();
+    return heights;
+  }
   function updateLineNumbers() {
     if (!lineGutter) return;
-    const count = (textarea.value || '').split('\n').length;
-    const nums = [];
-    for (let i = 1; i <= count; i++) nums.push(String(i));
-    lineGutter.textContent = nums.join('\n');
+    if (!document.body.classList.contains('show-line-numbers')) { if (lineGutter.childElementCount || lineGutter.textContent) lineGutter.textContent = ''; return; }
+    const lines = (textarea.value || '').split('\n');
+    const wrapOn = !document.body.classList.contains('no-word-wrap');
+    if (!wrapOn || !textarea.clientWidth) {
+      lineGutter.classList.remove('wrapped');
+      lineGutter.textContent = lines.map((_, i) => String(i + 1)).join('\n');
+      return;
+    }
+    const heights = measureLogicalLineHeights(lines);
+    const frag = document.createDocumentFragment();
+    heights.forEach((h, i) => { const d = document.createElement('div'); d.className = 'ln'; d.style.height = h + 'px'; d.textContent = String(i + 1); frag.appendChild(d); });
+    lineGutter.classList.add('wrapped');
+    lineGutter.textContent = ''; lineGutter.appendChild(frag);
+  }
+  let lineMetricsRaf = 0;
+  function refreshLineMetrics() {
+    if (!textarea) return;
+    if (lineMetricsRaf) cancelAnimationFrame(lineMetricsRaf);
+    lineMetricsRaf = requestAnimationFrame(() => { lineMetricsRaf = 0; autoResize(); updateLineNumbers(); updateCaretPosition(); });
   }
 
   function updateTelemetry() {
@@ -228,7 +263,7 @@
     const words = val.trim() ? val.trim().split(/\s+/).length : 0;
     const langTag = activeCodeLang ? ` · ${activeCodeLang.toUpperCase()}` : '';
     telemetryEl.textContent = `UTF-8${langTag} · ${bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B'} · ${lines} ln · ${words} w`;
-    updateLineNumbers();
+    refreshLineMetrics();
   }
 
   function renderMirror() {
@@ -303,6 +338,28 @@
     caretEl.classList.add('visible');
   }
 
+  // Phone layouts: the date + format footer floats over the bottom of the canvas. Keep the line
+  // being edited scrolled above it, so the caret and the footer text never sit on top of each other.
+  function keepCaretClearOfFooter() {
+    if (!textarea || document.activeElement !== textarea || !document.body.classList.contains('compact-ui')) return;
+    const scroller = document.getElementById('editorScroll');
+    if (!scroller) return;
+    let footerTop = Infinity;
+    ['canvasDates', 'canvasTelemetry'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el || !el.offsetParent || !el.textContent.trim()) return;
+      const r = el.getBoundingClientRect();
+      if (r.height > 0) footerTop = Math.min(footerTop, r.top);
+    });
+    const vv = window.visualViewport;
+    if (vv) footerTop = Math.min(footerTop, vv.offsetTop + vv.height - 4);
+    if (!isFinite(footerTop)) return;
+    const c = measureCaretCoords(textarea.selectionEnd || 0);
+    const caretBottom = textarea.getBoundingClientRect().top + c.y + c.lh;
+    const overlap = caretBottom - (footerTop - 8);
+    if (overlap > 0) scroller.scrollTop += Math.ceil(overlap);
+  }
+
   function triggerNewlineAnimation() {
     if (document.body.classList.contains('anim-off')) return;
     const coords = measureCaretCoords(textarea.selectionEnd || 0);
@@ -318,9 +375,8 @@
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySlashCommand(filteredSlash[slashSelectedIdx]); return; }
       if (e.key === 'Escape') { e.preventDefault(); closeSlashMenu(); return; }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
-      requestAnimationFrame(() => { autoResize(); updateCaretPosition(); triggerNewlineAnimation(); });
-    }
+    // The newline glide itself is started from the input event (see handleInput): on Android the IME
+    // inserts the line break after keydown, so a keydown-timed effect landed on the line above.
   }
 
   function tryExpandShortcode() {
@@ -351,17 +407,29 @@
     handleInput();
   }
 
-  function handleInput() {
+  let lastValueLength = 0;
+  function isLineBreakInput(e) {
+    const v = textarea.value; const pos = textarea.selectionEnd || 0;
+    const grewByOne = v.length === lastValueLength + 1;
+    if (e && e.inputType === 'insertLineBreak') return true;
+    if (e && e.inputType === 'insertParagraph') return true;
+    return grewByOne && pos > 0 && v.charAt(pos - 1) === '\n' && textarea.selectionStart === pos;
+  }
+  function handleInput(e) {
+    const newline = isLineBreakInput(e);
     tryExpandShortcode();
     autoResize(); renderMirror(); updateTelemetry();
+    lastValueLength = textarea.value.length;
+    if (newline) requestAnimationFrame(() => { updateCaretPosition(); triggerNewlineAnimation(); });
     caretEl.classList.add('typing');
     if (typingTimer) clearTimeout(typingTimer);
     typingTimer = setTimeout(() => caretEl.classList.remove('typing'), 420);
     updateCaretPosition(); checkSlashTrigger();
+    requestAnimationFrame(keepCaretClearOfFooter);
     if (typeof onContentChanged === 'function') onContentChanged(textarea.value);
   }
 
-  function handleCaretMove() { updateCaretPosition(); checkSlashTrigger(); }
+  function handleCaretMove() { updateCaretPosition(); checkSlashTrigger(); requestAnimationFrame(keepCaretClearOfFooter); }
 
   function checkSlashTrigger() {
     const pos = textarea.selectionStart;
@@ -549,12 +617,24 @@
   }
 
   function loadValue(content, query, note) {
-    textarea.value = content || ''; currentQuery = query || ''; activeMatchIdx = 0;
+    textarea.value = content || ''; currentQuery = query || ''; activeMatchIdx = 0; lastValueLength = textarea.value.length;
     activeCodeLang = detectCodeLang(note, content);
+    if (global.BN_RICH) {
+      if (note && !activeCodeLang && global.BN_RICH.isRichValid(note)) global.BN_RICH.show(note.richHtml);
+      else global.BN_RICH.hide();
+    }
     renderMedia(note);
     autoResize(); renderMirror(); updateTelemetry(); updateCaretPosition();
     if (currentQuery && matchCount > 0) setTimeout(scrollToActiveMatch, 60);
   }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor };
+  function getTextareaSelectionRect() {
+    if (!textarea) return null;
+    const a = measureCaretCoords(textarea.selectionStart || 0), b = measureCaretCoords(textarea.selectionEnd || 0);
+    const tr = textarea.getBoundingClientRect();
+    return { top: tr.top + a.y, bottom: tr.top + b.y + b.lh, left: tr.left + Math.min(a.x, b.x), right: tr.left + Math.max(a.x, b.x) + (a.y === b.y ? 0 : 40) };
+  }
+  function isCodeMode() { return !!activeCodeLang; }
+
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, refreshLineMetrics, getTextareaSelectionRect, isCodeMode };
 })(window);

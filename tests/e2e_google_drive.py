@@ -261,7 +261,15 @@ def verify_static_security() -> None:
     assert "https://www.googleapis.com/auth/drive.file" in scopes_block, "drive.file scope missing!"
     assert "auth/spreadsheets" not in scopes_block, "Over-privileged auth/spreadsheets scope must NOT be requested!"
     assert not re.search(r"auth/drive['\"]", scopes_block), "Over-privileged bare auth/drive scope must NOT be requested!"
-    assert "/permissions" not in gs and "/permissions" not in main_cs, "Codebase must NEVER call /permissions!"
+    # Drive permissions: only the explicit co-edit invite may grant access, and only to ONE named Google
+    # account as writer. Never public ("anyone") or domain-wide links; desktop C# never touches permissions.
+    assert "/permissions" not in main_cs, "MainForm.cs must NEVER call /permissions!"
+    assert gs.count("/permissions") == 1, "googleSync.js may call /permissions only from the co-edit invite"
+    perm_idx = gs.index("/permissions")
+    assert gs.rfind("async function createSharedNote(", 0, perm_idx) != -1 and gs.rfind("async function ", 0, perm_idx) == gs.rfind("async function createSharedNote(", 0, perm_idx), "/permissions must live inside createSharedNote"
+    assert "role: 'writer', type: 'user', emailAddress: addr" in gs, "invite must grant writer to a single user only"
+    assert not re.search(r"type:\s*'(anyone|domain)'", gs), "Never create public or domain-wide Drive permissions!"
+    assert "allowFileDiscovery" not in gs, "Never make shared notes discoverable"
 
     # 2. OAuth CSRF state nonce in Web + Desktop + Android callback
     assert "generateOAuthState" in gs and "&state=" in gs and "returnedState !== expectedState" in gs, "Web OAuth CSRF state check missing!"
