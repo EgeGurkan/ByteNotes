@@ -65,10 +65,14 @@
         const wantO = /overline/.test(deco);
         let em = parseFontSizeEm(st.fontSize);
         if (tag === 'FONT' && node.getAttribute('size')) { const fs = FONT_TAG_EM[Number(node.getAttribute('size'))]; if (fs && fs !== 1) em = fs; }
-        if (em || wantO) {
+        // Text colour is kept only when it was set with the format bar (data-bn-c): colours pasted
+        // from web pages would often be unreadable on the dark themes.
+        const col = node.hasAttribute && node.hasAttribute('data-bn-c') ? toHexColor(st.color) : '';
+        if (em || wantO || col) {
           const sp = (mapped === 'span' && el) ? el : document.createElement('span');
           if (em) sp.style.fontSize = em.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + 'em';
           if (wantO) sp.style.textDecorationLine = 'overline';
+          if (col) { sp.style.color = col; sp.setAttribute('data-bn-c', '1'); }
           if (sp !== el) { inner.appendChild(sp); inner = sp; }
         }
         [[wantBold, 'b'], [wantItalic, 'i'], [wantU, 'u'], [wantS, 's']].forEach(([on, t]) => {
@@ -86,7 +90,18 @@
 
   function hasFormatting(html) {
     const clean = sanitize(html);
-    return /<(b|i|u|s|h1|h2|h3|ul|ol|blockquote)\b|font-size|text-decoration/i.test(clean);
+    return /<(b|i|u|s|h1|h2|h3|ul|ol|blockquote)\b|font-size|text-decoration|data-bn-c/i.test(clean);
+  }
+
+  // '#abc', '#aabbcc' or 'rgb(r, g, b)' -> '#aabbcc' ('' when it is not a plain colour)
+  function toHexColor(v) {
+    const s = String(v || '').trim().toLowerCase();
+    let m = s.match(/^#([0-9a-f]{3})$/);
+    if (m) return '#' + m[1].split('').map((c) => c + c).join('');
+    if (/^#[0-9a-f]{6}$/.test(s)) return s;
+    m = s.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([\d.]+)\s*)?\)$/);
+    if (!m || (m[4] !== undefined && parseFloat(m[4]) < 0.5)) return '';
+    return '#' + [m[1], m[2], m[3]].map((n) => Math.min(255, Number(n)).toString(16).padStart(2, '0')).join('');
   }
 
   function segmentHtml(text) { return escHtml(text).replace(/\r\n?/g, '\n').replace(/\n/g, '<br>'); }
@@ -111,6 +126,9 @@
   // ------------------------------------------------------------------------
   let el = null, stage = null, bodyWrap = null, textarea = null, bar = null, cb = {};
   let active = false, savedRange = null, barHideTimer = 0, lastEmitHtml = '';
+  // The two colour swatches: red and black at start, then the last two colours used.
+  // Kept in memory only, so every new session starts with red and black again.
+  let recentColors = ['#ef4444', '#000000'];
 
   function init(opts) {
     cb = opts || {};
@@ -342,6 +360,17 @@
     });
   }
 
+  function applyColor(color) {
+    const c = toHexColor(color); if (!c) return;
+    const span = wrapSelection((sp) => {
+      sp.querySelectorAll('[data-bn-c]').forEach((x) => { x.style.color = ''; x.removeAttribute('data-bn-c'); if (x.tagName === 'SPAN' && !x.style.cssText.trim()) x.replaceWith(...Array.from(x.childNodes)); });
+      sp.style.color = c; sp.setAttribute('data-bn-c', '1');
+    });
+    if (!span) return;
+    recentColors = [c].concat(recentColors.filter((x) => x !== c)).slice(0, 2);
+    renderSwatches();
+  }
+
   function clearFormatting() {
     const r = selectionInRich(); if (!r) return;
     document.execCommand('removeFormat');
@@ -351,7 +380,7 @@
     });
   }
 
-  function apply(cmd) {
+  function apply(cmd, arg) {
     if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
     if (!active) {
       if (!textarea || textarea.selectionStart === textarea.selectionEnd) return;
@@ -365,6 +394,7 @@
     else if (cmd === 'larger') stepSize(1);
     else if (cmd === 'smaller') stepSize(-1);
     else if (cmd === 'clear') clearFormatting();
+    else if (cmd === 'color') applyColor(arg);
     const r = selectionInRich(); if (r) savedRange = r.cloneRange();
     emit();
     refreshBarState();
@@ -423,9 +453,16 @@
       ['bold', '<b>B</b>', 'fmtBold'], ['italic', '<i>I</i>', 'fmtItalic'], ['underline', '<u>U</u>', 'fmtUnderline'],
       ['overline', '<span style="text-decoration:overline">O</span>', 'fmtOverline'], ['strikeThrough', '<s>S</s>', 'fmtStrike'],
       ['sep'], ['smaller', 'A<small>−</small>', 'fmtSizeSmaller'], ['larger', 'A<sup>+</sup>', 'fmtSizeLarger'],
+      ['sep'], ['swatches'], ['wheel', '<span class="rfb-wheel"></span>', 'fmtColorPick'],
       ['sep'], ['clear', '⌀', 'fmtClear'], ['plain', '¶', 'fmtPlainConvert']
     ];
-    bar.innerHTML = btns.map((b) => b[0] === 'sep' ? '<span class="rfb-sep"></span>' : `<button type="button" data-fmt="${b[0]}" data-i18n-title="${b[2]}" title="${escHtml(T(b[2], b[0]))}" tabindex="-1">${b[1]}</button>`).join('');
+    bar.innerHTML = btns.map((b) => b[0] === 'sep' ? '<span class="rfb-sep"></span>'
+      : b[0] === 'swatches' ? '<span class="rfb-swatches"></span>'
+      : `<button type="button" data-fmt="${b[0]}" data-i18n-title="${b[2]}" title="${escHtml(T(b[2], b[0]))}" tabindex="-1">${b[1]}</button>`).join('') +
+      '<input type="color" class="rfb-color-input" tabindex="-1" aria-hidden="true" value="#ef4444" />';
+    renderSwatches();
+    const picker = bar.querySelector('.rfb-color-input');
+    picker.addEventListener('change', () => { apply('color', picker.value); });
     // Keep the text selection: never let the toolbar take focus
     bar.addEventListener('mousedown', (e) => e.preventDefault());
     bar.addEventListener('pointerdown', (e) => { e.preventDefault(); });
@@ -434,9 +471,22 @@
       e.preventDefault();
       const cmd = b.getAttribute('data-fmt');
       if (cmd === 'plain') { if (typeof cb.onMakePlain === 'function') cb.onMakePlain(); hideBar(true); return; }
+      if (cmd === 'color') { apply('color', b.getAttribute('data-color')); return; }
+      if (cmd === 'wheel') {
+        const r = selectionInRich(); if (r) savedRange = r.cloneRange();
+        picker.value = recentColors[0] || '#ef4444';
+        try { if (typeof picker.showPicker === 'function') picker.showPicker(); else picker.click(); } catch (_) { picker.click(); }
+        return;
+      }
       apply(cmd);
     });
     document.body.appendChild(bar);
+  }
+
+  function renderSwatches() {
+    const box = bar && bar.querySelector('.rfb-swatches'); if (!box) return;
+    const T = (k, fb) => (global.BN_I18N && global.BN_I18N.t ? global.BN_I18N.t(k) : fb);
+    box.innerHTML = recentColors.map((c) => `<button type="button" data-fmt="color" data-color="${c}" data-i18n-title="fmtColor" title="${escHtml(T('fmtColor', 'Colour'))}" tabindex="-1"><span class="rfb-swatch" style="background:${c}"></span></button>`).join('');
   }
 
   function relabelBar() {

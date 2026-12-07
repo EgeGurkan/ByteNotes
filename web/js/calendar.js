@@ -21,6 +21,12 @@
   function repeatLabel(it) {
     const every = it.every || 1;
     if (it.repeat === 'once') return t('remindOnce');
+    if (it.repeat === 'weekdays') return t('calWeekdays');
+    if (it.repeat === 'weekend') return t('calWeekend');
+    if (it.repeat === 'days') {
+      const names = t('calDayShort').split(',');
+      return (Array.isArray(it.days) ? it.days.slice() : []).sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => names[d] || '').join(', ') || t('calSomeDays');
+    }
     if (every === 1) return t({ daily: 'remindDaily', weekly: 'remindWeekly', monthly: 'remindMonthly', yearly: 'remindYearly' }[it.repeat] || 'remindOnce');
     const unit = t({ daily: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[it.repeat]);
     return t('calEveryN', { n: every, unit });
@@ -150,26 +156,35 @@
     else if (day && day !== dayKey(now)) time = '09:00';
     const rep = item ? item.repeat : 'once';
     const opt = (v, k) => `<option value="${v}" ${rep === v ? 'selected' : ''}>${esc(t(k))}</option>`;
+    // Chosen week days for "Specific days" (0 = Sunday … 6 = Saturday); a new entry starts with the chosen date's day
+    const daySel = item && Array.isArray(item.days) ? item.days.slice() : [new Date((date || dayKey(now)) + 'T12:00').getDay()];
     modal.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t(item ? 'calEditReminder' : 'calNewReminder'))}</h3><button type="button" class="icon-btn" id="calDlgClose">✕</button></div>` +
       `<div class="modal-body cal-form">` +
       `<label class="cal-lbl" for="calFTitle">${esc(t('calTitleLabel'))}:</label><input id="calFTitle" class="bn-input cal-in-wide" maxlength="300" placeholder="${esc(t('calTitlePh'))}" value="${esc(item ? item.title : '')}" />` +
       `<div class="cal-fields">` +
       `<div class="cal-field"><label class="cal-lbl" for="calFDate">${esc(t('calDateLabel'))}:</label><input id="calFDate" class="bn-input cal-in" type="date" value="${date}" /></div>` +
       `<div class="cal-field"><label class="cal-lbl" for="calFTime">${esc(t('calTimeLabel'))}:</label><input id="calFTime" class="bn-input cal-in" type="time" value="${time}" /></div>` +
-      `<div class="cal-field"><label class="cal-lbl" for="calFRepeat">${esc(t('remindRepeat'))}:</label><select id="calFRepeat" class="bn-select cal-in">${opt('once', 'remindOnce')}${opt('daily', 'remindDaily')}${opt('weekly', 'remindWeekly')}${opt('monthly', 'remindMonthly')}${opt('yearly', 'remindYearly')}</select></div>` +
+      `<div class="cal-field"><label class="cal-lbl" for="calFRepeat">${esc(t('remindRepeat'))}:</label><select id="calFRepeat" class="bn-select cal-in">${opt('once', 'remindOnce')}${opt('daily', 'remindDaily')}${opt('weekdays', 'calWeekdays')}${opt('weekend', 'calWeekend')}${opt('days', 'calSomeDays')}${opt('weekly', 'remindWeekly')}${opt('monthly', 'remindMonthly')}${opt('yearly', 'remindYearly')}</select></div>` +
       `<div class="cal-field" id="calFEveryWrap"><label class="cal-lbl" for="calFEvery">${esc(t('calEveryLabel'))}:</label><input id="calFEvery" class="bn-input cal-in cal-in-num" type="number" min="1" max="999" value="${item ? item.every : 1}" /><span id="calFUnit" class="cal-unit"></span></div>` +
       `</div>` +
+      `<div class="cal-days" id="calFDays">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button type="button" class="cal-day-chip${daySel.includes(d) ? ' on' : ''}" data-day="${d}" aria-pressed="${daySel.includes(d)}">${esc(t('calDayShort').split(',')[d] || '')}</button>`).join('')}</div>` +
       `<label class="cal-lbl" for="calFMsg">${esc(t('calNoteLabel'))}:</label><textarea id="calFMsg" class="bn-input cal-in-wide" rows="2" maxlength="2000">${esc(item ? item.msg : '')}</textarea>` +
       `<label class="bn-check-row"><input type="checkbox" id="calFAlarm" ${item && item.alarm ? 'checked' : ''} /> <span>⏰ ${esc(t('remindAlarm'))}</span></label>` +
       `</div><div class="modal-footer"><button type="button" class="bn-btn" id="calDlgCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="calDlgSave">${esc(t('remindSetBtn'))}</button></div></div>`;
     const close = () => cb.closeModal && cb.closeModal('confirmModal');
     const syncUnit = () => {
       const v = modal.querySelector('#calFRepeat').value;
-      modal.querySelector('#calFEveryWrap').style.display = v === 'once' ? 'none' : '';
+      const weekDays = v === 'weekdays' || v === 'weekend' || v === 'days';
+      modal.querySelector('#calFEveryWrap').style.display = v === 'once' || weekDays ? 'none' : '';
+      modal.querySelector('#calFDays').style.display = v === 'days' ? '' : 'none';
       modal.querySelector('#calFUnit').textContent = t({ daily: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
     };
     syncUnit();
     modal.querySelector('#calFRepeat').addEventListener('change', syncUnit);
+    modal.querySelectorAll('.cal-day-chip').forEach((b) => b.addEventListener('click', () => {
+      const on = !b.classList.contains('on');
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+    }));
     modal.querySelector('#calDlgClose').addEventListener('click', close);
     modal.querySelector('#calDlgCancel').addEventListener('click', close);
     modal.querySelector('#calDlgSave').addEventListener('click', () => {
@@ -179,9 +194,12 @@
       if (!y || !m || !dd) { modal.querySelector('#calFDate').focus(); return; }
       const start = new Date(y, m - 1, dd, hh || 0, mi || 0, 0, 0);
       const title = modal.querySelector('#calFTitle').value.trim() || t('calNewReminder');
+      const repeat = modal.querySelector('#calFRepeat').value;
+      const days = Array.from(modal.querySelectorAll('.cal-day-chip.on')).map((b) => parseInt(b.getAttribute('data-day'), 10));
+      if (repeat === 'days' && !days.length) { if (cb.toast) cb.toast(t('calPickDays')); return; }
       S().upsertCalendarItem(Object.assign(item ? { id: item.id } : {}, {
         title, msg: modal.querySelector('#calFMsg').value.trim(),
-        start: start.toISOString(), repeat: modal.querySelector('#calFRepeat').value,
+        start: start.toISOString(), repeat, days: repeat === 'days' ? days : undefined,
         every: parseInt(modal.querySelector('#calFEvery').value, 10) || 1, active: true,
         alarm: !!modal.querySelector('#calFAlarm').checked
       }));

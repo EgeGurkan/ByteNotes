@@ -618,6 +618,19 @@
   transform-origin: left center;
 }
 .sync-popup.info .sync-popup-progress { background: var(--accent); }
+/* Follows the app theme: light box with dark text in the light theme */
+html[data-theme="light"] .sync-popup {
+  background: #ffffff;
+  color: #1f2937;
+  border-color: rgba(220, 38, 38, 0.35);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+html[data-theme="light"] .sync-popup.info {
+  background: #ffffff;
+  color: #1f2937;
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+html[data-theme="light"] .sync-popup-msg { opacity: 0.92; }
 /* Phones: centred at the bottom of the screen */
 body.compact-ui .sync-popup,
 body.is-android .sync-popup {

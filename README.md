@@ -78,14 +78,16 @@ Both Windows builds are portable single-file executables. They need the Microsof
 - **Line spacing** from 1.0 to 3.0 in Settings › Appearance. Ruled lines and dots always follow the text rows, on every platform.
 - **Photos anywhere.** Paste or drag images onto the canvas and place them freely. Bring to front, send to back, download or remove them.
 - **File attachments** of any type, stored with the note.
-- **Reminders and calendar.** Use `/remind` (TR: `/hatirlat`) for one-time, daily, weekly or monthly notifications. The **Calendar** section in the sidebar shows upcoming reminders and lets you add your own with a repeat interval (every N days, weeks, months or years) and an optional alarm. Reminders sync with your notes.
+- **Reminders and calendar.** Use `/remind` (TR: `/hatirlat`) for one-time, daily, weekly or monthly notifications. The **Calendar** section in the sidebar shows upcoming reminders and lets you add your own with a repeat interval (every N days, weeks, months or years, weekdays, weekends or specific days of the week) and an optional alarm. Reminders sync with your notes.
 - **Created / Modified dates** in the bottom-left corner. Created never changes. Modified updates only on real edits. On the right side, live telemetry shows encoding, size, lines and words.
 - **Turkish-safe saving of script files.** `.reg` is saved as UTF-16 LE with BOM, `.ps1` as UTF-8 with BOM, and `.bat`/`.cmd` as UTF-8 with `chcp 65001`.
 
 ### Organizing notes
 
 - **Sidebar with nested groups**, pinned notes, archive and trash (restore, delete forever, empty trash). The order you drag notes and groups into syncs to your other devices.
-- **Colors** for notes and groups (right-click › Color), shown in the sidebar.
+- **Colors** for notes and groups (right-click › Color), shown in the sidebar list, card view and note widgets.
+- **Text colors.** Select text in a note and pick red, black or any color from the color wheel in the format bar. The two swatches change to the last colors you used.
+- **Photos behind or above the text.** A photo's ⤓ button sends it behind the text, ⤒ brings it back on top.
 - **Card view.** Switch the workspace to a grid of note cards with a short preview of each note.
 - **Tags** with suggestions. Tags sync to the cloud. Sync-service badges show the provider name (GoogleDrive, Notion…) after launch and settle to a short **Sync** label 30 seconds later.
 - **Compact tabs mode.** Drag the sidebar edge narrow to turn it into vertical tabs. Hover the left edge to peek at the collapsed sidebar.
@@ -197,14 +199,14 @@ A built-in, local-only diff workspace.
 | `Ctrl` + `,` | Open Settings |
 | `Ctrl` + `\` | Show / hide sidebar |
 | `/` | Slash command menu |
-| `Delete` / `Backspace` | Move the selected note to trash (in the sidebar) |
+| `Backspace` | Archive the selected note (in the sidebar) |
 | `Alt` + `N` | New note |
-| `Alt` + `Del` | Move the selected note to trash |
+| `Alt` + `Del` or `Del` | Move the selected note to trash |
 | `Alt` + `→` or `Alt` + `↑` | Next note in sidebar order |
 | `Alt` + `←` or `Alt` + `↓` | Previous note in sidebar order |
+| `Alt` + `Space` (changeable) | Show / hide the Windows app from anywhere |
 
-The `Alt` shortcuts work in the Windows app and in browsers while the sidebar is in use (your last click was in the sidebar, not inside the note). Change them in *Settings › General › Keyboard Shortcuts*. The ← → buttons at the top of the sidebar also follow the sidebar order.
-| Custom global hotkey | Show / hide the Windows app from anywhere |
+The note shortcuts work in the Windows app and in browsers while the sidebar is in use (your last click was in the sidebar, not inside the note). Change or remove them, and the Windows show/hide hotkey, in *Settings › General › Keyboard Shortcuts*. Remove the `Del` binding there if the Delete key should not move notes to the trash. The ← → buttons at the top of the sidebar also follow the sidebar order, and clicking the open note in the sidebar again scrolls it back to the top.
 
 ## Google Sync setup
 

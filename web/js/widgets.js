@@ -81,6 +81,14 @@
 
   let lastDesktopIds = [];
 
+  // Note colour (named or '#rrggbb') -> '#rrggbb' for the native widget hosts ('' = no colour)
+  const NAMED_TINTS = { red: '#ef4444', orange: '#f97316', yellow: '#eab308', green: '#22c55e', teal: '#14b8a6', blue: '#3b82f6', purple: '#a855f7', pink: '#ec4899', gray: '#94a3b8' };
+  function tintHex(c) {
+    const s = String(c || '').trim().toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(s)) return s;
+    return NAMED_TINTS[s] || '';
+  }
+
   function buildPayload(ids) {
     const g = (global.BN_STORAGE.getState().settings || {}).globalStyle || {};
     const notes = ids.map((id) => {
@@ -88,7 +96,7 @@
       if (!n || n.deleted) return { id, missing: true, title: '', content: '', useCustomBg: false };
       // Password-locked notes never reach a widget in plain text
       if (global.BN_NOTELOCK && global.BN_NOTELOCK.isLocked(n)) {
-        return { id, missing: false, readOnly: true, title: n.title || '', content: '🔒', updatedAt: n.updatedAt || '', useCustomBg: (n.bgStyle || g.bgStyle) === 'custom' };
+        return { id, missing: false, readOnly: true, title: n.title || '', content: '🔒', updatedAt: n.updatedAt || '', useCustomBg: (n.bgStyle || g.bgStyle) === 'custom', color: tintHex(n.color) };
       }
       let full = String(n.content || '');
       let gridOnly = false;
@@ -106,7 +114,8 @@
         title: n.title || '',
         content: truncated ? full.slice(0, limit) : full,
         updatedAt: n.updatedAt || '',
-        useCustomBg: (n.bgStyle || g.bgStyle) === 'custom'
+        useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
+        color: tintHex(n.color)
       };
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };

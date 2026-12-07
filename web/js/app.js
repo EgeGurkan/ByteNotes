@@ -51,7 +51,7 @@
   let suppressContextMenuUntil = 0;
   let sharedScopePromptShown = false;
   let topbarHovered = false, peekOpenTimer = null, peekCloseTimer = null, titleBoundsTimer = null;
-  let lastFocusedNoteInput = null, activeEmojiCategory = 'faces';
+  let lastFocusedNoteInput = null, activeEmojiCategory = 'faces', lastRichRange = null, emojiOpenedAt = 0, emojiInserter = null;
   const TITLE_CENTER_DELAY_MS = 1000;
   let webBannerDismissed = (function () { try { return localStorage.getItem(WEB_COOKIE_DISMISSED_KEY) === '1'; } catch (_) { return false; } })();
   const isPureWebMode = !global.BN_BRIDGE.isDesktop && !global.BN_BRIDGE.isAndroid;
@@ -118,7 +118,7 @@
       onMediaUpdated: handleMediaUpdated,
       onOpenReminder: openReminderModal,
       onCreateGrid: createOrFocusGrid,
-      onOpenEmoji: (anchorRect) => openEmojiPickerPopover(anchorRect),
+      onOpenEmoji: (anchorRect, inserter) => openEmojiPickerPopover(anchorRect, inserter),
       onFilesDropped: (cap) => handleExternalDrop(cap, 'editor'),
       onRunCommand: (cmd) => runNoteCommand(cmd),
       onOpenWeather: (insert) => openWeatherSearch(insert),
@@ -408,15 +408,22 @@
     // Close context menu / note IO menu / popovers / mobile topbar actions on outside click
     document.addEventListener('focusin', (ev) => {
       const el = ev.target;
-      if (el && (el.id === 'noteContentInput' || el.id === 'noteTitleInput' || (el.classList && el.classList.contains('bn-grid-cell-input')))) {
+      if (el && (el.id === 'noteContentInput' || el.id === 'noteTitleInput' || el.id === 'richEditor' || (el.classList && el.classList.contains('bn-grid-cell-input')))) {
         lastFocusedNoteInput = el;
       }
+    });
+    // Formatted notes lose their cursor when the emoji search box takes focus: remember it
+    document.addEventListener('selectionchange', () => {
+      const rich = $('richEditor'); if (!rich) return;
+      const sel = document.getSelection();
+      if (sel && sel.rangeCount && rich.contains(sel.anchorNode)) lastRichRange = sel.getRangeAt(0).cloneRange();
     });
     document.addEventListener('click', (ev) => {
       closeContextMenu(); closeNoteIoMenu();
       if (!ev.target.closest('#noteStylePopover') && !ev.target.closest('#btnNoteStyle')) closeNoteStylePopover();
       if (!ev.target.closest('#iconPickerPopover') && !ev.target.closest('#contextMenu')) closeIconPickerPopover();
-      if (!ev.target.closest('#emojiPickerPopover') && !ev.target.closest('#btnInsertEmoji')) closeEmojiPickerPopover();
+      // The click that picked "/emoji" in the slash menu must not close the picker it just opened
+      if (!ev.target.closest('#emojiPickerPopover') && !ev.target.closest('#btnInsertEmoji') && Date.now() - emojiOpenedAt > 400) closeEmojiPickerPopover();
       const tb = $('canvasTopbar');
       if (tb && tb.classList.contains('mobile-actions-open') && !ev.target.closest('#canvasTopbar')) {
         setMobileActionsOpen(false);
@@ -696,16 +703,13 @@
     } else if (e.key === 'Escape') {
       closeContextMenu(); closeNoteIoMenu(); closeNoteStylePopover(); closeIconPickerPopover(); closeEmojiPickerPopover();
       ['confirmModal', 'pluginsModal', 'settingsModal'].forEach(closeModal);
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-      // Note selected but not being edited: Delete -> Trash, Backspace -> Archive
+    } else if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      // Note selected but not being edited: Backspace -> Archive (Delete -> Trash is the
+      // "Delete Selected Note" shortcut in Settings, so it can be changed or removed there)
       if (isEditableTarget(e.target) || anyModalOpen() || global.BN_STORAGE.getActiveCompareJob()) return;
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
       e.preventDefault();
-      if (e.key === 'Delete') {
-        global.BN_STORAGE.moveNoteToTrash(n.id);
-        renderSidebar(); loadActiveNoteIntoEditor(true);
-        showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
-      } else {
+      {
         if (n.archived) return;
         global.BN_STORAGE.toggleArchiveNote(n.id);
         renderSidebar(); loadActiveNoteIntoEditor(true);
@@ -733,7 +737,7 @@
   // ------------------------------------------------------------------------
   const DEFAULT_NOTE_SHORTCUTS = {
     newNote: ['Alt+N'],
-    deleteNote: ['Alt+Delete'],
+    deleteNote: ['Alt+Delete', 'Delete'],
     nextNote: ['Alt+ArrowRight', 'Alt+ArrowUp'],
     prevNote: ['Alt+ArrowLeft', 'Alt+ArrowDown']
   };
@@ -741,7 +745,15 @@
   let noteShortcutScope = true, recordingShortcut = null;
   function noteShortcutsSupported() { return !global.BN_BRIDGE.isAndroid; }
   function getNoteShortcuts() {
-    const saved = global.BN_STORAGE.getState().settings.shortcuts || {};
+    const st = global.BN_STORAGE.getState().settings;
+    const saved = st.shortcuts || {};
+    // 3.6.1: plain Delete (until now hard-wired) became a removable second "delete note" binding;
+    // keep it for people who had already saved their own shortcuts in 3.6.0
+    if (!st.shortcutsV361) {
+      st.shortcutsV361 = true;
+      if (Array.isArray(saved.deleteNote) && !saved.deleteNote.includes('Delete')) saved.deleteNote.push('Delete');
+      global.BN_STORAGE.persist();
+    }
     const out = {};
     NOTE_SHORTCUT_ACTIONS.forEach((a) => {
       const v = Array.isArray(saved[a]) ? saved[a].filter((x) => typeof x === 'string' && x) : null;
@@ -773,6 +785,8 @@
     if (!noteShortcutScope || anyModalOpen() || global.BN_STORAGE.getActiveCompareJob()) return;
     const tgt = e.target;
     if (isEditableTarget(tgt) && !(tgt && (tgt.id === 'noteContentInput' || tgt.id === 'noteTitleInput' || tgt.id === 'richEditor' || (tgt.closest && tgt.closest('#richEditor'))))) return;
+    // A key without Ctrl/Alt/Meta (e.g. plain Delete) never fires while a text field has the cursor
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && isEditableTarget(tgt)) return;
     e.preventDefault(); e.stopPropagation();
     closeContextMenu();
     if (action === 'newNote') { noteShortcutScope = false; createAndOpenNewNote(); return; }
@@ -826,7 +840,11 @@
       }).join('');
       return `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${esc(t('sc_' + a))}</div><div class="sc-slots">${slots}</div></div>`;
     }).join('');
-    return `<div class="setting-card" id="shortcutCard"><div class="setting-row setting-row-stack-mobile"><div><div class="setting-label">⌨️ ${esc(t('scTitle'))}</div><div class="setting-desc">${esc(t('scDesc'))}</div></div><button type="button" class="bn-btn sm" id="btnScReset">${esc(t('scReset'))}</button></div>${rows}<div class="setting-desc" id="scMsg"></div></div>`;
+    const s = global.BN_STORAGE.getState().settings;
+    const hotkeyRow = global.BN_BRIDGE.isDesktop
+      ? `<div class="setting-row setting-row-stack-mobile"><div><div class="setting-label">${esc(t('hotkeyLabel'))}</div><div class="setting-desc">${esc(t('hotkeyDesc'))}</div></div><div class="sc-slots"><button type="button" id="btnHotkeyRecorder" class="bn-btn sm sc-key hotkey-recorder">${esc(prettyCombo(s.globalHotkey || 'Alt+Space'))}</button></div></div><div id="hotkeyStatusMsg" class="setting-desc"></div>`
+      : '';
+    return `<div class="setting-card" id="shortcutCard"><div class="setting-row setting-row-stack-mobile"><div><div class="setting-label">⌨️ ${esc(t('scTitle'))}</div><div class="setting-desc">${esc(t('scDesc'))}</div></div><button type="button" class="bn-btn sm" id="btnScReset">${esc(t('scReset'))}</button></div>${hotkeyRow}${rows}<div class="setting-desc" id="scMsg"></div></div>`;
   }
   function bindShortcutSettingsCard(body, rerender) {
     const card = body.querySelector('#shortcutCard'); if (!card) return;
@@ -859,6 +877,7 @@
       sc[action] = sc[action].filter((_, i) => i !== Number(slot));
       save(sc); rerender();
     }));
+    bindGlobalHotkeyRecorder(s);
     const reset = card.querySelector('#btnScReset');
     if (reset) reset.addEventListener('click', () => { save(JSON.parse(JSON.stringify(DEFAULT_NOTE_SHORTCUTS))); rerender(); });
   }
@@ -1627,6 +1646,14 @@
   }
 
   async function handleSelectNote(id) {
+    // Clicking the note that is already open scrolls it back to the top
+    const st0 = global.BN_STORAGE.getState();
+    if (id && st0.activeNoteId === id && !global.BN_STORAGE.getActiveCompareJob() && st0.activeView !== 'calendar') {
+      const sc = $('editorScroll');
+      if (sc) { try { sc.scrollTo({ top: 0, behavior: document.body.classList.contains('anim-off') ? 'auto' : 'smooth' }); } catch (_) { sc.scrollTop = 0; } }
+      if (isCompactUi() && !st0.sidebarCollapsed) toggleSidebar();
+      return;
+    }
     global.BN_STORAGE.selectCompareJob(null);
     const note = global.BN_STORAGE.selectNote(id, true);
     if (!note) return;
@@ -2997,7 +3024,8 @@
           $('btnShareOk').addEventListener('click', close);
         } catch (err) {
           sendBtn.disabled = false; status.style.color = 'var(--danger)';
-          status.textContent = t('shareFailed', { err: (err && err.message) || String(err) });
+          const em = (err && err.message) || String(err);
+          status.textContent = /\(401\)|invalid authentication|UNAUTHENTICATED/i.test(em) ? t('shareAuthExpired') : t('shareFailed', { err: em });
         }
       });
     }
@@ -3424,13 +3452,21 @@
   function toggleEmojiPickerPopover(anchorRect) {
     const pop = $('emojiPickerPopover');
     if (pop && pop.classList.contains('open')) { closeEmojiPickerPopover(); return; }
-    openEmojiPickerPopover(anchorRect);
+    openEmojiPickerPopover(anchorRect, null);
   }
 
   function insertEmojiIntoActiveTarget(emoji) {
     let target = (lastFocusedNoteInput && document.body.contains(lastFocusedNoteInput)) ? lastFocusedNoteInput : null;
-    if (!target || target.offsetParent === null) target = $('noteContentInput');
+    if (!target || target.offsetParent === null) target = $('richEditor') && $('richEditor').offsetParent !== null ? $('richEditor') : $('noteContentInput');
     if (!target) return;
+    if (target.id === 'richEditor') {
+      target.focus();
+      const sel = document.getSelection();
+      if (lastRichRange && target.contains(lastRichRange.startContainer)) { sel.removeAllRanges(); sel.addRange(lastRichRange); }
+      document.execCommand('insertText', false, emoji);
+      if (sel.rangeCount) lastRichRange = sel.getRangeAt(0).cloneRange();
+      return;
+    }
     if (target.id === 'noteContentInput' && global.BN_EDITOR && typeof global.BN_EDITOR.insertTextAtCursor === 'function') {
       global.BN_EDITOR.insertTextAtCursor(emoji);
       return;
@@ -3444,9 +3480,12 @@
     target.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
-  function openEmojiPickerPopover(anchorRect) {
+  function openEmojiPickerPopover(anchorRect, inserter) {
     const pop = $('emojiPickerPopover');
     if (!pop || !global.BN_ICONS) return;
+    emojiOpenedAt = Date.now();
+    // "/emoji" passes its own inserter, so the emoji lands where "/emoji" was typed (never in the title)
+    emojiInserter = typeof inserter === 'function' ? inserter : null;
     closeContextMenu(); closeNoteIoMenu(); closeNoteStylePopover(); closeIconPickerPopover();
     const esc = global.BN_SEARCH.escapeHtml;
     const cats = global.BN_ICONS.EMOJI_CATEGORIES;
@@ -3473,7 +3512,8 @@
       host.querySelectorAll('[data-emoji-ch]').forEach((b) => {
         b.addEventListener('click', (e) => {
           e.stopPropagation();
-          insertEmojiIntoActiveTarget(b.getAttribute('data-emoji-ch') || '');
+          const ch = b.getAttribute('data-emoji-ch') || '';
+          if (emojiInserter) emojiInserter(ch); else insertEmojiIntoActiveTarget(ch);
         });
       });
     };
@@ -4596,34 +4636,9 @@
     if ($('emailFormatSelect')) $('emailFormatSelect').addEventListener('change', (e) => { s.email.format = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
   }
 
-  async function renderSettingsDesktop(body) {
-    const s = global.BN_STORAGE.getState().settings;
-    let regExts = [];
-    try { const st = await global.BN_BRIDGE.getDefaultEditorStatus(); regExts = (st && st.registered) || []; } catch (_) {}
-
-    body.innerHTML = `<div class="setting-card">
-        <div class="setting-row"><div><div class="setting-label">${t('closeBehaviorLabel')}</div><div class="setting-desc">${t('closeBehaviorDesc')}</div></div><div class="segmented"><button type="button" class="${(s.closeBehavior || 'tray') === 'tray' ? 'active' : ''}" data-close-beh="tray">${t('closeToTray')}</button><button type="button" class="${s.closeBehavior === 'exit' ? 'active' : ''}" data-close-beh="exit">${t('closeExitApp')}</button></div></div>
-        <div class="setting-row"><div><div class="setting-label">${t('minBehaviorLabel')}</div><div class="setting-desc">${t('minBehaviorDesc')}</div></div><div class="segmented"><button type="button" class="${(s.minimizeBehavior || 'taskbar') === 'taskbar' ? 'active' : ''}" data-min-beh="taskbar">${t('minToTaskbar')}</button><button type="button" class="${s.minimizeBehavior === 'tray' ? 'active' : ''}" data-min-beh="tray">${t('minToTray')}</button></div></div>
-        <div class="setting-row"><div><div class="setting-label">${t('startupLaunchLabel')}</div><div class="setting-desc">${t('startupLaunchDesc')}</div></div><label class="toggle"><input id="chkStartupLaunch" type="checkbox" ${s.launchOnStartup ? 'checked' : ''} /><span class="toggle-track"></span></label></div>
-        <div class="setting-row"><div><div class="setting-label">${t('startupModeLabel')}</div></div><div class="segmented"><button type="button" class="${(s.startupMode || 'normal') === 'normal' ? 'active' : ''}" data-start-mode="normal">${t('startupNormal')}</button><button type="button" class="${s.startupMode === 'minimized' ? 'active' : ''}" data-start-mode="minimized">${t('startupMinimized')}</button><button type="button" class="${s.startupMode === 'tray' ? 'active' : ''}" data-start-mode="tray">${t('startupTray')}</button></div></div>
-      </div>
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('hotkeyLabel')}</div><div class="setting-desc">${t('hotkeyDesc')}</div></div><button type="button" id="btnHotkeyRecorder" class="hotkey-recorder">${global.BN_SEARCH.escapeHtml(s.globalHotkey || 'Alt+Space')}</button></div><div id="hotkeyStatusMsg" class="setting-desc">${global.BN_BRIDGE.isDesktop ? '' : t('hotkeyDesktopOnly')}</div></div>
-      <div class="setting-card"><div><div class="setting-label">${t('defaultEditorTitle')}</div><div class="setting-desc">${t('defaultEditorDesc')}</div></div>
-        <div class="ext-grid">${DEFAULT_EDITOR_EXTS.map((ext) => `<label class="ext-pill"><input type="checkbox" data-def-ext="${ext}" ${regExts.includes(ext) ? 'checked' : ''} /><span>${ext}</span></label>`).join('')}</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="bn-btn primary sm" id="btnRegDefEditor">${t('defaultEditorApply')}</button>
-          <button type="button" class="bn-btn danger sm" id="btnUnregDefEditor">${t('defaultEditorRemove')}</button>
-          <button type="button" class="bn-btn sm" id="btnOpenWinDefApps">${t('defaultEditorOpenWin')}</button>
-        </div>
-        <div id="defEditorStatus" class="setting-desc"></div>
-      </div>
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('localFilePersistLabel')}</div><div class="setting-desc">${t('localFilePersistDesc')}</div></div><div class="segmented"><button type="button" class="${s.localFilePersistence !== 'session' ? 'active' : ''}" data-persist-mode="persist">${t('persistModeKeep')}</button><button type="button" class="${s.localFilePersistence === 'session' ? 'active' : ''}" data-persist-mode="session">${t('persistModeSession')}</button></div></div></div>`;
-
-    const syncDesktopBeh = () => { global.BN_STORAGE.persist(true); applyDesktopPreferences(); renderSettingsDesktop(body); };
-    body.querySelectorAll('[data-close-beh]').forEach((b) => b.addEventListener('click', () => { s.closeBehavior = b.getAttribute('data-close-beh'); syncDesktopBeh(); }));
-    body.querySelectorAll('[data-min-beh]').forEach((b) => b.addEventListener('click', () => { s.minimizeBehavior = b.getAttribute('data-min-beh'); syncDesktopBeh(); }));
-    $('chkStartupLaunch').addEventListener('change', (e) => { s.launchOnStartup = e.target.checked; syncDesktopBeh(); });
-    body.querySelectorAll('[data-start-mode]').forEach((b) => b.addEventListener('click', () => { s.startupMode = b.getAttribute('data-start-mode'); syncDesktopBeh(); }));
+  // Windows-wide show/hide hotkey (Alt+Space): shown in Settings > General > Keyboard Shortcuts
+  function bindGlobalHotkeyRecorder(s) {
+    if (!$('btnHotkeyRecorder')) return;
     const recBtn = $('btnHotkeyRecorder');
     recBtn.addEventListener('click', () => {
       recordingHotkey = true; recBtn.classList.add('recording'); recBtn.textContent = t('hotkeyRecord');
@@ -4641,6 +4656,35 @@
       };
       window.addEventListener('keydown', onKey, true);
     });
+  }
+
+  async function renderSettingsDesktop(body) {
+    const s = global.BN_STORAGE.getState().settings;
+    let regExts = [];
+    try { const st = await global.BN_BRIDGE.getDefaultEditorStatus(); regExts = (st && st.registered) || []; } catch (_) {}
+
+    body.innerHTML = `<div class="setting-card">
+        <div class="setting-row"><div><div class="setting-label">${t('closeBehaviorLabel')}</div><div class="setting-desc">${t('closeBehaviorDesc')}</div></div><div class="segmented"><button type="button" class="${(s.closeBehavior || 'tray') === 'tray' ? 'active' : ''}" data-close-beh="tray">${t('closeToTray')}</button><button type="button" class="${s.closeBehavior === 'exit' ? 'active' : ''}" data-close-beh="exit">${t('closeExitApp')}</button></div></div>
+        <div class="setting-row"><div><div class="setting-label">${t('minBehaviorLabel')}</div><div class="setting-desc">${t('minBehaviorDesc')}</div></div><div class="segmented"><button type="button" class="${(s.minimizeBehavior || 'taskbar') === 'taskbar' ? 'active' : ''}" data-min-beh="taskbar">${t('minToTaskbar')}</button><button type="button" class="${s.minimizeBehavior === 'tray' ? 'active' : ''}" data-min-beh="tray">${t('minToTray')}</button></div></div>
+        <div class="setting-row"><div><div class="setting-label">${t('startupLaunchLabel')}</div><div class="setting-desc">${t('startupLaunchDesc')}</div></div><label class="toggle"><input id="chkStartupLaunch" type="checkbox" ${s.launchOnStartup ? 'checked' : ''} /><span class="toggle-track"></span></label></div>
+        <div class="setting-row"><div><div class="setting-label">${t('startupModeLabel')}</div></div><div class="segmented"><button type="button" class="${(s.startupMode || 'normal') === 'normal' ? 'active' : ''}" data-start-mode="normal">${t('startupNormal')}</button><button type="button" class="${s.startupMode === 'minimized' ? 'active' : ''}" data-start-mode="minimized">${t('startupMinimized')}</button><button type="button" class="${s.startupMode === 'tray' ? 'active' : ''}" data-start-mode="tray">${t('startupTray')}</button></div></div>
+      </div>
+      <div class="setting-card"><div><div class="setting-label">${t('defaultEditorTitle')}</div><div class="setting-desc">${t('defaultEditorDesc')}</div></div>
+        <div class="ext-grid">${DEFAULT_EDITOR_EXTS.map((ext) => `<label class="ext-pill"><input type="checkbox" data-def-ext="${ext}" ${regExts.includes(ext) ? 'checked' : ''} /><span>${ext}</span></label>`).join('')}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="bn-btn primary sm" id="btnRegDefEditor">${t('defaultEditorApply')}</button>
+          <button type="button" class="bn-btn danger sm" id="btnUnregDefEditor">${t('defaultEditorRemove')}</button>
+          <button type="button" class="bn-btn sm" id="btnOpenWinDefApps">${t('defaultEditorOpenWin')}</button>
+        </div>
+        <div id="defEditorStatus" class="setting-desc"></div>
+      </div>
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('localFilePersistLabel')}</div><div class="setting-desc">${t('localFilePersistDesc')}</div></div><div class="segmented"><button type="button" class="${s.localFilePersistence !== 'session' ? 'active' : ''}" data-persist-mode="persist">${t('persistModeKeep')}</button><button type="button" class="${s.localFilePersistence === 'session' ? 'active' : ''}" data-persist-mode="session">${t('persistModeSession')}</button></div></div></div>`;
+
+    const syncDesktopBeh = () => { global.BN_STORAGE.persist(true); applyDesktopPreferences(); renderSettingsDesktop(body); };
+    body.querySelectorAll('[data-close-beh]').forEach((b) => b.addEventListener('click', () => { s.closeBehavior = b.getAttribute('data-close-beh'); syncDesktopBeh(); }));
+    body.querySelectorAll('[data-min-beh]').forEach((b) => b.addEventListener('click', () => { s.minimizeBehavior = b.getAttribute('data-min-beh'); syncDesktopBeh(); }));
+    $('chkStartupLaunch').addEventListener('change', (e) => { s.launchOnStartup = e.target.checked; syncDesktopBeh(); });
+    body.querySelectorAll('[data-start-mode]').forEach((b) => b.addEventListener('click', () => { s.startupMode = b.getAttribute('data-start-mode'); syncDesktopBeh(); }));
 
     const selectedExts = () => Array.from(body.querySelectorAll('[data-def-ext]:checked')).map((el) => el.getAttribute('data-def-ext'));
     $('btnRegDefEditor').addEventListener('click', async () => {

@@ -733,7 +733,8 @@
     const isExternal = !!(note.sourceProvider && note.sourceProvider.trim());
     const mediaMeta = (note.media || []).map((m) => ({
       id: m.id, x: m.x, y: m.y, width: m.width, height: m.height, zIndex: m.zIndex || 1,
-      name: m.name || '', mimeType: m.mimeType || 'image/png', driveFileId: m.driveFileId || ''
+      name: m.name || '', mimeType: m.mimeType || 'image/png', driveFileId: m.driveFileId || '',
+      ...(m.behind ? { behind: true } : {})
     }));
     const attMeta = (note.attachments || []).map((a) => ({
       id: a.id, name: a.name || '', mimeType: a.mimeType || 'application/octet-stream', size: a.size || 0, driveFileId: a.driveFileId || ''
@@ -1223,6 +1224,19 @@
     }
   }
 
+  // Google access tokens live about one hour and are not refreshed in the background, so an
+  // invite sent later failed with "401 invalid authentication credentials". Before sharing or
+  // joining, check the token and sign in again when it is expired or rejected.
+  const isAuthError = (err) => /\(401\)|Invalid Credentials|UNAUTHENTICATED|invalid authentication/i.test((err && err.message) || String(err));
+  async function ensureFreshAuth() {
+    const state = global.BN_STORAGE.getState();
+    let ok = !!state.google.accessToken && (!state.google.tokenExpiry || state.google.tokenExpiry - Date.now() > 5 * 60000);
+    if (ok) {
+      try { await apiRequest(apiHost() + '/oauth2/v3/userinfo'); } catch (err) { if (isAuthError(err)) ok = false; }
+    }
+    if (!ok) await signIn();
+  }
+
   function sharedRowFor(note) {
     const copy = Object.assign({}, note, {
       tags: (note.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local'),
@@ -1258,6 +1272,7 @@
     const addr = String(email || '').trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) throw new Error('Invalid e-mail address.');
     await ensureShareScope();
+    await ensureFreshAuth();
     const state = global.BN_STORAGE.getState();
     const folderId = await ensureByteNotesFolder();
     const title = String((srcNote && srcNote.title) || '').trim() || 'Untitled';
@@ -1297,6 +1312,7 @@
     const sheetId = parseShareCode(codeOrLink);
     if (!sheetId) throw new Error('Invalid invite link or code.');
     await ensureShareScope();
+    await ensureFreshAuth();
     const state = global.BN_STORAGE.getState();
     const existing = state.notes.find((n) => isSharedNote(n) && n.share.sheetId === sheetId);
     if (existing) { if (existing.deleted) { existing.deleted = false; global.BN_STORAGE.persist(true); } return { note: existing, sheetId, already: true }; }

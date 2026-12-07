@@ -282,7 +282,14 @@
   //   start  = first occurrence (ISO), next = next due time (ISO), repeat = once|daily|weekly|monthly|yearly,
   //   every  = interval (every N days/weeks/...), u = last change (ISO, per-item merge), del = tombstone.
   const CALENDAR_NOTE_ID = 'bn_calendar';
-  const CAL_REPEATS = ['once', 'daily', 'weekly', 'monthly', 'yearly'];
+  // 'weekdays' = Mon–Fri, 'weekend' = Sat–Sun, 'days' = the week days listed in item.days (0 = Sunday … 6 = Saturday)
+  const CAL_REPEATS = ['once', 'daily', 'weekdays', 'weekend', 'days', 'weekly', 'monthly', 'yearly'];
+  function calDaySet(repeat, days) {
+    if (repeat === 'weekdays') return [1, 2, 3, 4, 5];
+    if (repeat === 'weekend') return [0, 6];
+    if (repeat === 'days') return Array.isArray(days) && days.length ? days : null;
+    return null;
+  }
   const CAL_TOMBSTONE_DAYS = 90;
   function isCalendarNote(n) { return !!n && n.id === CALENDAR_NOTE_ID; }
   function cleanCalItem(x) {
@@ -294,6 +301,10 @@
     const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
     const out = { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
     if (x.alarm) out.alarm = true;
+    if (repeat === 'days') {
+      const days = Array.from(new Set((Array.isArray(x.days) ? x.days : []).map((v) => parseInt(v, 10)).filter((v) => v >= 0 && v <= 6))).sort();
+      if (days.length) out.days = days; else out.repeat = 'once';
+    }
     return out;
   }
   function parseCalendar(raw) {
@@ -321,8 +332,10 @@
     parseCalendar(bRaw).forEach(pick);
     return serializeCalendar(Array.from(out.values()));
   }
-  function stepCal(d, repeat, every) {
+  function stepCal(d, repeat, every, days) {
     const n = new Date(d.getTime());
+    const set = calDaySet(repeat, days);
+    if (set) { for (let i = 0; i < 7; i++) { n.setDate(n.getDate() + 1); if (set.includes(n.getDay())) return n; } return null; }
     if (repeat === 'daily') n.setDate(n.getDate() + every);
     else if (repeat === 'weekly') n.setDate(n.getDate() + 7 * every);
     else if (repeat === 'monthly') n.setMonth(n.getMonth() + every);
@@ -330,15 +343,21 @@
     else return null;
     return n;
   }
+  // First occurrence: for week-day repeats, the start day itself only counts if it is one of the chosen days
+  function firstCal(it) {
+    const d = new Date(it.start);
+    const set = calDaySet(it.repeat, it.days);
+    return set && !set.includes(d.getDay()) ? stepCal(d, it.repeat, it.every, it.days) : d;
+  }
   // Occurrences of an item between fromMs and toMs (for drawing the month grid)
   function calendarOccurrences(item, fromMs, toMs) {
     const it = cleanCalItem(item);
     if (!it || it.del) return [];
     const out = [];
-    let d = new Date(it.start), guard = 0;
+    let d = firstCal(it), guard = 0;
     while (d && d.getTime() <= toMs && guard++ < 2000) {
       if (d.getTime() >= fromMs) out.push(new Date(d.getTime()));
-      d = stepCal(d, it.repeat, it.every);
+      d = stepCal(d, it.repeat, it.every, it.days);
     }
     return out;
   }
@@ -367,9 +386,9 @@
     const it = cleanCalItem(Object.assign({ id: 'cal_' + uid().slice(0, 10) }, item, { u: now }));
     if (!it) return null;
     // A changed start date/time or repeat resets the next due time to the first occurrence after now
-    let next = new Date(it.start);
+    let next = firstCal(it) || new Date(it.start);
     let guard = 0;
-    while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every);
+    while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every, it.days);
     it.next = (next || new Date(it.start)).toISOString();
     it.active = it.repeat !== 'once' || Date.parse(it.start) > Date.now() - 60000 ? (item.active !== false) : false;
     const idx = items.findIndex((x) => x.id === it.id);
@@ -392,7 +411,7 @@
       if (isNaN(at) || at > now) return;
       due.push(Object.assign({}, x));
       let d = new Date(at), guard = 0;
-      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every);
+      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days);
       if (d) x.next = d.toISOString(); else x.active = false;
       // Deterministic stamp: every device that fires the same occurrence writes the same change
       x.u = new Date(Math.max((Date.parse(x.u) || 0) + 1, at)).toISOString();

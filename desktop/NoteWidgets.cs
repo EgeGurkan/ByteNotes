@@ -38,6 +38,20 @@ internal sealed class WidgetTheme
         return fallback;
     }
 
+    /// <summary>Copy of this theme tinted with a note colour (like the coloured rows in the app).</summary>
+    public WidgetTheme WithTint(string? hex)
+    {
+        if (string.IsNullOrEmpty(hex) || hex.Length != 7 || hex[0] != '#') return this;
+        Color tint;
+        try { tint = ColorTranslator.FromHtml(hex); } catch { return this; }
+        var t = (WidgetTheme)MemberwiseClone();
+        static Color Mix(Color a, Color b, double k) => Color.FromArgb(
+            (int)Math.Round(a.R + (b.R - a.R) * k), (int)Math.Round(a.G + (b.G - a.G) * k), (int)Math.Round(a.B + (b.B - a.B) * k));
+        t.Back = Mix(Back, tint, Dark ? 0.24 : 0.20);
+        t.Border = Mix(Border, tint, 0.55);
+        return t;
+    }
+
     public static WidgetTheme FromJson(JsonElement payload)
     {
         var t = new WidgetTheme();
@@ -609,7 +623,7 @@ internal sealed class NoteWidgetManager
     private readonly string _file;
     private readonly List<WidgetRecord> _records = new();
     private readonly Dictionary<string, NoteWidgetForm> _forms = new();
-    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg)> _notes = new();
+    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg, string color)> _notes = new();
     private WidgetTheme _theme = new();
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
 
@@ -666,7 +680,7 @@ internal sealed class NoteWidgetManager
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
-            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg);
+            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
             // Other widgets showing the same note follow the edit right away
             foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             EditNote?.Invoke(nid, text);
@@ -679,7 +693,7 @@ internal sealed class NoteWidgetManager
 
     private void Apply(NoteWidgetForm f)
     {
-        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(_theme, n.title, n.content, n.missing, n.readOnly, n.useCustomBg);
+        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? _theme : _theme.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg);
         else f.SetData(_theme, "", "…", false, true, false);
     }
 
@@ -731,8 +745,9 @@ internal sealed class NoteWidgetManager
                 bool missing = n.TryGetProperty("missing", out var m) && m.ValueKind == JsonValueKind.True;
                 bool readOnly = n.TryGetProperty("readOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
                 bool useCustomBg = n.TryGetProperty("useCustomBg", out var ucb) && ucb.ValueKind == JsonValueKind.True;
+                string color = n.TryGetProperty("color", out var col) && col.ValueKind == JsonValueKind.String ? col.GetString() ?? "" : "";
                 _notes[id] = (n.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
-                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg);
+                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg, color);
             }
         }
         foreach (var f in _forms.Values) Apply(f);

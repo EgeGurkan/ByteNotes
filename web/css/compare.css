@@ -468,6 +468,9 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
 .cal-form .cal-in { width: auto; min-width: 0; height: 32px; padding: 4px 8px; font-size: 14px; line-height: 1.2; box-sizing: border-box; flex: 0 0 auto; }
 .cal-form .cal-in-num { width: 64px; }
 .cal-unit { font-size: 13px; color: var(--modal-muted); }
+.cal-days { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.cal-day-chip { min-width: 42px; padding: 5px 8px; border-radius: 999px; border: 1px solid var(--modal-border, rgba(127,127,127,0.35)); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.cal-day-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 textarea.bn-input { resize: vertical; font-family: inherit; }
 /* Sidebar section */
 .calendar-header.active { background: var(--sidebar-active); border-radius: 8px; }

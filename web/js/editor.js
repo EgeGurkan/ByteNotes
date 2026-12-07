@@ -789,7 +789,16 @@
     if (insertion) document.execCommand('insertText', false, insertion);
     else document.execCommand('delete');
     const caretRect = (sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect()) || rich.getBoundingClientRect();
-    if (cmd.action === 'emoji' && typeof onOpenEmoji === 'function') onOpenEmoji({ left: caretRect.left, top: caretRect.top, bottom: caretRect.bottom });
+    if (cmd.action === 'emoji' && typeof onOpenEmoji === 'function') {
+      let saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      onOpenEmoji({ left: caretRect.left, top: caretRect.top, bottom: caretRect.bottom }, (txt) => {
+        rich.focus();
+        const ss = document.getSelection();
+        if (saved && rich.contains(saved.startContainer)) { ss.removeAllRanges(); ss.addRange(saved); }
+        document.execCommand('insertText', false, txt);
+        saved = ss.rangeCount ? ss.getRangeAt(0).cloneRange() : saved;
+      });
+    }
     else if (cmd.action === 'remind' && typeof onOpenReminder === 'function') onOpenReminder();
     else if (cmd.action === 'grid' && typeof onCreateGrid === 'function') onCreateGrid();
     else if (cmd.action === 'weather' && typeof onOpenWeather === 'function') {
@@ -831,7 +840,16 @@
       const rect = textarea.getBoundingClientRect();
       closeSlashMenu(); handleInput();
       if (typeof onOpenEmoji === 'function') {
-        onOpenEmoji({ left: rect.left + coords.x, top: rect.top + coords.y, bottom: rect.top + coords.y + coords.lh });
+        // Each picked emoji goes where "/emoji" was typed, one after the other
+        let at = before.length;
+        onOpenEmoji({ left: rect.left + coords.x, top: rect.top + coords.y, bottom: rect.top + coords.y + coords.lh }, (txt) => {
+          const p = Math.min(at, textarea.value.length);
+          textarea.value = textarea.value.slice(0, p) + txt + textarea.value.slice(p);
+          at = p + txt.length;
+          textarea.focus();
+          textarea.setSelectionRange(at, at);
+          handleInput();
+        });
       }
       return;
     }
@@ -869,6 +887,8 @@
     mediaLayer.innerHTML = '';
     const items = (note && Array.isArray(note.media)) ? note.media : [];
     const t = global.BN_I18N.t;
+    // Stacking rank among the photos (keeps the CSS z-index small: 10..10+n, below menus)
+    const rank = new Map(items.slice().sort((a, b) => (a.zIndex || 1) - (b.zIndex || 1)).map((x, i) => [x.id, i + 1]));
 
     items.forEach((m) => {
       const box = document.createElement('div');
@@ -878,7 +898,9 @@
       box.style.top = Math.round(m.y || 24) + 'px';
       box.style.width = Math.round(m.width || 240) + 'px';
       box.style.height = Math.round(m.height || 180) + 'px';
-      box.style.zIndex = String(m.zIndex || 1);
+      // Photos above the text sit at 10+; photos sent behind the text sit at 0 (the text is 2)
+      box.style.zIndex = String(m.behind ? 0 : 10 + (rank.get(m.id) || 1));
+      if (m.behind) box.classList.add('behind-text');
 
       const img = document.createElement('img');
       img.src = m.dataUrl || '';
@@ -898,16 +920,38 @@
       handle.className = 'media-resize-handle';
       box.appendChild(handle);
 
-      // Toolbar actions
+      // A photo behind the text cannot be hovered (the text is on top), so it gets a small
+      // "bring to front" chip that stays above the text
+      if (m.behind) {
+        const chip = document.createElement('button');
+        chip.type = 'button'; chip.className = 'media-behind-chip';
+        chip.title = t('mediaBringFront'); chip.textContent = '⤒';
+        chip.style.left = Math.round((m.x || 24) + (m.width || 240) - 30) + 'px';
+        chip.style.top = Math.round((m.y || 24) + 6) + 'px';
+        chip.addEventListener('mousedown', (ev) => { ev.preventDefault(); ev.stopPropagation(); });
+        chip.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          m.behind = false;
+          m.zIndex = Math.max(1, ...items.map((x) => x.zIndex || 1)) + 1;
+          renderMedia(note);
+          if (typeof onMediaUpdated === 'function') onMediaUpdated();
+        });
+        mediaLayer.appendChild(chip);
+      }
+
+      // Toolbar actions: "front" puts the photo above the text (and other photos),
+      // "back" sends it behind the text (and behind other photos)
       bar.querySelector('[data-mact="front"]').addEventListener('click', (ev) => {
         ev.stopPropagation();
         const maxZ = Math.max(1, ...items.map((x) => x.zIndex || 1));
         m.zIndex = maxZ + 1;
-        box.style.zIndex = String(m.zIndex);
+        m.behind = false;
+        renderMedia(note);
         if (typeof onMediaUpdated === 'function') onMediaUpdated();
       });
       bar.querySelector('[data-mact="back"]').addEventListener('click', (ev) => {
         ev.stopPropagation();
+        m.behind = true;
         const minZ = Math.min(...items.map((x) => x.zIndex || 1));
         if (minZ <= 1) {
           items.forEach((x) => { if (x.id !== m.id) x.zIndex = (x.zIndex || 1) + 1; });

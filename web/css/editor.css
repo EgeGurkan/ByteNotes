@@ -213,9 +213,17 @@ body.anim-subtle .newline-soft-glow { display: none; }
 @keyframes bnNewlineGlide { 0% { opacity: 0.55; transform: translateY(-9px); } 100% { opacity: 0; transform: translateY(0px); } }
 
 /* Free-Positioned Photo Layer (pointer-events: none on container so typing works freely!) */
+/* No z-index here: each photo competes with the text (z 2) on its own, so it can sit behind or above it */
 .note-media-layer {
-  position: absolute; inset: 0; z-index: 8; pointer-events: none;
+  position: absolute; inset: 0; pointer-events: none;
 }
+.note-media-item.behind-text { box-shadow: none; }
+.media-behind-chip {
+  position: absolute; z-index: 9; pointer-events: auto; width: 24px; height: 24px; padding: 0;
+  border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.24); background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc; font-size: 12px; cursor: pointer; opacity: 0.55; transition: opacity 0.15s ease;
+}
+.media-behind-chip:hover { opacity: 1; }
 .note-media-item {
   position: absolute; pointer-events: auto;
   border-radius: 10px; overflow: visible;
@@ -388,6 +396,10 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .rich-format-bar button:hover { background: rgba(255, 255, 255, 0.12); }
 .rich-format-bar button.on { background: var(--accent, #63b3ff); color: #0b1220; }
 .rich-format-bar .rfb-sep { width: 1px; height: 20px; margin: 0 3px; background: rgba(255, 255, 255, 0.18); }
+.rich-format-bar .rfb-swatches { display: inline-flex; gap: 2px; }
+.rich-format-bar .rfb-swatch, .rich-format-bar .rfb-wheel { display: inline-block; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.7); box-sizing: border-box; vertical-align: middle; }
+.rich-format-bar .rfb-wheel { background: conic-gradient(#ef4444, #f97316, #eab308, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444); }
+.rich-format-bar .rfb-color-input { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
 body.compact-ui .rich-format-bar button { min-width: 36px; height: 36px; font-size: 15px; }
 
 /* ---- Command lines (/cmd, /bat, /ps1, /run): run buttons beside the line ---- */

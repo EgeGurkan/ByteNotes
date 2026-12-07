@@ -126,6 +126,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                     slim.put("content", n.optString("content", ""));
                     slim.put("missing", n.optBoolean("missing", false));
                     slim.put("useCustomBg", n.optBoolean("useCustomBg", false));
+                    slim.put("color", n.optString("color", ""));
                     ed.putString("n_" + id, slim.toString());
                 }
             }
@@ -171,6 +172,13 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         int fg = parseColor(theme, "fg", dark ? Color.parseColor("#E8EDF3") : Color.parseColor("#1B1F24"));
         int muted = parseColor(theme, "muted", dark ? Color.parseColor("#9AA4B2") : Color.parseColor("#5B6470"));
         int border = parseColor(theme, "border", dark ? Color.parseColor("#343A44") : Color.parseColor("#D9DDE3"));
+        // A coloured note tints its widget, like the coloured rows in the app
+        String tintHex = note != null && !note.optBoolean("missing", false) ? note.optString("color", "") : "";
+        if (tintHex.matches("#[0-9a-fA-F]{6}")) {
+            int tint = Color.parseColor(tintHex);
+            bg = mixColor(bg, tint, dark ? 0.24f : 0.20f);
+            border = mixColor(border, tint, 0.55f);
+        }
         double opacity = Math.max(0.4, Math.min(1.0, theme.optDouble("opacity", 0.85)));
         float fontSize = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 15)));
         boolean showTitle = theme.optBoolean("showTitle", true);
@@ -228,6 +236,13 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         PendingIntent pi = PendingIntent.getActivity(ctx, widgetId, intent, flags);
         rv.setOnClickPendingIntent(R.id.widget_root, pi);
         mgr.updateAppWidget(widgetId, rv);
+    }
+
+    private static int mixColor(int a, int b, float k) {
+        return Color.rgb(
+            Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * k),
+            Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * k),
+            Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * k));
     }
 
     private static Bitmap buildCustomBgBitmap(Context ctx, String b64, int baseBg, double customOp, double winOp) {
