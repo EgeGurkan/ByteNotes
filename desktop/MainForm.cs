@@ -220,7 +220,10 @@ public sealed class MainForm : Form
             "appassets.bytenotes.local",
             wwwDir,
             CoreWebView2HostResourceAccessKind.Allow);
-        _webView.CoreWebView2.Navigate("https://appassets.bytenotes.local/index.html");
+        // Content fingerprint in the URL: WebView2 can serve a stale cached index.html from the
+        // virtual host after an update, so every new build gets a fresh address.
+        var htmlVersion = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(html)), 0, 6).ToLowerInvariant();
+        _webView.CoreWebView2.Navigate("https://appassets.bytenotes.local/index.html?v=" + htmlVersion);
         InitWidgets();
     }
 
