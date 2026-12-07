@@ -70,6 +70,8 @@
         localFilePersistence: 'persist', // 'persist' | 'session'
         showLineNumbers: false,
         showLineRules: false,
+        lineRuleStyle: 'line', // 'line' | 'dots'
+        lineRuleOpacity: 0.14, // 0.05 .. 1 (share of the note text color)
         wordWrap: true,
         wordWrapDefaultV2: true,
         pasteFormatMode: 'ask', // 'ask' | 'keep' | 'plain'

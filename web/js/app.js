@@ -232,7 +232,6 @@
       });
     }
     $('btnSettings').addEventListener('click', () => openSettingsModal('appearance'));
-    if ($('btnJoinSharedFooter')) $('btnJoinSharedFooter').addEventListener('click', () => openJoinSharedModal(readPendingJoin()));
     $('zenRevealBtn').addEventListener('click', toggleSidebar);
     $('btnToggleSidebar').addEventListener('click', toggleSidebar);
     if ($('btnSidebarCloseMobile')) $('btnSidebarCloseMobile').addEventListener('click', toggleSidebar);
@@ -529,8 +528,11 @@
     const tgl = $('btnSidebarCloseMobile'), bar = document.querySelector('.sidebar-topbar');
     const acts = bar && bar.querySelector('.topbar-actions');
     if (!tgl || !acts) return;
+    const mm = (q) => !!(window.matchMedia && window.matchMedia(q).matches);
+    // Next to the arrows everywhere except touch phones (APK, phone browsers): desktop app, wide
+    // browsers and narrow mouse-driven browser windows ("small mode" on a computer)
     const wide = !global.BN_BRIDGE.isAndroid && (global.BN_BRIDGE.isDesktop ||
-      !(window.matchMedia && window.matchMedia('(max-width: 768px)').matches));
+      !mm('(max-width: 768px)') || !mm('(hover: none), (pointer: coarse)'));
     document.body.classList.toggle('toggle-by-arrows', wide);
     if (wide) { if (tgl.parentNode !== acts) acts.insertBefore(tgl, acts.firstChild); }
     else if (tgl.parentNode !== bar) bar.insertBefore(tgl, bar.firstChild);
@@ -541,8 +543,10 @@
     window.addEventListener('resize', () => { if (syncCompactUiClass()) updateCanvasDates(); });
     placeSidebarToggle();
     if (!global.BN_BRIDGE.isAndroid && window.matchMedia) {
-      const mq = window.matchMedia('(max-width: 768px)');
-      if (mq.addEventListener) mq.addEventListener('change', placeSidebarToggle);
+      ['(max-width: 768px)', '(hover: none), (pointer: coarse)'].forEach((q) => {
+        const mq = window.matchMedia(q);
+        if (mq.addEventListener) mq.addEventListener('change', placeSidebarToggle);
+      });
     }
     if (!global.BN_BRIDGE.isDesktop) return;
     document.body.classList.add('is-desktop');
@@ -818,6 +822,7 @@
   // ------------------------------------------------------------------------
   // Appearance, Theme & Locale
   // ------------------------------------------------------------------------
+  function clampRuleOpacity(v) { const n = Number(v); return isFinite(n) && n > 0 ? Math.min(1, Math.max(0.05, n)) : 0.14; }
   function resolveTheme(pref) { return pref === 'system' ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : (pref || 'dark'); }
   function applyTheme() {
     const resolved = resolveTheme(global.BN_STORAGE.getState().settings.theme);
@@ -837,6 +842,8 @@
     document.body.classList.toggle('show-line-numbers', !!state.settings.showLineNumbers);
     document.body.classList.toggle('no-word-wrap', state.settings.wordWrap !== true);
     document.body.classList.toggle('show-line-rules', !!state.settings.showLineRules);
+    document.body.classList.toggle('rules-dots', state.settings.lineRuleStyle === 'dots');
+    root.style.setProperty('--rule-op', String(clampRuleOpacity(state.settings.lineRuleOpacity)));
     // Line metrics changed -> wrapped-line numbers and ruled lines must be re-measured
     requestAnimationFrame(() => { if (global.BN_EDITOR && global.BN_EDITOR.refreshLineMetrics) global.BN_EDITOR.refreshLineMetrics(); });
     // Custom text color applies ONLY to note text/title/grid cells — never topbar or UI buttons
@@ -889,7 +896,6 @@
     $('btnNavForward').title = t('tooltipForward');
     $('btnSyncNow').title = t('tooltipSync');
     $('btnSettings').title = t('tooltipSettings');
-    if ($('btnJoinSharedFooter')) $('btnJoinSharedFooter').title = t('joinShared').replace(/…$/, '');
     $('zenRevealBtn').title = t('tooltipSidebar');
     $('btnToggleSidebar').title = t('tooltipSidebar');
     $('btnNoteStyle').title = t('tooltipNoteStyle');
@@ -3614,7 +3620,7 @@
       ${customBgCardHtml}
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="12" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="4" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.04" value="${g.acrylicOpacity}" /></div></div>
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap === true ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap === true ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
     $('scopeNoteBtn').addEventListener('click', () => { styleScope = 'note'; renderSettingsAppearance(body); });
@@ -3672,7 +3678,19 @@
     $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('chkLineNumbers').addEventListener('change', (e) => { state.settings.showLineNumbers = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('chkWordWrap').addEventListener('change', (e) => { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('chkLineRules').addEventListener('change', (e) => { state.settings.showLineRules = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('chkLineRules').addEventListener('change', (e) => { state.settings.showLineRules = e.target.checked; $('lineRuleRow').classList.toggle('is-off', !e.target.checked); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    body.querySelectorAll('[data-rule-style]').forEach((b) => b.addEventListener('click', () => {
+      state.settings.lineRuleStyle = b.getAttribute('data-rule-style');
+      if (!state.settings.showLineRules) { state.settings.showLineRules = true; $('chkLineRules').checked = true; $('lineRuleRow').classList.remove('is-off'); }
+      body.querySelectorAll('[data-rule-style]').forEach((x) => x.classList.toggle('active', x === b));
+      global.BN_STORAGE.persist(); applyCanvasStyle();
+    }));
+    $('lineRuleOpRange').addEventListener('input', (e) => {
+      state.settings.lineRuleOpacity = clampRuleOpacity(e.target.value);
+      $('lineRuleOpVal').textContent = Math.round(state.settings.lineRuleOpacity * 100) + '%';
+      document.documentElement.style.setProperty('--rule-op', String(state.settings.lineRuleOpacity));
+    });
+    $('lineRuleOpRange').addEventListener('change', () => { global.BN_STORAGE.persist(); applyCanvasStyle(); });
     body.querySelectorAll('[data-paste-mode]').forEach((b) => b.addEventListener('click', () => {
       state.settings.pasteFormatMode = b.getAttribute('data-paste-mode');
       body.querySelectorAll('[data-paste-mode]').forEach((x) => x.classList.toggle('active', x === b));
@@ -3874,6 +3892,7 @@
       </div>
       ${!connected ? `<div class="setting-card"><div><div class="setting-label">${t('accountLocalProfileTitle')}</div><div class="setting-desc">${t('accountLocalProfileDesc')}</div></div><div class="setting-row"><input id="localProfName" class="bn-input" style="flex:1;" placeholder="${t('accountLocalNamePh')}" value="${global.BN_SEARCH.escapeHtml(lp.name || '')}" /><input id="localProfEmail" class="bn-input" style="flex:1;" placeholder="${t('accountLocalEmailPh')}" value="${global.BN_SEARCH.escapeHtml(lp.email || '')}" /><button type="button" class="bn-btn sm" id="btnSaveLocalProf">${t('accountLocalSaveBtn')}</button></div></div>` : ''}
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div><div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">🔗 ${t('joinTitle')}</div><div class="setting-desc">${t('joinSettingsDesc')}</div></div><button type="button" class="bn-btn sm" id="btnJoinSharedSettings">${t('joinTitle')}</button></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">🧩 ${t('pluginsTitle')}</div><div class="setting-desc">${t('pluginsSettingsDesc')}</div></div><button type="button" class="bn-btn sm" id="btnOpenPluginsFromSettings">${t('pluginsOpenBtn')}</button></div></div>`;
 
     $('btnSwitchMode').addEventListener('click', () => {
@@ -3908,6 +3927,7 @@
     $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('btnManualSyncNow').addEventListener('click', () => runFullSync(true));
     $('btnOpenPluginsFromSettings').addEventListener('click', () => { closeModal('settingsModal'); openPluginsModal(); });
+    $('btnJoinSharedSettings').addEventListener('click', () => { closeModal('settingsModal'); openJoinSharedModal(readPendingJoin()); });
   }
 
   function renderSettingsData(body) {

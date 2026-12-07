@@ -381,6 +381,16 @@ body.touch-dragging, body.touch-dragging * { user-select: none !important; -webk
 /* Desktop app and large-screen browsers: toggle sits next to the arrows; the hidden floating button stays
    hoverable so the peek panel never flickers open/closed while the pointer rests on it */
 body.toggle-by-arrows .app-shell.sidebar-collapsed.sidebar-peek .zen-reveal-btn { pointer-events: auto; }
+/* Settings: line / dots switch and opacity slider on one row */
+.line-rule-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-start; }
+.line-rule-row.is-off { opacity: 0.5; }
+.line-rule-row .segmented button { display: inline-flex; align-items: center; gap: 6px; }
+.rule-swatch { display: inline-block; width: 16px; height: 8px; }
+.rule-swatch-line { border-bottom: 1.5px solid currentColor; }
+.rule-swatch-dots { background: radial-gradient(circle at 50% calc(100% - 1.5px), currentColor 1.1px, transparent 1.6px) 0 0 / 5px 100% repeat-x; }
+.line-rule-op { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px; font-size: 13px; color: var(--sidebar-muted); }
+.line-rule-op input[type=range] { flex: 1; min-width: 80px; }
+.line-rule-op .mono { width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
 body.toggle-by-arrows #btnSidebarCloseMobile.sidebar-non-desktop-toggle { left: 0 !important; top: 0 !important; margin-right: 2px; }
 .app-shell.sidebar-collapsed.sidebar-peek #btnSidebarCloseMobile.sidebar-non-desktop-toggle {
   display: inline-flex; position: relative; left: -7px; top: -11.5px; /* ~2px inside the panel from where #zenRevealBtn was */
