@@ -171,8 +171,8 @@
     startReminderScheduler();
 
     if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
+    if (isPureWebMode) consumeJoinHash(!state.onboarded);
     if (!state.onboarded) openOnboardingModal('choose');
-    else if (isPureWebMode) consumeJoinHash();
     global.BN_BRIDGE.notifyWebReady();
     if (global.BN_WIDGETS) {
       global.BN_WIDGETS.init({
@@ -223,6 +223,7 @@
       });
     }
     $('btnSettings').addEventListener('click', () => openSettingsModal('appearance'));
+    if ($('btnJoinSharedFooter')) $('btnJoinSharedFooter').addEventListener('click', () => openJoinSharedModal(readPendingJoin()));
     $('zenRevealBtn').addEventListener('click', toggleSidebar);
     $('btnToggleSidebar').addEventListener('click', toggleSidebar);
     if ($('btnSidebarCloseMobile')) $('btnSidebarCloseMobile').addEventListener('click', toggleSidebar);
@@ -862,6 +863,7 @@
     $('btnNavForward').title = t('tooltipForward');
     $('btnSyncNow').title = t('tooltipSync');
     $('btnSettings').title = t('tooltipSettings');
+    if ($('btnJoinSharedFooter')) $('btnJoinSharedFooter').title = t('joinShared').replace(/…$/, '');
     $('zenRevealBtn').title = t('tooltipSidebar');
     $('btnToggleSidebar').title = t('tooltipSidebar');
     $('btnNoteStyle').title = t('tooltipNoteStyle');
@@ -2167,6 +2169,7 @@
         sendBtn.disabled = true; status.style.color = ''; status.textContent = t('shareCreating');
         try {
           const res = await global.BN_GOOGLE_SYNC.createSharedNote(note, inp.value);
+          global.BN_STORAGE.selectNote(res.note.id); // the original note is now in the trash
           renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync();
           const body = host.querySelector('.modal-body');
           body.innerHTML = `<p class="setting-desc" style="margin:0 0 8px;">${esc(t('shareDone'))}</p>` +
@@ -2185,48 +2188,100 @@
     openModal('confirmModal');
   }
 
+  // An invite code waiting for this device (from an opened #join= link, or typed before signing in).
+  // It survives the Google sign-in redirect / a page reload and is consumed after a successful join.
+  const PENDING_JOIN_KEY = 'bn_pending_join';
+  let pendingJoinOffered = '';
+  function readPendingJoin() { try { return localStorage.getItem(PENDING_JOIN_KEY) || ''; } catch (_) { return ''; } }
+  function writePendingJoin(code) { try { if (code) localStorage.setItem(PENDING_JOIN_KEY, code); else localStorage.removeItem(PENDING_JOIN_KEY); } catch (_) {} }
+  function resumePendingJoin() {
+    const code = readPendingJoin();
+    if (!code || pendingJoinOffered === code || !shareReady()) return;
+    if (document.querySelector('.modal-backdrop.open')) return;
+    pendingJoinOffered = code;
+    openJoinSharedModal(code);
+  }
+
+  async function connectGoogleForJoin(code) {
+    const st = global.BN_STORAGE.getState();
+    writePendingJoin(global.BN_GOOGLE_SYNC.parseShareCode(code) || code || readPendingJoin());
+    if (!st.google.clientId && !global.BN_BRIDGE.isDesktop && !global.BN_BRIDGE.isAndroid) {
+      // No Google client on this browser yet: the normal sign-in screen; the invite resumes after it
+      closeModal('confirmModal');
+      openSettingsModal('sync');
+      return false;
+    }
+    // One consent screen covers sign-in + the shared-sheet permission
+    st.google.shareScopeGranted = true;
+    global.BN_STORAGE.persist(true);
+    try {
+      await global.BN_GOOGLE_SYNC.signIn(st.google.clientId, '', st.google.clientSecret, 'consent');
+    } catch (err) {
+      st.google.shareScopeGranted = false; global.BN_STORAGE.persist(true);
+      throw err;
+    }
+    bgSyncAuthPaused = false; bgSyncBackoffMs = 0; st.mode = 'sync'; st.onboarded = true;
+    global.BN_STORAGE.persist(true); updateSyncStatusUI(); restartPeriodicSync();
+    return true;
+  }
+
   function openJoinSharedModal(prefill) {
     const esc = global.BN_SEARCH.escapeHtml;
     const host = $('confirmModal');
+    const ready = shareReady();
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🔗 ${esc(t('joinTitle'))}</h3><button type="button" class="icon-btn" id="btnCloseJoin">✕</button></div>` +
       `<div class="modal-body"><p class="setting-desc" style="margin:0 0 10px;">${esc(t('joinDesc'))}</p>` +
-      (shareReady() ? `<input id="joinCodeInput" class="bn-input mono" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(t('joinPh'))}" value="${esc(prefill || '')}" />`
-        : `<div class="setting-desc" style="color:var(--danger);">${esc(t('shareNeedGoogle'))}</div>`) +
+      `<input id="joinCodeInput" class="bn-input mono" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${esc(t('joinPh'))}" value="${esc(prefill || '')}" />` +
+      (ready ? '' : `<div class="setting-desc" style="margin-top:8px;">${esc(t('joinNeedSignIn'))}</div>`) +
       `<div id="joinStatus" class="setting-desc" style="margin-top:8px;"></div></div>` +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnJoinCancel">${esc(t('cancel'))}</button>` +
-      (shareReady() ? `<button type="button" class="bn-btn primary" id="btnJoinGo">${esc(t('joinBtn'))}</button>` : '') + `</div></div>`;
+      `<button type="button" class="bn-btn primary" id="btnJoinGo">${esc(ready ? t('joinBtn') : t('joinConnectBtn'))}</button></div></div>`;
     const close = () => closeModal('confirmModal');
-    $('btnCloseJoin').addEventListener('click', close);
-    $('btnJoinCancel').addEventListener('click', close);
+    // Cancelling while connected drops the waiting invite; while signed out it is kept for after sign-in
+    const cancel = () => { if (shareReady()) writePendingJoin(''); close(); };
+    $('btnCloseJoin').addEventListener('click', cancel);
+    $('btnJoinCancel').addEventListener('click', cancel);
     const go = $('btnJoinGo');
-    if (go) {
-      const inp = $('joinCodeInput');
-      setTimeout(() => inp.focus(), 40);
-      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
-      go.addEventListener('click', async () => {
-        const status = $('joinStatus');
-        go.disabled = true; status.style.color = ''; status.textContent = '…';
-        try {
-          const res = await global.BN_GOOGLE_SYNC.joinSharedNote(inp.value);
-          global.BN_STORAGE.selectNote(res.note.id);
-          renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync();
-          close(); showMiniPopup(t('appName'), t('joinDone'), 'info');
-        } catch (err) {
-          go.disabled = false; status.style.color = 'var(--danger)';
-          status.textContent = t('joinFailed', { err: (err && err.message) || String(err) });
+    const inp = $('joinCodeInput');
+    setTimeout(() => inp.focus(), 40);
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+    go.addEventListener('click', async () => {
+      const status = $('joinStatus');
+      const code = global.BN_GOOGLE_SYNC.parseShareCode(inp.value);
+      status.style.color = 'var(--danger)';
+      if (!code) { status.textContent = t('joinFailed', { err: t('joinBadCode') }); return; }
+      go.disabled = true; status.style.color = ''; status.textContent = '…';
+      try {
+        if (!shareReady()) {
+          const connected = await connectGoogleForJoin(code);
+          if (!connected) return;
         }
-      });
-    }
+        const res = await global.BN_GOOGLE_SYNC.joinSharedNote(code);
+        writePendingJoin('');
+        global.BN_STORAGE.selectNote(res.note.id);
+        renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync();
+        close(); showMiniPopup(t('appName'), t('joinDone'), 'info');
+      } catch (err) {
+        writePendingJoin(code);
+        go.disabled = false; go.textContent = shareReady() ? t('joinBtn') : t('joinConnectBtn');
+        status.style.color = 'var(--danger)';
+        status.textContent = t('joinFailed', { err: (err && err.message) || String(err) });
+      }
+    });
     openModal('confirmModal');
   }
 
-  // Web: an invite link (…/ByteNotes/#join=<code>) opens the Join dialog
-  function consumeJoinHash() {
+  // Web: an invite link (…/ByteNotes/#join=<code>) is remembered, then the Join dialog opens.
+  // A browser that is not signed in (new tab / other device) keeps the code through the Google sign-in.
+  function consumeJoinHash(deferUntilOnboarded) {
     try {
       const h = String(window.location.hash || '');
       const m = h.match(/join=([A-Za-z0-9_-]{20,})/);
       if (!m) return;
       if (window.history && window.history.replaceState) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      writePendingJoin(m[1]);
+      if (deferUntilOnboarded) return;
+      if (shareReady()) pendingJoinOffered = m[1]; // offered again after sign-in otherwise
       setTimeout(() => openJoinSharedModal(m[1]), 600);
     } catch (_) {}
   }
@@ -3274,6 +3329,7 @@
         }
         const nextActive = global.BN_STORAGE.getActiveNote();
         renderSidebar();
+        setTimeout(resumePendingJoin, 300);
         const activeIdChanged = !prevSnap || !nextActive || nextActive.id !== prevSnap.id;
         const activeUpdatedByRemote = !!(
           prevSnap && nextActive && (

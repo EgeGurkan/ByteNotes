@@ -1108,6 +1108,10 @@
     await apiRequest(`${apiHost()}/drive/v3/files/${sheetId}/permissions?sendNotificationEmail=true&emailMessage=${encodeURIComponent(msg)}`, {
       method: 'POST', body: { role: 'writer', type: 'user', emailAddress: addr }
     });
+    // The shared note replaces the original: the old copy goes to the trash (restorable), so the note
+    // does not exist twice (once shared, once private).
+    if (srcNote && srcNote.id && srcNote.id !== note.id && !srcNote.deleted) global.BN_STORAGE.moveNoteToTrash(srcNote.id);
+    global.BN_STORAGE.selectNote(note.id);
     markLocalDirty();
     return { note, sheetId, link };
   }
@@ -1131,15 +1135,20 @@
     return { note, sheetId, already: false };
   }
 
-  // Removing the Shared tag: the note becomes a plain local note and can only be shared again by a new invite.
+  // Removing the Shared tag ends co-editing; it can only be shared again by a new invite. With Google sync on,
+  // the note moves back into the personal Drive sheet as a normal #GoogleDrive note (same group); without
+  // a Google connection it stays on this device as a #Local note.
   function detachSharedNote(noteId, at) {
     const state = global.BN_STORAGE.getState();
     const note = state.notes.find((n) => n.id === noteId);
     if (!isSharedNote(note)) return null;
     const sheetId = note.share.sheetId;
+    const toDrive = state.mode === 'sync';
     note.share = null;
-    note.isLocalOnly = true;
-    note.tags = (note.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local').concat(['Local']);
+    note.isLocalOnly = !toDrive;
+    note.sourceProvider = '';
+    note.tags = (note.tags || []).filter((x) => x !== SHARED_TAG && !/^(local|googledrive)$/i.test(String(x))).concat([toDrive ? 'GoogleDrive' : 'Local']);
+    if (toDrive) state.pendingRemoteDeletes = (state.pendingRemoteDeletes || []).filter((x) => x !== note.id);
     note.updatedAt = new Date().toISOString();
     const det = (state.google.sharedDetached && typeof state.google.sharedDetached === 'object' && !Array.isArray(state.google.sharedDetached)) ? state.google.sharedDetached : {};
     det[sheetId] = at || note.updatedAt;

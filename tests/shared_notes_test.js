@@ -124,7 +124,8 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   const inv = await desk.G.createSharedNote(src, 'friend@example.com');
   check(/auth\/spreadsheets/.test(lastScopes) && /drive\.file/.test(lastScopes), 'sharing asked once for the extra Sheets scope (plus drive.file)');
   check(desk.S.getState().notes.length === before + 1 && inv.note.id !== src.id, 'invite created a separate new note');
-  check(!src.share && (src.tags || []).includes('Local'), 'original note stays a normal local note');
+  check(!src.share && src.deleted === true, 'original note moved to the trash (no duplicate)');
+  check(desk.S.getState().activeNoteId === inv.note.id, 'the new shared note is the open note');
   check(inv.note.tags.includes('Shared') && inv.note.tags.includes('travel') && !inv.note.tags.includes('Local'), 'new note carries #Shared and the custom tags');
   check(inv.note.share.role === 'owner' && inv.note.isLocalOnly === true, 'shared note is owner-side and kept out of the personal sheet');
   check(files.get(inv.sheetId).acl.has('friend@example.com'), 'friend got writer access to the shared spreadsheet');
@@ -169,8 +170,9 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   console.log('5. Friend removes #Shared: local again, no longer synced, cannot silently rejoin');
   friend.G.detachSharedNote(joined.note.id);
   const fd = friend.S.getNoteById(joined.note.id);
-  check(!fd.share && fd.tags.includes('Local') && !fd.tags.includes('Shared') && fd.isLocalOnly, 'detached note is a plain local note');
+  check(!fd.share && fd.tags.includes('GoogleDrive') && !fd.tags.includes('Shared') && !fd.tags.includes('Local') && !fd.isLocalOnly, 'detached note is a normal Drive note again');
   await friend.sync();
+  check((files.get(personal.friend).notes || []).slice(1).some((r) => r[0] === joined.note.id), 'detached note moved into the friend personal Drive sheet');
   await sleep(5);
   friend.S.updateNote(joined.note.id, { content: 'private change' });
   await friend.sync(); await desk.sync();
@@ -186,7 +188,11 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   console.log('6. Owner detaches on the phone -> desktop follows');
   phone.G.detachSharedNote(pn[0].id);
   await phone.sync(); await desk.sync();
-  check(desk.shared().length === 0 && desk.S.getNoteById(inv.note.id).tags.includes('Local'), 'desktop dropped sharing too (registry tombstone)');
+  check(desk.shared().length === 0 && desk.S.getNoteById(inv.note.id).tags.includes('GoogleDrive'), 'desktop dropped sharing too (registry tombstone)');
+  await desk.sync(); await phone.sync();
+  const ownerRows = (files.get(personal.owner).notes || []).slice(1).filter((r) => r[0] === inv.note.id);
+  check(ownerRows.length === 1 && ownerRows[0][13] === 'false', 'owner note is back in the personal Drive sheet exactly once');
+  check(!phone.S.getNoteById(inv.note.id).isLocalOnly && !desk.S.getNoteById(inv.note.id).isLocalOnly, 'both owner devices keep it as a Drive note'); 
 
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });
