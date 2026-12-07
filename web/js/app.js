@@ -94,6 +94,8 @@
   const $ = (id) => document.getElementById(id);
   const t = (key, vars) => global.BN_I18N.t(key, vars);
   // The default group shows a localized name (Default / Varsayılan) until the user gives it one
+  // The default group shows a notes icon until the user picks one (display-only, nothing is written)
+  const DEFAULT_GROUP_ICON = 'svg:doc';
   const groupLabel = (g) => (!g ? t('folderDefault') : (g.name || (g.system ? t('folderDefault') : '')));
 
   async function bootstrap() {
@@ -1040,7 +1042,7 @@
         const collapsed = !searchQuery.trim() && !!grp.collapsed;
         out += `<div class="folder-group ${collapsed ? 'collapsed' : ''}" style="--depth:${depth}" data-group-id="${grp.id}">`;
         out += `<div class="folder-header" draggable="${!grp.system}" data-group-header="${grp.id}">`;
-        out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon)}<span>${global.BN_SEARCH.escapeHtml(groupLabel(grp))}</span></div>`;
+        out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon || (grp.system ? DEFAULT_GROUP_ICON : ''))}<span>${global.BN_SEARCH.escapeHtml(groupLabel(grp))}</span></div>`;
         out += `<span class="folder-count">${grpNotes.length}</span></div>`;
         out += `<div class="folder-children">`;
         grpNotes.forEach((note) => {
