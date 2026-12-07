@@ -85,7 +85,6 @@ def run_tests() -> None:
         'id="canvasDates"',
         'id="noteStylePopover"',
         'id="noteGridSection"',
-        'id="btnNoteGrid"',
         'BN_OFFICE',
         'BN_BACKGROUNDS',
         'sidebar-peek',
@@ -97,7 +96,6 @@ def run_tests() -> None:
         'id="printSheet"',
         'id="iconPickerPopover"',
         'id="emojiPickerPopover"',
-        'id="btnInsertEmoji"',
         'dates-compact',
         'ctxPrint',
         'slashEmoji',
@@ -193,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 35" in gradle_text, "android/app/build.gradle versionCode must be 35")
+    assert_true("versionCode 36" in gradle_text, "android/app/build.gradle versionCode must be 36")
     assert_true("theme: 'system'" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "lineHeight: 1.7," in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "defaultsV358" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8"), "3.5.8 defaults (system theme, white, 15 px, 1.7) missing")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
@@ -298,6 +296,20 @@ def run_tests() -> None:
     assert_true("goToAdjacentNote(-1)" in app_js3 and "sidebarNoteSequence" in app_js3, "prev/next buttons follow the sidebar order")
     assert_true('data-cact="pin"' in app_js3 and "openColorWheel" in app_js3 and "ctx-swatch picker" in app_js3, "pin entry + colour wheel in the note menu")
     assert_true("--fade-b-to" in ed_css_356 and "conic-gradient" in lay_css_356 and "margin: 0 auto;" in (ROOT / "web" / "css" / "modals.css").read_text(encoding="utf-8"), "bottom fade, colour wheel swatch, centred phone popup")
+    # 3.6.2: stable cross-device sidebar order, shared-note placement, invite dialog kept open, top quick row
+    rt_362 = (ROOT / "web" / "js" / "richtext.js").read_text(encoding="utf-8")
+    assert_true("e.key === 'Backspace' && !e.ctrlKey" not in app_js3, "Backspace no longer archives/deletes the selected note")
+    assert_true("colorRuns" in rt_362 and "note-card-body rich" in app_js3, "text colours reach card view and widgets")
+    assert_true("applyPickedColor" in rt_362 and "wheelRange" in rt_362, "colour wheel keeps the selected text when the user clicks back into the note")
+    assert_true("const compact = finePointer ||" in app_js3, "desktop / wide browser: actions always behind the ⋯ toggle")
+    assert_true("desktopNewNoteTag" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and "data-new-note-tag" in app_js3, "desktop default tag for new notes: Local or Sync (GoogleDrive)")
+    assert_true(app_js3.index("quickBtn('btnSidebarNewCompare'") < app_js3.index("renderGroupTree(null, 0)"), "New Reminder / New Compare sit on top with New Note / New Group")
+    st_361 = (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8")
+    tpl_361 = (ROOT / "web" / "index.template.html").read_text(encoding="utf-8")
+    assert_true("compareNotesForList" in app_js3 and "compareNotesForList" in st_361, "deterministic sidebar order on every device")
+    assert_true("cleanPl" in gs_grp_361 and "share.place" in gs_grp_361, "shared notes keep their group/order/pin across the owner's devices")
+    assert_true("#joinCodeInput, #shareEmailInput" in app_js3 and "!$('confirmModal').classList.contains('open')" in app_js3, "invite dialog is not replaced or closed by a stray click")
+    assert_true('id="btnInsertEmoji"' not in tpl_361 and 'id="btnNoteGrid"' not in tpl_361 and 'sidebar-actions-row top' in app_js3, "emoji/grid buttons removed, New Note/Group on top")
     # 3.6.1: themed popup, hotkey in the shortcut card, Delete as a removable 2nd binding, /emoji fixes,
     # scroll-to-top, week-day reminders, text colours, photos behind text, coloured widgets, share re-auth
     st_361 = (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8")

@@ -446,7 +446,11 @@
     // Backdrop clicks close modals
     ['settingsModal', 'pluginsModal', 'confirmModal'].forEach((mid) => {
       $(mid).addEventListener('click', (ev) => {
-        if (ev.target === $(mid)) { if (mid === 'settingsModal') recordingHotkey = false; closeModal(mid); }
+        if (ev.target !== $(mid)) return;
+        // Invite / share dialogs only close with their own buttons (a stray click next to them lost the invite)
+        if (mid === 'confirmModal' && $(mid).querySelector('#joinCodeInput, #shareEmailInput')) return;
+        if (mid === 'settingsModal') recordingHotkey = false;
+        closeModal(mid);
       });
     });
 
@@ -703,20 +707,9 @@
     } else if (e.key === 'Escape') {
       closeContextMenu(); closeNoteIoMenu(); closeNoteStylePopover(); closeIconPickerPopover(); closeEmojiPickerPopover();
       ['confirmModal', 'pluginsModal', 'settingsModal'].forEach(closeModal);
-    } else if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-      // Note selected but not being edited: Backspace -> Archive (Delete -> Trash is the
-      // "Delete Selected Note" shortcut in Settings, so it can be changed or removed there)
-      if (isEditableTarget(e.target) || anyModalOpen() || global.BN_STORAGE.getActiveCompareJob()) return;
-      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
-      e.preventDefault();
-      {
-        if (n.archived) return;
-        global.BN_STORAGE.toggleArchiveNote(n.id);
-        renderSidebar(); loadActiveNoteIntoEditor(true);
-        showMiniPopup(t('appName'), t('noteArchived'), 'info');
-      }
-      scheduleEditSync();
     }
+    // Backspace never archives or deletes a note by itself any more: only the shortcuts set in
+    // Settings > General > Keyboard Shortcuts remove notes.
   }
 
   function isEditableTarget(el) {
@@ -1249,7 +1242,7 @@
     const iconHtml = (id) => (global.BN_ICONS ? global.BN_ICONS.renderIconHtml(id) : '');
 
     if (isTabs) {
-      const activeNotes = global.BN_STORAGE.getActiveNotes();
+      const activeNotes = global.BN_STORAGE.getActiveNotes().slice().sort(global.BN_STORAGE.compareNotesForList);
       let html = activeNotes.map((n) => {
         const title = (n.title && n.title.trim()) || t('untitled');
         const active = n.id === state.activeNoteId;
@@ -1280,12 +1273,12 @@
     function renderGroupTree(parentId, depth) {
       const children = state.groups
         .filter((g) => (g.parentId || null) === (parentId || null))
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
+        .sort(global.BN_STORAGE.compareGroupsForList);
       let out = '';
       children.forEach((grp) => {
         const grpNotes = activeNotes
           .filter((n) => n.groupId === grp.id && (!searchQuery.trim() || resultByNoteId.has(n.id)))
-          .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (a.order || 0) - (b.order || 0));
+          .sort(global.BN_STORAGE.compareNotesForList);
         const subHtml = renderGroupTree(grp.id, depth + 1);
         if (searchQuery.trim() && grpNotes.length === 0 && !subHtml) return;
 
@@ -1305,13 +1298,14 @@
       return out;
     }
 
-    let html = renderGroupTree(null, 0);
-
-    // Quick row: + New Note & + New Group
-    html += `<div class="sidebar-actions-row">` +
-      `<button id="btnSidebarNewNote" class="sidebar-mini-btn" type="button"><span>+</span><span>${t('newNote')}</span></button>` +
-      `<button id="btnSidebarNewGroup" class="sidebar-mini-btn" type="button"><span>+</span><span>${t('newGroup')}</span></button>` +
+    // Quick buttons on top of the sidebar: + New Note, + New Group, + New Reminder, + New Compare
+    const quickBtn = (id, label) => `<button id="${id}" class="sidebar-mini-btn" type="button"><span>+</span><span class="sidebar-mini-label">${label}</span></button>`;
+    let html = `<div class="sidebar-actions-row top">` +
+      quickBtn('btnSidebarNewNote', t('newNote')) + quickBtn('btnSidebarNewGroup', t('newGroup')) +
+      (global.BN_CALENDAR ? quickBtn('btnSidebarNewReminder', t('calNewReminder')) : '') +
+      quickBtn('btnSidebarNewCompare', t('newCompare')) +
       `</div>`;
+    html += renderGroupTree(null, 0);
 
 
     // Calendar (between the notes and Compare): reminders without a note
@@ -1325,7 +1319,6 @@
         `<div class="folder-children">` +
         (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.escapeHtml(e.item.title || t('untitled'))}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('')
           : `<div class="calendar-up-empty">${t('calNoUpcoming')}</div>`) +
-        `<button id="btnSidebarNewReminder" class="sidebar-mini-btn" type="button"><span>+</span><span>${t('calNewReminder')}</span></button>` +
         `</div></div></div>`;
     }
 
@@ -1340,7 +1333,6 @@
         const jIcon = iconHtml(j.icon || (j.kind === 'folders' ? 'svg:folder' : 'svg:doc'));
         return `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${j.id}"><span class="compare-job-title">${jIcon}<span>${global.BN_SEARCH.escapeHtml(j.title || t('newCompare'))}${global.BN_COMPARE.hasUnsavedDrafts(j) ? ' <span class="cmp-unsaved-dot" title="' + t('cmpDraftUnsaved') + '">●</span>' : ''}</span></span><button type="button" class="compare-job-close" data-cmp-close="${j.id}" title="${t('close')}">×</button></div>`;
       }).join('') +
-      `<button id="btnSidebarNewCompare" class="sidebar-mini-btn" type="button"><span>+</span><span>${t('newCompare')}</span></button>` +
       `</div></div></div>`;
 
     // Collapsible Archive section
@@ -1371,12 +1363,14 @@
       // Card view: title in bold, as much of the body as fits, the next reminder; the color fills the card
       const hasTitle = !!(note.title && note.title.trim());
       const body = locked ? '' : cardPreviewText(note);
+      // Rich notes keep their look in the card (text colours, bold, …); sizes are evened out by CSS
+      const richBody = (!locked && body && global.BN_RICH && note.richHtml && global.BN_RICH.isRichValid(note)) ? global.BN_RICH.sanitize(note.richHtml) : '';
       const nextRem = nextReminderOf(note);
       const chips = (nextRem ? `<span class="note-card-chip">🔔 ${escB(formatReminderChip(nextRem))}</span>` : '') +
         (locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '') + customTags;
       return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
         ((hasTitle || !body) ? `<div class="note-card-head">${nIcon}<span class="note-card-title">${titleHtml}</span>${note.pinned ? '<span class="pin-dot">★</span>' : ''}</div>` : '') +
-        (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
+        (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (richBody ? `<div class="note-card-body rich">${richBody}</div>` : body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
         (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
         `</div>`;
     }
@@ -1712,7 +1706,10 @@
     const left = tb.querySelector('.canvas-topbar-left'), right = tb.querySelector('.canvas-topbar-right');
     const leftW = Math.max(left ? left.offsetWidth : 0, state.sidebarCollapsed ? 44 : 0);
     const needed = leftW + (right ? right.offsetWidth : 0) + TOPBAR_MIN_TITLE_PX + gap * 2;
-    const compact = needed > avail || avail <= 545;
+    // Desktop app and wide (mouse) browsers: the actions always sit behind "⋯" (tap to open, tap
+    // again to close, or they close by themselves after 5 s). Touch screens keep the measured layout.
+    const finePointer = !(window.matchMedia && window.matchMedia('(hover: none), (pointer: coarse)').matches);
+    const compact = finePointer || !!global.BN_BRIDGE.isDesktop || needed > avail || avail <= 545;
     tb.classList.toggle('actions-compact', compact);
     if (compact && wasCompact && wasOpen) tb.classList.add('mobile-actions-open');
     else if (wasOpen) clearMobileActionsAutoClose();
@@ -4230,7 +4227,9 @@
         }
         if (res && res.settingsPulled) { global.BN_I18N.setLanguage(state.settings.language || 'en'); applyAllAppearance(); restartPeriodicSync(); }
         // Shared notes started on another of this user's devices: this device needs the Sheets permission once
-        if (res && res.sharedNeedsScope && !sharedScopePromptShown) {
+        // Never on top of another open dialog: it replaced e.g. the invite (Join) dialog right after the
+        // page opened, so the next click landed on this prompt's Cancel and the invite seemed to close itself
+        if (res && res.sharedNeedsScope && !sharedScopePromptShown && !$('confirmModal').classList.contains('open')) {
           sharedScopePromptShown = true;
           openConfirmDialog({
             title: t('sharedTagLabel'), body: t('sharedScopeBody'),
@@ -4668,6 +4667,7 @@
         <div class="setting-row"><div><div class="setting-label">${t('minBehaviorLabel')}</div><div class="setting-desc">${t('minBehaviorDesc')}</div></div><div class="segmented"><button type="button" class="${(s.minimizeBehavior || 'taskbar') === 'taskbar' ? 'active' : ''}" data-min-beh="taskbar">${t('minToTaskbar')}</button><button type="button" class="${s.minimizeBehavior === 'tray' ? 'active' : ''}" data-min-beh="tray">${t('minToTray')}</button></div></div>
         <div class="setting-row"><div><div class="setting-label">${t('startupLaunchLabel')}</div><div class="setting-desc">${t('startupLaunchDesc')}</div></div><label class="toggle"><input id="chkStartupLaunch" type="checkbox" ${s.launchOnStartup ? 'checked' : ''} /><span class="toggle-track"></span></label></div>
         <div class="setting-row"><div><div class="setting-label">${t('startupModeLabel')}</div></div><div class="segmented"><button type="button" class="${(s.startupMode || 'normal') === 'normal' ? 'active' : ''}" data-start-mode="normal">${t('startupNormal')}</button><button type="button" class="${s.startupMode === 'minimized' ? 'active' : ''}" data-start-mode="minimized">${t('startupMinimized')}</button><button type="button" class="${s.startupMode === 'tray' ? 'active' : ''}" data-start-mode="tray">${t('startupTray')}</button></div></div>
+        <div class="setting-row"><div><div class="setting-label">${t('newNoteTagLabel')}</div><div class="setting-desc">${t('newNoteTagDesc')}</div></div><div class="segmented"><button type="button" class="${s.desktopNewNoteTag !== 'sync' ? 'active' : ''}" data-new-note-tag="local">${t('newNoteTagLocal')}</button><button type="button" class="${s.desktopNewNoteTag === 'sync' ? 'active' : ''}" data-new-note-tag="sync">${t('newNoteTagSync')}</button></div></div>
       </div>
       <div class="setting-card"><div><div class="setting-label">${t('defaultEditorTitle')}</div><div class="setting-desc">${t('defaultEditorDesc')}</div></div>
         <div class="ext-grid">${DEFAULT_EDITOR_EXTS.map((ext) => `<label class="ext-pill"><input type="checkbox" data-def-ext="${ext}" ${regExts.includes(ext) ? 'checked' : ''} /><span>${ext}</span></label>`).join('')}</div>
@@ -4685,6 +4685,7 @@
     body.querySelectorAll('[data-min-beh]').forEach((b) => b.addEventListener('click', () => { s.minimizeBehavior = b.getAttribute('data-min-beh'); syncDesktopBeh(); }));
     $('chkStartupLaunch').addEventListener('change', (e) => { s.launchOnStartup = e.target.checked; syncDesktopBeh(); });
     body.querySelectorAll('[data-start-mode]').forEach((b) => b.addEventListener('click', () => { s.startupMode = b.getAttribute('data-start-mode'); syncDesktopBeh(); }));
+    body.querySelectorAll('[data-new-note-tag]').forEach((b) => b.addEventListener('click', () => { s.desktopNewNoteTag = b.getAttribute('data-new-note-tag'); global.BN_STORAGE.persist(); renderSettingsDesktop(body); }));
 
     const selectedExts = () => Array.from(body.querySelectorAll('[data-def-ext]:checked')).map((el) => el.getAttribute('data-def-ext'));
     $('btnRegDefEditor').addEventListener('click', async () => {

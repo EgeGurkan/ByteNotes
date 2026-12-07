@@ -123,7 +123,9 @@ A built-in, local-only diff workspace.
 - **Six offline fonts** shown live in the picker (Aptos, Caveat, Inter, Plus Jakarta Sans, JetBrains Mono, Newsreader), plus any installed font by name. No font CDN calls.
 - Adjustable font size, line height and editor width, and three levels of animation intensity (full, subtle, off).
 - **Defaults on a fresh install:** System theme, White background, font size 15, line spacing 1.7, horizontal margin 15, acrylic blur 30 and opacity 75 %, custom background opacity 50 %, line/dot opacity 15 %, widget opacity 85 % and widget text size 15.
-- **Responsive top bar.** On narrow screens the buttons collapse into a `⋯` menu, which closes by itself after 5 seconds.
+- **Tidy top bar.** In the Windows app and in wide browser windows the note buttons sit behind `⋯` at the top right: click to open, click again to close (it also closes by itself after 5 seconds). On phones they collapse into `⋯` when they do not fit.
+- **Quick buttons.** + New Note, + New Group, + New Reminder and + New Compare sit at the top of the sidebar.
+- **Default tag for new notes (Windows app).** *Settings › Desktop* chooses whether new notes start as `#Local` or as `#GoogleDrive` (synced).
 - **Bilingual UI** in English and Turkish. On first launch the language follows the system language.
 
 ### Widgets
@@ -199,7 +201,6 @@ A built-in, local-only diff workspace.
 | `Ctrl` + `,` | Open Settings |
 | `Ctrl` + `\` | Show / hide sidebar |
 | `/` | Slash command menu |
-| `Backspace` | Archive the selected note (in the sidebar) |
 | `Alt` + `N` | New note |
 | `Alt` + `Del` or `Del` | Move the selected note to trash |
 | `Alt` + `→` or `Alt` + `↑` | Next note in sidebar order |

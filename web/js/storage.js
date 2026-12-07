@@ -68,6 +68,7 @@
         startupMode: 'normal',       // 'normal' | 'minimized' | 'tray'
         globalHotkey: 'Alt+Space',
         localFilePersistence: 'persist', // 'persist' | 'session'
+      desktopNewNoteTag: 'local',      // desktop app: 'local' (#Local) | 'sync' (#GoogleDrive) for new notes
         showLineNumbers: false,
         showLineRules: false,
         lineRuleStyle: 'line', // 'line' | 'dots'
@@ -580,7 +581,7 @@
       dirty: !!o.dirty,
       // Desktop app: new notes start Local (no GoogleDrive/sync tag, never auto-synced) until the
       // user adds a sync-service tag such as #GoogleDrive. Callers can still pass isLocalOnly explicitly.
-      isLocalOnly: typeof o.isLocalOnly === 'boolean' ? o.isLocalOnly : !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop),
+      isLocalOnly: typeof o.isLocalOnly === 'boolean' ? o.isLocalOnly : desktopNewNotesLocal(),
       localFilePath: o.localFilePath || '',
       fileExt: o.fileExt || '',
       isSessionEphemeral: !!o.isSessionEphemeral,
@@ -591,8 +592,9 @@
       updatedAt: o.updatedAt || now
     };
     // Desktop default-local notes are created with the #Local tag (the sync-service tag the user can swap later)
-    const desktopDefaultLocal = typeof o.isLocalOnly !== 'boolean' && !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
-    if (desktopDefaultLocal && !note.tags.some((x) => String(x).toLowerCase() === 'local')) note.tags.push('Local');
+    // (Settings > Desktop > "Default tag for new notes" = Sync creates them as #GoogleDrive notes instead)
+    const desktopDefault = typeof o.isLocalOnly !== 'boolean' && !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
+    if (desktopDefault && !note.tags.some((x) => /^(local|googledrive)$/i.test(String(x)))) note.tags.push(note.isLocalOnly ? 'Local' : 'GoogleDrive');
     state.notes.unshift(note);
     if (o.select !== false) selectNote(note.id, true);
     if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
@@ -697,6 +699,25 @@
     return false;
   }
 
+  // Sidebar order: pinned first, then the manual order; notes with the same order number (never
+  // reordered) fall back to newest-first and then the id, so every device shows the same list
+  // (the order of the notes array itself differs between devices).
+  function compareNotesForList(a, b) {
+    return ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) ||
+      ((a.order || 0) - (b.order || 0)) ||
+      ((Date.parse(b.createdAt || 0) || 0) - (Date.parse(a.createdAt || 0) || 0)) ||
+      String(a.id || '').localeCompare(String(b.id || ''));
+  }
+  function compareGroupsForList(a, b) {
+    return ((a.order || 0) - (b.order || 0)) || String(a.id || '').localeCompare(String(b.id || ''));
+  }
+
+  // Desktop app: new notes are #Local unless Settings > Desktop sets the default tag to Sync (#GoogleDrive)
+  function desktopNewNotesLocal() {
+    if (!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop)) return false;
+    return !(state.settings && state.settings.desktopNewNoteTag === 'sync');
+  }
+
   function reorderNote(dragId, targetNoteId, position) {
     const drag = getNoteById(dragId);
     const target = getNoteById(targetNoteId);
@@ -711,7 +732,7 @@
     }
     const siblings = state.notes
       .filter((n) => !n.deleted && n.groupId === drag.groupId && n.archived === drag.archived && n.id !== dragId)
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
+      .sort(compareNotesForList);
     const tIdx = siblings.findIndex((n) => n.id === targetNoteId);
     const insertAt = position === 'above' ? Math.max(0, tIdx) : tIdx + 1;
     siblings.splice(insertAt, 0, drag);
@@ -990,7 +1011,7 @@
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
-    createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote,
+    createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
     toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,

@@ -369,6 +369,12 @@ function check(cond, msg) {
   await syncAll(); const sw2 = sheetWrites; await syncAll(); await syncAll();
   check(sheetWrites === sw2, 'steady state: no redundant sheet writes after reorders');
 
+  console.log('26. Custom tags added on the desktop reach the other devices and stay');
+  const T1 = O[1];
+  desk.S.updateNote(T1, { tags: (desk.note(T1).tags || []).concat(['iş']) });
+  await sleep(3); await syncAll([desk, web, phone]); await syncAll();
+  check((web.note(T1).tags || []).includes('iş') && (phone.note(T1).tags || []).includes('iş') && (desk.note(T1).tags || []).includes('iş'), 'custom tag on every device');
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 

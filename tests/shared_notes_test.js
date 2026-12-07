@@ -159,6 +159,9 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   check(fn.richHtml && fn.richHtml.includes('<b>museum</b>'), 'formatting (rich text) travels with the shared note');
   check(fn.tags.includes('Shared') && !fn.tags.includes('Local'), 'friend copy keeps exactly one service tag (#Shared)');
 
+  const shg = desk.S.createGroup('Paylaşılan'); const shgId = shg.id || shg;
+  desk.S.moveNoteToGroup(inv.note.id, shgId);
+  await sleep(3); await desk.sync();
   console.log('4. Owner’s second device picks the shared note up from the registry');
   const first = await phone.sync();
   check(first.sharedNeedsScope === true && phone.shared().length === 0, 'second device asks for the Sheets permission before opening shared notes');
@@ -166,6 +169,10 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   await phone.sync();
   const pn = phone.shared();
   check(pn.length === 1 && pn[0].share.sheetId === inv.sheetId && pn[0].content.endsWith('day 3: hike'), 'phone auto-joined the shared note');
+  check(pn[0].groupId === shgId, 'phone puts the shared note into the same group as the desktop');
+  phone.S.updateNote(pn[0].id, { pinned: true });
+  await sleep(3); await phone.sync(); await desk.sync();
+  check(desk.S.getNoteById(inv.note.id).pinned === true && desk.S.getNoteById(inv.note.id).groupId === shgId, 'pin on the phone reaches the desktop copy');
 
   console.log('5. Friend removes #Shared: local again, no longer synced, cannot silently rejoin');
   friend.G.detachSharedNote(joined.note.id);

@@ -107,7 +107,12 @@
       // Desktop widgets are editable, so they get the whole text; very large notes are shown read-only and truncated
       const limit = isDesktop() ? WIDGET_EDIT_LIMIT : 6000;
       const truncated = full.length > limit;
-      return {
+      // Text colours from the format bar travel as [start, length, '#rrggbb'] runs on the plain text
+      let runs = [];
+      if (!gridOnly && global.BN_RICH && n.richHtml && /data-bn-c/.test(n.richHtml) && global.BN_RICH.isRichValid(n)) {
+        try { runs = global.BN_RICH.colorRuns(n.richHtml, full).filter((r) => r[0] < limit); } catch (_) { runs = []; }
+      }
+      return Object.assign({
         id,
         missing: false,
         readOnly: truncated || gridOnly,
@@ -116,7 +121,7 @@
         updatedAt: n.updatedAt || '',
         useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
         color: tintHex(n.color)
-      };
+      }, runs.length ? { runs } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
   }

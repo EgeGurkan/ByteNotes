@@ -127,6 +127,8 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                     slim.put("missing", n.optBoolean("missing", false));
                     slim.put("useCustomBg", n.optBoolean("useCustomBg", false));
                     slim.put("color", n.optString("color", ""));
+                    JSONArray runs = n.optJSONArray("runs");
+                    if (runs != null) slim.put("runs", runs);
                     ed.putString("n_" + id, slim.toString());
                 }
             }
@@ -141,6 +143,25 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
         int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, NoteWidgetProvider.class));
         for (int id : ids) render(ctx, mgr, id);
+    }
+
+    /** Note text with the colours set in the app's format bar (runs = [start, length, "#rrggbb"]). */
+    private static CharSequence coloredContent(JSONObject note) {
+        String text = note.optString("content", "");
+        JSONArray runs = note.optJSONArray("runs");
+        if (runs == null || runs.length() == 0) return text;
+        android.text.SpannableString sp = new android.text.SpannableString(text);
+        for (int i = 0; i < runs.length(); i++) {
+            JSONArray r = runs.optJSONArray(i);
+            if (r == null || r.length() < 3) continue;
+            int s = r.optInt(0, -1), l = r.optInt(1, 0);
+            if (s < 0 || l <= 0 || s >= text.length()) continue;
+            try {
+                int c = Color.parseColor(r.optString(2, ""));
+                sp.setSpan(new android.text.style.ForegroundColorSpan(c), s, Math.min(text.length(), s + l), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } catch (Exception ignored) {}
+        }
+        return sp;
     }
 
     private static int parseColor(JSONObject o, String key, int fallback) {
@@ -223,7 +244,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             String title = note.optString("title", "");
             if (title.trim().isEmpty()) title = labels.optString("untitled", "Untitled");
             rv.setTextViewText(R.id.widget_title, title);
-            rv.setTextViewText(R.id.widget_content, missing ? labels.optString("missing", "This note is not available.") : note.optString("content", ""));
+            rv.setTextViewText(R.id.widget_content, missing ? labels.optString("missing", "This note is not available.") : coloredContent(note));
             rv.setTextColor(R.id.widget_content, missing ? muted : fg);
             rv.setViewVisibility(R.id.widget_title, showTitle ? View.VISIBLE : View.GONE);
             rv.setViewVisibility(R.id.widget_divider, showTitle ? View.VISIBLE : View.GONE);

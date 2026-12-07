@@ -121,6 +121,49 @@
     return !!(note && note.richHtml && note.richFor && note.richFor === fingerprint(note.content || ''));
   }
 
+  // Text-colour runs of a rich note mapped onto its plain text: [[start, length, '#rrggbb'], …].
+  // Used by the native widgets, which only get the plain text. [] when the two cannot be aligned.
+  function colorRuns(html, plain) {
+    const root = document.createElement('div');
+    root.innerHTML = sanitize(html);
+    let txt = ''; const marks = [];
+    const BLOCK = /^(DIV|P|LI|UL|OL|H1|H2|H3|BLOCKQUOTE)$/;
+    const nl = () => { txt += '\n'; marks.push(''); };
+    const walk = (node, color) => {
+      node.childNodes.forEach((ch) => {
+        if (ch.nodeType === 3) {
+          const s = String(ch.nodeValue || '').replace(/​/g, '');
+          for (let i = 0; i < s.length; i++) { txt += s[i]; marks.push(color); }
+        } else if (ch.nodeType === 1) {
+          if (ch.tagName === 'BR') { nl(); return; }
+          const block = BLOCK.test(ch.tagName);
+          if (block && txt && !txt.endsWith('\n')) nl();
+          const c2 = ch.hasAttribute('data-bn-c') ? (toHexColor(ch.style.color) || color) : color;
+          walk(ch, c2);
+          if (block && txt && !txt.endsWith('\n')) nl();
+        }
+      });
+    };
+    walk(root, '');
+    const p = String(plain || '');
+    const out = new Array(p.length).fill('');
+    let i = 0, j = 0;
+    while (i < txt.length && j < p.length) {
+      const a = txt[i], b = p[j];
+      if (a === b || (a === ' ' && b === ' ')) { out[j] = marks[i]; i++; j++; }
+      else if (a === '\n') i++;
+      else if (b === '\n' || b === '\r') j++;
+      else return [];
+    }
+    const runs = [];
+    for (let k = 0; k < out.length;) {
+      if (!out[k]) { k++; continue; }
+      let e = k; while (e < out.length && out[e] === out[k]) e++;
+      runs.push([k, e - k, out[k]]); k = e;
+    }
+    return runs;
+  }
+
   // ------------------------------------------------------------------------
   // Controller
   // ------------------------------------------------------------------------
@@ -360,15 +403,45 @@
     });
   }
 
-  function applyColor(color) {
+  function applyColor(color, noRecent) {
     const c = toHexColor(color); if (!c) return;
     const span = wrapSelection((sp) => {
       sp.querySelectorAll('[data-bn-c]').forEach((x) => { x.style.color = ''; x.removeAttribute('data-bn-c'); if (x.tagName === 'SPAN' && !x.style.cssText.trim()) x.replaceWith(...Array.from(x.childNodes)); });
       sp.style.color = c; sp.setAttribute('data-bn-c', '1');
     });
     if (!span) return;
+    if (noRecent) return;
     recentColors = [c].concat(recentColors.filter((x) => x !== c)).slice(0, 2);
     renderSwatches();
+  }
+
+  // Colour wheel: the system colour dialog closes when the user clicks back into the note, and that
+  // click moves the selection before the colour arrives. So the text selected when the wheel was
+  // opened is kept (wheelRange) and the colour always goes there: live while picking ('input'),
+  // final on 'change'.
+  let wheelRange = null;
+  function applyPickedColor(value, final) {
+    if (!wheelRange || !active) return;
+    if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
+    // The previous live pick already wrapped this text: recolour that span instead of nesting a new one
+    const wr = wheelRange, box = wr.startContainer;
+    const c = toHexColor(value);
+    if (c && box === wr.endContainer && box.nodeType === 1 && box.hasAttribute && box.hasAttribute('data-bn-c') &&
+        wr.startOffset === 0 && wr.endOffset === box.childNodes.length && el.contains(box)) {
+      box.style.color = c;
+      el.focus({ preventScroll: true });
+      selectNodeContents(box);
+      if (final) { recentColors = [c].concat(recentColors.filter((x) => x !== c)).slice(0, 2); renderSwatches(); }
+    } else {
+      savedRange = wr;
+      restoreRange();
+      applyColor(value, !final);
+    }
+    const r = selectionInRich();
+    wheelRange = final ? null : (r ? r.cloneRange() : null);
+    if (r) savedRange = r.cloneRange();
+    emit();
+    refreshBarState();
   }
 
   function clearFormatting() {
@@ -462,7 +535,8 @@
       '<input type="color" class="rfb-color-input" tabindex="-1" aria-hidden="true" value="#ef4444" />';
     renderSwatches();
     const picker = bar.querySelector('.rfb-color-input');
-    picker.addEventListener('change', () => { apply('color', picker.value); });
+    picker.addEventListener('input', () => applyPickedColor(picker.value, false));
+    picker.addEventListener('change', () => applyPickedColor(picker.value, true));
     // Keep the text selection: never let the toolbar take focus
     bar.addEventListener('mousedown', (e) => e.preventDefault());
     bar.addEventListener('pointerdown', (e) => { e.preventDefault(); });
@@ -473,7 +547,12 @@
       if (cmd === 'plain') { if (typeof cb.onMakePlain === 'function') cb.onMakePlain(); hideBar(true); return; }
       if (cmd === 'color') { apply('color', b.getAttribute('data-color')); return; }
       if (cmd === 'wheel') {
-        const r = selectionInRich(); if (r) savedRange = r.cloneRange();
+        if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
+        // A plain note becomes rich first, so the selection is a DOM range that survives the dialog
+        if (!active && textarea && textarea.selectionStart !== textarea.selectionEnd) convertFromTextarea(null);
+        const r = selectionInRich();
+        if (r && !r.collapsed) savedRange = r.cloneRange();
+        wheelRange = (r && !r.collapsed) ? r.cloneRange() : (savedRange ? savedRange.cloneRange() : null);
         picker.value = recentColors[0] || '#ef4444';
         try { if (typeof picker.showPicker === 'function') picker.showPicker(); else picker.click(); } catch (_) { picker.click(); }
         return;
@@ -566,7 +645,7 @@
   }
 
   global.BN_RICH = {
-    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid,
+    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns,
     handleTextareaPaste, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

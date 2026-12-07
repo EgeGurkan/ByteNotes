@@ -150,6 +150,7 @@ internal sealed class NoteWidgetForm : Form
     private DateTime _lastLocalEdit = DateTime.MinValue;
     private bool _dirty;
     private string _syncedText = "";
+    private string _runsSig = "";
     private string _bgCachedB64 = "";
     private double _bgCachedOpacity = -1;
     private Color _bgCachedBack = Color.Empty;
@@ -241,7 +242,7 @@ internal sealed class NoteWidgetForm : Form
     /// <summary>True while the user is typing here, so incoming refreshes must not overwrite the text.</summary>
     private bool IsUserEditing => _dirty || (_editor.Focused && (DateTime.UtcNow - _lastLocalEdit).TotalSeconds < 3);
 
-    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly, bool useCustomBg = false)
+    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly, bool useCustomBg = false, List<(int start, int len, string color)>? runs = null)
     {
         bool fontChanged = Math.Abs(theme.FontSize - _theme.FontSize) > 0.01f || theme.ShowTitle != _theme.ShowTitle;
         _theme = theme;
@@ -281,10 +282,37 @@ internal sealed class NoteWidgetForm : Form
             _editor.SelectionLength = 0;
         }
         if (!IsUserEditing) _syncedText = _editor.Text;
+        if (!IsUserEditing) ApplyTextColors(missing ? null : runs, missing ? theme.Muted : theme.Fore);
         _settingText = false;
         LayoutAll();
         _view.Invalidate();
         Invalidate();
+    }
+
+    // Text colours set with the app's format bar (runs = [start, length, '#rrggbb'] on the plain text)
+    private void ApplyTextColors(List<(int start, int len, string color)>? runs, Color fore)
+    {
+        string sig = fore.ToArgb() + "|" + _editor.TextLength + "|" + (runs == null ? "" : string.Join(";", runs.Select(r => r.start + "," + r.len + "," + r.color)));
+        if (sig == _runsSig) return;
+        bool had = _runsSig.Length > 0 && !_runsSig.EndsWith("|");
+        _runsSig = sig;
+        if ((runs == null || runs.Count == 0) && !had) return;
+        int selStart = _editor.SelectionStart, selLen = _editor.SelectionLength;
+        int total = _editor.TextLength;
+        _editor.SelectAll();
+        _editor.SelectionColor = fore;
+        if (runs != null)
+        {
+            foreach (var r in runs)
+            {
+                if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
+                Color c;
+                try { c = ColorTranslator.FromHtml(r.color); } catch { continue; }
+                _editor.Select(r.start, Math.Min(r.len, total - r.start));
+                _editor.SelectionColor = c;
+            }
+        }
+        _editor.Select(Math.Min(selStart, total), Math.Min(selLen, Math.Max(0, total - selStart)));
     }
 
     private void EnsureCustomBgComposite()
@@ -624,6 +652,7 @@ internal sealed class NoteWidgetManager
     private readonly List<WidgetRecord> _records = new();
     private readonly Dictionary<string, NoteWidgetForm> _forms = new();
     private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg, string color)> _notes = new();
+    private readonly Dictionary<string, List<(int start, int len, string color)>> _runs = new();
     private WidgetTheme _theme = new();
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
 
@@ -681,6 +710,7 @@ internal sealed class NoteWidgetManager
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
             if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
+            _runs.Remove(nid); // edited in the widget: the colours belong to the old text
             // Other widgets showing the same note follow the edit right away
             foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             EditNote?.Invoke(nid, text);
@@ -693,7 +723,7 @@ internal sealed class NoteWidgetManager
 
     private void Apply(NoteWidgetForm f)
     {
-        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? _theme : _theme.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg);
+        if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? _theme : _theme.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
         else f.SetData(_theme, "", "…", false, true, false);
     }
 
@@ -748,6 +778,16 @@ internal sealed class NoteWidgetManager
                 string color = n.TryGetProperty("color", out var col) && col.ValueKind == JsonValueKind.String ? col.GetString() ?? "" : "";
                 _notes[id] = (n.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
                               n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg, color);
+                var runs = new List<(int, int, string)>();
+                if (n.TryGetProperty("runs", out var ra) && ra.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var r in ra.EnumerateArray())
+                    {
+                        if (r.ValueKind != JsonValueKind.Array || r.GetArrayLength() < 3) continue;
+                        try { runs.Add((r[0].GetInt32(), r[1].GetInt32(), r[2].GetString() ?? "")); } catch { }
+                    }
+                }
+                if (runs.Count > 0) _runs[id] = runs; else _runs.Remove(id);
             }
         }
         foreach (var f in _forms.Values) Apply(f);

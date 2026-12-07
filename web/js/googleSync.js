@@ -1361,10 +1361,13 @@
       let reg = [];
       try { const p = JSON.parse(registryRaw || '[]'); if (Array.isArray(p)) reg = p.filter((e) => e && e.sheetId); } catch (_) {}
       const tsOf = (v) => Date.parse(v || 0) || 0;
-      const byId = new Map(reg.map((e) => [e.sheetId, { sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '' }]));
+      // pl = where this user keeps the shared note in the sidebar (group, order, pin). Shared notes live
+      // outside the personal sheet, so without this every other device put them in the default group.
+      const cleanPl = (p) => (p && typeof p === 'object' && typeof p.g === 'string') ? { g: p.g, o: Number(p.o) || 0, p: !!p.p } : null;
+      const byId = new Map(reg.map((e) => [e.sheetId, { sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '', pl: cleanPl(e.pl) }]));
       const consider = (ev) => {
         const cur = byId.get(ev.sheetId);
-        if (!cur || tsOf(ev.at) > tsOf(cur.at) || (tsOf(ev.at) === tsOf(cur.at) && ev.detached && !cur.detached)) byId.set(ev.sheetId, ev);
+        if (!cur || tsOf(ev.at) > tsOf(cur.at) || (tsOf(ev.at) === tsOf(cur.at) && ev.detached && !cur.detached)) byId.set(ev.sheetId, Object.assign({ pl: cur ? cur.pl : null }, ev));
       };
       state.notes.filter(isSharedNote).forEach((n) => consider({ sheetId: n.share.sheetId, role: n.share.role || 'guest', detached: false, at: n.share.since || '' }));
       const detMap = state.google.sharedDetached || {};
@@ -1377,7 +1380,25 @@
           try { const j = await joinSharedNote(e.sheetId, { noSelect: true, role: e.role, since: e.at }); updated.push(j.note.id); } catch (err) { errors.push(err.message || String(err)); }
         }
       }
-      const nextReg = Array.from(byId.values()).map((e) => ({ sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '' }));
+      // Placement: changed on this device since the last sync -> publish it; otherwise take the registry's
+      const samePl = (a, b) => !!a && !!b && a.g === b.g && a.o === b.o && a.p === b.p;
+      const groupIds = new Set((state.groups || []).map((g) => g.id));
+      for (const e of byId.values()) {
+        if (e.detached) continue;
+        const n = state.notes.find((x) => isSharedNote(x) && x.share.sheetId === e.sheetId);
+        if (!n) continue;
+        const cur = { g: n.groupId || '', o: Number(n.order) || 0, p: !!n.pinned };
+        const base = cleanPl(n.share.place);
+        if (base && !samePl(cur, base)) e.pl = cur;
+        else if (e.pl && !samePl(e.pl, cur)) {
+          if (!groupIds.has(e.pl.g)) continue; // its group has not arrived yet: try again next sync
+          n.groupId = e.pl.g; n.folder = global.BN_STORAGE.getGroupName ? global.BN_STORAGE.getGroupName(e.pl.g) : n.folder;
+          n.order = e.pl.o; n.pinned = e.pl.p;
+          updated.push(n.id);
+        } else if (!e.pl) e.pl = cur;
+        n.share.place = Object.assign({}, e.pl);
+      }
+      const nextReg = Array.from(byId.values()).map((e) => Object.assign({ sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '' }, e.pl && !e.detached ? { pl: e.pl } : {}));
       nextReg.sort((a, b) => a.sheetId.localeCompare(b.sheetId));
       const nextRaw = JSON.stringify(nextReg);
       if (nextReg.length && nextRaw !== (registryRaw || '')) {
