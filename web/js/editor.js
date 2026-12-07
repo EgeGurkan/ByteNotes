@@ -236,6 +236,11 @@
   function updateLineNumbers() {
     if (!lineGutter) return;
     if (!document.body.classList.contains('show-line-numbers')) { if (lineGutter.childElementCount || lineGutter.textContent) lineGutter.textContent = ''; return; }
+    // Formatted (rich) notes hide the textarea, so measure the rich editor's own lines instead
+    if (global.BN_RICH && global.BN_RICH.isActive()) {
+      const rich = global.BN_RICH.lineHeights();
+      if (rich && rich.length) { renderGutterHeights(rich); return; }
+    }
     const lines = (textarea.value || '').split('\n');
     const wrapOn = !document.body.classList.contains('no-word-wrap');
     if (!wrapOn || !textarea.clientWidth) {
@@ -243,7 +248,9 @@
       lineGutter.textContent = lines.map((_, i) => String(i + 1)).join('\n');
       return;
     }
-    const heights = measureLogicalLineHeights(lines);
+    renderGutterHeights(measureLogicalLineHeights(lines));
+  }
+  function renderGutterHeights(heights) {
     const frag = document.createDocumentFragment();
     heights.forEach((h, i) => { const d = document.createElement('div'); d.className = 'ln'; d.style.height = h + 'px'; d.textContent = String(i + 1); frag.appendChild(d); });
     lineGutter.classList.add('wrapped');

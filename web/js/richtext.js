@@ -138,17 +138,85 @@
 
   function isActive() { return active; }
 
+  function refreshGutter() {
+    if (global.BN_EDITOR && typeof global.BN_EDITOR.refreshLineMetrics === 'function') global.BN_EDITOR.refreshLineMetrics();
+  }
+
+  // Height (px) of every visual paragraph ("line" for the gutter) of the rich editor, wrapped rows
+  // included. Works on an off-screen clone: an empty marker span is placed at each line start
+  // (start, after <br>/"\n" that is followed by more content, at block starts), then measured.
+  const LINE_BLOCKS = /^(DIV|P|H1|H2|H3|H4|H5|H6|LI|UL|OL|BLOCKQUOTE|PRE)$/;
+  function lineHeights() {
+    if (!active || !el || !el.isConnected) return null;
+    const w = el.offsetWidth;
+    if (!w) return null;
+    const clone = el.cloneNode(true);
+    clone.removeAttribute('id'); clone.removeAttribute('contenteditable');
+    clone.setAttribute('aria-hidden', 'true');
+    clone.style.cssText = (el.style.cssText ? el.style.cssText + ';' : '') + `display:block;position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;min-height:0;box-sizing:border-box;width:${w}px;`;
+    const inserts = []; // {kind:'el', parent, ref} | {kind:'txt', node, offset}
+    let pending = null, dirty = false;
+    const commit = () => { if (pending) { inserts.push(pending); pending = null; } };
+    const walk = (parent) => {
+      for (const node of Array.from(parent.childNodes)) {
+        if (node.nodeType === 3) {
+          const s = node.nodeValue || '';
+          for (let i = 0; i < s.length; i++) {
+            if (s[i] === '\n') { commit(); pending = { kind: 'txt', node, offset: i + 1 }; dirty = false; }
+            else if (s[i] !== '​') { commit(); dirty = true; }
+          }
+        } else if (node.nodeType === 1) {
+          if (node.tagName === 'BR') { commit(); pending = { kind: 'el', parent: node.parentNode, ref: node.nextSibling }; dirty = false; }
+          else if (LINE_BLOCKS.test(node.tagName)) {
+            if (pending || dirty) { pending = null; inserts.push({ kind: 'el', parent: node, ref: node.firstChild }); }
+            dirty = false;
+            walk(node);
+            // A trailing <br> / newline inside a block does not open a new row, but whatever follows
+            // the block (even after an empty <div><br></div>) starts one.
+            pending = { kind: 'el', parent: node.parentNode, ref: node.nextSibling }; dirty = false;
+          } else walk(node);
+        }
+      }
+    };
+    walk(clone);
+    const markers = [];
+    const mk = () => { const s = document.createElement('span'); markers.push(s); return s; };
+    // Insert back-to-front so text offsets recorded earlier stay valid
+    for (let i = inserts.length - 1; i >= 0; i--) {
+      const p = inserts[i];
+      if (p.kind === 'txt') {
+        const rest = p.offset < p.node.nodeValue.length ? p.node.splitText(p.offset) : p.node.nextSibling;
+        p.node.parentNode.insertBefore(mk(), rest);
+      } else p.parent.insertBefore(mk(), p.ref && p.ref.parentNode === p.parent ? p.ref : null);
+    }
+    markers.reverse();
+    clone.insertBefore(mk(), clone.firstChild);
+    markers.unshift(markers.pop());
+    (stage || document.body).appendChild(clone);
+    const box = clone.getBoundingClientRect();
+    const raw = markers.map((m) => m.getBoundingClientRect().top);
+    clone.remove();
+    const off = raw[0] - box.top;
+    const tops = raw.map((t, i) => (i === 0 ? box.top : t - off));
+    for (let i = 1; i < tops.length; i++) if (tops[i] < tops[i - 1]) tops[i] = tops[i - 1];
+    const lineH = parseFloat(getComputedStyle(el).lineHeight) || 24;
+    const bottom = Math.max(box.bottom, tops[tops.length - 1] + lineH);
+    return tops.map((t, i) => Math.max(0, (i + 1 < tops.length ? tops[i + 1] : bottom) - t));
+  }
+
   function show(html) {
     active = true;
     el.innerHTML = sanitize(html);
     lastEmitHtml = el.innerHTML;
     stage.classList.add('rich-mode'); if (bodyWrap) bodyWrap.classList.add('rich-mode');
+    refreshGutter();
   }
   function hide() {
     active = false;
     el.innerHTML = ''; lastEmitHtml = '';
     stage.classList.remove('rich-mode'); if (bodyWrap) bodyWrap.classList.remove('rich-mode');
     hideBar(true);
+    refreshGutter();
   }
 
   function plainFromEditor() {
@@ -165,6 +233,7 @@
     lastEmitHtml = html;
     if (textarea) textarea.value = plain; // keeps search counts / telemetry / word count in step
     if (typeof cb.onChange === 'function') cb.onChange(plain, html);
+    refreshGutter();
   }
 
   // ---- selection helpers ----
@@ -200,6 +269,7 @@
     el.innerHTML = html;
     stage.classList.add('rich-mode'); if (bodyWrap) bodyWrap.classList.add('rich-mode');
     el.focus({ preventScroll: true });
+    refreshGutter();
     const mark = el.querySelector('[data-bn-mark]');
     if (mark && mark.getAttribute('data-bn-mark') === 'sel') {
       const first = mark.firstChild, last = mark.lastChild;
@@ -447,7 +517,7 @@
 
   global.BN_RICH = {
     init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid,
-    handleTextareaPaste, relabelBar, focusEnd, emit, hideBar,
+    handleTextareaPaste, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };
 })(window);

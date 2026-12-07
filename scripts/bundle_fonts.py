@@ -41,12 +41,21 @@ def subset_to_woff2(font_bytes: bytes) -> bytes:
 
 def write_font_css(filename: str, family: str, woff2_bytes: bytes) -> None:
     b64 = base64.b64encode(woff2_bytes).decode("ascii")
+    # Declare the face's real weight. These are static single-weight instances; a
+    # "100 900" range makes the browser believe a bold face exists, so it never
+    # synthesizes bold and <b>/<strong> render identical to regular text.
+    probe = TTFont(io.BytesIO(woff2_bytes))
+    if "fvar" in probe:
+        axis = next((a for a in probe["fvar"].axes if a.axisTag == "wght"), None)
+        weight = f"{int(axis.minValue)} {int(axis.maxValue)}" if axis else "400"
+    else:
+        weight = str(probe["OS/2"].usWeightClass or 400)
     css = (
         f"/* Bundled offline font: {family} (Latin + Turkish WOFF2, {len(woff2_bytes):,} B) */\n"
         f"@font-face {{\n"
         f"  font-family: '{family}';\n"
         f"  font-style: normal;\n"
-        f"  font-weight: 100 900;\n"
+        f"  font-weight: {weight};\n"
         f"  font-display: swap;\n"
         f"  src: url('data:font/woff2;base64,{b64}') format('woff2');\n"
         f"}}\n"

@@ -351,7 +351,6 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .editor-stage.rich-mode .editor-textarea,
 .editor-stage.rich-mode .editor-mirror,
 .editor-stage.rich-mode .bn-caret { display: none !important; }
-.editor-body-wrap.rich-mode .line-number-gutter { display: none !important; }
 .rich-editor h1, .rich-editor h2, .rich-editor h3 { margin: 0; line-height: 1.3; }
 .rich-editor h1 { font-size: 1.6em; } .rich-editor h2 { font-size: 1.35em; } .rich-editor h3 { font-size: 1.15em; }
 .rich-editor ul, .rich-editor ol { margin: 0; padding-left: 1.4em; }
