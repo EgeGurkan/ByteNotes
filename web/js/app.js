@@ -1749,8 +1749,12 @@
       const cls = svc.provider === 'local' ? 'local' : (svc.provider === 'shared' ? 'cloud shared' : 'cloud');
       return { label: serviceTagLabel(svc), title: svc.provider === 'shared' ? t('sharedTagLabel') : svc.tag, cls, svc };
     }
+    // Notes without a service tag (e.g. cloud notes synced in from another device) show where they live;
+    // provider names settle to "Sync" after 30 s here too.
     const origin = global.BN_STORAGE.getOriginLabel(note);
-    return { label: origin, title: origin, cls: origin === 'Local' ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '', svc: null };
+    const isLocalOrigin = origin === 'Local';
+    const label = (!isLocalOrigin && origin && Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS) ? 'Sync' : origin;
+    return { label, title: origin, cls: isLocalOrigin ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '', svc: null };
   }
   function applyServiceTagBinding(note, tagName) {
     const match = findServiceTag(tagName);

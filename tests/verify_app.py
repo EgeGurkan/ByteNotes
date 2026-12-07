@@ -266,6 +266,7 @@ def run_tests() -> None:
     assert_true("refreshLineMetrics" in ed_js and "measureLogicalLineHeights" in ed_js and "keepCaretClearOfFooter" in ed_js, "wrapped line numbers / footer-clear caret missing")
     assert_true("isLineBreakInput" in ed_js and "insertLineBreak" in ed_js, "newline glide must start from the input event (Android IME)")
     assert_true("SERVICE_LABEL_SHORTEN_MS = 30000" in app_js3 and "'Sync'" in app_js3, "provider badge must settle to 'Sync' after 30 s")
+    assert_true("isLocalOrigin && origin && Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS" in app_js3, "untagged cloud notes must also show Sync after 30 s")
     assert_true("bindTouchLongPressDrag" in app_js3 and "initMobileEdgeSwipe" in app_js3, "touch drag & swipe sidebar missing")
     assert_true("{ tag: 'Shared', provider: 'shared' }" in app_js3 and "sharedTagManual" in app_js3, "Shared tag rules missing")
     scopes_block = re.search(r"const SCOPES\s*=\s*\[(.*?)\]\.join", gs3, re.DOTALL).group(1)
