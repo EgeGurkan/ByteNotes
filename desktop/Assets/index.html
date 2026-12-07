@@ -5040,6 +5040,7 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
     };
     state.notes.unshift(note);
     if (o.select !== false) selectNote(note.id, true);
+    if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
     persist();
     return note;
   }

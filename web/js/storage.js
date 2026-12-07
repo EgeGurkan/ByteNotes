@@ -395,6 +395,7 @@
     };
     state.notes.unshift(note);
     if (o.select !== false) selectNote(note.id, true);
+    if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
     persist();
     return note;
   }
