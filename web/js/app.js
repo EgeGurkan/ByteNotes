@@ -1026,9 +1026,11 @@
     const active = note.id === activeNoteId;
     const titleHtml = global.BN_SEARCH.highlightHtml(note.title && note.title.trim() ? note.title : t('untitled'), searchQuery);
     const nIcon = global.BN_ICONS ? global.BN_ICONS.renderIconHtml(note.icon) : '';
-    const origin = global.BN_STORAGE.getOriginLabel(note);
+    const svcTag = noteServiceTag(note);
+    const origin = svcTag ? svcTag.tag : global.BN_STORAGE.getOriginLabel(note);
     const originCls = origin === 'Local' ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '';
-    const customTags = (note.tags || []).slice(0, 2).map((tg) => `<span class="tag-chip-sm">#${global.BN_SEARCH.escapeHtml(tg)}</span>`).join('');
+    // Sync-service tags (#Local, #GoogleDrive, …) are shown by the origin badge itself, never twice
+    const customTags = (note.tags || []).filter((tg) => !findServiceTag(tg)).slice(0, 2).map((tg) => `<span class="tag-chip-sm">#${global.BN_SEARCH.escapeHtml(tg)}</span>`).join('');
     return `<div class="note-item ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}">` +
       `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span></span>` +
       `<span class="note-item-meta">${note.pinned ? '<span class="pin-dot">★</span>' : ''}<span class="origin-badge ${originCls}">${origin}</span>${customTags}</span></div>` +
@@ -1564,6 +1566,11 @@
     const low = String(tagName || '').toLowerCase();
     return SYNC_SERVICE_TAGS.find((s) => s.tag.toLowerCase() === low) || null;
   }
+  function noteServiceTag(note) {
+    const tags = (note && Array.isArray(note.tags)) ? note.tags : [];
+    for (const tg of tags) { const s = findServiceTag(tg); if (s) return s; }
+    return null;
+  }
   function applyServiceTagBinding(note, tagName) {
     const match = findServiceTag(tagName);
     if (!match) return;
@@ -1582,12 +1589,19 @@
   function renderInlineTagBar() {
     const bar = $('noteTagBar'), note = global.BN_STORAGE.getActiveNote();
     if (!bar || !note) return;
-    const origin = global.BN_STORAGE.getOriginLabel(note);
+    // One origin pill: when the note carries a sync-service tag (#Local, #GoogleDrive, …) the pill IS that tag
+    // and gets the × to remove it; otherwise it just shows where the note lives.
+    const svcTag = noteServiceTag(note);
+    const svcRaw = svcTag ? (note.tags || []).find((x) => findServiceTag(x) === svcTag) : '';
+    const origin = svcTag ? svcTag.tag : global.BN_STORAGE.getOriginLabel(note);
     const originCls = origin === 'GoogleDrive' ? 'cloud' : '';
-    const tags = Array.isArray(note.tags) ? note.tags : [];
+    const tags = (Array.isArray(note.tags) ? note.tags : []).filter((x) => !findServiceTag(x));
+    const esc = global.BN_SEARCH.escapeHtml;
 
     bar.innerHTML =
-      `<span class="note-tag-pill origin-pill ${originCls}">${global.BN_SEARCH.escapeHtml(origin)}</span>` +
+      `<span class="note-tag-pill origin-pill ${originCls}">${esc(origin)}` +
+        // Desktop: #Local is the fallback and cannot be removed (swap it by adding #GoogleDrive etc.), so no ×
+        (svcTag && !(svcTag.provider === 'local' && global.BN_BRIDGE.isDesktop) ? `<button type="button" data-rm-tag="${esc(svcRaw)}" aria-label="Remove">×</button>` : '') + `</span>` +
       (note.fileExt ? `<span class="note-tag-pill origin-pill">${global.BN_SEARCH.escapeHtml(note.fileExt)}</span>` : '') +
       tags.map((tg) => `<span class="note-tag-pill">#${global.BN_SEARCH.escapeHtml(tg)}<button type="button" data-rm-tag="${global.BN_SEARCH.escapeHtml(tg)}" aria-label="Remove">×</button></span>`).join('') +
       `<span class="note-tag-add-wrap"><input id="inlineTagAddInput" class="note-tag-add-input" type="text" placeholder="${global.BN_SEARCH.escapeHtml(t('tagPlaceholder'))}" autocomplete="off" /><div id="tagSuggestMenu" class="tag-suggest-menu"></div></span>`;
