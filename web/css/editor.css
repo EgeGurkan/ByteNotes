@@ -5,7 +5,7 @@
 .editor-scroll {
   position: relative; z-index: 2;
   flex: 1; overflow-y: auto; overflow-x: hidden;
-  padding: 50px var(--canvas-margin-x, 16px) 64px var(--canvas-margin-x, 16px);
+  padding: calc(50px + var(--safe-top, 0px)) var(--canvas-margin-x, 16px) calc(64px + var(--safe-bottom, 0px)) var(--canvas-margin-x, 16px);
   display: flex; justify-content: center;
   scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
   transition: opacity var(--dur-fast) var(--ease-smooth);
@@ -325,5 +325,5 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .bn-grid-tab-close:hover { opacity: 1; color: var(--danger); }
 
 @media (max-width: 768px) {
-  .editor-scroll { padding-top: 56px; }
+  .editor-scroll { padding-top: calc(56px + var(--safe-top, 0px)); }
 }

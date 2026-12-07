@@ -78,7 +78,7 @@ jobs:
       - name: Upload Android Release Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ByteNotes-Android-v3.3.0
+          name: ByteNotes-Android
           path: release_android/ByteNotes.apk
 
   build-windows:
@@ -100,28 +100,28 @@ jobs:
           python scripts/bundle_fonts.py
           python scripts/build.py
 
-      - name: Publish Standalone x64 EXE (Self-Contained)
+      - name: Publish Standalone x64 EXE (Self-Contained -> ByteNotes-Dotnet.exe)
         run: |
           dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o out_standalone
           New-Item -ItemType Directory -Force -Path release_win | Out-Null
-          Copy-Item out_standalone/ByteNotes.exe release_win/ByteNotes-win-x64-standalone.exe -Force
+          Copy-Item out_standalone/ByteNotes.exe release_win/ByteNotes-Dotnet.exe -Force
           $badDirs = Get-ChildItem out_standalone -Directory | Where-Object { $_.Name -notin @('en','tr','runtimes') }
           if ($badDirs.Count -gt 0) { Write-Error "Unexpected satellite culture folders: $($badDirs.Name -join ', ')"; exit 1 }
 
-      - name: Publish Framework-Dependent x64 EXE (.NET 10)
+      - name: Publish Framework-Dependent x64 EXE (.NET 10 -> ByteNotes.exe)
         run: |
           dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o out_dotnet10
-          Copy-Item out_dotnet10/ByteNotes.exe release_win/ByteNotes-win-x64-dotnet10.exe -Force
+          Copy-Item out_dotnet10/ByteNotes.exe release_win/ByteNotes.exe -Force
           $badDirs = Get-ChildItem out_dotnet10 -Directory | Where-Object { $_.Name -notin @('en','tr','runtimes') }
           if ($badDirs.Count -gt 0) { Write-Error "Unexpected satellite culture folders: $($badDirs.Name -join ', ')"; exit 1 }
 
       - name: Upload Windows Release Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ByteNotes-Windows-v3.3.0
+          name: ByteNotes-Windows
           path: |
-            release_win/ByteNotes-win-x64-standalone.exe
-            release_win/ByteNotes-win-x64-dotnet10.exe
+            release_win/ByteNotes.exe
+            release_win/ByteNotes-Dotnet.exe
 
   publish-release:
     runs-on: ubuntu-latest
@@ -130,31 +130,31 @@ jobs:
       - name: Download Android Artifact
         uses: actions/download-artifact@v4
         with:
-          name: ByteNotes-Android-v3.3.0
+          name: ByteNotes-Android
           path: release_all
 
       - name: Download Windows Artifacts
         uses: actions/download-artifact@v4
         with:
-          name: ByteNotes-Windows-v3.3.0
+          name: ByteNotes-Windows
           path: release_all
 
-      - name: Create or update GitHub Release v3.3.0
+      - name: Create or update GitHub Release ByteNotes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la release_all
-          if gh release view v3.3.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.3.0 --repo "${{ github.repository }}" \
+          if gh release view ByteNotes --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload ByteNotes --repo "${{ github.repository }}" \
               release_all/ByteNotes.apk \
-              release_all/ByteNotes-win-x64-standalone.exe \
-              release_all/ByteNotes-win-x64-dotnet10.exe \
+              release_all/ByteNotes.exe \
+              release_all/ByteNotes-Dotnet.exe \
               --clobber
           else
-            gh release create v3.3.0 --repo "${{ github.repository }}" --target main \
+            gh release create ByteNotes --repo "${{ github.repository }}" --target main \
               release_all/ByteNotes.apk \
-              release_all/ByteNotes-win-x64-standalone.exe \
-              release_all/ByteNotes-win-x64-dotnet10.exe \
-              --title "Byte Notes v3.3.0" \
-              --notes "Byte Notes v3.3.0: Interactive Word/Excel/CSV viewer & multi-sheet formula grid with export, CSV/TSV cell-by-cell Table Diff in Compare, right-click Print (Web, Windows & Android), monochrome & emoji icons for groups, notes and Compare, full emoji picker (/emoji & :shortcodes:) with UTF-16 Notes.xlsx fix, custom image, seasonal & Coding Matrix backgrounds (canvas + Windows/Android widgets), mini Note Style popover & decoupled text color, configurable Send Email, immutable & compact bottom-left timestamps, 1s delayed title centering, hover-to-peek sidebar without layout shift, system-language default, and tray/widget polish."
+              release_all/ByteNotes.exe \
+              release_all/ByteNotes-Dotnet.exe \
+              --title "Byte Notes" \
+              --notes "Byte Notes latest release (Android APK, Windows .NET 10 ByteNotes.exe, Windows Standalone ByteNotes-Dotnet.exe)."
           fi

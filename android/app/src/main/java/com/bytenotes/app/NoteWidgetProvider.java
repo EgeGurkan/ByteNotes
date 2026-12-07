@@ -151,6 +151,12 @@ public class NoteWidgetProvider extends AppWidgetProvider {
     }
 
     static void render(Context ctx, AppWidgetManager mgr, int widgetId) {
+        try {
+            renderInternal(ctx, mgr, widgetId);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void renderInternal(Context ctx, AppWidgetManager mgr, int widgetId) {
         SharedPreferences p = prefs(ctx);
         String noteId = p.getString("w_" + widgetId, "");
         JSONObject theme, labels, note = null;

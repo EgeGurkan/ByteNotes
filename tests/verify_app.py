@@ -192,7 +192,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 9" in gradle_text, "android/app/build.gradle versionCode must be 9")
+    assert_true("versionCode 10" in gradle_text, "android/app/build.gradle versionCode must be 10")
     assert_true("public void saveOAuthSecret(" in main_java, "Missing Android saveOAuthSecret bridge method")
     assert_true('o.put("clientSecret", sp.getString("clientSecret", ""))' in main_java, "loadOAuthSession must return clientSecret")
     assert_true("saveOAuthSecret" in bridge_js and "tok.clientSecret" in bridge_js, "bridge.js must persist & restore Android clientSecret via OAUTH_PREFS")
@@ -209,6 +209,23 @@ def run_tests() -> None:
     assert_true("norm.clientId !== prevClientId" in app_js, "importOAuthJsonFile must clear stale clientSecret on client switch")
     assert_true("if (!e.target.value) return;" in app_js and "if (!newValue) return;" in app_js, "On-demand typing note creation in empty Sync state missing in app.js")
     assert_true(r"\u200B-\u200D\uFEFF\u2060" in gs_js and r"\u201C\u201D\u2018\u2019" in gs_js, "stripCredentialNoise must use explicit ASCII \\uXXXX escapes")
+
+    # Mobile UI stacking, safe-area insets, widget RemoteViews fix, PTR/swipe, live sync, single ByteNotes release
+    widget_xml = (ROOT / "android" / "app" / "src" / "main" / "res" / "layout" / "widget_note.xml").read_text(encoding="utf-8")
+    assert_true("<View" not in widget_xml and "<ImageView" in widget_xml and 'android:id="@+id/widget_divider"' in widget_xml, "widget_note.xml must use ImageView (not plain View) for RemoteViews compatibility")
+    widget_provider = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "NoteWidgetProvider.java").read_text(encoding="utf-8")
+    assert_true("catch (Throwable ignored)" in widget_provider, "NoteWidgetProvider.render must safely catch Throwable")
+    assert_true("setDecorFitsSystemWindows(getWindow(), false)" in main_java and "getSafeInsets()" in main_java and "BN_SET_SAFE_INSETS" in main_java, "MainActivity.java missing edge-to-edge safe insets bridge")
+    assert_true("viewport-fit=cover" in html, "Compiled HTML missing viewport-fit=cover")
+    layout_css = (ROOT / "web" / "css" / "layout.css").read_text(encoding="utf-8")
+    modals_css = (ROOT / "web" / "css" / "modals.css").read_text(encoding="utf-8")
+    assert_true("--safe-top:" in layout_css and "--safe-bottom:" in layout_css and ".ptr-indicator" in layout_css, "layout.css missing safe-area vars or PTR indicator")
+    assert_true(".setting-row.setting-row-stack-mobile" in modals_css and ".setting-row.trash-item-row" in modals_css and ".setting-row:has(> .segmented)" in modals_css, "modals.css missing mobile stacking rules")
+    for tok in ["BN_SET_SAFE_INSETS", "initPullToRefresh", "initMobileEdgeSwipe", "initFocusVisibilitySync", "setting-row-stack-mobile", "trash-item-row", "ptrPull", "ptrRelease", "ptrRefreshing"]:
+        assert_true(tok in html, f"Missing mobile/sync feature in compiled HTML: {tok}")
+    assert_true("markLocalDirty" in gs_js and "skippedUnchanged" in gs_js and "sheetRowsEqual" in gs_js and "updatedNoteIds" in gs_js, "googleSync.js missing Drive-safe sync & updatedNoteIds")
+    wf_yml = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
+    assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and "gh release upload ByteNotes" in wf_yml and "v3.3.0" not in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to single ByteNotes release")
     for inp_id in ["obGoogleClientIdInput", "obGoogleSecretInput", "obGoogleTokenInput", "syncClientIdInput", "syncClientSecretInput"]:
         m_inp = re.search(rf'id="{inp_id}"[^>]*autocapitalize="off"[^>]*autocorrect="off"[^>]*autocomplete="off"[^>]*spellcheck="false"', app_js)
         assert_true(m_inp is not None, f"Input #{inp_id} missing autocapitalize/autocorrect/autocomplete/spellcheck attributes")
@@ -363,6 +380,51 @@ assert(threw, 'invalid client ID must throw');
   assert(sandbox.BN_STORAGE.getActiveNote() === null, 'Sync-signed-out startup must have null activeNote');
   const created = sandbox.BN_STORAGE.createNote({ title: 'Typed', content: '', groupId: sandbox.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
   assert(created && sandbox.BN_STORAGE.getActiveNote().id === created.id && sandbox.BN_STORAGE.getActiveNotes().length === 1, 'On-demand note creation failed');
+
+
+  // 7. Drive-safe background poll (modifiedTime skip, zero redundant sheet writes, updatedNoteIds on remote edit)
+  sandbox.BN_GOOGLE_SYNC.resetRemoteSyncCache();
+  let mockModTime = '2026-12-07T00:00:00.000Z';
+  let sheetsCalls = 0, clearPutCalls = 0, metaCalls = 0;
+  let remoteRows2 = [
+    sandbox.BN_GOOGLE_SYNC.NOTES_HEADERS,
+    ['n_live', 'Live Note', 'Version 1', 'Personal', '', '', '', '', 'false', '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'false', '[]', '[]', 'false', 'grp_personal', '[]', '']
+  ];
+  sandbox._mockLoaded = { mode: 'sync', onboarded: true, google: { accessToken: 'tok', folderId: 'f1', mediaFolderId: 'm1', attachmentsFolderId: 'a1', spreadsheetId: 's1' }, notes: [] };
+  await sandbox.BN_STORAGE.init();
+  sandbox._mockFetch = async (url, opts) => {
+    if (url.includes('/drive/v3/files/s1?fields=modifiedTime')) {
+      metaCalls++;
+      return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: mockModTime, headRevisionId: 'r1' }) };
+    }
+    if (url.includes('Notes!A1:T:clear') || (url.includes('Notes!A1:T') && opts && opts.method === 'PUT')) {
+      clearPutCalls++;
+      if (opts && opts.method === 'PUT') remoteRows2 = JSON.parse(opts.body).values;
+      return { ok: true, status: 200, body: '{}' };
+    }
+    if (url.includes('Notes!A1:T')) {
+      sheetsCalls++;
+      return { ok: true, status: 200, body: JSON.stringify({ values: remoteRows2 }) };
+    }
+    if (url.includes('Settings!A1:B')) {
+      return { ok: true, status: 200, body: JSON.stringify({ values: [['key','value'],['settings_json', JSON.stringify(sandbox.BN_STORAGE.getState().settings)],['updated_at','2026-01-01T00:00:00Z']] }) };
+    }
+    return { ok: true, status: 200, body: '{}' };
+  };
+  const s1 = await sandbox.BN_GOOGLE_SYNC.syncNow({ force: true });
+  assert(s1.ok && s1.updatedNoteIds.includes('n_live') && clearPutCalls === 0, 'Initial pull of identical remote rows must skip redundant sheet writes');
+  const prevSheetsCalls = sheetsCalls;
+  // Background poll with unchanged modifiedTime -> 0 Sheets calls
+  const s2 = await sandbox.BN_GOOGLE_SYNC.syncNow({ background: true });
+  assert(s2.ok && s2.skippedUnchanged === true && sheetsCalls === prevSheetsCalls && metaCalls >= 1, 'Unchanged background poll must skip all Sheets calls');
+  // Simulate remote edit on phone -> modifiedTime changes -> pulls update and reports updatedNoteIds
+  mockModTime = '2026-12-07T00:05:00.000Z';
+  remoteRows2[1][2] = 'Version 2 from phone';
+  remoteRows2[1][12] = '2026-12-07T00:05:00.000Z';
+  const s3 = await sandbox.BN_GOOGLE_SYNC.syncNow({ background: true });
+  assert(s3.ok && !s3.skippedUnchanged && s3.updatedNoteIds.includes('n_live'), 'Remote edit must be reported in updatedNoteIds');
+  assert(sandbox.BN_STORAGE.getNoteById('n_live').content === 'Version 2 from phone', 'Active note content must update from remote edit');
+  assert(clearPutCalls === 0, 'Pull-only remote edit must not trigger redundant sheet clear/PUT');
 
   console.log('[verify-node] JS unit tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -52,7 +52,10 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 public class MainActivity extends AppCompatActivity {
@@ -68,6 +71,10 @@ public class MainActivity extends AppCompatActivity {
     private volatile ServerSocket activeOAuthServer = null;
     private volatile String activeOAuthReqId = "";
     private final ExecutorService httpPool = Executors.newCachedThreadPool();
+    private volatile int safeInsetTopCss = 0;
+    private volatile int safeInsetBottomCss = 0;
+    private volatile int safeInsetLeftCss = 0;
+    private volatile int safeInsetRightCss = 0;
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -94,8 +101,38 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            getWindow().setStatusBarContrastEnforced(false);
+            getWindow().setNavigationBarContrastEnforced(false);
+        }
+
         webView = new WebView(this);
         setContentView(webView);
+
+        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, insets) -> {
+            Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            int imeBottom = Math.max(0, ime.bottom - sys.bottom);
+            v.setPadding(0, 0, 0, imeBottom);
+
+            float density = Math.max(1f, getResources().getDisplayMetrics().density);
+            int topCss = Math.round(sys.top / density);
+            int bottomCss = Math.round(sys.bottom / density);
+            int leftCss = Math.round(sys.left / density);
+            int rightCss = Math.round(sys.right / density);
+            if (topCss != safeInsetTopCss || bottomCss != safeInsetBottomCss || leftCss != safeInsetLeftCss || rightCss != safeInsetRightCss) {
+                safeInsetTopCss = topCss;
+                safeInsetBottomCss = bottomCss;
+                safeInsetLeftCss = leftCss;
+                safeInsetRightCss = rightCss;
+                pushSafeInsetsToWeb();
+            }
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(webView);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -111,6 +148,7 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 webAppReady = true;
+                pushSafeInsetsToWeb();
                 deliverPendingOAuthResult();
             }
         });
@@ -528,12 +566,27 @@ public class MainActivity extends AppCompatActivity {
         t.start();
     }
 
+    private void pushSafeInsetsToWeb() {
+        if (!webAppReady || webView == null) return;
+        final String js = "window.BN_SET_SAFE_INSETS && window.BN_SET_SAFE_INSETS("
+                + safeInsetTopCss + "," + safeInsetBottomCss + "," + safeInsetLeftCss + "," + safeInsetRightCss + ");";
+        webView.post(() -> {
+            try { webView.evaluateJavascript(js, null); } catch (Exception ignored) {}
+        });
+    }
+
     private void setStatusBarAppearance(boolean dark) {
         runOnUiThread(() -> {
-            getWindow().setStatusBarColor(dark ? Color.parseColor("#141920") : Color.parseColor("#E9EDF3"));
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                getWindow().setStatusBarContrastEnforced(false);
+                getWindow().setNavigationBarContrastEnforced(false);
+            }
             WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
             if (controller != null) {
                 controller.setAppearanceLightStatusBars(!dark);
+                controller.setAppearanceLightNavigationBars(!dark);
             }
         });
     }
@@ -695,6 +748,20 @@ public class MainActivity extends AppCompatActivity {
                 ed.apply();
             } catch (Exception ignored) {}
         }
+        @JavascriptInterface
+        public String getSafeInsets() {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("top", safeInsetTopCss);
+                o.put("bottom", safeInsetBottomCss);
+                o.put("left", safeInsetLeftCss);
+                o.put("right", safeInsetRightCss);
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"top\":0,\"bottom\":0,\"left\":0,\"right\":0}";
+            }
+        }
+
         @JavascriptInterface
         public void setStatusBarTheme(boolean dark) {
             setStatusBarAppearance(dark);

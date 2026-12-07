@@ -16,6 +16,32 @@
   ].join(' ');
   const OAUTH_STATE_KEY = 'bytenotes_oauth_state';
   let pendingOAuthState = '';
+  let lastKnownRemoteModifiedTime = '';
+  let hasLocalUnsyncedChanges = false;
+
+  function markLocalDirty() {
+    hasLocalUnsyncedChanges = true;
+  }
+
+  function resetRemoteSyncCache() {
+    lastKnownRemoteModifiedTime = '';
+    hasLocalUnsyncedChanges = false;
+  }
+
+  function sheetRowsEqual(a, b) {
+    const arrA = Array.isArray(a) ? a : [];
+    const arrB = Array.isArray(b) ? b : [];
+    if (arrA.length !== arrB.length) return false;
+    for (let i = 0; i < arrA.length; i++) {
+      const rA = Array.isArray(arrA[i]) ? arrA[i] : [];
+      const rB = Array.isArray(arrB[i]) ? arrB[i] : [];
+      const maxLen = Math.max(rA.length, rB.length);
+      for (let j = 0; j < maxLen; j++) {
+        if (String(rA[j] == null ? '' : rA[j]) !== String(rB[j] == null ? '' : rB[j])) return false;
+      }
+    }
+    return true;
+  }
 
   function generateOAuthState() {
     const bytes = new Uint8Array(16);
@@ -335,6 +361,7 @@
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
     state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.attachmentsFolderId = ''; state.google.spreadsheetId = '';
     storeExpectedOAuthState('');
+    resetRemoteSyncCache();
     if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
       global.BN_BRIDGE.clearSessionTokens();
     }
@@ -524,17 +551,28 @@
     };
   }
 
-  async function syncNow() {
+  async function syncNow(opts) {
+    const o = opts || {};
     const state = global.BN_STORAGE.getState();
-    if (state.mode !== 'sync') return { skipped: true };
+    if (state.mode !== 'sync') return { skipped: true, updatedNoteIds: [] };
     if (!state.google.accessToken) throw new Error('Google account not connected.');
+
+    const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
+    let checkedModifiedTime = '';
+
+    // Drive-safe background poll: 1 lightweight metadata call when no local edits/deletes are pending
+    if (o.background && !o.force && !hasLocalUnsyncedChanges && state.google.spreadsheetId && pendingDeleteSet.size === 0) {
+      const meta = await apiRequest(`${apiHost()}/drive/v3/files/${state.google.spreadsheetId}?fields=modifiedTime,headRevisionId`);
+      checkedModifiedTime = (meta && typeof meta.modifiedTime === 'string') ? meta.modifiedTime : '';
+      if (checkedModifiedTime && lastKnownRemoteModifiedTime && checkedModifiedTime === lastKnownRemoteModifiedTime) {
+        return { ok: true, skippedUnchanged: true, updatedNoteIds: [] };
+      }
+    }
 
     const folderId = await ensureByteNotesFolder();
     const mediaFolderId = await ensureMediaFolder(folderId);
     const attachmentsFolderId = await ensureAttachmentsFolder(folderId);
     const spreadsheetId = await ensureByteNotesSpreadsheet(folderId);
-
-    const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
 
     const welcomeTitle = (global.BN_STORAGE && global.BN_STORAGE.DEFAULT_WELCOME_TITLE) || 'Welcome to Byte Notes';
     const welcomeContent = (global.BN_STORAGE && global.BN_STORAGE.DEFAULT_WELCOME_CONTENT) || (
@@ -614,17 +652,20 @@
     state.notes.forEach((n) => localMap.set(n.id, n));
 
     // 2. Merge remote notes (skipping any note moved to Local via pendingRemoteDeletes)
+    const updatedNoteIds = [];
     for (const [id, rNote] of remoteMap.entries()) {
       const lNote = localMap.get(id);
       if (!lNote) {
         await downloadMissingMedia(rNote);
         state.notes.push(rNote);
         localMap.set(id, rNote);
+        updatedNoteIds.push(id);
       } else if (!lNote.isLocalOnly && (
         (Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0) ||
         ((Date.parse(rNote.updatedAt || 0) || 0) === (Date.parse(lNote.updatedAt || 0) || 0) && rNote.deleted && !lNote.deleted)
       )) {
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
+        updatedNoteIds.push(id);
         lNote.title = rNote.title;
         if (!isExternal) lNote.content = rNote.content;
         lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
@@ -680,19 +721,24 @@
       }
     }
 
-    // 4. Clear old sheet rows and write fresh Notes!A1:T
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T:clear`, { method: 'POST', body: {} });
+    // 4. Conditionally write Notes!A1:T ONLY if rows actually changed or pendingRemoteDeletes exist
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Notes!A1:T', majorDimension: 'ROWS', values }
-    });
+    const remoteRawRows = remote.values || [];
+    let sheetWritten = false;
+    if (pendingDeleteSet.size > 0 || !sheetRowsEqual(remoteRawRows, values)) {
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T:clear`, { method: 'POST', body: {} });
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:T?valueInputOption=RAW`, {
+        method: 'PUT', body: { range: 'Notes!A1:T', majorDimension: 'ROWS', values }
+      });
+      sheetWritten = true;
+    }
     state.pendingRemoteDeletes = [];
 
-    // 5. Pull/Push Settings tab (including groups hierarchy)
+    // 5. Pull/Push Settings tab (skip Settings PUT when unchanged or older)
     let settingsPulled = false;
+    let remoteSettingsJson = '', remoteUpdatedAt = '';
     try {
       const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B5`);
-      let remoteSettingsJson = '', remoteUpdatedAt = '';
       (remoteSettingsRes.values || []).forEach((r) => {
         if (r && r[0] === 'settings_json' && r[1]) remoteSettingsJson = r[1];
         if (r && r[0] === 'updated_at' && r[1]) remoteUpdatedAt = r[1];
@@ -712,20 +758,53 @@
       }
     } catch (_) {}
 
+    let settingsWritten = false;
     if (!settingsPulled) {
-      const nowIso = new Date().toISOString();
-      state.settings.updatedAt = nowIso;
-      const syncSafeSettings = JSON.parse(JSON.stringify(state.settings));
-      if (syncSafeSettings.globalStyle) syncSafeSettings.globalStyle.customBgDataUrl = '';
-      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
-        method: 'PUT', body: { range: 'Settings!A1:B3', majorDimension: 'ROWS', values: [['key', 'value'], ['settings_json', JSON.stringify(syncSafeSettings)], ['updated_at', nowIso]] }
-      });
+      const localSettingsTs = Date.parse(state.settings.updatedAt || 0) || 0;
+      const remoteSettingsTs = Date.parse(remoteUpdatedAt || 0) || 0;
+      const compareLocal = JSON.parse(JSON.stringify(state.settings));
+      if (compareLocal.globalStyle) compareLocal.globalStyle.customBgDataUrl = '';
+      let remoteComparable = '';
+      if (remoteSettingsJson) {
+        try {
+          const rObj = JSON.parse(remoteSettingsJson);
+          if (rObj && typeof rObj === 'object') {
+            delete rObj.updatedAt;
+            remoteComparable = JSON.stringify(rObj);
+          }
+        } catch (_) {}
+      }
+      const localComparableObj = JSON.parse(JSON.stringify(compareLocal));
+      delete localComparableObj.updatedAt;
+      const localComparable = JSON.stringify(localComparableObj);
+      const shouldPushSettings = !remoteSettingsJson || (localComparable !== remoteComparable && localSettingsTs >= remoteSettingsTs);
+      if (shouldPushSettings) {
+        const nowIso = new Date().toISOString();
+        state.settings.updatedAt = nowIso;
+        compareLocal.updatedAt = nowIso;
+        await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
+          method: 'PUT', body: { range: 'Settings!A1:B3', majorDimension: 'ROWS', values: [['key', 'value'], ['settings_json', JSON.stringify(compareLocal)], ['updated_at', nowIso]] }
+        });
+        settingsWritten = true;
+      }
+    }
+
+    hasLocalUnsyncedChanges = false;
+    if (sheetWritten || settingsWritten || !checkedModifiedTime) {
+      try {
+        const postMeta = await apiRequest(`${apiHost()}/drive/v3/files/${spreadsheetId}?fields=modifiedTime`);
+        if (postMeta && typeof postMeta.modifiedTime === 'string' && postMeta.modifiedTime) {
+          lastKnownRemoteModifiedTime = postMeta.modifiedTime;
+        }
+      } catch (_) {}
+    } else if (checkedModifiedTime) {
+      lastKnownRemoteModifiedTime = checkedModifiedTime;
     }
 
     state.google.lastSyncAt = new Date().toISOString();
     global.BN_STORAGE.persist(true);
-    return { ok: true, count: cloudNotes.length, settingsPulled };
+    return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, sheetWritten, settingsWritten };
   }
 
-  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

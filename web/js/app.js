@@ -51,6 +51,40 @@
   let webBannerDismissed = (function () { try { return localStorage.getItem(WEB_COOKIE_DISMISSED_KEY) === '1'; } catch (_) { return false; } })();
   const isPureWebMode = !global.BN_BRIDGE.isDesktop && !global.BN_BRIDGE.isAndroid;
 
+  let lastUserTypeAt = 0;
+  let bgSyncBackoffMs = 0;
+  let lastFocusSyncAt = 0;
+  let launchedViaWidgetNote = false;
+  let ptrBound = false;
+  let swipeBound = false;
+
+  global.BN_SET_SAFE_INSETS = function (top, bottom, left, right) {
+    const r = document.documentElement;
+    if (!r) return;
+    r.style.setProperty('--bn-safe-top', Math.max(0, Math.round(Number(top) || 0)) + 'px');
+    r.style.setProperty('--bn-safe-bottom', Math.max(0, Math.round(Number(bottom) || 0)) + 'px');
+    r.style.setProperty('--bn-safe-left', Math.max(0, Math.round(Number(left) || 0)) + 'px');
+    r.style.setProperty('--bn-safe-right', Math.max(0, Math.round(Number(right) || 0)) + 'px');
+    try { updateTopbarCompaction(); updateTopbarTitleBounds(); updateCanvasDatesCompact(); } catch (_) {}
+  };
+
+  function syncAndroidStatusBarPolarity() {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.setStatusBarTheme !== 'function') return;
+    try {
+      const state = global.BN_STORAGE.getState();
+      const resolvedTheme = resolveTheme(state.settings.theme);
+      const sidebarOpenMobile = !state.sidebarCollapsed && (global.BN_BRIDGE.isAndroid || window.innerWidth <= 768);
+      if (sidebarOpenMobile) {
+        global.ByteNotesAndroid.setStatusBarTheme(resolvedTheme !== 'light');
+        return;
+      }
+      const eff = global.BN_STORAGE.getEffectiveStyle();
+      const bg = eff.bgStyle || 'acrylic';
+      const isDark = bg === 'black' || bg === 'matrix' || (bg === 'white' || bg === 'paper' ? false : resolvedTheme !== 'light');
+      global.ByteNotesAndroid.setStatusBarTheme(isDark);
+    } catch (_) {}
+  }
+
   const $ = (id) => document.getElementById(id);
   const t = (key, vars) => global.BN_I18N.t(key, vars);
 
@@ -82,7 +116,19 @@
     bindHostEvents();
     initDesktopResizeGrips();
     initSidebarResizer();
+    if (global.BN_BRIDGE.isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.getSafeInsets === 'function') {
+      try {
+        const ins = JSON.parse(global.ByteNotesAndroid.getSafeInsets() || '{}');
+        global.BN_SET_SAFE_INSETS(ins.top || 0, ins.bottom || 0, ins.left || 0, ins.right || 0);
+      } catch (_) {}
+    }
+    if ((global.BN_BRIDGE.isAndroid || window.innerWidth <= 768) && !launchedViaWidgetNote) {
+      state.sidebarCollapsed = false;
+    }
     initSidebarHoverPeek();
+    initPullToRefresh();
+    initMobileEdgeSwipe();
+    initFocusVisibilitySync();
     applySidebarWidth(state.sidebarWidth || 248);
     applyAllAppearance();
     applyDesktopPreferences();
@@ -101,13 +147,16 @@
       global.BN_WIDGETS.init({
         t,
         resolveTheme,
-        openNote: (id) => { if (global.BN_STORAGE.getNoteById(id)) handleSelectNote(id); },
+        openNote: (id) => {
+          launchedViaWidgetNote = true;
+          if (global.BN_STORAGE.getNoteById(id)) handleSelectNote(id);
+        },
         openPicker: openWidgetNotePicker,
         editNote: applyWidgetEdit
       });
     }
     if (state.mode === 'sync' && state.google && state.google.accessToken) {
-      runFullSync(false);
+      runFullSync(false, { force: true });
     }
     if (webOAuthErr) {
       showMiniPopup(t('syncFailedTitle'), webOAuthErr.message || String(webOAuthErr), 'error');
@@ -194,6 +243,8 @@
     });
 
     $('noteTitleInput').addEventListener('input', (e) => {
+      lastUserTypeAt = Date.now();
+      if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
       let n = global.BN_STORAGE.getActiveNote();
       if (!n) {
         if (!e.target.value) return;
@@ -732,6 +783,7 @@
       });
     }
     global.BN_BRIDGE.setBackdrop(eff.bgStyle || 'acrylic', resolvedTheme);
+    syncAndroidStatusBarPolarity();
     global.BN_EDITOR.autoResize(); global.BN_EDITOR.updateCaretPosition();
     if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
     updateTopbarTitleBounds();
@@ -803,6 +855,7 @@
     state.sidebarCollapsed = !state.sidebarCollapsed;
     shell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
     global.BN_STORAGE.persist();
+    syncAndroidStatusBarPolarity();
     updateTopbarCompaction();
     updateTopbarTitleBounds();
     updateCanvasDatesCompact();
@@ -1749,6 +1802,8 @@
   }
 
   function handleContentEdit(newValue) {
+    lastUserTypeAt = Date.now();
+    if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
     let note = global.BN_STORAGE.getActiveNote();
     if (!note) {
       if (!newValue) return;
@@ -2546,39 +2601,220 @@
     updateWebCookieBanner();
   }
 
+  function initPullToRefresh() {
+    if (ptrBound) return;
+    ptrBound = true;
+    let ind = $('ptrIndicator');
+    if (!ind) {
+      ind = document.createElement('div');
+      ind.id = 'ptrIndicator';
+      ind.className = 'ptr-indicator';
+      ind.setAttribute('aria-hidden', 'true');
+      ind.innerHTML = '<span class="ptr-spinner"></span><span class="ptr-label"></span>';
+      document.body.appendChild(ind);
+    }
+    const labelEl = ind.querySelector('.ptr-label');
+    const THRESHOLD = 58;
+    let pulling = false, startX = 0, startY = 0, damped = 0;
+
+    const attach = (el, scrollResolver) => {
+      if (!el) return;
+      el.addEventListener('touchstart', (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        if (document.querySelector('.modal-backdrop.open')) return;
+        const scroller = scrollResolver();
+        if (scroller && scroller.scrollTop > 0) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        pulling = true;
+        damped = 0;
+      }, { passive: true });
+
+      el.addEventListener('touchmove', (e) => {
+        if (!pulling || !e.touches || e.touches.length !== 1) return;
+        const scroller = scrollResolver();
+        if (scroller && scroller.scrollTop > 0) { pulling = false; return; }
+        const dx = e.touches[0].clientX - startX;
+        const dy = e.touches[0].clientY - startY;
+        if (dy <= 0 || dy <= Math.abs(dx) * 1.4) {
+          if (damped > 0) { damped = 0; ind.classList.remove('visible', 'ready'); }
+          return;
+        }
+        damped = Math.min(84, dy * 0.45);
+        ind.classList.add('visible');
+        ind.classList.remove('refreshing');
+        ind.classList.toggle('ready', damped >= THRESHOLD);
+        ind.style.transform = `translate(-50%, ${Math.round(damped - 28)}px)`;
+        if (labelEl) labelEl.textContent = damped >= THRESHOLD ? t('ptrRelease') : t('ptrPull');
+      }, { passive: true });
+
+      const finish = async () => {
+        if (!pulling) return;
+        pulling = false;
+        const shouldRefresh = damped >= THRESHOLD;
+        damped = 0;
+        if (!shouldRefresh) {
+          ind.classList.remove('visible', 'ready', 'refreshing');
+          ind.style.transform = 'translate(-50%, -28px)';
+          return;
+        }
+        ind.classList.add('visible', 'refreshing');
+        ind.classList.remove('ready');
+        ind.style.transform = 'translate(-50%, 6px)';
+        if (labelEl) labelEl.textContent = t('ptrRefreshing');
+        try {
+          const st = global.BN_STORAGE.getState();
+          if (st.mode === 'sync' && st.google && st.google.accessToken) {
+            await runFullSync(true, { force: true });
+          } else {
+            renderSidebar();
+            loadActiveNoteIntoEditor(false);
+            showMiniPopup(t('appName'), t('ptrRefreshedLocal'), 'info');
+          }
+        } finally {
+          setTimeout(() => {
+            ind.classList.remove('visible', 'ready', 'refreshing');
+            ind.style.transform = 'translate(-50%, -28px)';
+          }, 260);
+        }
+      };
+      el.addEventListener('touchend', finish, { passive: true });
+      el.addEventListener('touchcancel', finish, { passive: true });
+    };
+
+    attach($('editorScroll'), () => $('editorScroll'));
+    attach($('sidebar'), () => $('sidebarTree') || $('sidebar'));
+  }
+
+  function initMobileEdgeSwipe() {
+    if (swipeBound) return;
+    swipeBound = true;
+    let tracking = false, startX = 0, startY = 0, wasCollapsed = false;
+    document.addEventListener('touchstart', (e) => {
+      if (!(window.innerWidth <= 768 || global.BN_BRIDGE.isAndroid)) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      if (document.querySelector('.modal-backdrop.open')) return;
+      if (e.target && e.target.closest && e.target.closest('.grid-table-wrap, .cmp-grid-wrap')) return;
+      const st = global.BN_STORAGE.getState();
+      wasCollapsed = !!st.sidebarCollapsed;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      if (wasCollapsed && startX > 52) return;
+      tracking = true;
+    }, { passive: true });
+
+    document.addEventListener('touchend', (e) => {
+      if (!tracking || !e.changedTouches || !e.changedTouches.length) return;
+      tracking = false;
+      const dx = e.changedTouches[0].clientX - startX;
+      const dy = e.changedTouches[0].clientY - startY;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.4) return;
+      const st = global.BN_STORAGE.getState();
+      if (wasCollapsed && st.sidebarCollapsed && startX <= 52 && dx >= 48) {
+        toggleSidebar();
+      } else if (!wasCollapsed && !st.sidebarCollapsed && dx <= -52) {
+        toggleSidebar();
+      }
+    }, { passive: true });
+
+    document.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
+  }
+
+  function initFocusVisibilitySync() {
+    const trigger = () => {
+      if (document.hidden) {
+        if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
+        return;
+      }
+      const st = global.BN_STORAGE.getState();
+      restartPeriodicSync();
+      if (st.mode !== 'sync' || !st.google || !st.google.accessToken) return;
+      if (Number(st.settings.syncIntervalMin) === 0) return;
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 5000) return;
+      lastFocusSyncAt = now;
+      runFullSync(false, { background: true });
+    };
+    document.addEventListener('visibilitychange', trigger);
+    window.addEventListener('focus', trigger);
+  }
+
   function scheduleEditSync() {
+    if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
     const state = global.BN_STORAGE.getState(); if (!state.settings.syncAfterEdit) return;
     const note = global.BN_STORAGE.getActiveNote();
     const hasPendingDeletes = (state.pendingRemoteDeletes || []).length > 0;
     if (state.mode !== 'sync' && !(note && note.sourceProvider) && !hasPendingDeletes) return;
     if (editSyncTimer) clearTimeout(editSyncTimer);
-    editSyncTimer = setTimeout(() => runFullSync(false), Math.max(500, (Number(state.settings.syncDebounceSec) || 5) * 1000));
+    editSyncTimer = setTimeout(() => runFullSync(false, { force: true }), Math.max(500, (Number(state.settings.syncDebounceSec) || 5) * 1000));
   }
 
   function restartPeriodicSync() {
-    if (periodicSyncTimer) clearInterval(periodicSyncTimer);
-    const mins = Number(global.BN_STORAGE.getState().settings.syncIntervalMin);
-    if (mins > 0) periodicSyncTimer = setInterval(() => { if (global.BN_STORAGE.getState().mode === 'sync') runFullSync(false); }, mins * 60 * 1000);
+    if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
+    const st = global.BN_STORAGE.getState();
+    const mins = Number(st.settings.syncIntervalMin);
+    if (mins === 0 || document.hidden) return;
+    const delayMs = bgSyncBackoffMs > 0 ? bgSyncBackoffMs : 15000;
+    periodicSyncTimer = setTimeout(async () => {
+      periodicSyncTimer = null;
+      const cur = global.BN_STORAGE.getState();
+      if (!document.hidden && cur.mode === 'sync' && cur.google && cur.google.accessToken && Number(cur.settings.syncIntervalMin) !== 0) {
+        await runFullSync(false, { background: true });
+      }
+      restartPeriodicSync();
+    }, delayMs);
   }
 
-  async function runFullSync(manual) {
+  async function runFullSync(manual, opts) {
     if (isSyncing) return;
+    const o = opts || {};
     const state = global.BN_STORAGE.getState(); isSyncing = true;
     const prevActive = global.BN_STORAGE.getActiveNote();
-    const prevActiveId = prevActive ? prevActive.id : null;
-    $('syncPulseBar').classList.add('active'); $('btnSyncNow').classList.add('spinning'); updateSyncStatusUI('syncing');
+    const prevSnap = prevActive ? {
+      id: prevActive.id,
+      title: prevActive.title || '',
+      content: prevActive.content || '',
+      updatedAt: prevActive.updatedAt || '',
+      deleted: !!prevActive.deleted,
+      archived: !!prevActive.archived
+    } : null;
+    if (!o.background) {
+      $('syncPulseBar').classList.add('active');
+      $('btnSyncNow').classList.add('spinning');
+      updateSyncStatusUI('syncing');
+    }
     try {
       if (prevActive && prevActive.sourceProvider && !prevActive.isLocalOnly) await global.BN_PLUGINS.pushExternalNote(prevActive);
       if (state.mode === 'sync') {
-        const res = await global.BN_GOOGLE_SYNC.syncNow();
+        const res = await global.BN_GOOGLE_SYNC.syncNow({ background: !!o.background, force: !!o.force || !!manual });
+        bgSyncBackoffMs = 0;
+        if (res && res.skippedUnchanged) {
+          updateSyncStatusUI('synced');
+          return;
+        }
         if (res && res.settingsPulled) { global.BN_I18N.setLanguage(state.settings.language || 'en'); applyAllAppearance(); restartPeriodicSync(); }
         if (global.BN_STORAGE.getActiveNotes().length === 0) {
           global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
         }
         const nextActive = global.BN_STORAGE.getActiveNote();
         renderSidebar();
-        if (!prevActiveId || !nextActive || nextActive.id !== prevActiveId) {
+        const activeIdChanged = !prevSnap || !nextActive || nextActive.id !== prevSnap.id;
+        const activeUpdatedByRemote = !!(
+          prevSnap && nextActive && (
+            (res && Array.isArray(res.updatedNoteIds) && res.updatedNoteIds.includes(prevSnap.id)) ||
+            (nextActive.title || '') !== prevSnap.title ||
+            (nextActive.content || '') !== prevSnap.content ||
+            (nextActive.updatedAt || '') !== prevSnap.updatedAt ||
+            !!nextActive.deleted !== prevSnap.deleted ||
+            !!nextActive.archived !== prevSnap.archived
+          )
+        );
+        if (activeIdChanged || (activeUpdatedByRemote && (manual || Date.now() - lastUserTypeAt > 1500))) {
+          const scroller = $('editorScroll');
+          const savedScrollTop = (!activeIdChanged && scroller) ? scroller.scrollTop : 0;
           loadActiveNoteIntoEditor(false);
+          if (!activeIdChanged && scroller) scroller.scrollTop = savedScrollTop;
+          if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
         } else {
           global.BN_EDITOR.renderMedia(nextActive);
         }
@@ -2586,13 +2822,18 @@
       updateSyncStatusUI(state.mode === 'sync' ? 'synced' : 'local');
       if (manual && state.mode === 'sync') showMiniPopup(t('syncSuccessTitle'), t('syncSuccessMsg'), 'info');
     } catch (err) {
+      const msg = (err && err.message) ? err.message : String(err);
+      if (/(429|500|502|503|504)|rateLimitExceeded|userRateLimitExceeded|quota/i.test(msg)) {
+        bgSyncBackoffMs = bgSyncBackoffMs === 0 ? 30000 : (bgSyncBackoffMs < 60000 ? 60000 : (bgSyncBackoffMs < 120000 ? 120000 : 300000));
+        restartPeriodicSync();
+      }
       if (state.mode === 'sync' && global.BN_STORAGE.getActiveNotes().length === 0) {
         global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
         renderSidebar();
         loadActiveNoteIntoEditor(false);
       }
       updateSyncStatusUI('error');
-      showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error');
+      if (manual || !o.background) showMiniPopup(t('syncFailedTitle'), msg, 'error');
     }
     finally { isSyncing = false; $('syncPulseBar').classList.remove('active'); $('btnSyncNow').classList.remove('spinning'); }
   }
@@ -2860,7 +3101,7 @@
     if (!global.BN_WIDGETS || !global.BN_WIDGETS.isSupported()) return '';
     const w = global.BN_WIDGETS.getSettings();
     return `<div class="setting-card"><div class="setting-label">🪟 ${t('widgetSettingsTitle')}</div><div class="setting-desc" style="margin-bottom:8px;">${global.BN_BRIDGE.isDesktop ? t('widgetSettingsDescDesktop') : t('widgetSettingsDescAndroid')}</div>` +
-      `<div class="setting-row"><div class="setting-label">${t('widgetThemeLabel')}</div><div class="segmented">${['app', 'light', 'dark'].map((th) => `<button type="button" class="${w.theme === th ? 'active' : ''}" data-wtheme="${th}">${t('widgetTheme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div>` +
+      `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('widgetThemeLabel')}</div><div class="segmented">${['app', 'light', 'dark'].map((th) => `<button type="button" class="${w.theme === th ? 'active' : ''}" data-wtheme="${th}">${t('widgetTheme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetOpacityLabel')} (<span id="widgetOpacityVal">${Math.round(w.opacity * 100)}%</span>)</div><input id="widgetOpacityRange" type="range" min="0.5" max="1" step="0.01" value="${w.opacity}" /></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetFontSizeLabel')} (<span id="widgetFontVal">${w.fontSize}px</span>)</div><input id="widgetFontRange" type="range" min="11" max="22" step="1" value="${w.fontSize}" /></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetShowTitleLabel')}</div><label class="toggle"><input id="chkWidgetTitle" type="checkbox" ${w.showTitle !== false ? 'checked' : ''} /><span class="toggle-track"></span></label></div>` +
@@ -2885,19 +3126,19 @@
     const formats = ['txt', 'md', 'html', 'docx', 'xlsx', 'json', 'xml'];
     return `<div class="setting-card">` +
       `<div><div class="setting-label">✉️ ${t('emailSettingsTitle')}</div><div class="setting-desc">${t('emailSettingsDesc')}</div></div>` +
-      `<div class="setting-row"><div class="setting-label">${t('emailProviderLabel')}</div>` +
+      `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('emailProviderLabel')}</div>` +
       `<select id="emailProviderSelect" class="bn-select">${EMAIL_PROVIDERS.map((p) => `<option value="${p.id}" ${em.provider === p.id ? 'selected' : ''}>${esc(t(p.labelKey))}</option>`).join('')}</select></div>` +
-      (em.provider === 'custom' ? `<div class="setting-row"><div class="setting-label">${t('emailCustomUrlLabel')}</div><input id="emailCustomUrlInput" class="bn-input mono" style="flex:1;" placeholder="${esc(t('emailCustomUrlPh'))}" value="${esc(em.customUrl || '')}" /></div>` : '') +
-      `<div class="setting-row"><div class="setting-label">${t('emailDefaultToLabel')}</div><input id="emailDefaultToInput" class="bn-input" style="max-width:260px;flex:1;" placeholder="name@example.com" value="${esc(em.defaultTo || '')}" /></div>` +
-      `<div class="setting-row"><div class="setting-label">${t('emailModeLabel')}</div><div class="segmented"><button type="button" class="${em.mode !== 'attachment' ? 'active' : ''}" data-email-mode="text">${t('emailModeText')}</button><button type="button" class="${em.mode === 'attachment' ? 'active' : ''}" data-email-mode="attachment">${t('emailModeAttachment')}</button></div></div>` +
-      (em.mode === 'attachment' ? `<div class="setting-row"><div class="setting-label">${t('emailFormatLabel')}</div><select id="emailFormatSelect" class="bn-select">${formats.map((f) => `<option value="${f}" ${(em.format || 'txt') === f ? 'selected' : ''}>.${f}</option>`).join('')}</select></div>` : '') +
+      (em.provider === 'custom' ? `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('emailCustomUrlLabel')}</div><input id="emailCustomUrlInput" class="bn-input mono" style="flex:1;" placeholder="${esc(t('emailCustomUrlPh'))}" value="${esc(em.customUrl || '')}" /></div>` : '') +
+      `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('emailDefaultToLabel')}</div><input id="emailDefaultToInput" class="bn-input" style="max-width:260px;flex:1;" placeholder="name@example.com" value="${esc(em.defaultTo || '')}" /></div>` +
+      `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('emailModeLabel')}</div><div class="segmented"><button type="button" class="${em.mode !== 'attachment' ? 'active' : ''}" data-email-mode="text">${t('emailModeText')}</button><button type="button" class="${em.mode === 'attachment' ? 'active' : ''}" data-email-mode="attachment">${t('emailModeAttachment')}</button></div></div>` +
+      (em.mode === 'attachment' ? `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('emailFormatLabel')}</div><select id="emailFormatSelect" class="bn-select">${formats.map((f) => `<option value="${f}" ${(em.format || 'txt') === f ? 'selected' : ''}>.${f}</option>`).join('')}</select></div>` : '') +
       `</div>`;
   }
 
   function renderSettingsGeneral(body) {
     const s = global.BN_STORAGE.getState().settings;
     const isDesk = !!global.BN_BRIDGE.isDesktop;
-    body.innerHTML = `<div class="setting-card"><div class="setting-row"><div class="setting-label">${t('themeLabel')}</div><div class="segmented">${['system', 'light', 'dark', 'oled'].map((th) => `<button type="button" class="${s.theme === th ? 'active' : ''}" data-theme-pick="${th}">${t('theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div><div class="setting-row"><div class="setting-label">${t('languageLabel')}</div><div class="segmented"><button type="button" class="${s.language === 'en' ? 'active' : ''}" data-lang-pick="en">English (EN)</button><button type="button" class="${s.language === 'tr' ? 'active' : ''}" data-lang-pick="tr">Türkçe (TR)</button></div></div><div class="setting-row"><div class="setting-label">${t('animLabel')}</div><div class="segmented">${['full', 'subtle', 'off'].map((a) => `<button type="button" class="${s.animationIntensity === a ? 'active' : ''}" data-anim-pick="${a}">${t('anim' + a[0].toUpperCase() + a.slice(1))}</button>`).join('')}</div></div></div>` +
+    body.innerHTML = `<div class="setting-card"><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('themeLabel')}</div><div class="segmented">${['system', 'light', 'dark', 'oled'].map((th) => `<button type="button" class="${s.theme === th ? 'active' : ''}" data-theme-pick="${th}">${t('theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('languageLabel')}</div><div class="segmented"><button type="button" class="${s.language === 'en' ? 'active' : ''}" data-lang-pick="en">English (EN)</button><button type="button" class="${s.language === 'tr' ? 'active' : ''}" data-lang-pick="tr">Türkçe (TR)</button></div></div><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('animLabel')}</div><div class="segmented">${['full', 'subtle', 'off'].map((a) => `<button type="button" class="${s.animationIntensity === a ? 'active' : ''}" data-anim-pick="${a}">${t('anim' + a[0].toUpperCase() + a.slice(1))}</button>`).join('')}</div></div></div>` +
       (isDesk ? `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('alwaysOnTopLabel')}</div><div class="setting-desc">${t('alwaysOnTopDesc')}</div></div><label class="toggle"><input id="chkAlwaysTop" type="checkbox" ${s.alwaysOnTop ? 'checked' : ''} /><span class="toggle-track"></span></label></div></div>` : '') +
       renderEmailSettingsCard(s) +
       renderWidgetSettingsCard();
@@ -3059,7 +3300,7 @@
   function renderSettingsData(body) {
     const trash = global.BN_STORAGE.getTrashNotes();
     body.innerHTML = `<div class="setting-card"><div class="setting-label">${t('exportTitle')}</div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="bn-btn sm" data-export="json">${t('exportJson')}</button><button type="button" class="bn-btn sm" data-export="md">${t('exportMd')}</button><button type="button" class="bn-btn sm" data-export="csv">${t('exportCsv')}</button><button type="button" class="bn-btn sm" id="btnDataImport">${t('importNowBtn')}</button></div></div>
-      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('trashTitle')} (${trash.length})</div>${trash.length ? `<button type="button" class="bn-btn danger sm" id="btnEmptyTrash">${t('emptyTrash')}</button>` : ''}</div>${trash.length === 0 ? `<div class="setting-desc">${t('trashEmpty')}</div>` : trash.map((tn) => `<div class="setting-row"><span>${global.BN_SEARCH.escapeHtml(tn.title || t('untitled'))}</span><div style="display:flex;gap:6px;"><button type="button" class="bn-btn sm" data-restore-trash="${tn.id}">${t('restoreNote')}</button><button type="button" class="bn-btn danger sm" data-del-trash="${tn.id}">${t('deleteForever')}</button></div></div>`).join('')}</div>
+      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('trashTitle')} (${trash.length})</div>${trash.length ? `<button type="button" class="bn-btn danger sm" id="btnEmptyTrash">${t('emptyTrash')}</button>` : ''}</div>${trash.length === 0 ? `<div class="setting-desc">${t('trashEmpty')}</div>` : trash.map((tn) => `<div class="setting-row trash-item-row"><span class="trash-item-title">${global.BN_SEARCH.escapeHtml(tn.title || t('untitled'))}</span><div class="trash-item-actions" style="display:flex;gap:6px;"><button type="button" class="bn-btn sm" data-restore-trash="${tn.id}">${t('restoreNote')}</button><button type="button" class="bn-btn danger sm" data-del-trash="${tn.id}">${t('deleteForever')}</button></div></div>`).join('')}</div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('resetAppTitle')}</div><div class="setting-desc">${t('resetAppDesc')}</div></div><button type="button" class="bn-btn danger sm" id="btnResetAllData">${t('resetAppBtn')}</button></div></div>`;
     body.querySelectorAll('[data-export]').forEach((b) => b.addEventListener('click', () => { const exp = global.BN_STORAGE.exportAll(b.getAttribute('data-export')); downloadFile(exp.filename, exp.content, exp.mime); }));
     $('btnDataImport').addEventListener('click', () => { pendingImportService = ''; $('importFileInput').accept = '.md,.txt,.json,.html,.htm,.mht,.rtf,.csv,.jex,.enex'; $('importFileInput').click(); });

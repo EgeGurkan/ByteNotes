@@ -12,7 +12,7 @@
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: calc(20px + var(--safe-top, 0px)) 20px calc(20px + var(--safe-bottom, 0px)) 20px;
 }
 .modal-backdrop.open {
   display: flex;
@@ -641,7 +641,44 @@
     flex-shrink: 0;
   }
   .settings-content { padding: 14px; }
+  .modal-backdrop {
+    padding: calc(10px + var(--safe-top, 0px)) 10px calc(10px + var(--safe-bottom, 0px)) 10px;
+  }
   .setting-row { flex-wrap: wrap; gap: 8px; }
+  .setting-row.setting-row-stack-mobile,
+  .setting-row.trash-item-row,
+  .setting-row:has(> .segmented) {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .setting-row.setting-row-stack-mobile > .segmented,
+  .setting-row:has(> .segmented) > .segmented {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .setting-row.setting-row-stack-mobile > .segmented button,
+  .setting-row:has(> .segmented) > .segmented button {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+  .setting-row.setting-row-stack-mobile > .bn-input,
+  .setting-row.setting-row-stack-mobile > .bn-select {
+    width: 100% !important;
+  }
+  .setting-row.trash-item-row > span,
+  .setting-row.trash-item-row .trash-item-title {
+    width: 100%;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .setting-row.trash-item-row > div,
+  .setting-row.trash-item-row .trash-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+  }
   .setting-row .bn-input,
   .setting-row .bn-select { min-width: 0; max-width: 100%; }
   .mode-cards { grid-template-columns: 1fr; }
