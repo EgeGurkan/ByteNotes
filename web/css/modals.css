@@ -778,6 +778,8 @@ body.is-android .sync-popup {
   padding: 2px 4px; border-radius: 6px; flex-shrink: 0;
 }
 .settings-version-btn:hover { background: var(--modal-card); color: var(--modal-text); }
-.settings-version-btn.spinning { animation: bnVerSpin 0.8s linear infinite; }
+.settings-version-btn .ver-spin-icon { display: inline-block; line-height: 1; }
+.settings-version-btn.spinning .ver-spin-icon { animation: bnVerSpin 0.8s linear infinite; }
+@media (hover: none), (pointer: coarse) { .settings-version-btn:hover { background: transparent; } }
 @keyframes bnVerSpin { to { transform: rotate(360deg); } }
 @media (max-width: 720px) { .settings-version { margin-top: 0; margin-left: auto; padding: 0 4px; } }

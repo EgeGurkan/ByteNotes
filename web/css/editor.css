@@ -30,7 +30,7 @@
    scroller's bottom padding (room above the bottom fade and the dates line) comes after the last line */
 .editor-column { width: 100%; max-width: var(--canvas-max-width); display: flex; flex-direction: column; gap: 6px; min-height: 100%; align-self: flex-start; }
 .note-title-input {
-  width: 100%; border: none; outline: none; background: transparent; color: var(--note-text-color, var(--canvas-text));
+  width: 100%; border: none; outline: none; background: transparent; color: var(--note-text-color, var(--canvas-text)); caret-color: var(--caret-color);
   font-family: var(--canvas-font); font-size: calc(var(--canvas-font-size) * 1.62);
   font-weight: 650; letter-spacing: -0.02em; line-height: 1.3; padding: 2px 0 4px 0; user-select: text;
 }
@@ -195,6 +195,12 @@ body.no-word-wrap .editor-textarea {
 }
 .editor-textarea::placeholder { color: var(--canvas-muted); opacity: 0.58; }
 body:not(.anim-off) .editor-textarea.custom-caret-active { caret-color: transparent; }
+.canvas-pane[data-bg="white"] .editor-textarea::selection,
+.canvas-pane[data-bg="white"] .rich-editor ::selection,
+.canvas-pane[data-bg="white"] .note-title-input::selection,
+.canvas-pane[data-bg="paper"] .editor-textarea::selection,
+.canvas-pane[data-bg="paper"] .rich-editor ::selection,
+.canvas-pane[data-bg="paper"] .note-title-input::selection { background: rgba(37, 99, 235, 0.22); }
 
 .bn-caret {
   position: absolute; top: 0; left: 0; width: 2px; height: 22px; border-radius: 2px;
@@ -386,6 +392,7 @@ body.anim-subtle .newline-soft-glow { display: none; }
   color: var(--note-text-color, var(--canvas-text)); caret-color: var(--caret-color);
   white-space: pre-wrap; word-wrap: break-word; overflow-wrap: break-word; tab-size: 4; user-select: text; -webkit-user-select: text;
 }
+.rich-editor * { caret-color: var(--caret-color); }
 .editor-stage.rich-mode .rich-editor { display: block; }
 .editor-stage.rich-mode .editor-textarea,
 .editor-stage.rich-mode .editor-mirror,

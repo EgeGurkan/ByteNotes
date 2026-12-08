@@ -310,6 +310,23 @@
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
       trashNoteByUser(n);
     });
+    // A tap/click in the empty space below the note text puts the caret at the end of the note
+    // (not at the top, where the browser leaves it when nothing under the finger can take focus)
+    $('editorScroll').addEventListener('click', (e) => {
+      const tg = e.target;
+      if (!tg || !(tg.id === 'editorScroll' || tg.id === 'editorBodyWrap' || tg.id === 'editorStage' || tg.classList.contains('editor-column'))) return;
+      if (document.body.classList.contains('note-edit-protected') || $('editorScroll').classList.contains('note-locked')) return;
+      if (!global.BN_STORAGE.getActiveNote()) return;
+      const sel = window.getSelection && window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      const rich = global.BN_RICH && global.BN_RICH.isActive() ? global.BN_RICH.element : null;
+      const box = (rich || $('noteContentInput')).getBoundingClientRect();
+      if (e.clientY < box.top) return; // above the text (title / tag bar area)
+      if (rich) { global.BN_RICH.focusEnd(); return; }
+      const ta = $('noteContentInput'), L = ta.value.length;
+      ta.focus({ preventScroll: true }); ta.setSelectionRange(L, L);
+      if (global.BN_EDITOR.keepCaretClearOfFooter) requestAnimationFrame(global.BN_EDITOR.keepCaretClearOfFooter);
+    });
     // Edit-protected note: typing, pasting and dropping into the note do nothing (with a short hint)
     const inProtectedEditor = (e) => document.body.classList.contains('note-edit-protected') &&
       !!(e.target && e.target.closest && e.target.closest('#editorScroll')) &&
@@ -4791,6 +4808,7 @@
   function initFocusVisibilitySync() {
     const trigger = () => {
       if (document.hidden) {
+        if (global.BN_STORAGE && global.BN_STORAGE.commitNoteSessions) global.BN_STORAGE.commitNoteSessions(null);
         if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
         return;
       }
@@ -4810,6 +4828,9 @@
     };
     document.addEventListener('visibilitychange', trigger);
     window.addEventListener('focus', trigger);
+    const commitOnLeave = () => { if (global.BN_STORAGE && global.BN_STORAGE.commitNoteSessions) global.BN_STORAGE.commitNoteSessions(null); };
+    window.addEventListener('pagehide', commitOnLeave);
+    window.addEventListener('beforeunload', commitOnLeave);
   }
 
   function scheduleEditSync() {
@@ -4996,8 +5017,68 @@
   }
 
   function hideMiniPopup() { $('syncPopup').classList.remove('visible'); if (popupTimer) clearTimeout(popupTimer); }
-  function openModal(id) { $(id).classList.add('open'); }
-  function closeModal(id) { $(id).classList.remove('open'); }
+  const modalPrevFocus = new Map();
+  const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  function modalFocusables(modal) {
+    return Array.from(modal.querySelectorAll(FOCUSABLE_SEL)).filter((el) => {
+      if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
+      const cs = getComputedStyle(el);
+      return cs.visibility !== 'hidden' && cs.display !== 'none' && el.getClientRects().length > 0;
+    });
+  }
+  function topmostOpenModal() {
+    const open = document.querySelectorAll('.modal-backdrop.open');
+    return open.length ? open[open.length - 1] : null;
+  }
+  // Keep Tab / Shift+Tab inside the active modal dialog (never leak focus to the background screen)
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const modal = topmostOpenModal();
+    if (!modal) return;
+    const list = modalFocusables(modal);
+    if (!list.length) { e.preventDefault(); return; }
+    const first = list[0], last = list[list.length - 1], cur = document.activeElement;
+    if (!modal.contains(cur)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && cur === first) { e.preventDefault(); last.focus(); }
+  }, true);
+
+  function openModal(id) {
+    const modal = $(id);
+    if (!modal) return;
+    const prev = document.activeElement;
+    if (prev && prev !== document.body && !modal.contains(prev)) modalPrevFocus.set(id, prev);
+    modal.classList.add('open');
+    const dlg = modal.querySelector('.modal-dialog');
+    if (dlg) {
+      if (!dlg.hasAttribute('role')) dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      if (!dlg.hasAttribute('tabindex')) dlg.setAttribute('tabindex', '-1');
+      if (!modal.contains(document.activeElement)) {
+        const list = modalFocusables(modal);
+        (list[0] || dlg).focus({ preventScroll: true });
+      }
+    }
+  }
+  function closeModal(id) {
+    const modal = $(id);
+    if (!modal) return;
+    modal.classList.remove('open');
+    const prev = modalPrevFocus.get(id);
+    modalPrevFocus.delete(id);
+    // Only return focus to keyboard-focused or input triggers, or blur so mouse-clicked buttons don't keep a ring
+    if (document.activeElement && modal.contains(document.activeElement)) {
+      if (prev && prev.isConnected && !topmostOpenModal() && (prev.tagName === 'INPUT' || prev.tagName === 'TEXTAREA' || prev.isContentEditable)) {
+        prev.focus({ preventScroll: true });
+      } else {
+        document.activeElement.blur();
+      }
+    }
+  }
 
   function openConfirmDialog({ title, body, buttons }) {
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${global.BN_SEARCH.escapeHtml(title)}</h3></div><div class="modal-body"><p style="margin:0;line-height:1.5;font-size:13.5px;">${global.BN_SEARCH.escapeHtml(body)}</p></div><div class="modal-footer" id="confirmBtns"></div></div>`;
@@ -5067,7 +5148,7 @@
       { id: 'sync', label: '☁️ ' + t('tabSync') },
       { id: 'data', label: '📦 ' + t('tabData') }
     ];
-    host.innerHTML = `<div class="modal-dialog settings-fixed"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}<div class="settings-version"><span id="settingsVersionText">${global.BN_SEARCH.escapeHtml(t('appVersionLabel', { v: parseVersion(APP_VERSION) ? APP_VERSION : 'dev' }))}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}">⟳</button></div></nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
+    host.innerHTML = `<div class="modal-dialog settings-fixed"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}<div class="settings-version"><span id="settingsVersionText">${global.BN_SEARCH.escapeHtml(t('appVersionLabel', { v: parseVersion(APP_VERSION) ? APP_VERSION : 'dev' }))}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}"><span class="ver-spin-icon">⟳</span></button></div></nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
     $('btnCloseSettings').addEventListener('click', () => { recordingHotkey = false; closeModal('settingsModal'); });
     $('btnCheckUpdate').addEventListener('click', async () => {
       const btn = $('btnCheckUpdate'), txt = $('settingsVersionText');

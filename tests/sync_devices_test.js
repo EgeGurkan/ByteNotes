@@ -421,15 +421,19 @@ function check(cond, msg) {
   web.S.selectNote(B, false); await sleep(3); await web.sync(); await sleep(3);
   check(web.has(blank2.id), 'a blank note made after the last sync is kept even when not open');
 
-  console.log('14. Version history: kept per edit session, synced in column W, conflicts keep the losing text, restore, limits');
+  console.log('14. Version history: saved on leaving a changed note (not while typing/syncing), synced in column W, conflicts keep the losing text, restore, limits');
   await syncAll([web, phone, desk]);
-  const idle = (dev, id) => { dev.note(id).updatedAt = new Date(Date.now() - 120000).toISOString(); };
-  const V = web.S.createNote({ title: 'versioned', content: 'v1 text', select: false }).id;
+  const V = web.S.createNote({ title: 'versioned', content: 'v1 text', select: true }).id;
   await sleep(3); await syncAll([web, phone, desk]);
-  idle(web, V); web.edit(V, 'v2 text'); await sleep(3);
-  check((web.note(V).versions || []).some((v) => v.content === 'v1 text'), 'starting to edit after a pause keeps the earlier text as a version');
+  web.edit(V, 'v2 text'); await sleep(3);
+  await web.sync(); // periodic 5s sync while still editing must NOT add a version
+  check((web.note(V).versions || []).length === 0, 'editing and syncing while still in the note does not add a version yet');
   web.edit(V, 'v2 text more'); await sleep(3);
-  check(web.note(V).versions.filter((v) => v.content.startsWith('v2')).length === 0, 'continuous typing does not add a version per keystroke');
+  check((web.note(V).versions || []).length === 0, 'continuous typing does not add a version per keystroke');
+  // Leaving the note saves its pre-edit state ('v1 text') as a version
+  web.S.openCalendar();
+  check((web.note(V).versions || []).some((v) => v.content === 'v1 text'), 'leaving a changed note saves the pre-edit text as a version');
+  check(web.note(V).versions.filter((v) => v.content.startsWith('v2')).length === 0, 'intermediate keystrokes are not saved as versions');
   await syncAll([web, phone, desk]);
   const rowV = sheetRows.find((r) => r[0] === V);
   check(rowV.length === 23 && JSON.parse(rowV[22]).id === V && JSON.parse(rowV[22]).v.some((x) => x.c === 'v1 text'), 'versions_json (column W) carries the note id and the version');
@@ -461,7 +465,7 @@ function check(cond, msg) {
   const writesBefore = sheetWrites; await syncAll([web, phone, desk]);
   check(sheetWrites === writesBefore, 'versions do not cause repeated sheet writes');
   // Locking a note with a password removes its readable versions
-  idle(web, V); web.edit(V, 'BNENC1:c2FsdA==:210000:aXY=:Y3Q='); await sleep(3);
+  web.edit(V, 'BNENC1:c2FsdA==:210000:aXY=:Y3Q='); await sleep(3);
   check((web.note(V).versions || []).length === 0, 'a password-locked note keeps no readable versions');
   await syncAll([web, phone, desk]);
   check((phone.note(V).versions || []).every((v) => v.content.startsWith('BNENC1:')), 'other devices drop the readable versions too');

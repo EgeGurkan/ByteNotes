@@ -116,6 +116,7 @@
    ========================================================================== */
 
 .canvas-pane[data-bg="white"] {
+  color-scheme: light;
   --canvas-bg: #ffffff;
   --canvas-text: #1b1f24;
   --canvas-muted: rgba(27, 31, 36, 0.44);
@@ -125,6 +126,7 @@
 }
 
 .canvas-pane[data-bg="paper"] {
+  color-scheme: light;
   --canvas-bg: #faf6ee;
   --canvas-text: #2a241d;
   --canvas-muted: rgba(58, 48, 36, 0.48);
@@ -138,6 +140,7 @@
 }
 
 .canvas-pane[data-bg="acrylic"] {
+  color-scheme: dark;
   --canvas-bg: rgba(255, 255, 255, 0.14);
   --canvas-text: #f3f6fb;
   --canvas-muted: rgba(235, 242, 252, 0.58);
@@ -150,6 +153,7 @@
 }
 
 [data-theme="light"] .canvas-pane[data-bg="acrylic"] {
+  color-scheme: light;
   --canvas-bg: rgba(255, 255, 255, 0.72);
   --canvas-text: #111827;
   --canvas-muted: rgba(17, 24, 39, 0.62);

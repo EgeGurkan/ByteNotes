@@ -930,3 +930,12 @@ body.is-desktop .app-shell.sidebar-collapsed .sidebar { border-radius: var(--pan
 /* Coloured note rows used 10 px while every other row uses 8 px */
 .note-item[data-color] { border-radius: 8px; }
 .folder-header[data-color] { border-radius: 7px; }
+
+/* Cross-platform focus & touch polish: never leave a dark click-outline or sticky mobile hover box */
+button, [role="button"], .icon-btn, .topbar-btn, .chip-btn, .bn-btn, .modal-dialog { -webkit-tap-highlight-color: transparent; }
+button:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible), .modal-dialog:focus { outline: none; }
+.icon-btn:focus-visible, .topbar-btn:focus-visible, .chip-btn:focus-visible, .bn-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (hover: none), (pointer: coarse) {
+  .icon-btn:hover, .topbar-btn:hover, .chip-btn:hover { background: transparent; }
+  .icon-btn:hover { color: var(--sidebar-muted); }
+}

@@ -230,6 +230,13 @@
     document.addEventListener('selectionchange', () => {
       if (document.activeElement === textarea) updateCaretPosition();
     });
+    // Drag-selecting and releasing outside the textarea: re-sync custom/native caret once the browser finishes collapsing/updating selection
+    document.addEventListener('mouseup', () => {
+      if (document.activeElement === textarea) requestAnimationFrame(updateCaretPosition);
+    });
+    document.addEventListener('pointerup', () => {
+      if (document.activeElement === textarea) requestAnimationFrame(updateCaretPosition);
+    });
     textarea.addEventListener('focus', () => { updateCaretPosition(); });
     textarea.addEventListener('blur', () => {
       textarea.classList.remove('custom-caret-active');
@@ -588,8 +595,13 @@
       caretEl.classList.remove('visible');
       return;
     }
-    textarea.classList.add('custom-caret-active');
     const coords = measureCaretCoords(textarea.selectionEnd || 0);
+    if (!isFinite(coords.x) || !isFinite(coords.y) || !isFinite(coords.lh)) {
+      textarea.classList.remove('custom-caret-active');
+      caretEl.classList.remove('visible');
+      return;
+    }
+    textarea.classList.add('custom-caret-active');
     const fontSize = parseFloat(getComputedStyle(textarea).fontSize) || 16;
     const h = Math.round(fontSize * 1.32);
     caretEl.style.height = h + 'px';
@@ -1098,8 +1110,19 @@
   }
 
   // richSrc: optional {content, richHtml, richFor} (a decrypted locked note); defaults to the note itself
+  let loadedNoteId = null;
   function loadValue(content, query, note, richSrc) {
-    textarea.value = content || ''; currentQuery = query || ''; activeMatchIdx = 0; lastValueLength = textarea.value.length;
+    // Reloading the note the user is typing in (background sync): keep the caret, never jump to the top
+    const sameNote = !!(note && note.id === loadedNoteId);
+    loadedNoteId = note ? note.id : null;
+    const keepSel = sameNote && document.activeElement === textarea;
+    const selA = textarea.selectionStart, selB = textarea.selectionEnd;
+    const nextVal = content || '';
+    if (textarea.value !== nextVal) {
+      textarea.value = nextVal;
+      if (keepSel) { const L = nextVal.length; textarea.setSelectionRange(Math.min(selA, L), Math.min(selB, L)); }
+    }
+    currentQuery = query || ''; activeMatchIdx = 0; lastValueLength = textarea.value.length;
     activeCodeLang = detectCodeLang(note, content);
     const rs = richSrc || note;
     if (global.BN_RICH) {

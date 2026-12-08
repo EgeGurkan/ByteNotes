@@ -319,10 +319,34 @@
     return tops.map((t, i) => Math.max(0, (i + 1 < tops.length ? tops[i + 1] : bottom) - t));
   }
 
+  // Caret as a character offset in the editor text (survives an innerHTML reload)
+  function caretTextOffset() {
+    const r = selectionInRich(); if (!r) return null;
+    const pre = document.createRange(); pre.selectNodeContents(el); pre.setEnd(r.endContainer, r.endOffset);
+    return pre.toString().length;
+  }
+  function placeCaretAtTextOffset(off) {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let n, left = off, last = null;
+    while ((n = w.nextNode())) {
+      last = n;
+      if (left <= n.nodeValue.length) { const r = document.createRange(); r.setStart(n, left); r.collapse(true); const s = document.getSelection(); s.removeAllRanges(); s.addRange(r); return; }
+      left -= n.nodeValue.length;
+    }
+    const r = document.createRange();
+    if (last) r.setStart(last, last.nodeValue.length); else r.selectNodeContents(el);
+    r.collapse(false); const s = document.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
   function show(html) {
+    const clean = sanitize(html);
+    const focused = active && document.activeElement === el;
+    // Same text re-shown (e.g. after a background sync) while the user is in it: keep the caret where it is
+    if (focused && clean === el.innerHTML) { lastEmitHtml = clean; return; }
+    const caretOff = focused ? caretTextOffset() : null;
     active = true;
-    el.innerHTML = sanitize(html);
+    el.innerHTML = clean;
     lastEmitHtml = el.innerHTML;
+    if (caretOff != null) placeCaretAtTextOffset(caretOff);
     stage.classList.add('rich-mode'); if (bodyWrap) bodyWrap.classList.add('rich-mode');
     refreshGutter();
   }
