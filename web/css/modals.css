@@ -46,6 +46,21 @@
   max-width: calc(100vw - 32px);
   height: 600px;
   max-height: calc(100vh - 36px);
+  animation: none;
+}
+#settingsModal.modal-backdrop.open {
+  animation: none;
+}
+body.is-android .modal-backdrop,
+body.compact-ui .modal-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body.is-android .modal-backdrop.open,
+body.compact-ui .modal-backdrop.open,
+body.is-android .modal-dialog,
+body.compact-ui .modal-dialog {
+  animation: none;
 }
 
 @keyframes bnModalIn {
