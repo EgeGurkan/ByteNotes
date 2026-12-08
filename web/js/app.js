@@ -171,12 +171,16 @@
       if (clean !== v) el.value = clean;
     }, true);
     // Provider badges switch from "GoogleDrive"/"Notion"… to the short "Sync" label 30 s after launch
-    // (labels are swapped in place, so a focused tag/search input is never re-rendered)
+    // (labels are swapped in place, so a focused tag/search input is never re-rendered).
+    // In the sidebar, sync-service badges are omitted (only Local, Shared, and user tags appear).
     setTimeout(function relabelServiceBadges() {
       try {
         document.querySelectorAll('.note-item[data-note-id] .origin-badge').forEach((el) => {
           const n = global.BN_STORAGE.getNoteById(el.closest('[data-note-id]').getAttribute('data-note-id'));
-          if (n) el.textContent = originBadge(n).label;
+          if (!n) return;
+          const b = originBadge(n);
+          if (!b.showInSidebar) el.remove();
+          else el.textContent = b.label;
         });
         const pill = document.querySelector('#noteTagBar .origin-pill');
         const active = global.BN_STORAGE.getActiveNote();
@@ -1482,9 +1486,13 @@
         (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
         `</div>`;
     }
+    const originBadgeHtml = badge.showInSidebar
+      ? `<span class="origin-badge ${badge.cls}" title="${escB(badge.title)}">${escB(badge.label)}</span>`
+      : '';
+    const metaHtml = (note.pinned ? '<span class="pin-dot">★</span>' : '') + originBadgeHtml + customTags;
     return `<div class="note-item ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
       `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span>${locked ? '<span class="note-lock-mark" aria-hidden="true">🔒</span>' : ''}</span>` +
-      `<span class="note-item-meta">${note.pinned ? '<span class="pin-dot">★</span>' : ''}<span class="origin-badge ${badge.cls}" title="${escB(badge.title)}">${escB(badge.label)}</span>${customTags}</span></div>` +
+      `${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` +
       `${snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : ''}</div>`;
   }
 
@@ -2889,15 +2897,17 @@
   function originBadge(note) {
     const svc = noteServiceTag(note);
     if (svc) {
-      const cls = svc.provider === 'local' ? 'local' : (svc.provider === 'shared' ? 'cloud shared' : 'cloud');
-      return { label: serviceTagLabel(svc), title: svc.provider === 'shared' ? t('sharedTagLabel') : svc.tag, cls, svc };
+      const isLocal = svc.provider === 'local';
+      const isShared = svc.provider === 'shared';
+      const cls = isLocal ? 'local' : (isShared ? 'cloud shared' : 'cloud');
+      return { label: serviceTagLabel(svc), title: isShared ? t('sharedTagLabel') : svc.tag, cls, svc, showInSidebar: isLocal || isShared };
     }
     // Notes without a service tag (e.g. cloud notes synced in from another device) show where they live;
     // provider names settle to "Sync" after 30 s here too.
     const origin = global.BN_STORAGE.getOriginLabel(note);
     const isLocalOrigin = origin === 'Local';
     const label = (!isLocalOrigin && origin && Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS) ? 'Sync' : origin;
-    return { label, title: origin, cls: isLocalOrigin ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '', svc: null };
+    return { label, title: origin, cls: isLocalOrigin ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '', svc: null, showInSidebar: isLocalOrigin };
   }
   function applyServiceTagBinding(note, tagName) {
     const match = findServiceTag(tagName);
