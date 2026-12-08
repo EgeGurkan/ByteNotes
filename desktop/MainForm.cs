@@ -45,12 +45,16 @@ public sealed class MainForm : Form
 
     private readonly string _appDataRoot;
     private readonly string _settingsFile;
+    private readonly string _windowStateFile;
     private readonly string _tempDir;
     private readonly string _syncCacheDir;
     private readonly string _notesDir;
     private readonly string _xlsxFile;
     private readonly string _mediaDir;
     private readonly string _attachmentsDir;
+    private Rectangle _lastNormalBounds = new(0, 0, 1080, 720);
+    private bool _windowStateReady;
+    private System.Windows.Forms.Timer? _windowStateSaveTimer;
     private bool _trayEnabled = true;
     private string _closeBehavior = "tray";      // "tray" | "exit"
     private string _minimizeBehavior = "taskbar"; // "taskbar" | "tray"
@@ -75,6 +79,7 @@ public sealed class MainForm : Form
 
         _appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ByteNotes");
         _settingsFile = Path.Combine(_appDataRoot, "Settings.json");
+        _windowStateFile = Path.Combine(_appDataRoot, "WindowState.json");
         _tempDir = Path.Combine(_appDataRoot, "Temp");
         // 3.7.2: synced and shared notes are cached for good (shown at once on start, then synced);
         // the cache is removed only on sign-out, "switch to local without keeping" and reset.
@@ -84,6 +89,7 @@ public sealed class MainForm : Form
         _mediaDir = Path.Combine(_notesDir, "Media");
         _attachmentsDir = Path.Combine(_notesDir, "Attachments");
         EnsureAppDataDirs();
+        RestoreWindowState();
         try
         {
             // Older versions kept the cache in Temp\sync_display_cache (deleted on exit): move a leftover one over
@@ -127,6 +133,10 @@ public sealed class MainForm : Form
         Controls.Add(_webView);
 
         Load += async (_, _) => await InitializeAsync();
+        Shown += (_, _) => { _windowStateReady = true; if (WindowState == FormWindowState.Normal) _lastNormalBounds = Bounds; };
+        LocationChanged += (_, _) => TrackAndScheduleWindowStateSave();
+        SizeChanged += (_, _) => TrackAndScheduleWindowStateSave();
+        ResizeEnd += (_, _) => SaveWindowState();
         FormClosing += OnFormClosing;
         if (_startHiddenInTray)
         {
@@ -142,6 +152,103 @@ public sealed class MainForm : Form
         Directory.CreateDirectory(_notesDir);
         Directory.CreateDirectory(_mediaDir);
         Directory.CreateDirectory(_attachmentsDir);
+    }
+
+    private void RestoreWindowState()
+    {
+        try
+        {
+            if (!File.Exists(_windowStateFile)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(_windowStateFile, Encoding.UTF8));
+            var root = doc.RootElement;
+            int w = root.TryGetProperty("width", out var wp) && wp.TryGetInt32(out var wi) ? wi : 1080;
+            int h = root.TryGetProperty("height", out var hp) && hp.TryGetInt32(out var hi) ? hi : 720;
+            int xi = 0, yi = 0;
+            bool hasPos = root.TryGetProperty("x", out var xp) && xp.TryGetInt32(out xi)
+                && root.TryGetProperty("y", out var yp) && yp.TryGetInt32(out yi);
+            bool maximized = root.TryGetProperty("maximized", out var mp) && mp.ValueKind == JsonValueKind.True;
+
+            w = Math.Max(MinimumSize.Width, w);
+            h = Math.Max(MinimumSize.Height, h);
+
+            if (hasPos)
+            {
+                var rect = new Rectangle(xi, yi, w, h);
+                bool visibleOnAnyScreen = Screen.AllScreens.Any(s =>
+                {
+                    var inter = Rectangle.Intersect(s.WorkingArea, rect);
+                    return inter.Width >= 80 && inter.Height >= 50;
+                });
+                if (visibleOnAnyScreen)
+                {
+                    StartPosition = FormStartPosition.Manual;
+                    Bounds = rect;
+                    _lastNormalBounds = rect;
+                }
+                else
+                {
+                    var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+                    Size = new Size(Math.Min(w, wa.Width), Math.Min(h, wa.Height));
+                    StartPosition = FormStartPosition.CenterScreen;
+                    _lastNormalBounds = new Rectangle(Location, Size);
+                }
+            }
+            else
+            {
+                var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+                Size = new Size(Math.Min(w, wa.Width), Math.Min(h, wa.Height));
+                _lastNormalBounds = new Rectangle(Location, Size);
+            }
+
+            if (maximized) WindowState = FormWindowState.Maximized;
+        }
+        catch { }
+    }
+
+    private void TrackAndScheduleWindowStateSave()
+    {
+        if (!_windowStateReady || !Visible) return;
+        if (WindowState == FormWindowState.Normal && Width >= MinimumSize.Width && Height >= MinimumSize.Height)
+            _lastNormalBounds = Bounds;
+        if (WindowState == FormWindowState.Minimized) return;
+
+        if (_windowStateSaveTimer == null)
+        {
+            _windowStateSaveTimer = new System.Windows.Forms.Timer { Interval = 350 };
+            _windowStateSaveTimer.Tick += (_, _) =>
+            {
+                _windowStateSaveTimer?.Stop();
+                SaveWindowState();
+            };
+        }
+        _windowStateSaveTimer.Stop();
+        _windowStateSaveTimer.Start();
+    }
+
+    private void SaveWindowState()
+    {
+        try
+        {
+            if (!_windowStateReady) return;
+            if (WindowState == FormWindowState.Normal && Width >= MinimumSize.Width && Height >= MinimumSize.Height)
+                _lastNormalBounds = Bounds;
+            var rect = _lastNormalBounds.Width >= MinimumSize.Width && _lastNormalBounds.Height >= MinimumSize.Height
+                ? _lastNormalBounds
+                : Bounds;
+            if (rect.Width < MinimumSize.Width || rect.Height < MinimumSize.Height) return;
+            var payload = JsonSerializer.Serialize(new
+            {
+                x = rect.X,
+                y = rect.Y,
+                width = rect.Width,
+                height = rect.Height,
+                maximized = WindowState == FormWindowState.Maximized
+            });
+            var tmp = _windowStateFile + ".tmp";
+            File.WriteAllText(tmp, payload, Encoding.UTF8);
+            File.Move(tmp, _windowStateFile, overwrite: true);
+        }
+        catch { }
     }
 
     protected override void SetVisibleCore(bool value)
@@ -460,6 +567,7 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
+        SaveWindowState();
         if (!_forceExit && _closeBehavior == "tray" && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
@@ -486,6 +594,8 @@ public sealed class MainForm : Form
             fallback.Start();
             return;
         }
+        _windowStateSaveTimer?.Stop();
+        _windowStateSaveTimer?.Dispose();
         _pipeCts.Cancel();
         if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
         _trayIcon.Visible = false;
@@ -824,6 +934,7 @@ public sealed class MainForm : Form
                     RemoveStartupRegistry();
                     ClearSyncTempCache();
                     try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
+                    try { if (File.Exists(_windowStateFile)) File.Delete(_windowStateFile); } catch { }
                     try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }
                     try { _widgets?.CloseAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
                     try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
@@ -867,7 +978,7 @@ public sealed class MainForm : Form
                         if (_minimizeBehavior == "tray") { _trayIcon.Visible = true; Hide(); }
                         else WindowState = FormWindowState.Minimized;
                     }
-                    else if (cmd == "maximize") WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                    else if (cmd == "maximize") { WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized; SaveWindowState(); }
                     else if (cmd == "close")
                     {
                         if (_closeBehavior == "exit") { _forceExit = true; }

@@ -154,7 +154,7 @@
         global.BN_SET_SAFE_INSETS(ins.top || 0, ins.bottom || 0, ins.left || 0, ins.right || 0);
       } catch (_) {}
     }
-    if ((global.BN_BRIDGE.isAndroid || window.innerWidth <= 768) && !launchedViaWidgetNote) {
+    if ((global.BN_BRIDGE.isAndroid || (!global.BN_BRIDGE.isDesktop && window.innerWidth <= 768)) && !launchedViaWidgetNote) {
       state.sidebarCollapsed = false;
     }
     initSidebarHoverPeek();
@@ -713,7 +713,7 @@
         document.body.classList.remove('resizing-sidebar');
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
-        global.BN_STORAGE.persist();
+        global.BN_STORAGE.persist(true);
         global.BN_EDITOR.autoResize(); global.BN_EDITOR.updateCaretPosition();
       };
       window.addEventListener('mousemove', onMove);
@@ -1174,7 +1174,7 @@
     $('btnWinClose').title = t('winClose');
     $('btnWinMax').title = t('winMax');
     $('btnWinMin').title = t('winMin');
-    updateSyncStatusUI(); updateCanvasChips(); updateCanvasDates(); updateWebCookieBanner();
+    updateSyncStatusUI(); updateCanvasChips(); updateCanvasDates(); updateWebCookieBanner(); renderInlineTagBar();
     global.BN_BRIDGE.updateTrayLocale({ showHide: t('trayShowHide'), newNote: t('trayNewNote'), syncNow: t('traySyncNow'), settings: t('traySettings'), exit: t('trayExit') });
   }
 
@@ -1198,7 +1198,7 @@
     const state = global.BN_STORAGE.getState();
     state.sidebarCollapsed = !state.sidebarCollapsed;
     shell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
-    global.BN_STORAGE.persist();
+    global.BN_STORAGE.persist(true);
     syncAndroidStatusBarPolarity();
     updateTopbarCompaction();
     updateTopbarTitleBounds();
@@ -2892,7 +2892,7 @@
     if (!svc) return '';
     if (svc.provider === 'local') return svc.tag;
     if (svc.provider === 'shared') return t('sharedTagLabel');
-    return (Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS) ? 'Sync' : svc.tag;
+    return (Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS) ? t('syncTagLabel') : svc.tag;
   }
   function originBadge(note) {
     const svc = noteServiceTag(note);
@@ -2903,10 +2903,10 @@
       return { label: serviceTagLabel(svc), title: isShared ? t('sharedTagLabel') : svc.tag, cls, svc, showInSidebar: isLocal || isShared };
     }
     // Notes without a service tag (e.g. cloud notes synced in from another device) show where they live;
-    // provider names settle to "Sync" after 30 s here too.
+    // provider names settle to "Sync" / "Senkron" after 30 s here too.
     const origin = global.BN_STORAGE.getOriginLabel(note);
     const isLocalOrigin = origin === 'Local';
-    const label = (!isLocalOrigin && origin && Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS) ? 'Sync' : origin;
+    const label = (!isLocalOrigin && origin && Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS) ? t('syncTagLabel') : origin;
     return { label, title: origin, cls: isLocalOrigin ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '', svc: null, showInSidebar: isLocalOrigin };
   }
   function applyServiceTagBinding(note, tagName) {
