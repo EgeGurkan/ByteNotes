@@ -59,10 +59,17 @@
   --hl-bg: rgba(250, 204, 21, 0.36);
   --hl-active-bg: rgba(249, 115, 22, 0.48);
   --hl-border: rgba(234, 179, 8, 0.72);
+  /* High-contrast RGBA I-beam cursors prevent Windows/WebView2 XOR cursor from turning white on light backgrounds */
+  --cursor-ibeam-dark: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'16'%20height%3D'20'%20viewBox%3D'0%200%2016%2020'%3E%3Cpath%20d%3D'M5%202h6M5%2018h6M8%202v16'%20stroke%3D'%23ffffff'%20stroke-width%3D'3.2'%20stroke-linecap%3D'square'%20fill%3D'none'%2F%3E%3Cpath%20d%3D'M5%202h6M5%2018h6M8%202v16'%20stroke%3D'%23111827'%20stroke-width%3D'1.5'%20stroke-linecap%3D'square'%20fill%3D'none'%2F%3E%3C%2Fsvg%3E") 8 10, text;
+  --cursor-ibeam-light: url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20width%3D'16'%20height%3D'20'%20viewBox%3D'0%200%2016%2020'%3E%3Cpath%20d%3D'M5%202h6M5%2018h6M8%202v16'%20stroke%3D'%230f172a'%20stroke-width%3D'3.2'%20stroke-linecap%3D'square'%20fill%3D'none'%2F%3E%3Cpath%20d%3D'M5%202h6M5%2018h6M8%202v16'%20stroke%3D'%23f8fafc'%20stroke-width%3D'1.5'%20stroke-linecap%3D'square'%20fill%3D'none'%2F%3E%3C%2Fsvg%3E") 8 10, text;
+  --cursor-ibeam: var(--cursor-ibeam-light);
+  color-scheme: dark;
 }
 
 /* Light App Theme */
 [data-theme="light"] {
+  color-scheme: light;
+  --cursor-ibeam: var(--cursor-ibeam-dark);
   --shell-bg: rgba(240, 244, 250, 0.84);
   --shell-bg-solid: #eef2f7;
   --shell-border: rgba(15, 23, 42, 0.14);
@@ -117,6 +124,7 @@
 
 .canvas-pane[data-bg="white"] {
   color-scheme: light;
+  --cursor-ibeam: var(--cursor-ibeam-dark);
   --canvas-bg: #ffffff;
   --canvas-text: #1b1f24;
   --canvas-muted: rgba(27, 31, 36, 0.44);
@@ -127,6 +135,7 @@
 
 .canvas-pane[data-bg="paper"] {
   color-scheme: light;
+  --cursor-ibeam: var(--cursor-ibeam-dark);
   --canvas-bg: #faf6ee;
   --canvas-text: #2a241d;
   --canvas-muted: rgba(58, 48, 36, 0.48);
@@ -141,6 +150,7 @@
 
 .canvas-pane[data-bg="acrylic"] {
   color-scheme: dark;
+  --cursor-ibeam: var(--cursor-ibeam-light);
   --canvas-bg: rgba(255, 255, 255, 0.14);
   --canvas-text: #f3f6fb;
   --canvas-muted: rgba(235, 242, 252, 0.58);
@@ -154,6 +164,7 @@
 
 [data-theme="light"] .canvas-pane[data-bg="acrylic"] {
   color-scheme: light;
+  --cursor-ibeam: var(--cursor-ibeam-dark);
   --canvas-bg: rgba(255, 255, 255, 0.72);
   --canvas-text: #111827;
   --canvas-muted: rgba(17, 24, 39, 0.62);
@@ -193,6 +204,8 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
 }
 
 .canvas-pane[data-bg="black"] {
+  color-scheme: dark;
+  --cursor-ibeam: var(--cursor-ibeam-light);
   --canvas-bg: #050608;
   --canvas-text: #e8edf4;
   --canvas-muted: rgba(206, 216, 230, 0.44);
@@ -240,6 +253,8 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
 }
 
 .canvas-pane[data-bg="custom"] {
+  color-scheme: dark;
+  --cursor-ibeam: var(--cursor-ibeam-light);
   --canvas-bg: #0f141c;
   --canvas-text: #f3f6fb;
   --canvas-muted: rgba(235, 242, 252, 0.68);
@@ -252,6 +267,8 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
   background: linear-gradient(180deg, rgba(10, 14, 22, 0.22), rgba(10, 14, 22, 0.34));
 }
 [data-theme="light"] .canvas-pane[data-bg="custom"] {
+  color-scheme: light;
+  --cursor-ibeam: var(--cursor-ibeam-dark);
   --canvas-bg: #f8fafc;
   --canvas-text: #111827;
   --canvas-muted: rgba(17, 24, 39, 0.68);
@@ -264,6 +281,8 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
 }
 
 .canvas-pane[data-bg="seasonal"] {
+  color-scheme: dark;
+  --cursor-ibeam: var(--cursor-ibeam-light);
   --canvas-bg: #161f2d;
   --canvas-text: #f4f7fb;
   --canvas-muted: rgba(232, 240, 250, 0.68);
@@ -276,6 +295,8 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
   background: radial-gradient(ellipse 80% 75% at 50% 48%, rgba(12, 18, 28, 0.24), rgba(10, 14, 22, 0.38));
 }
 [data-theme="light"] .canvas-pane[data-bg="seasonal"] {
+  color-scheme: light;
+  --cursor-ibeam: var(--cursor-ibeam-dark);
   --canvas-bg: #eef4fa;
   --canvas-text: #14202e;
   --canvas-muted: rgba(20, 32, 46, 0.66);
@@ -288,6 +309,8 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
 }
 
 .canvas-pane[data-bg="matrix"] {
+  color-scheme: dark;
+  --cursor-ibeam: var(--cursor-ibeam-light);
   --canvas-bg: #040a07;
   --canvas-text: #d8f8e6;
   --canvas-muted: rgba(134, 239, 172, 0.60);
@@ -311,4 +334,16 @@ body.anim-off * {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
+}
+
+/* Always use the high-contrast RGBA I-beam cursor on editable text fields */
+input[type="text"],
+input[type="search"],
+input[type="password"],
+input[type="url"],
+input[type="email"],
+input:not([type]),
+textarea,
+[contenteditable="true"] {
+  cursor: var(--cursor-ibeam, text);
 }
