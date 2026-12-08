@@ -899,3 +899,34 @@ body.anim-off .rem-nudge { animation: bnRemGlow 3s linear; }
   55% { background-color: rgba(239, 68, 68, 0.20); box-shadow: inset 0 0 18px 0 rgba(239, 68, 68, 0.22), 0 0 14px 0 rgba(239, 68, 68, 0.28); }
   100% { box-shadow: inset 0 0 0 0 rgba(239, 68, 68, 0), 0 0 0 0 rgba(239, 68, 68, 0); }
 }
+
+/* ==========================================================================
+   3.7.5 Concentric corners & optically balanced pills
+   Rule: an element nested inside a rounded box, at distance d from its edge, uses radius (outer - d), so both
+   curves share one centre and the gap stays even around the corner. Pills with an icon at one end keep that
+   icon concentric with the end cap (same space on all sides); the plain-text end gets the cap's lost area back.
+   ========================================================================== */
+:root { --win-r: 8px; --shell-gap: 8px; }
+/* Windows app: the window itself has 8 px corners (Windows 11) and the note pane sits 8 px inside it.
+   A 14 px pane corner inside an 8 px window corner pinched the light gap at the corners; the pane now
+   follows the window curve (outer 8 − gap 8, kept slightly soft). */
+body.is-desktop { --pane-r: max(5px, calc(var(--win-r) - var(--shell-gap))); }
+body.is-desktop .canvas-pane { border-radius: var(--pane-r); }
+body.is-desktop .app-shell.sidebar-collapsed .canvas-pane { border-radius: 0; }
+body.is-desktop .app-shell.sidebar-collapsed .sidebar { border-radius: var(--pane-r); }
+
+/* Tag pills in the editor: the × sits in a circle concentric with the pill's right end */
+.note-tag-pill:has(> button) { padding-right: 2px; }
+.note-tag-pill > button {
+  width: 15px; height: 15px; padding: 0; margin-left: 1px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+}
+.note-tag-pill > button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+
+/* Sync status ("● Local"): a real pill; the dot is centred in the left end cap, the text end gets the
+   optical compensation r × (1 − π/4) ≈ 2 px so both ends look equally spaced */
+.sync-status-pill { border-radius: 999px; padding: 3px 10px 3px 8px; }
+
+/* Coloured note rows used 10 px while every other row uses 8 px */
+.note-item[data-color] { border-radius: 8px; }
+.folder-header[data-color] { border-radius: 7px; }
