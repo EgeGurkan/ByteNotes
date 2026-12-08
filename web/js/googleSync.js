@@ -506,6 +506,10 @@
       state.google.accessToken = res.access_token;
       state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
       global.BN_STORAGE.persist(true);
+      if (typeof global.BN_BRIDGE.showNotification === 'function') {
+        const isTr = global.BN_I18N && typeof global.BN_I18N.getLanguage === 'function' && global.BN_I18N.getLanguage() === 'tr';
+        global.BN_BRIDGE.showNotification('Byte Notes', isTr ? 'Giriş başarılı' : 'Sign-in successful');
+      }
       await fetchUserProfile();
       return { ok: true };
     }

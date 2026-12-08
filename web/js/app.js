@@ -190,6 +190,9 @@
     await verifyPersistedLocalFilesOnStartup();
     renderSidebar();
     loadActiveNoteIntoEditor(false);
+    const finishBoot = () => document.documentElement.classList.remove('bn-booting');
+    requestAnimationFrame(() => requestAnimationFrame(finishBoot));
+    setTimeout(finishBoot, 120);
     restartPeriodicSync();
     updateSyncStatusUI();
     setInterval(() => updateSyncStatusUI(), 30000);
@@ -225,8 +228,19 @@
         }
       });
     }
-    if (state.mode === 'sync' && state.google && state.google.accessToken) {
-      runFullSync(false, { force: true });
+    if (state.mode === 'sync' && state.google) {
+      if (state.google.accessToken) {
+        runFullSync(false, { force: true });
+      } else if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.canSilentRefresh === 'function' && global.BN_GOOGLE_SYNC.canSilentRefresh()) {
+        global.BN_GOOGLE_SYNC.refreshAccessToken().then((ok) => {
+          if (ok) {
+            bgSyncAuthPaused = false;
+            updateSyncStatusUI();
+            restartPeriodicSync();
+            runFullSync(false, { force: true });
+          }
+        });
+      }
     }
     if (webOAuthErr) {
       showMiniPopup(t('syncFailedTitle'), webOAuthErr.message || String(webOAuthErr), 'error');
@@ -5469,8 +5483,9 @@
         </div>`
       : `<div style="display:flex;flex-direction:column;gap:8px;">
           <div class="setting-desc">${isPureWebMode ? t('obGoogleHintWeb') : t('obGoogleHintNative')}</div>
-          <div class="setting-row"><input id="syncClientIdInput" class="bn-input mono" style="flex:1;" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="${t('obGoogleClientId')}" value="${global.BN_SEARCH.escapeHtml(g.clientId || '')}" /><button type="button" class="bn-btn sm" id="btnSyncImportOAuthJson">${t('oauthImportJsonBtn')}</button><input id="syncOAuthJsonFileInput" type="file" accept=".json,application/json" style="display:none;" /><button type="button" class="bn-btn primary sm" id="btnGoogleSignIn">${t('accountGoogleCta')}</button></div>
+          <input id="syncClientIdInput" class="bn-input mono" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="${t('obGoogleClientId')}" value="${global.BN_SEARCH.escapeHtml(g.clientId || '')}" />
           ${isPureWebMode ? '' : `<input id="syncClientSecretInput" class="bn-input mono" type="password" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="${t('obGoogleClientSecret')}" value="${global.BN_SEARCH.escapeHtml(g.clientSecret || '')}" />`}
+          <div class="setting-row" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;"><button type="button" class="bn-btn sm" id="btnSyncImportOAuthJson">${t('oauthImportJsonBtn')}</button><input id="syncOAuthJsonFileInput" type="file" accept=".json,application/json" style="display:none;" /><button type="button" class="bn-btn primary sm" id="btnGoogleSignIn">${t('accountGoogleCta')}</button></div>
           <div id="syncOAuthWarn" class="setting-desc" style="color:var(--danger);"></div>
           ${webOrigin ? `<div><div class="setting-desc" style="margin-bottom:4px;">${t('accountOriginLabel')}</div><div class="uri-copy-row"><input id="liveOriginUriInput" class="bn-input mono" readonly value="${global.BN_SEARCH.escapeHtml(webOrigin)}" /><button type="button" class="bn-btn sm" id="btnCopyOriginUri">${t('accountCopyUri')}</button></div></div>` : ''}
           <div><div class="setting-desc" style="margin-bottom:4px;">${t('accountRedirectLabel')}</div><div class="uri-copy-row"><input id="liveRedirectUriInput" class="bn-input mono" readonly value="${global.BN_SEARCH.escapeHtml(liveUri)}" /><button type="button" class="bn-btn sm" id="btnCopyRedirectUri">${t('accountCopyUri')}</button></div></div>

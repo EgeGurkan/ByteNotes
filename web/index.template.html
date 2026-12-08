@@ -7,6 +7,28 @@
   <title>Byte Notes</title>
   <!-- INLINE_FAVICON -->
   <!-- INLINE_CSS -->
+  <script>
+    (function () {
+      var r = document.documentElement;
+      r.classList.add('bn-booting');
+      var theme = 'system', bg = 'white';
+      try {
+        var raw = localStorage.getItem('bytenotes_state_v1');
+        if (raw) {
+          var st = JSON.parse(raw);
+          if (st && st.settings) {
+            if (st.settings.theme) theme = st.settings.theme;
+            if (st.settings.globalStyle && st.settings.globalStyle.bgStyle) bg = st.settings.globalStyle.bgStyle;
+          }
+        }
+      } catch (_) {}
+      var resolved = theme === 'system'
+        ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+        : (theme || 'dark');
+      r.setAttribute('data-theme', resolved);
+      window.__BN_BOOT_BG = bg || 'white';
+    })();
+  </script>
 </head>
 <body class="anim-full">
   <div class="ambient-backdrop" aria-hidden="true"></div>
@@ -110,7 +132,8 @@
 
     <!-- Main Minimalist Writing Canvas -->
     <main class="canvas-wrap">
-      <section id="canvasPane" class="canvas-pane" data-bg="acrylic">
+      <section id="canvasPane" class="canvas-pane" data-bg="white">
+        <script>(function(){if(window.__BN_BOOT_BG){var p=document.getElementById('canvasPane');if(p)p.setAttribute('data-bg',window.__BN_BOOT_BG);}})();</script>
         <div id="canvasBgLayer" class="canvas-bg-layer" aria-hidden="true">
           <div id="canvasCustomBgImg" class="canvas-custom-bg-img"></div>
           <canvas id="canvasAnimBg" class="canvas-anim-bg"></canvas>

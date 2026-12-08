@@ -1,10 +1,14 @@
 package com.bytenotes.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -56,6 +60,8 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -65,6 +71,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 public class MainActivity extends AppCompatActivity {
 
     private static final String OAUTH_PREFS = "bn_oauth_private";
+    private static final String UI_PREFS = "bn_ui_prefs";
     private static final int PREFERRED_OAUTH_PORT = 51823;
 
     private WebView webView;
@@ -113,8 +120,15 @@ public class MainActivity extends AppCompatActivity {
             getWindow().setNavigationBarContrastEnforced(false);
         }
 
+        SharedPreferences uiSp = getApplicationContext().getSharedPreferences(UI_PREFS, MODE_PRIVATE);
+        boolean sysDark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        boolean initialDark = uiSp.contains("lastDarkTheme") ? uiSp.getBoolean("lastDarkTheme", sysDark) : sysDark;
+        int initialBg = initialDark ? 0xFF141920 : 0xFFEEF2F7;
+
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(initialBg);
         webView = new WebView(this);
+        webView.setBackgroundColor(initialBg);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
@@ -260,7 +274,13 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        setStatusBarAppearance(true);
+        setStatusBarAppearance(initialDark);
+        if (Build.VERSION.SDK_INT >= 33
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !uiSp.getBoolean("notifPermAsked", false)) {
+            uiSp.edit().putBoolean("notifPermAsked", true).apply();
+            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
+        }
         webView.loadUrl("file:///android_asset/index.html");
         handleOAuthIntent(getIntent());
         handleWidgetIntent(getIntent());
@@ -446,7 +466,46 @@ public class MainActivity extends AppCompatActivity {
         if (raw == null || raw.isEmpty()) return "";
         String cleaned = raw.replaceAll("[\\s\\u200B-\\u200D\\uFEFF\\u2060]+", "");
         cleaned = cleaned.replaceAll("^['\"\\u201C\\u201D\\u2018\\u2019]+|['\"\\u201C\\u201D\\u2018\\u2019]+$", "");
+        if (lowercase) {
+            cleaned = cleaned.replaceFirst("(?i)^(?:https?:)?//", "").replaceFirst("/+$", "");
+        }
         return lowercase ? cleaned.toLowerCase(Locale.ROOT) : cleaned;
+    }
+
+    private void showAuthSuccessNotification() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String chId = "bytenotes_auth";
+            SharedPreferences uiSp = getApplicationContext().getSharedPreferences(UI_PREFS, MODE_PRIVATE);
+            String appLang = uiSp.getString("appLang", "");
+            boolean isTr = "tr".equalsIgnoreCase(appLang) || (appLang.isEmpty() && "tr".equalsIgnoreCase(Locale.getDefault().getLanguage()));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel ch = new NotificationChannel(
+                        chId,
+                        isTr ? "Byte Notes Giriş" : "Byte Notes Sign-In",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                nm.createNotificationChannel(ch);
+            }
+            Intent tapIntent = new Intent(this, MainActivity.class);
+            tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getActivity(this, 2001, tapIntent, piFlags);
+            NotificationCompat.Builder b = new NotificationCompat.Builder(this, chId)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("Byte Notes")
+                    .setContentText(isTr ? "Giriş başarılı — Uygulamaya dönmek için dokunun." : "Sign-in successful — Tap to return to Byte Notes.")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true);
+            nm.notify(2001, b.build());
+        } catch (Exception ignored) {
+        }
     }
 
     private void startAndroidOAuthLoopback(String reqId, String clientId, String scopes, String clientSecret) {
@@ -591,12 +650,17 @@ public class MainActivity extends AppCompatActivity {
                         } else {
                             long expMs = System.currentTimeMillis() + (expiresIn > 0 ? expiresIn : 3500L) * 1000L;
                             SharedPreferences.Editor ed = getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE)
-                                    .edit().putString("accessToken", token).putLong("tokenExpiry", expMs);
+                                    .edit()
+                                    .putString("accessToken", token)
+                                    .putLong("tokenExpiry", expMs)
+                                    .putString("clientId", cleanClientId);
+                            if (!cleanSecret.isEmpty()) ed.putString("clientSecret", cleanSecret);
                             // Offline access: keep the refresh token (app-private, never given to the WebView) so the
                             // 1-hour access token is renewed silently instead of the session ending with 401
                             String refresh = tj.optString("refresh_token", "");
                             if (!refresh.isEmpty()) ed.putString("refreshToken", refresh).putString("refreshClientId", cleanClientId);
-                            ed.apply();
+                            ed.commit();
+                            showAuthSuccessNotification();
                         }
                     } else {
                         failMsg = "Token exchange failed (" + respCode + "): " + respText + " (redirect_uri: " + redirectUri + ")";
@@ -651,7 +715,16 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setStatusBarAppearance(boolean dark) {
+        try {
+            getApplicationContext().getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                    .edit().putBoolean("lastDarkTheme", dark).apply();
+        } catch (Exception ignored) {}
         runOnUiThread(() -> {
+            if (webView != null) {
+                int bg = dark ? 0xFF141920 : 0xFFEEF2F7;
+                webView.setBackgroundColor(bg);
+                if (webView.getParent() instanceof View) ((View) webView.getParent()).setBackgroundColor(bg);
+            }
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -796,8 +869,10 @@ public class MainActivity extends AppCompatActivity {
                     String refresh = sp.getString("refreshToken", "");
                     String savedClient = sp.getString("refreshClientId", "");
                     String cid = normalizeOAuthCredential(clientId, true);
+                    if (cid.isEmpty()) cid = normalizeOAuthCredential(!savedClient.isEmpty() ? savedClient : sp.getString("clientId", ""), true);
                     String secret = normalizeOAuthCredential(clientSecret, false);
-                    if (refresh.isEmpty() || (!savedClient.isEmpty() && !savedClient.equals(cid))) {
+                    if (secret.isEmpty()) secret = normalizeOAuthCredential(sp.getString("clientSecret", ""), false);
+                    if (refresh.isEmpty() || cid.isEmpty() || (!savedClient.isEmpty() && !savedClient.equals(cid))) {
                         out.put("ok", false);
                         out.put("error", "no_refresh_token");
                     } else {
@@ -827,14 +902,14 @@ public class MainActivity extends AppCompatActivity {
                                         .putLong("tokenExpiry", System.currentTimeMillis() + (expiresIn > 0 ? expiresIn : 3500L) * 1000L);
                                 String newRefresh = tj.optString("refresh_token", "");
                                 if (!newRefresh.isEmpty()) ed.putString("refreshToken", newRefresh);
-                                ed.apply();
+                                ed.commit();
                                 out.put("ok", true);
                                 out.put("access_token", token);
                                 out.put("expires_in", expiresIn > 0 ? expiresIn : 3500L);
                             }
                         } else {
                             // invalid_grant: revoked or expired (OAuth app in "Testing" -> 7 days): sign in again
-                            if (text != null && text.contains("invalid_grant")) sp.edit().remove("refreshToken").remove("refreshClientId").apply();
+                            if (text != null && text.contains("invalid_grant")) sp.edit().remove("refreshToken").remove("refreshClientId").commit();
                             out.put("ok", false);
                             out.put("error", "Token refresh failed (" + code + "): " + text);
                         }
@@ -859,7 +934,7 @@ public class MainActivity extends AppCompatActivity {
         public void clearGoogleRefresh() {
             try {
                 getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit()
-                        .remove("refreshToken").remove("refreshClientId").apply();
+                        .remove("refreshToken").remove("refreshClientId").commit();
             } catch (Exception ignored) {}
         }
 
@@ -871,6 +946,15 @@ public class MainActivity extends AppCompatActivity {
                 o.put("accessToken", sp.getString("accessToken", ""));
                 o.put("tokenExpiry", sp.getLong("tokenExpiry", 0L));
                 o.put("clientSecret", sp.getString("clientSecret", ""));
+                String savedCid = sp.getString("clientId", "");
+                if (savedCid.isEmpty()) savedCid = sp.getString("refreshClientId", "");
+                o.put("clientId", savedCid);
+                o.put("hasRefreshToken", !sp.getString("refreshToken", "").isEmpty());
+                o.put("name", sp.getString("name", ""));
+                o.put("email", sp.getString("email", ""));
+                o.put("picture", sp.getString("picture", ""));
+                o.put("spreadsheetId", sp.getString("spreadsheetId", ""));
+                o.put("folderId", sp.getString("folderId", ""));
                 return o.toString();
             } catch (Exception e) {
                 return "{}";
@@ -880,13 +964,53 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void saveOAuthSession(String accessToken, long tokenExpiry) {
             try {
+                if (accessToken == null || accessToken.isEmpty()) return;
+                getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit()
+                        .putString("accessToken", accessToken)
+                        .putLong("tokenExpiry", tokenExpiry)
+                        .commit();
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void clearOAuthSession() {
+            try {
+                getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit()
+                        .remove("accessToken")
+                        .remove("tokenExpiry")
+                        .remove("name")
+                        .remove("email")
+                        .remove("picture")
+                        .remove("spreadsheetId")
+                        .remove("folderId")
+                        .commit();
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void saveOAuthMeta(String metaJson) {
+            try {
+                if (metaJson == null || metaJson.isEmpty()) return;
+                JSONObject m = new JSONObject(metaJson);
                 SharedPreferences.Editor ed = getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit();
-                if (accessToken == null || accessToken.isEmpty()) {
-                    ed.remove("accessToken").remove("tokenExpiry");
-                } else {
-                    ed.putString("accessToken", accessToken).putLong("tokenExpiry", tokenExpiry);
+                String cid = m.optString("clientId", "");
+                if (!cid.isEmpty()) ed.putString("clientId", cid);
+                String name = m.optString("name", "");
+                if (!name.isEmpty()) ed.putString("name", name);
+                String email = m.optString("email", "");
+                if (!email.isEmpty()) ed.putString("email", email);
+                String picture = m.optString("picture", "");
+                if (!picture.isEmpty()) ed.putString("picture", picture);
+                String sheetId = m.optString("spreadsheetId", "");
+                if (!sheetId.isEmpty()) ed.putString("spreadsheetId", sheetId);
+                String folderId = m.optString("folderId", "");
+                if (!folderId.isEmpty()) ed.putString("folderId", folderId);
+                ed.commit();
+                String lang = m.optString("lang", "");
+                if (!lang.isEmpty()) {
+                    getApplicationContext().getSharedPreferences(UI_PREFS, MODE_PRIVATE).edit()
+                            .putString("appLang", lang).apply();
                 }
-                ed.apply();
             } catch (Exception ignored) {}
         }
 
@@ -899,7 +1023,7 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     ed.putString("clientSecret", clientSecret);
                 }
-                ed.apply();
+                ed.commit();
             } catch (Exception ignored) {}
         }
         @JavascriptInterface

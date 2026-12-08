@@ -71,8 +71,12 @@
   function clearSessionTokens() {
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
     clearGoogleRefresh();
-    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
-      try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+    if (isAndroid && global.ByteNotesAndroid) {
+      if (typeof global.ByteNotesAndroid.clearOAuthSession === 'function') {
+        try { global.ByteNotesAndroid.clearOAuthSession(); } catch (_) {}
+      } else if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
+      }
     }
   }
 
@@ -156,7 +160,7 @@
     }
     try {
       const raw = localStorage.getItem('bytenotes_state_v1');
-      const parsed = raw ? JSON.parse(raw) : null;
+      let parsed = raw ? JSON.parse(raw) : null;
       if (parsed && !isDesktop && !isAndroid) {
         try {
           const tokRaw = sessionStorage.getItem(SESSION_TOKEN_KEY);
@@ -168,19 +172,31 @@
           }
         } catch (_) {}
       }
-      if (parsed && !isDesktop && parsed.mode === 'sync') parsed.notes = mergeCachedNotes(parsed.notes, readSyncCache());
-      if (parsed && isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.loadOAuthSession === 'function') {
+      if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.loadOAuthSession === 'function') {
         try {
           const tokRaw = global.ByteNotesAndroid.loadOAuthSession();
           if (tokRaw) {
             const tok = JSON.parse(tokRaw);
-            parsed.google = parsed.google || {};
-            if (tok && typeof tok.accessToken === 'string' && tok.accessToken) parsed.google.accessToken = tok.accessToken;
-            if (tok && typeof tok.tokenExpiry === 'number' && tok.tokenExpiry) parsed.google.tokenExpiry = tok.tokenExpiry;
-            if (tok && typeof tok.clientSecret === 'string' && tok.clientSecret) parsed.google.clientSecret = tok.clientSecret;
+            const hasNativeAuth = !!(tok && (tok.accessToken || tok.hasRefreshToken));
+            if (!parsed && hasNativeAuth) {
+              parsed = { mode: 'sync', onboarded: true, google: {} };
+            }
+            if (parsed && tok) {
+              parsed.google = parsed.google || {};
+              if (typeof tok.accessToken === 'string' && tok.accessToken) parsed.google.accessToken = tok.accessToken;
+              if (typeof tok.tokenExpiry === 'number' && tok.tokenExpiry) parsed.google.tokenExpiry = tok.tokenExpiry;
+              if (typeof tok.clientSecret === 'string' && tok.clientSecret) parsed.google.clientSecret = tok.clientSecret;
+              if (typeof tok.clientId === 'string' && tok.clientId && !parsed.google.clientId) parsed.google.clientId = tok.clientId;
+              if (typeof tok.name === 'string' && tok.name && !parsed.google.name) parsed.google.name = tok.name;
+              if (typeof tok.email === 'string' && tok.email && !parsed.google.email) parsed.google.email = tok.email;
+              if (typeof tok.picture === 'string' && tok.picture && !parsed.google.picture) parsed.google.picture = tok.picture;
+              if (typeof tok.spreadsheetId === 'string' && tok.spreadsheetId && !parsed.google.spreadsheetId) parsed.google.spreadsheetId = tok.spreadsheetId;
+              if (typeof tok.folderId === 'string' && tok.folderId && !parsed.google.folderId) parsed.google.folderId = tok.folderId;
+            }
           }
         } catch (_) {}
       }
+      if (parsed && !isDesktop && parsed.mode === 'sync') parsed.notes = mergeCachedNotes(parsed.notes, readSyncCache());
       return parsed;
     } catch (_) { return null; }
   }
@@ -217,14 +233,27 @@
     }
     if (isAndroid && global.ByteNotesAndroid) {
       const g = stateObj && stateObj.google;
-      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      if (g && g.accessToken && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
         try {
-          global.ByteNotesAndroid.saveOAuthSession(String((g && g.accessToken) || ''), Number(g && g.tokenExpiry) || 0);
+          global.ByteNotesAndroid.saveOAuthSession(String(g.accessToken), Number(g.tokenExpiry) || 0);
         } catch (_) {}
       }
-      if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
+      if (g && g.clientSecret && typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
         try {
-          global.ByteNotesAndroid.saveOAuthSecret(String((g && g.clientSecret) || ''));
+          global.ByteNotesAndroid.saveOAuthSecret(String(g.clientSecret));
+        } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.saveOAuthMeta === 'function') {
+        try {
+          global.ByteNotesAndroid.saveOAuthMeta(JSON.stringify({
+            clientId: (g && g.clientId) || '',
+            name: (g && g.name) || '',
+            email: (g && g.email) || '',
+            picture: (g && g.picture) || '',
+            spreadsheetId: (g && g.spreadsheetId) || '',
+            folderId: (g && g.folderId) || '',
+            lang: (stateObj && stateObj.settings && stateObj.settings.language) || ''
+          }));
         } catch (_) {}
       }
     }
@@ -259,7 +288,9 @@
     try { sessionStorage.clear(); } catch (_) {}
     clearGoogleRefresh();
     if (isAndroid && global.ByteNotesAndroid) {
-      if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
+      if (typeof global.ByteNotesAndroid.clearOAuthSession === 'function') {
+        try { global.ByteNotesAndroid.clearOAuthSession(); } catch (_) {}
+      } else if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
         try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
       }
       if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {

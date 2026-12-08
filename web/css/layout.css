@@ -19,6 +19,12 @@ html, body {
   -moz-osx-font-smoothing: grayscale; color: var(--sidebar-text);
   background: #141920; user-select: none;
 }
+[data-theme="light"], [data-theme="light"] body { background: #eef2f7; }
+[data-theme="oled"], [data-theme="oled"] body { background: #000000; }
+html.bn-booting, html.bn-booting *, html.bn-booting *::before, html.bn-booting *::after {
+  transition: none !important;
+  animation: none !important;
+}
 
 .ambient-backdrop {
   position: fixed; inset: 0; z-index: 0; pointer-events: none;
