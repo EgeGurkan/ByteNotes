@@ -400,6 +400,8 @@
     s = s.replace(/[\u200B-\u200D\uFEFF\u2060\s]+/g, '');
     // Strip surrounding straight or smart quotes
     s = s.replace(/^['"\u201C\u201D\u2018\u2019]+|['"\u201C\u201D\u2018\u2019]+$/g, '');
+    // Phones often paste a Client ID as a link ("https://\u2026.apps.googleusercontent.com/"): keep only the ID
+    s = s.replace(/^(?:https?:)?\/\//i, '').replace(/\/+$/, '');
     return s;
   }
 

@@ -255,6 +255,18 @@
       }
       // Formatted clipboard (bold, sizes…): keep / plain / ask, per the Paste Formatting setting
       if (global.BN_RICH && global.BN_RICH.handleTextareaPaste(e)) return;
+      // Plain paste: empty lines at the top of the pasted text are dropped (it starts with its first line)
+      const text = e.clipboardData && e.clipboardData.getData('text/plain');
+      const trimmed = text ? text.replace(/^(?:[ \t ​]*\r?\n)+/, '') : text;
+      if (text && trimmed !== text) {
+        e.preventDefault();
+        // insertText keeps the browser's undo history and fires the normal input event
+        if (!document.execCommand('insertText', false, trimmed)) {
+          const s = textarea.selectionStart, en = textarea.selectionEnd;
+          textarea.setRangeText(trimmed, s, en, 'end');
+          textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
     });
 
     // Drag & drop image files onto editor stage

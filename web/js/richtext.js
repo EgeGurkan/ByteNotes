@@ -88,6 +88,28 @@
     return out.innerHTML;
   }
 
+  // Pasted text never starts with empty lines: the paste begins with its first written line
+  function trimLeadText(t) { return String(t || '').replace(/^(?:[ \t\u00a0\u200b]*\r?\n)+/, ''); }
+  function trimLeadHtml(html) {
+    const box = document.createElement('div');
+    box.innerHTML = String(html || '');
+    const blank = (n) => n.nodeType === 8 || (n.nodeType === 3 && !n.textContent.replace(/[\s\u00a0\u200b]/g, '')) ||
+      (n.nodeType === 1 && (n.nodeName === 'BR' || (!/^(IMG|HR|TABLE|VIDEO|IFRAME|INPUT)$/.test(n.nodeName) &&
+        !n.querySelector('img,hr,table,video,iframe,input') && !n.textContent.replace(/[\s\u00a0\u200b]/g, ''))));
+    const strip = (node, depth) => {
+      let guard = 0;
+      while (node.firstChild && guard++ < 500) {
+        const f = node.firstChild;
+        if (blank(f)) { f.remove(); continue; }
+        if (f.nodeType === 3) { f.textContent = trimLeadText(f.textContent); if (!f.textContent) { f.remove(); continue; } }
+        else if (f.nodeType === 1 && depth < 12) strip(f, depth + 1);
+        break;
+      }
+    };
+    strip(box, 0);
+    return box.innerHTML;
+  }
+
   function hasFormatting(html) {
     const clean = sanitize(html);
     return /<(b|i|u|s|h1|h2|h3|ul|ol|blockquote)\b|font-size|text-decoration|data-bn-c/i.test(clean);
@@ -521,11 +543,11 @@
     const html = cd.getData('text/html'), text = cd.getData('text/plain');
     e.preventDefault();
     const r = selectionInRich(); savedRange = r ? r.cloneRange() : savedRange;
-    const insertPlain = () => { restoreRange(); document.execCommand('insertText', false, text || ''); emit(); };
+    const insertPlain = () => { restoreRange(); document.execCommand('insertText', false, trimLeadText(text)); emit(); };
     if (!html || !hasFormatting(html)) { insertPlain(); return; }
     choosePasteMode((mode) => {
       if (mode === 'plain') { insertPlain(); return; }
-      restoreRange(); document.execCommand('insertHTML', false, sanitize(html)); emit();
+      restoreRange(); document.execCommand('insertHTML', false, trimLeadHtml(sanitize(html))); emit();
     });
   }
 
@@ -542,8 +564,8 @@
     const s = textarea.selectionStart, en = textarea.selectionEnd;
     choosePasteMode((m) => {
       textarea.focus(); textarea.setSelectionRange(s, en);
-      if (m === 'plain') { if (typeof cb.insertPlain === 'function') cb.insertPlain(text || ''); return; }
-      convertFromTextarea(sanitize(html));
+      if (m === 'plain') { if (typeof cb.insertPlain === 'function') cb.insertPlain(trimLeadText(text)); return; }
+      convertFromTextarea(trimLeadHtml(sanitize(html)));
       emit();
     });
     return true;
@@ -678,7 +700,7 @@
 
   global.BN_RICH = {
     init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns,
-    handleTextareaPaste, relabelBar, focusEnd, emit, hideBar, lineHeights,
+    handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };
 })(window);

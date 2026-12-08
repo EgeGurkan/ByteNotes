@@ -162,6 +162,14 @@
     initMobileEdgeSwipe();
     initFocusVisibilitySync();
     initUpdateCheck();
+    // Google Client ID fields: a pasted link ("https://….apps.googleusercontent.com") becomes the bare ID at once
+    document.addEventListener('input', (e) => {
+      const el = e.target;
+      if (!el || (el.id !== 'obGoogleClientIdInput' && el.id !== 'syncClientIdInput')) return;
+      const v = String(el.value || '');
+      const clean = v.trim().replace(/^(?:https?:)?\/\//i, '').replace(/\/+$/, '');
+      if (clean !== v) el.value = clean;
+    }, true);
     // Provider badges switch from "GoogleDrive"/"Notion"… to the short "Sync" label 30 s after launch
     // (labels are swapped in place, so a focused tag/search input is never re-rendered)
     setTimeout(function relabelServiceBadges() {
@@ -938,7 +946,7 @@
   // External drag & drop (sidebar / anywhere) and paste-to-new-note
   // ------------------------------------------------------------------------
   function createNoteFromText(text) {
-    const clean = String(text || '').replace(/\r\n/g, '\n');
+    const clean = String(text || '').replace(/\r\n/g, '\n').replace(/^(?:[ \t ​]*\n)+/, '');
     if (!clean.trim()) return null;
     const firstLine = (clean.split('\n').find((l) => l.trim()) || '').trim().slice(0, 80);
     global.BN_STORAGE.selectCompareJob(null);
