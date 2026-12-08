@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 42" in gradle_text, "android/app/build.gradle versionCode must be 42")
+    assert_true("versionCode 43" in gradle_text and 'versionName "3.7.0"' in gradle_text, "android/app/build.gradle must be versionCode 43 / 3.7.0")
     br_368 = (ROOT / "web" / "js" / "bridge.js").read_text(encoding="utf-8")
     mf_368 = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
     assert_true("if (n && n.share && n.share.sheetId) return true;" in br_368 and "bool isLocal = !isShared &&" in mf_368, "shared notes are stored like other synced notes (not kept on the device)")
@@ -233,7 +233,7 @@ def run_tests() -> None:
     assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:V:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
     assert_true("markLocalDirty" in gs_js and "skippedUnchanged" in gs_js and "sheetRowsEqual" in gs_js and "updatedNoteIds" in gs_js, "googleSync.js missing Drive-safe sync & updatedNoteIds")
     wf_yml = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
-    assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and "gh release upload ByteNotes" in wf_yml and "v3.3.0" not in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to single ByteNotes release")
+    assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and 'TAG="v${VERSION}"' in wf_yml and "gh release delete" in wf_yml and "actions/runs" in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to the versioned release and clean up old ones")
 
     # Final audit fixes: FrameLayout IME root, (429) word-boundary backoff regex + 401 pause, permanent trash pendingRemoteDeletes + notifyCloudDirty
     assert_true("FrameLayout root = new FrameLayout(this)" in main_java and "v.setPadding(0, 0, 0, ime.bottom)" in main_java and "ime.bottom > 0 ? 0 : Math.round(sys.bottom / density)" in main_java, "MainActivity.java missing FrameLayout IME container resizing")
@@ -390,7 +390,7 @@ def run_tests() -> None:
     assert_true(".sidebar-peek .zen-reveal-btn {\n  opacity: 0 !important" in lay_css.replace("\r\n", "\n") and ".sidebar-peek #btnSidebarCloseMobile" in lay_css, "hover peek swaps the floating toggle for the in-sidebar one")
     assert_true('id="btnJoinSharedSettings"' in app_js3 and 'btnJoinSharedFooter' not in tpl_join and "PENDING_JOIN_KEY" in app_js3 and "connectGoogleForJoin" in app_js3, "join button + pending invite code through sign-in")
     assert_true("consumeJoinHash(!state.onboarded)" in app_js3 and "setTimeout(resumePendingJoin" in app_js3, "invite link must survive onboarding / a signed-out browser")
-    assert_true("moveNoteToTrash(srcNote.id)" in gs_grp and "const toDrive = state.mode === 'sync'" in gs_grp, "sharing replaces the original; detaching returns to Drive")
+    assert_true("moveNoteToTrash(srcNote.id, { ignoreProtect: true })" in gs_grp and "const toDrive = state.mode === 'sync'" in gs_grp, "sharing replaces the original; detaching returns to Drive")
     assert_true("groups_json" in gs_grp and "function mergeGroups" in gs_grp and "fixNoteGroups(state" in gs_grp, "groups + icons must sync via groups_json")
     assert_true("Group titles stay strictly local-only" not in gs_grp, "group membership must sync")
     assert_true("document.addEventListener('touchmove'" in app_js3 and "if (window.innerWidth <= 720) toggleSidebar();" in app_js3, "swipe must open on touchmove; back gesture toggles sidebar")

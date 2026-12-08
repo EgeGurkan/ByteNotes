@@ -189,6 +189,16 @@ def generate_platform_icons(squares: dict[int, bytes], rounds: dict[int, bytes],
         print(f"[build] generated Android mipmap + adaptive inset PNG icons ({len(ANDROID_MIPMAPS)} densities)")
 
 
+def app_version() -> str:
+    """Single source of the app version: versionName in android/app/build.gradle (also the release tag vX.Y.Z)."""
+    import re
+    gradle = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
+    m = re.search(r'versionName\s+"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"', gradle)
+    if not m:
+        raise RuntimeError("versionName not found in android/app/build.gradle")
+    return m.group(1)
+
+
 def build() -> None:
     if not SIMGE_B64_PATH.exists():
         raise FileNotFoundError(f"Missing compact icon source: {SIMGE_B64_PATH}")
@@ -217,6 +227,7 @@ def build() -> None:
         .replace("<!-- INLINE_FAVICON -->", favicon_tag)
         .replace("<!-- INLINE_CSS -->", inlined_css)
         .replace("<!-- INLINE_JS -->", inlined_js)
+        .replace("__BN_APP_VERSION__", app_version())
     )
 
     for target in TARGETS:

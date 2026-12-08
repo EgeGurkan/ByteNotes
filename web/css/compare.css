@@ -410,6 +410,22 @@ tr.diff-row-add td.fidx-right { background-color: rgba(74, 222, 128, 0.15); }
 .csv-diff-table td.csv-cell-rem { background: rgba(255, 107, 114, 0.14); }
 .csv-diff-table td.csv-cell-add { background: rgba(74, 222, 128, 0.14); }
 
+/* Compare + calendar fill the canvas without the note topbar: keep them below the status bar and
+   clear of the floating sidebar button (phones, edge-to-edge Android) */
+.compare-view, .calendar-view { box-sizing: border-box; padding-top: var(--safe-top, 0px); padding-bottom: var(--safe-bottom, 0px); }
+.app-shell.sidebar-collapsed .compare-header > .compare-row:first-child { padding-left: 34px; }
+body.compact-ui .compare-header { padding: 9px 10px 8px; gap: 6px; }
+body.compact-ui .compare-row,
+body.compact-ui .compare-group { gap: 4px; }
+body.compact-ui .compare-header .segmented button { padding: 4px 8px; font-size: 12px; }
+body.compact-ui .compare-toggle-lbl { font-size: 11px; padding: 2px 6px; }
+body.compact-ui .compare-toggle-lbl input { width: 13px; height: 13px; margin: 0; }
+body.compact-ui .compare-header .canvas-chip-btn { height: 26px; min-width: 28px; padding: 0 7px; font-size: 12px; }
+body.compact-ui .compare-select { height: 30px; font-size: 12.5px; }
+body.compact-ui .compare-selectors { gap: 5px; }
+body.compact-ui .compare-stats { font-size: 10px; gap: 4px; }
+body.compact-ui .compare-empty-hint { margin: 16px 6px; padding: 14px 12px; font-size: 12.5px; }
+
 @media (max-width: 720px) {
   .compare-selectors { grid-template-columns: 1fr; }
   .folder-drop-grid { grid-template-columns: 1fr; }
@@ -480,7 +496,9 @@ textarea.bn-input { resize: vertical; font-family: inherit; }
 .calendar-up-when { flex: 0 0 auto; font-size: 11px; color: var(--sidebar-muted); }
 .calendar-up-empty { padding: 4px 14px; font-size: 12px; color: var(--sidebar-muted); }
 @media (max-width: 768px) {
-  .cal-wrap { padding: 12px 10px 24px; gap: 10px; }
+  .cal-wrap { padding: 8px 10px 24px; gap: 10px; }
+  .cal-head { min-height: 34px; }
+  .app-shell.sidebar-collapsed .cal-head { padding-left: 34px; }
   .cal-month { font-size: 17px; min-width: 0; }
   .cal-head #calAdd { display: none; }
   .cal-cell { min-height: 46px; padding: 4px; align-items: center; }

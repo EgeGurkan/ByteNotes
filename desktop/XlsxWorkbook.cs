@@ -16,7 +16,7 @@ internal static class XlsxWorkbook
         "bg_style", "font_family", "font_color", "font_size",
         "pinned", "archived", "tags", "media", "attachments",
         "source_provider", "source_external_id", "local_file_path",
-        "unsaved_local", "created_at", "updated_at", "deleted", "grid_json", "icon", "is_local_only", "rich_html", "rich_for", "share_json"
+        "unsaved_local", "created_at", "updated_at", "deleted", "grid_json", "icon", "is_local_only", "rich_html", "rich_for", "share_json", "protect"
     };
 
     private static readonly XNamespace MainNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";

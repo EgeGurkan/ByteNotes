@@ -177,7 +177,7 @@
       const made = S.createNote({ id, title: cp.t || '', content: cp.c || '', fileExt: cp.x || '', isLocalOnly: true, select: false, tags: [] });
       made.compareMirror = true; made.dirty = false;
     } else if (fromRemote && isLocalishNote(n) && !cp.big && ((n.content || '') !== (cp.c || '') || (n.title || '') !== (cp.t || ''))) {
-      S.updateNote(id, { content: cp.c || '', title: cp.t || n.title, dirty: false });
+      S.updateNote(id, { content: cp.c || '', title: cp.t || n.title, dirty: false }, { ignoreProtect: true });
     }
   }
   function mergeCompares(state, rows, sheetId, haveRows) {
@@ -257,8 +257,49 @@
   const apiHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://www.googleapis.com');
   const sheetsHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://sheets.googleapis.com');
 
+  // Google access tokens live 1 hour. The Windows and Android apps sign in with offline access and keep the
+  // refresh token natively, so a token that is about to expire (or a 401) is renewed silently and the
+  // request is repeated: the session (and every shared-note link, which uses the same token) stays connected.
+  let refreshInFlight = null;
+  let refreshDeadUntil = 0; // after a refused refresh (revoked / expired refresh token) do not retry for a while
+  const TOKEN_EARLY_MS = 5 * 60000;
+  function canSilentRefresh() {
+    const st = global.BN_STORAGE.getState();
+    return !!(st.google && st.google.clientId && global.BN_BRIDGE && typeof global.BN_BRIDGE.canRefreshGoogleToken === 'function' &&
+      global.BN_BRIDGE.canRefreshGoogleToken() && Date.now() >= refreshDeadUntil);
+  }
+  function refreshAccessToken() {
+    if (!canSilentRefresh()) return Promise.resolve(false);
+    if (refreshInFlight) return refreshInFlight;
+    const st = global.BN_STORAGE.getState();
+    refreshInFlight = global.BN_BRIDGE.refreshGoogleToken(st.google.clientId, st.google.clientSecret || '')
+      .then((res) => {
+        if (!res || !res.access_token) return false;
+        st.google.accessToken = res.access_token;
+        st.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
+        global.BN_STORAGE.persist(true);
+        try { global.dispatchEvent(new CustomEvent('bn-google-token-refreshed')); } catch (_) {}
+        return true;
+      })
+      .catch((err) => {
+        const m = (err && err.message) || String(err);
+        // invalid_grant = refresh token revoked / expired (e.g. OAuth app still in "Testing": 7 days): sign in again
+        refreshDeadUntil = Date.now() + (/invalid_grant|no_refresh_token|unauthorized_client|invalid_client/i.test(m) ? 30 * 60000 : 60000);
+        console.warn('Google token refresh failed:', m);
+        return false;
+      })
+      .finally(() => { refreshInFlight = null; });
+    return refreshInFlight;
+  }
+  function tokenNeedsRefresh() {
+    const st = global.BN_STORAGE.getState();
+    const exp = Number(st.google && st.google.tokenExpiry) || 0;
+    return !!exp && exp - Date.now() < TOKEN_EARLY_MS;
+  }
+
   async function apiRequest(url, options) {
     const state = global.BN_STORAGE.getState();
+    if (state.google.accessToken && tokenNeedsRefresh()) await refreshAccessToken();
     const token = state.google.accessToken;
     if (!token) throw new Error('Not signed in to Google.');
     const opts = options || {};
@@ -270,6 +311,9 @@
       bodyBase64: opts.bodyBase64 || null,
       responseType: opts.responseType || 'text'
     });
+    if (res.status === 401 && !opts._retried && await refreshAccessToken()) {
+      return apiRequest(url, Object.assign({}, opts, { _retried: true }));
+    }
     if (!res.ok) {
       let detail = res.body || ('HTTP ' + res.status);
       try { const parsed = JSON.parse(res.body); if (parsed.error && parsed.error.message) detail = parsed.error.message; } catch (_) {}
@@ -711,10 +755,13 @@
   // rows stay byte-identical to what older versions write.
   function metaCell(note) {
     const hasOrder = !!note.orderAt && typeof note.order === 'number' && isFinite(note.order);
-    if (!note.color && !hasOrder) return '';
+    // "pd" / "pe": protected against deletion / editing (right-click menu), only written when on
+    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit) return '';
     const o = { id: note.id || '' };
     if (note.color) o.c = String(note.color);
     if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
+    if (note.protectDelete) o.pd = 1;
+    if (note.protectEdit) o.pe = 1;
     return JSON.stringify(o);
   }
   function parseMetaCell(raw, id) {
@@ -722,7 +769,7 @@
     try {
       const o = JSON.parse(raw);
       if (o && o.id === id) {
-        const res = { color: typeof o.c === 'string' ? o.c : '' };
+        const res = { color: typeof o.c === 'string' ? o.c : '', protectDelete: !!o.pd, protectEdit: !!o.pe };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
         return res;
       }
@@ -776,6 +823,7 @@
       icon: row[19] || '',
       richHtml: rich.richHtml, richFor: rich.richFor,
       color: meta.color,
+      protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
       order: meta.order, orderAt: meta.orderAt,
       tags: Array.isArray(tags) ? tags : [],
       media: Array.isArray(media) ? media : [],
@@ -869,7 +917,7 @@
     (remote.values || []).slice(1).forEach((r) => {
       if (r && r[0] && !pendingDeleteSet.has(r[0])) {
         const parsed = deserializeRowToNote(r);
-        if (metaHeader && parsed.color === undefined && !r[21]) parsed.color = '';
+        if (metaHeader && parsed.color === undefined && !r[21]) { parsed.color = ''; parsed.protectDelete = false; parsed.protectEdit = false; }
         const existing = remoteMap.get(parsed.id);
         if (!existing) {
           remoteMap.set(parsed.id, parsed);
@@ -1006,6 +1054,8 @@
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
         lNote.icon = rNote.icon || '';
         if (rNote.color !== undefined) lNote.color = rNote.color || '';
+        if (rNote.protectDelete !== undefined) lNote.protectDelete = !!rNote.protectDelete;
+        if (rNote.protectEdit !== undefined) lNote.protectEdit = !!rNote.protectEdit;
         lNote.tags = rNote.tags;
         if (rNote.groupId) lNote.groupId = rNote.groupId;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
@@ -1262,12 +1312,12 @@
     }
   }
 
-  // Google access tokens live about one hour and are not refreshed in the background, so an
-  // invite sent later failed with "401 invalid authentication credentials". Before sharing or
-  // joining, check the token and sign in again when it is expired or rejected.
+  // Google access tokens live about one hour. Before sharing or joining, renew the token silently
+  // (Windows / Android keep a refresh token); only when that is impossible, sign in again.
   const isAuthError = (err) => /\(401\)|Invalid Credentials|UNAUTHENTICATED|invalid authentication/i.test((err && err.message) || String(err));
   async function ensureFreshAuth() {
     const state = global.BN_STORAGE.getState();
+    if (state.google.accessToken && tokenNeedsRefresh()) await refreshAccessToken();
     let ok = !!state.google.accessToken && (!state.google.tokenExpiry || state.google.tokenExpiry - Date.now() > 5 * 60000);
     if (ok) {
       try { await apiRequest(apiHost() + '/oauth2/v3/userinfo'); } catch (err) { if (isAuthError(err)) ok = false; }
@@ -1299,6 +1349,8 @@
     local.richHtml = remote.richHtml || null; local.richFor = remote.richFor || '';
     local.icon = remote.icon || local.icon || '';
     if (remote.color !== undefined) local.color = remote.color || '';
+    if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
+    if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
     local.tags = (remote.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local').concat([SHARED_TAG]);
     local.deleted = !!remote.deleted; local.archived = !!remote.archived;
@@ -1340,7 +1392,7 @@
     });
     // The shared note replaces the original: the old copy goes to the trash (restorable), so the note
     // does not exist twice (once shared, once private).
-    if (srcNote && srcNote.id && srcNote.id !== note.id && !srcNote.deleted) global.BN_STORAGE.moveNoteToTrash(srcNote.id);
+    if (srcNote && srcNote.id && srcNote.id !== note.id && !srcNote.deleted) global.BN_STORAGE.moveNoteToTrash(srcNote.id, { ignoreProtect: true });
     global.BN_STORAGE.selectNote(note.id);
     markLocalDirty();
     return { note, sheetId, link };
@@ -1463,5 +1515,5 @@
     global.BN_STORAGE.persist(true);
     return { updated, errors, needsScope };
   }
-  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

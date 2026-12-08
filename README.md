@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://egegurkan.github.io/ByteNotes/"><b>Open the Web App</b></a> ·
-  <a href="https://github.com/EgeGurkan/ByteNotes/releases/tag/ByteNotes"><b>Download</b></a> ·
+  <a href="https://github.com/EgeGurkan/ByteNotes/releases/latest"><b>Download</b></a> ·
   <a href="#license"><b>License</b></a> ·
   <a href="#türkçe-özet"><b>Türkçe</b></a>
 </p>
@@ -52,7 +52,7 @@ Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, 
 
 ## Downloads
 
-All builds are attached to the single, always-current [**ByteNotes** release](https://github.com/EgeGurkan/ByteNotes/releases/tag/ByteNotes). Every push to `main` rebuilds and replaces them automatically.
+All builds are attached to the [**latest release**](https://github.com/EgeGurkan/ByteNotes/releases/latest), tagged with the app version (for example `v3.7.0`). Only the newest release is kept. The Windows and Android apps check GitHub Releases on their own and show a popup with a download button when a newer version is out; the web app offers a reload.
 
 | Platform | File | Notes |
 |---|---|---|
@@ -96,6 +96,7 @@ Both Windows builds are portable single-file executables. They need the Microsof
 - **Compact tabs mode.** Drag the sidebar edge narrow to turn it into vertical tabs. Hover the left edge to peek at the collapsed sidebar.
 - **Back / forward history** between notes.
 - **Right-click menu** to rename, duplicate, archive, move, compare, send, delete or add a note as a widget.
+- **Protect from deletion / Protect from editing** (right-click). A delete-protected note cannot be moved to the trash but can still be edited; an edit-protected note is read-only (title, text, photos, files, table) but can still be deleted, pinned, coloured or moved. Both settings sync with the note.
 - **Search** across titles and content.
 - **Local-only notes and groups** that never leave the device, even in Sync mode.
 
@@ -152,6 +153,7 @@ A built-in, local-only diff workspace.
 - **Automatic sync.** Changes are sent 5 seconds after you stop typing (adjustable). While the app is visible it also checks for remote changes every 15 seconds.
 - **Light on your Google quota.** A background check costs a single metadata request when nothing changed, and the Sheet is written only when data really changed. On rate-limit or server errors, retries back off from 30 s up to 5 min. Polling pauses when your session expires.
 - **Live updates.** A note edited on another device refreshes in the open editor and keeps your scroll position.
+- **Stays signed in.** Google access tokens last one hour. The Windows and Android apps sign in with offline access and renew the token silently (before it expires, or after a 401), so sync and shared notes keep working. The refresh token stays in the native app (DPAPI on Windows, app-private storage on Android) and is never given to the web layer. The browser version cannot renew tokens without a server, so it asks you to sign in again after an hour.
 - **Pull to refresh** on mobile, a manual *Sync Now* button, and a status label that shows Local / Synced.
 - Deletes and trash actions sync too, so deleted notes do not come back.
 - **Plugins & external sync** (Settings › Sync › Manage Plugins) for Google Keep, OneNote, Apple Notes, Notion, Obsidian, Joplin (`.jex`) and Evernote (`.enex`).
@@ -229,6 +231,7 @@ Google Sync uses your own Google Cloud OAuth client:
    - **Web:** type *Web application*. Add the Origin and Redirect URI shown in *Settings › Sync*.
    - **Windows / Android:** type *Desktop app*, or a *Web application* client that allows `http://127.0.0.1:51823/callback`.
 3. In Byte Notes, open *Settings › Sync* and paste the Client ID, or choose **Import OAuth JSON**. Then select *Sign in with Google*.
+4. In *Google Auth Platform › Audience* set the publishing status to **In production**. While the app is in *Testing*, Google ends every refresh token after 7 days and you have to sign in again.
 
 ## Build from source
 
@@ -257,7 +260,7 @@ cd android && gradle assembleRelease
 ```
 
 GitHub Actions does all of this on every push to `main`:
-- `build-apk.yml` builds the APK and both EXEs and uploads them to the `ByteNotes` release.
+- `build-apk.yml` builds the APK and both EXEs, publishes them as release `vX.Y.Z` (the `versionName` in `android/app/build.gradle`), then removes older releases, finished workflow runs, artifacts and old caches.
 - `deploy-pages.yml` publishes the web app to GitHub Pages.
 
 ## Project structure
@@ -307,7 +310,7 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 **Byte Notes**, Web, Windows ve Android'de çalışan, gizliliğe önem veren, sade bir not uygulamasıdır. Uygulamanın tamamı tek bir `index.html` dosyasıdır. Notlarınız cihazınızda kalır. Senkron açarsanız yalnızca **kendi Google Drive'ınıza** gider. Byte Notes'un bir sunucusu yoktur.
 
 **İndir:**
-- [ByteNotes sürümü](https://github.com/EgeGurkan/ByteNotes/releases/tag/ByteNotes):
+- [ByteNotes sürümü](https://github.com/EgeGurkan/ByteNotes/releases/latest):
   - `ByteNotes.exe`: .NET 10 gerekir, küçük dosya.
   - `ByteNotes-Dotnet.exe`: kurulum gerektirmez, büyük dosya.
   - `ByteNotes.apk`: Android 7.0 ve üstü.
@@ -317,6 +320,9 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 - **Yazma:** `/` komutları (kod, yapılacak, başlık, tarih, emoji, tablo, `/hatirlat` hatırlatıcı), `.json` `.xml` `.md` `.bat` `.cmd` `.ps1` `.reg` için renklendirme, satır numarası, fotoğraf ve dosya ekleme.
 - **Komutlar:** `/cmd`, `/bat`, `/ps1` ve `/run` satırları Windows uygulamasında ▶ ile çalışır. `/run` Win+R gibidir ve tam yol verilen bir `.exe`'yi de açar (ör. `/run C:\Program Files\Uygulama\app.exe`). `/hesap` dört işlem yapar, `/hava` anlık hava durumunu gösterir (Open-Meteo). `/ara` (`/search`) Google Arama sonuçlarının Gemini ile hazırlanan kısa özetini satırın altına yazar; *Ayarlar › Genel › Yapay Zekâ Arama* bölümüne ücretsiz bir Gemini API anahtarı girilmesi gerekir, anahtar yalnızca o cihazda kalır.
 - **Kilit:** not metni parolayla şifrelenir (AES-GCM). İkinci açılıştan itibaren "Bu oturumda tekrar sorma" seçilebilir.
+- **Koruma:** sağ tık › *Silinmeye Karşı Koru* (not silinemez, düzenlenebilir) ve *Düzenlemeye Karşı Koru* (not salt okunur olur, silinebilir).
+- **Oturum:** Windows ve Android uygulaması Google erişim anahtarını süresi dolmadan sessizce yeniler; 1 saat sonra 401 hatasıyla oturum düşmez, paylaşılan notlar da bağlı kalır. Google Cloud'da uygulamanın yayın durumu **In production** olmalı (Testing'de Google 7 günde bir yeniden giriş ister).
+- **Güncelleme:** uygulama GitHub Releases'ı kendisi kontrol eder; yeni sürüm varsa indirme düğmeli bir bildirim açılır.
 - **Düzen:** iç içe gruplar, sabitleme, renkler, etiket, arşiv, çöp kutusu, kart görünümü, sekme görünümü, arama ve takvim. Sürükleyerek verilen sıra diğer cihazlara da eşitlenir.
 - **Office:** `.docx`, `.doc`, `.xlsx`, `.xls`, `.csv` ve `.tsv` açma. Çok sayfalı tablo (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`). `.docx`, `.xlsx` ve `.csv` olarak dışa aktarma.
 - **Karşılaştır:** not, dosya ve klasör karşılaştırma (satır ve kelime farkı, SHA-256), iki yöne aktarma ve geri alma.

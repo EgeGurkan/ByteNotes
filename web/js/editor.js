@@ -587,11 +587,53 @@
 
   // Phone layouts: the date + format footer floats over the bottom of the canvas. Keep the line
   // being edited scrolled above it, so the caret and the footer text never sit on top of each other.
+  // Bottom of the caret line (viewport px), for the plain textarea and for formatted (rich) notes
+  function caretLineBottom() {
+    const ae = document.activeElement;
+    if (textarea && ae === textarea) {
+      const c = measureCaretCoords(textarea.selectionEnd || 0);
+      return textarea.getBoundingClientRect().top + c.y + c.lh;
+    }
+    const rich = document.getElementById('richEditor');
+    if (!rich || !ae || (ae !== rich && !rich.contains(ae))) return null;
+    const sel = document.getSelection && document.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const r = sel.getRangeAt(0).cloneRange();
+    r.collapse(false);
+    if (!rich.contains(r.endContainer)) return null;
+    const rects = r.getClientRects();
+    let rect = rects.length ? rects[rects.length - 1] : r.getBoundingClientRect();
+    if (!rect || (!rect.height && !rect.bottom)) {
+      // Empty line (<div><br></div>) or caret between blocks: use the line's own box
+      let n = r.endContainer;
+      if (n && n.nodeType === 1 && n.childNodes[r.endOffset]) n = n.childNodes[r.endOffset];
+      if (n && n.nodeType !== 1) n = n.parentNode;
+      if (!n || !n.getBoundingClientRect) return null;
+      rect = n.getBoundingClientRect();
+      if (n === rich) {
+        const lh = parseFloat(getComputedStyle(rich).lineHeight) || 24;
+        return Math.min(rect.bottom, rect.top + lh);
+      }
+    }
+    return rect.bottom;
+  }
+  // Height of the bottom fade-out (CSS mask) of the editor, resolved to px
+  let fadeProbe = null;
+  function bottomFadePx(scroller) {
+    if (!fadeProbe) {
+      fadeProbe = document.createElement('div');
+      fadeProbe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;width:1px;left:0;top:0;height:var(--fade-b-to, 44px);';
+    }
+    if (fadeProbe.parentNode !== scroller) scroller.appendChild(fadeProbe);
+    return fadeProbe.offsetHeight || 44;
+  }
+
   function keepCaretClearOfFooter() {
     // The bottom of the note fades out (CSS mask) above the dates line: keep the caret line above that fade
-    if (!textarea || document.activeElement !== textarea) return;
     const scroller = document.getElementById('editorScroll');
     if (!scroller) return;
+    const caretBottom = caretLineBottom();
+    if (caretBottom == null) return;
     let footerTop = Infinity;
     ['canvasDates', 'canvasTelemetry'].forEach((id) => {
       const el = document.getElementById(id);
@@ -602,11 +644,13 @@
     const vv = window.visualViewport;
     if (vv) footerTop = Math.min(footerTop, vv.offsetTop + vv.height - 4);
     const sr = scroller.getBoundingClientRect();
-    footerTop = Math.min(footerTop, sr.bottom - 24);
-    if (!isFinite(footerTop)) return;
-    const c = measureCaretCoords(textarea.selectionEnd || 0);
-    const caretBottom = textarea.getBoundingClientRect().top + c.y + c.lh;
-    const overlap = caretBottom - (footerTop - 22);
+    // Fully visible area ends where the bottom fade starts (or where the visible viewport ends)
+    const visBottom = Math.min(sr.bottom, vv ? vv.offsetTop + vv.height : sr.bottom);
+    let limit = Math.min(footerTop - 14, visBottom - bottomFadePx(scroller) - 6);
+    if (!isFinite(limit)) return;
+    // Never push the caret line above the top fade on a very short (keyboard-squeezed) screen
+    limit = Math.max(limit, sr.top + 90);
+    const overlap = caretBottom - limit;
     if (overlap > 0) scroller.scrollTop += Math.ceil(overlap);
   }
 
@@ -1063,5 +1107,5 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, refreshLineMetrics, getTextareaSelectionRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

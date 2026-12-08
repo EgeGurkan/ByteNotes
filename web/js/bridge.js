@@ -66,6 +66,7 @@
 
   function clearSessionTokens() {
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
+    clearGoogleRefresh();
     if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
       try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
     }
@@ -210,6 +211,7 @@
   async function resetAllData() {
     try { localStorage.clear(); } catch (_) {}
     try { sessionStorage.clear(); } catch (_) {}
+    clearGoogleRefresh();
     if (isAndroid && global.ByteNotesAndroid) {
       if (typeof global.ByteNotesAndroid.saveOAuthSession === 'function') {
         try { global.ByteNotesAndroid.saveOAuthSession('', 0); } catch (_) {}
@@ -446,6 +448,35 @@
     });
   }
 
+  // Silent access-token renewal with the refresh token the native app kept from sign-in (offline access).
+  // The refresh token never reaches the web layer: Windows keeps it DPAPI-encrypted, Android in app-private storage.
+  function refreshGoogleToken(clientId, clientSecret) {
+    if (isDesktop) return invokeDesktop('refreshGoogleToken', { clientId: clientId || '', clientSecret: clientSecret || '' });
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.refreshGoogleToken === 'function') {
+      return new Promise((resolve, reject) => {
+        const id = 'arefresh_' + (reqSeq++);
+        const timer = setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('Token refresh timed out.')); } }, 30000);
+        pending.set(id, {
+          resolve: (val) => { clearTimeout(timer); resolve(val); },
+          reject: (err) => { clearTimeout(timer); reject(err); }
+        });
+        try { global.ByteNotesAndroid.refreshGoogleToken(id, clientId || '', clientSecret || ''); }
+        catch (err) { if (pending.has(id)) { pending.delete(id); clearTimeout(timer); reject(err); } }
+      });
+    }
+    return Promise.reject(new Error('no_refresh_token'));
+  }
+  function canRefreshGoogleToken() {
+    return isDesktop || !!(isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.refreshGoogleToken === 'function');
+  }
+  function clearGoogleRefresh() {
+    if (isDesktop) return invokeDesktop('clearGoogleRefresh', {}).catch(() => ({}));
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.clearGoogleRefresh === 'function') {
+      try { global.ByteNotesAndroid.clearGoogleRefresh(); } catch (_) {}
+    }
+    return Promise.resolve({});
+  }
+
   onHostEvent('androidOAuthResult', (data) => {
     if (!data || !data.reqId || !pending.has(data.reqId)) return;
     const { resolve, reject } = pending.get(data.reqId);
@@ -483,6 +514,6 @@
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetSetNote,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
-    startGoogleOAuthDesktop, startGoogleOAuthAndroid
+    startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh
   };
 })(window);

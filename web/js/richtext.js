@@ -210,6 +210,11 @@
     el.setAttribute('role', 'textbox'); el.setAttribute('aria-multiline', 'true');
     stage.insertBefore(el, textarea.nextSibling);
     el.addEventListener('input', emit);
+    // Keep the line being typed above the bottom fade / date line (same as plain notes)
+    const keepClear = () => requestAnimationFrame(() => { if (global.BN_EDITOR && global.BN_EDITOR.keepCaretClearOfFooter) global.BN_EDITOR.keepCaretClearOfFooter(); });
+    el.addEventListener('input', keepClear);
+    el.addEventListener('keyup', (e) => { if (e.key === 'Enter' || e.key.startsWith('Arrow') || e.key === 'PageDown' || e.key === 'End') keepClear(); });
+    el.addEventListener('focus', () => setTimeout(keepClear, 250));
     el.addEventListener('paste', onRichPaste);
     el.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {

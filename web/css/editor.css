@@ -18,7 +18,7 @@
   mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to), #000 calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
 }
 /* Phones: dates and format line can sit on two rows */
-.canvas-pane:has(.canvas-dates.dates-stacked) .editor-scroll { --fade-b-from: calc(54px + var(--safe-bottom, 0px)); --fade-b-to: calc(72px + var(--safe-bottom, 0px)); }
+.canvas-pane:has(.canvas-dates.dates-stacked) .editor-scroll { --fade-b-from: calc(54px + var(--safe-bottom, 0px)); --fade-b-to: calc(72px + var(--safe-bottom, 0px)); padding-bottom: calc(92px + var(--safe-bottom, 0px)); }
 .editor-scroll.note-switching { opacity: 0; transform: translateY(4px); }
 .editor-scroll::-webkit-scrollbar { width: 6px; background: transparent; }
 .editor-scroll::-webkit-scrollbar-track { background: transparent; }
@@ -26,7 +26,9 @@
 .canvas-pane[data-bg="white"] .editor-scroll::-webkit-scrollbar-thumb,
 .canvas-pane[data-bg="paper"] .editor-scroll::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.14); }
 
-.editor-column { width: 100%; max-width: var(--canvas-max-width); display: flex; flex-direction: column; gap: 6px; min-height: 100%; }
+/* align-self flex-start: not stretched to the scroller's height, so long notes grow the column and the
+   scroller's bottom padding (room above the bottom fade and the dates line) comes after the last line */
+.editor-column { width: 100%; max-width: var(--canvas-max-width); display: flex; flex-direction: column; gap: 6px; min-height: 100%; align-self: flex-start; }
 .note-title-input {
   width: 100%; border: none; outline: none; background: transparent; color: var(--note-text-color, var(--canvas-text));
   font-family: var(--canvas-font); font-size: calc(var(--canvas-font-size) * 1.62);
@@ -115,7 +117,8 @@
 .att-chip button:hover, .rem-chip button:hover { opacity: 1; color: var(--accent); }
 .att-chip button.del:hover, .rem-chip button.del:hover { color: var(--danger); }
 
-.editor-body-wrap { position: relative; display: flex; align-items: flex-start; flex: 1; min-height: 60vh; }
+/* flex-basis auto: the wrap grows with long (rich) notes, so the scroller's bottom padding stays below the last line */
+.editor-body-wrap { position: relative; display: flex; align-items: flex-start; flex: 1 0 auto; min-height: 60vh; }
 .line-number-gutter {
   display: none; flex-shrink: 0; min-width: 36px; padding-right: 12px; margin-right: 8px;
   border-right: 1px solid var(--canvas-border); text-align: right;
@@ -413,6 +416,21 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .rich-format-bar .rfb-wheel { background: conic-gradient(#ef4444, #f97316, #eab308, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444); }
 .rich-format-bar .rfb-color-input { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
 body.compact-ui .rich-format-bar button { min-width: 36px; height: 36px; font-size: 15px; }
+/* Phones: one row that fits a 360 px screen. Only the multicolour wheel stays for colours (it opens the full picker),
+   so bold … strike-through, size, colour, clear formatting and plain text all fit */
+body.compact-ui .rich-format-bar { gap: 0; padding: 3px; max-width: calc(100vw - 8px); box-sizing: border-box; }
+body.compact-ui .rich-format-bar button { min-width: 30px; height: 34px; padding: 0 3px; font-size: 14.5px; }
+body.compact-ui .rich-format-bar .rfb-swatches { display: none; }
+body.compact-ui .rich-format-bar .rfb-sep { margin: 0 1px; height: 18px; }
+body.compact-ui .rich-format-bar .rfb-wheel { width: 18px; height: 18px; }
+
+/* "Protect from editing" (right-click): the note is read-only; photos keep their place */
+body.note-edit-protected .media-toolbar,
+body.note-edit-protected .media-resize-handle,
+body.note-edit-protected .media-behind-chip,
+body.note-edit-protected .rich-format-bar { display: none !important; }
+body.note-edit-protected .note-media-item { pointer-events: none; }
+body.note-edit-protected .bn-caret { display: none !important; }
 
 /* ---- Command lines (/cmd, /bat, /ps1, /run): run buttons beside the line ---- */
 .cmd-run-layer { position: absolute; inset: 0; pointer-events: none; z-index: 6; }

@@ -802,6 +802,7 @@ public sealed class MainForm : Form
                     RemoveStartupRegistry();
                     ClearSyncTempCache();
                     try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
+                    try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }
                     try { _widgets?.CloseAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
                     try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
                     try
@@ -1221,6 +1222,20 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, tokenData);
                     break;
                 }
+                case "refreshGoogleToken":
+                {
+                    var clientId = payload.TryGetProperty("clientId", out var rci) ? rci.GetString() ?? "" : "";
+                    var clientSecret = payload.TryGetProperty("clientSecret", out var rcs) ? rcs.GetString() ?? "" : "";
+                    var refreshed = await RefreshGoogleAccessTokenAsync(clientId, clientSecret);
+                    SendBridgeReply(id, true, refreshed);
+                    break;
+                }
+                case "clearGoogleRefresh":
+                {
+                    try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }
+                    SendBridgeReply(id, true, new { cleared = true });
+                    break;
+                }
                 default:
                     SendBridgeReply(id, false, null, "Unknown action: " + action);
                     break;
@@ -1424,7 +1439,9 @@ public sealed class MainForm : Form
                     ["is_local_only"] = BoolVal("isLocalOnly") ? "true" : "false",
                     ["rich_html"] = Str("richHtml"),
                     ["rich_for"] = Str("richFor"),
-                    ["share_json"] = n["share"] is JsonObject shareObj ? shareObj.ToJsonString() : ""
+                    ["share_json"] = n["share"] is JsonObject shareObj ? shareObj.ToJsonString() : "",
+                    // "delete" / "edit" / "delete,edit": note protected against deletion and/or editing
+                    ["protect"] = string.Join(",", new[] { BoolVal("protectDelete") ? "delete" : "", BoolVal("protectEdit") ? "edit" : "" }.Where(s => s.Length > 0))
                 });
             }
         }
@@ -1560,7 +1577,9 @@ public sealed class MainForm : Form
                     ["deleted"] = G("deleted") == "true",
                     ["icon"] = G("icon"),
                     ["richHtml"] = string.IsNullOrEmpty(G("rich_html")) ? null : G("rich_html"),
-                    ["richFor"] = G("rich_for")
+                    ["richFor"] = G("rich_for"),
+                    ["protectDelete"] = G("protect").Contains("delete"),
+                    ["protectEdit"] = G("protect").Contains("edit")
                 };
                 try { var sj = G("share_json"); if (!string.IsNullOrWhiteSpace(sj) && JsonNode.Parse(sj) is JsonObject shareNode) noteObj["share"] = shareNode; } catch { }
                 notesArr.Add(noteObj);
@@ -1694,6 +1713,75 @@ public sealed class MainForm : Form
         return lowercase ? cleaned.ToLowerInvariant() : cleaned;
     }
 
+    // ---- Google refresh token (offline access), DPAPI-encrypted, never handed to the web layer ----
+    private string RefreshTokenFile => Path.Combine(_appDataRoot, "GoogleRefresh.bin");
+
+    private void SaveRefreshToken(string clientId, string refreshToken)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(new { clientId, refreshToken });
+            var enc = ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser);
+            Directory.CreateDirectory(_appDataRoot);
+            File.WriteAllBytes(RefreshTokenFile, enc);
+        }
+        catch { }
+    }
+
+    private (string ClientId, string RefreshToken) LoadRefreshToken()
+    {
+        try
+        {
+            if (!File.Exists(RefreshTokenFile)) return ("", "");
+            var plain = ProtectedData.Unprotect(File.ReadAllBytes(RefreshTokenFile), null, DataProtectionScope.CurrentUser);
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(plain));
+            var cid = doc.RootElement.TryGetProperty("clientId", out var c) ? c.GetString() ?? "" : "";
+            var rt = doc.RootElement.TryGetProperty("refreshToken", out var r) ? r.GetString() ?? "" : "";
+            return (cid, rt);
+        }
+        catch { return ("", ""); }
+    }
+
+    private async Task<object> RefreshGoogleAccessTokenAsync(string clientId, string clientSecret)
+    {
+        clientId = NormalizeOAuthTokenPart(clientId, lowercase: true);
+        clientSecret = NormalizeOAuthTokenPart(clientSecret, lowercase: false);
+        var (savedClientId, refreshToken) = LoadRefreshToken();
+        if (string.IsNullOrEmpty(refreshToken))
+            throw new InvalidOperationException("no_refresh_token");
+        // A refresh token only works with the client that issued it
+        if (!string.IsNullOrEmpty(savedClientId) && !string.Equals(savedClientId, clientId, StringComparison.Ordinal))
+            throw new InvalidOperationException("no_refresh_token (different OAuth client)");
+
+        var form = new Dictionary<string, string>
+        {
+            ["client_id"] = clientId,
+            ["refresh_token"] = refreshToken,
+            ["grant_type"] = "refresh_token"
+        };
+        if (!string.IsNullOrWhiteSpace(clientSecret)) form["client_secret"] = clientSecret;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var resp = await _http.PostAsync("https://oauth2.googleapis.com/token", new FormUrlEncodedContent(form), cts.Token);
+        var body = await resp.Content.ReadAsStringAsync(cts.Token);
+        if (!resp.IsSuccessStatusCode)
+        {
+            // invalid_grant: revoked, password changed, or expired (OAuth app in "Testing" -> 7 days)
+            if (body.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(RefreshTokenFile); } catch { }
+            }
+            throw new InvalidOperationException("Token refresh failed (" + (int)resp.StatusCode + "): " + body);
+        }
+        using var td = JsonDocument.Parse(body);
+        var accessToken = td.RootElement.TryGetProperty("access_token", out var at) ? at.GetString() ?? "" : "";
+        var expiresIn = td.RootElement.TryGetProperty("expires_in", out var ei) ? ei.GetInt32() : 3500;
+        if (td.RootElement.TryGetProperty("refresh_token", out var nrt) && !string.IsNullOrEmpty(nrt.GetString()))
+            SaveRefreshToken(clientId, nrt.GetString()!);
+        if (string.IsNullOrEmpty(accessToken))
+            throw new InvalidOperationException("Token refresh returned no access_token.");
+        return new { access_token = accessToken, expires_in = expiresIn };
+    }
+
     private async Task<object> RunLoopbackGoogleOAuthPkceAsync(string clientId, string scopes, string clientSecret)
     {
         clientId = NormalizeOAuthTokenPart(clientId, lowercase: true);
@@ -1793,7 +1881,11 @@ public sealed class MainForm : Form
             var expiresIn = td.RootElement.TryGetProperty("expires_in", out var ei) ? ei.GetInt32() : 3500;
             if (string.IsNullOrEmpty(accessToken))
                 throw new InvalidOperationException("Token response missing access_token.");
-            return new { access_token = accessToken, expires_in = expiresIn };
+            // access_type=offline + prompt=consent: keep the refresh token (DPAPI) so the 1-hour access token
+            // can be renewed silently instead of the session dropping with 401
+            var refreshToken = td.RootElement.TryGetProperty("refresh_token", out var rt) ? rt.GetString() ?? "" : "";
+            if (!string.IsNullOrEmpty(refreshToken)) SaveRefreshToken(clientId, refreshToken);
+            return new { access_token = accessToken, expires_in = expiresIn, has_refresh = !string.IsNullOrEmpty(refreshToken) };
         }
         catch (OperationCanceledException) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }
         catch (HttpListenerException) when (cts.IsCancellationRequested) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }

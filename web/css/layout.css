@@ -549,6 +549,10 @@ body.is-desktop .desktop-resize-grip { display: block; }
 }
 .context-menu button:hover { background: var(--accent-soft); color: var(--accent); }
 .context-menu button.danger:hover { background: rgba(255, 107, 114, 0.16); color: var(--danger); }
+/* Protected from deletion: Delete stays visible (it explains why) but looks inactive */
+.context-menu button.ctx-disabled { opacity: 0.45; }
+.context-menu button.ctx-disabled:hover { background: transparent; color: inherit; }
+.canvas-chip-btn.chip-disabled { opacity: 0.35; }
 .context-menu .ctx-sep { height: 1px; background: var(--modal-border); margin: 3px 4px; }
 
 /* Icon Picker & Emoji Picker Popovers */
@@ -704,6 +708,15 @@ body.is-desktop .desktop-resize-grip { display: block; }
     display: block; position: fixed; inset: 0; z-index: 290;
     background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(2px);
   }
+  /* Snappy open / close (button and swipe): short, decelerating, no overshoot */
+  .sidebar { --dur-med: 200ms; --ease-spring: cubic-bezier(0.2, 0.9, 0.25, 1); touch-action: pan-y; will-change: transform; }
+  .mobile-sidebar-scrim { touch-action: none; }
+  /* While a swipe drags the sidebar it follows the finger; the scrim darkens with it */
+  body.sidebar-swiping .mobile-sidebar-scrim {
+    display: block; position: fixed; inset: 0; z-index: 290;
+    background: rgba(0, 0, 0, 0.48); backdrop-filter: blur(2px);
+  }
+  body.sidebar-swiping .sidebar { pointer-events: none; }
   .sidebar-resizer { display: none; }
   .canvas-wrap { padding: 0; }
   .canvas-pane { border-radius: 0; border: none; }
@@ -729,10 +742,12 @@ body.is-desktop .desktop-resize-grip { display: block; }
   .canvas-dates { bottom: calc(24px + var(--safe-bottom)); max-width: calc(100% - 32px); }
 }
 /* Phone-sized UI (Android app, or web/desktop at phone width): smaller date/format line so both fit side by side with a gap (falls back to two lines if not) */
+/* Fixed size (not tied to the font-size setting): created / modified on the left, UTF-8 · size · lines · words
+   on the right, both on one line even on a 360 px phone */
 body.compact-ui .canvas-dates,
-body.compact-ui .canvas-telemetry { font-size: 9px; }
-body.compact-ui .canvas-dates { left: 12px; }
-body.compact-ui .canvas-telemetry { right: 12px; gap: 5px; }
+body.compact-ui .canvas-telemetry { font-size: 8px; letter-spacing: -0.02em; }
+body.compact-ui .canvas-dates { left: 10px; gap: 2px; }
+body.compact-ui .canvas-telemetry { right: 10px; gap: 3px; }
 body.compact-ui .canvas-dates:not(.dates-stacked) { bottom: calc(8px + var(--safe-bottom)); max-width: none; }
 body.compact-ui .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bottom)); max-width: calc(100% - 24px); }
 

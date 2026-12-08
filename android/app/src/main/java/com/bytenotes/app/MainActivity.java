@@ -541,8 +541,13 @@ public class MainActivity extends AppCompatActivity {
                             failMsg = "Token response missing access_token.";
                         } else {
                             long expMs = System.currentTimeMillis() + (expiresIn > 0 ? expiresIn : 3500L) * 1000L;
-                            getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE)
-                                    .edit().putString("accessToken", token).putLong("tokenExpiry", expMs).apply();
+                            SharedPreferences.Editor ed = getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE)
+                                    .edit().putString("accessToken", token).putLong("tokenExpiry", expMs);
+                            // Offline access: keep the refresh token (app-private, never given to the WebView) so the
+                            // 1-hour access token is renewed silently instead of the session ending with 401
+                            String refresh = tj.optString("refresh_token", "");
+                            if (!refresh.isEmpty()) ed.putString("refreshToken", refresh).putString("refreshClientId", cleanClientId);
+                            ed.apply();
                         }
                     } else {
                         failMsg = "Token exchange failed (" + respCode + "): " + respText + " (redirect_uri: " + redirectUri + ")";
@@ -728,6 +733,85 @@ public class MainActivity extends AppCompatActivity {
                     ));
                 }
             });
+        }
+
+        // Renews the Google access token with the stored refresh token; answers through androidOAuthResult
+        @JavascriptInterface
+        public void refreshGoogleToken(String reqId, String clientId, String clientSecret) {
+            final String safeId = reqId != null ? reqId : "";
+            httpPool.execute(() -> {
+                JSONObject out = new JSONObject();
+                try {
+                    out.put("reqId", safeId);
+                    SharedPreferences sp = getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE);
+                    String refresh = sp.getString("refreshToken", "");
+                    String savedClient = sp.getString("refreshClientId", "");
+                    String cid = normalizeOAuthCredential(clientId, true);
+                    String secret = normalizeOAuthCredential(clientSecret, false);
+                    if (refresh.isEmpty() || (!savedClient.isEmpty() && !savedClient.equals(cid))) {
+                        out.put("ok", false);
+                        out.put("error", "no_refresh_token");
+                    } else {
+                        StringBuilder form = new StringBuilder();
+                        form.append("client_id=").append(URLEncoder.encode(cid, "UTF-8"));
+                        form.append("&refresh_token=").append(URLEncoder.encode(refresh, "UTF-8"));
+                        form.append("&grant_type=refresh_token");
+                        if (!secret.isEmpty()) form.append("&client_secret=").append(URLEncoder.encode(secret, "UTF-8"));
+                        HttpURLConnection conn = (HttpURLConnection) new URL("https://oauth2.googleapis.com/token").openConnection();
+                        conn.setRequestMethod("POST");
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(20000);
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                        try (OutputStream os = conn.getOutputStream()) { os.write(form.toString().getBytes(StandardCharsets.UTF_8)); }
+                        int code = conn.getResponseCode();
+                        String text = readStreamAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+                        if (code >= 200 && code < 300) {
+                            JSONObject tj = new JSONObject(text);
+                            String token = tj.optString("access_token", "");
+                            long expiresIn = tj.optLong("expires_in", 3500L);
+                            if (token.isEmpty()) {
+                                out.put("ok", false);
+                                out.put("error", "Token refresh returned no access_token.");
+                            } else {
+                                SharedPreferences.Editor ed = sp.edit().putString("accessToken", token)
+                                        .putLong("tokenExpiry", System.currentTimeMillis() + (expiresIn > 0 ? expiresIn : 3500L) * 1000L);
+                                String newRefresh = tj.optString("refresh_token", "");
+                                if (!newRefresh.isEmpty()) ed.putString("refreshToken", newRefresh);
+                                ed.apply();
+                                out.put("ok", true);
+                                out.put("access_token", token);
+                                out.put("expires_in", expiresIn > 0 ? expiresIn : 3500L);
+                            }
+                        } else {
+                            // invalid_grant: revoked or expired (OAuth app in "Testing" -> 7 days): sign in again
+                            if (text != null && text.contains("invalid_grant")) sp.edit().remove("refreshToken").remove("refreshClientId").apply();
+                            out.put("ok", false);
+                            out.put("error", "Token refresh failed (" + code + "): " + text);
+                        }
+                    }
+                } catch (Exception ex) {
+                    try {
+                        out.put("ok", false);
+                        out.put("error", ex.getMessage() != null ? ex.getMessage() : "Token refresh failed");
+                    } catch (Exception ignored) {}
+                }
+                String safePayload = escapeJsPayload(out.toString());
+                if (webView != null) {
+                    webView.post(() -> webView.evaluateJavascript(
+                            "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('androidOAuthResult', " + safePayload + ");",
+                            null
+                    ));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearGoogleRefresh() {
+            try {
+                getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit()
+                        .remove("refreshToken").remove("refreshClientId").apply();
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface

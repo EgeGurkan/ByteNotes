@@ -7,6 +7,11 @@ on:
 
 permissions:
   contents: write
+  actions: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   build-android:
@@ -141,22 +146,65 @@ jobs:
           name: ByteNotes-Windows
           path: release_all
 
-      - name: Create or update GitHub Release ByteNotes
+      - name: Checkout repository (version source)
+        uses: actions/checkout@v4
+        with:
+          path: src
+          sparse-checkout: android/app/build.gradle
+          sparse-checkout-cone-mode: false
+
+      # One release per app version: tag vX.Y.Z from versionName in android/app/build.gradle.
+      # The apps compare this tag with their own version and offer the update.
+      - name: Create or update the versioned GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          VERSION=$(grep -oP 'versionName\s+"\K[0-9]+\.[0-9]+(\.[0-9]+)?' src/android/app/build.gradle)
+          TAG="v${VERSION}"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
           ls -la release_all
-          if gh release view ByteNotes --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload ByteNotes --repo "${{ github.repository }}" \
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" \
               release_all/ByteNotes.apk \
               release_all/ByteNotes.exe \
               release_all/ByteNotes-Dotnet.exe \
               --clobber
           else
-            gh release create ByteNotes --repo "${{ github.repository }}" --target main \
+            gh release create "$TAG" --repo "$REPO" --target "${{ github.sha }}" --latest \
               release_all/ByteNotes.apk \
               release_all/ByteNotes.exe \
               release_all/ByteNotes-Dotnet.exe \
-              --title "Byte Notes" \
-              --notes "Byte Notes latest release (Android APK, Windows .NET 10 ByteNotes.exe, Windows Standalone ByteNotes-Dotnet.exe)."
+              --title "Byte Notes ${VERSION}" \
+              --notes "Byte Notes ${VERSION}: Android APK (ByteNotes.apk), Windows .NET 10 (ByteNotes.exe), Windows standalone (ByteNotes-Dotnet.exe). The apps check this page and offer new versions automatically."
           fi
+
+      # Only the newest release stays; older releases, their tags, finished workflow runs,
+      # build artifacts (already attached to the release) and stale caches are removed.
+      - name: Clean up old releases, tags, workflow runs, artifacts and caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          gh release list --repo "$REPO" --limit 200 --json tagName --jq '.[].tagName' | while read -r t; do
+            if [ -n "$t" ] && [ "$t" != "$TAG" ]; then gh release delete "$t" --repo "$REPO" --yes --cleanup-tag || true; fi
+          done
+          gh api "repos/$REPO/tags?per_page=100" --paginate --jq '.[].name' | while read -r t; do
+            if [ -n "$t" ] && [ "$t" != "$TAG" ]; then gh api -X DELETE "repos/$REPO/git/refs/tags/$t" >/dev/null || true; fi
+          done
+          gh api "repos/$REPO/actions/runs?per_page=100" --paginate \
+            --jq ".workflow_runs[] | select(.id != ${RUN_ID} and .status == \"completed\") | .id" | while read -r id; do
+            gh api -X DELETE "repos/$REPO/actions/runs/$id" >/dev/null || true
+          done
+          gh api "repos/$REPO/actions/artifacts?per_page=100" --paginate --jq '.artifacts[].id' | while read -r id; do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" >/dev/null || true
+          done
+          STARTED=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.run_started_at')
+          gh api "repos/$REPO/actions/caches?per_page=100" --paginate \
+            --jq ".actions_caches[] | select(.created_at < \"${STARTED}\") | .id" | while read -r id; do
+            gh api -X DELETE "repos/$REPO/actions/caches/$id" >/dev/null || true
+          done
+          echo "Kept release $TAG"

@@ -161,6 +161,7 @@
     initPullToRefresh();
     initMobileEdgeSwipe();
     initFocusVisibilitySync();
+    initUpdateCheck();
     // Provider badges switch from "GoogleDrive"/"Notion"… to the short "Sync" label 30 s after launch
     // (labels are swapped in place, so a focused tag/search input is never re-rendered)
     setTimeout(function relabelServiceBadges() {
@@ -299,11 +300,23 @@
     $('btnNoteIo').addEventListener('click', (ev) => { ev.stopPropagation(); toggleNoteIoMenu(); });
     $('btnNoteDelete').addEventListener('click', () => {
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
-      global.BN_STORAGE.moveNoteToTrash(n.id);
-      renderSidebar(); loadActiveNoteIntoEditor(true);
-      showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
-      scheduleEditSync();
+      trashNoteByUser(n);
     });
+    // Edit-protected note: typing, pasting and dropping into the note do nothing (with a short hint)
+    const inProtectedEditor = (e) => document.body.classList.contains('note-edit-protected') &&
+      !!(e.target && e.target.closest && e.target.closest('#editorScroll')) &&
+      !(e.target.closest('.note-tag-bar'));
+    ['paste', 'drop', 'cut', 'beforeinput'].forEach((type) => document.addEventListener(type, (e) => {
+      if (!inProtectedEditor(e)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      hintEditProtected();
+    }, true));
+    document.addEventListener('keydown', (e) => {
+      if (!inProtectedEditor(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tg = e.target;
+      if (!(tg.id === 'noteContentInput' || tg.id === 'noteTitleInput' || (tg.closest && tg.closest('#richEditor')))) return;
+      if (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete') hintEditProtected();
+    }, true);
 
     $('noteTitleInput').addEventListener('input', (e) => {
       lastUserTypeAt = Date.now();
@@ -825,6 +838,7 @@
     if (action === 'prevNote') { goToAdjacentNote(-1); return; }
     if (action === 'deleteNote') {
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      if (n.protectDelete) { showMiniPopup(t('appName'), t('noteDeleteProtected'), 'info'); return; }
       const seq = sidebarNoteSequence(), i = seq.indexOf(n.id);
       const nextId = seq[i + 1] || seq[i - 1] || null;
       global.BN_STORAGE.moveNoteToTrash(n.id);
@@ -1960,7 +1974,7 @@
     const paneW = pane.clientWidth || window.innerWidth;
     const telW = tel ? tel.offsetWidth : 190;
     // margins left/right + a visible gap between dates and format info (tighter on the phone app)
-    const maxSameLineW = paneW - telW - (isCompactUi() ? 40 : 52);
+    const maxSameLineW = paneW - telW - (isCompactUi() ? 28 : 52);
     if (paneW <= 760 || el.scrollWidth > maxSameLineW) {
       el.classList.add('dates-compact');
     }
@@ -2255,7 +2269,7 @@
     const note = global.BN_STORAGE.getNoteById(noteId);
     // The password may have been removed meanwhile: never turn a plain note back into ciphertext
     if (!env || !note || !isNoteLocked(note)) return;
-    global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' });
+    global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' }, { ignoreProtect: true });
     NL().markSealed(noteId, env);
     scheduleEditSync();
   }
@@ -2337,7 +2351,7 @@
       if (!fresh || isNoteLocked(fresh)) { close(); return; }
       try {
         const env = await NL().lock(fresh.id, p1, { c: fresh.content || '', h: fresh.richHtml || null, f: fresh.richFor || '' });
-        global.BN_STORAGE.updateNote(fresh.id, { content: env, richHtml: null, richFor: '' });
+        global.BN_STORAGE.updateNote(fresh.id, { content: env, richHtml: null, richFor: '' }, { ignoreProtect: true });
         NL().markSealed(fresh.id, env);
       } catch (err) {
         $('btnLockSave').disabled = false;
@@ -2364,7 +2378,7 @@
     const p = NL() && NL().getPlain(note);
     if (!p) { showMiniPopup(t('appName'), t('lockOpenFirst'), 'info'); handleSelectNote(note.id); return; }
     if (lockSealTimer && lockSealNoteId === note.id) { clearTimeout(lockSealTimer); lockSealTimer = null; }
-    global.BN_STORAGE.updateNote(note.id, { content: p.c, richHtml: p.h, richFor: p.f });
+    global.BN_STORAGE.updateNote(note.id, { content: p.c, richHtml: p.h, richFor: p.f }, { ignoreProtect: true });
     NL().forget(note.id);
     lockKeepSession.delete(note.id); lockUnlockCount.delete(note.id);
     if (lockShownNoteId === note.id) lockShownNoteId = null;
@@ -2720,11 +2734,44 @@
         global.BN_EDITOR.loadValue(note && !locked ? (note.content || '') : '', locked ? '' : searchQuery, note);
       }
       applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); renderAttachmentsBar(); renderRemindersBar(); renderNoteGrid();
+      applyNoteProtectionUi(note);
     };
     if (animate && !document.body.classList.contains('anim-off')) {
       scroll.classList.add('note-switching');
       setTimeout(() => { apply(); scroll.classList.remove('note-switching'); }, 110);
     } else apply();
+  }
+
+  // Right-click "Protect from deletion": the trash buttons, menu item and shortcut only explain why nothing happens
+  function trashNoteByUser(note) {
+    if (!note) return false;
+    if (note.protectDelete) { showMiniPopup(t('appName'), t('noteDeleteProtected'), 'info'); return false; }
+    if (!global.BN_STORAGE.moveNoteToTrash(note.id)) return false;
+    renderSidebar(); loadActiveNoteIntoEditor(true);
+    showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
+    scheduleEditSync();
+    return true;
+  }
+
+  // Right-click "Protect from editing": title, text, photos and files are read-only (the note can still be
+  // pinned, coloured, moved, tagged or deleted)
+  let editProtectHintAt = 0;
+  function applyNoteProtectionUi(note) {
+    const ro = !!(note && note.protectEdit);
+    document.body.classList.toggle('note-edit-protected', ro);
+    document.body.classList.toggle('note-delete-protected', !!(note && note.protectDelete));
+    const ta = $('noteContentInput'), ti = $('noteTitleInput'), rich = $('richEditor');
+    if (ta) ta.readOnly = ro;
+    if (ti) ti.readOnly = ro;
+    if (rich) rich.contentEditable = ro ? 'false' : 'true';
+    const del = $('btnNoteDelete');
+    if (del) del.classList.toggle('chip-disabled', !!(note && note.protectDelete));
+  }
+  function hintEditProtected() {
+    const n = global.BN_STORAGE.getActiveNote();
+    if (!n || !n.protectEdit || Date.now() - editProtectHintAt < 4000) return;
+    editProtectHintAt = Date.now();
+    showMiniPopup(t('appName'), t('noteEditProtected'), 'info');
   }
 
   function updateCanvasChips() {
@@ -3494,7 +3541,7 @@
       });
     }
     $('nspFontSelect').addEventListener('change', (ev) => { patchNoteStyle({ fontFamily: ev.target.value }); });
-    $('nspSizeDown').addEventListener('click', (ev) => { ev.stopPropagation(); patchNoteStyle({ fontSize: Math.max(12, curSize - 1) }); });
+    $('nspSizeDown').addEventListener('click', (ev) => { ev.stopPropagation(); patchNoteStyle({ fontSize: Math.max(10, curSize - 1) }); });
     $('nspSizeUp').addEventListener('click', (ev) => { ev.stopPropagation(); patchNoteStyle({ fontSize: Math.min(26, curSize + 1) }); });
     pop.querySelectorAll('[data-nsp-color]').forEach((b) => {
       b.addEventListener('click', (ev) => { ev.stopPropagation(); patchNoteStyle({ fontColor: b.getAttribute('data-nsp-color') }); });
@@ -3845,6 +3892,9 @@
       (global.BN_WIDGETS && global.BN_WIDGETS.isSupported() ? `<button type="button" data-cact="widget">🪟 ${t('ctxAddWidget')}</button>` : '') +
       (isNoteLocked(note) ? `<button type="button" data-cact="unlock">🔓 ${t('ctxUnlockRemove')}</button>`
         : (canLockNote(note) ? `<button type="button" data-cact="lock">🔒 ${t('ctxLockNote')}</button>` : '')) +
+      `<div class="ctx-sep"></div>` +
+      `<button type="button" data-cact="protdel" class="${note.protectDelete ? 'on' : ''}">${note.protectDelete ? '🔓 ' + t('ctxUnprotectDelete') : '🛡️ ' + t('ctxProtectDelete')}</button>` +
+      `<button type="button" data-cact="protedit" class="${note.protectEdit ? 'on' : ''}">${note.protectEdit ? '✍️ ' + t('ctxUnprotectEdit') : '🔏 ' + t('ctxProtectEdit')}</button>` +
       colorSwatchesHtml(note.color, 'data-ncolor');
 
     if (isScript && global.BN_BRIDGE.isDesktop) {
@@ -3858,7 +3908,7 @@
     if (note.localFilePath && global.BN_BRIDGE.isDesktop) {
       html += `<button type="button" data-cact="loc">📂 ${t('ctxOpenLocation')}</button>`;
     }
-    html += `<div class="ctx-sep"></div><button type="button" class="danger" data-cact="del">🗑 ${t('ctxDelete')}</button>`;
+    html += `<div class="ctx-sep"></div><button type="button" class="danger${note.protectDelete ? ' ctx-disabled' : ''}" data-cact="del" title="${note.protectDelete ? global.BN_SEARCH.escapeHtml(t('noteDeleteProtected')) : ''}">🗑 ${t('ctxDelete')}</button>`;
 
     const menu = $('contextMenu');
     menu.innerHTML = html;
@@ -3922,7 +3972,18 @@
           });
         }
         else if (act === 'loc') global.BN_BRIDGE.runLocalScript(note.localFilePath, 'reveal').catch(() => {});
-        else if (act === 'del') { global.BN_STORAGE.moveNoteToTrash(note.id); renderSidebar(); loadActiveNoteIntoEditor(true); showMiniPopup(t('appName'), t('noteMovedTrash'), 'info'); scheduleEditSync(); }
+        else if (act === 'protdel' || act === 'protedit') {
+          const key = act === 'protdel' ? 'protectDelete' : 'protectEdit';
+          const on = !note[key];
+          // a normal (timestamped) update, so the change wins the next sync on the other devices
+          global.BN_STORAGE.updateNote(note.id, { [key]: on });
+          renderSidebar();
+          const active = global.BN_STORAGE.getActiveNote();
+          if (active && active.id === note.id) applyNoteProtectionUi(active);
+          if (on) showMiniPopup(t('appName'), t(key === 'protectDelete' ? 'noteProtectDeleteOn' : 'noteProtectEditOn'), 'info');
+          scheduleEditSync();
+        }
+        else if (act === 'del') { trashNoteByUser(note); }
       });
     });
     positionContextMenu(ev);
@@ -4332,53 +4393,184 @@
     // The very screen edge belongs to the phone's own "back" gesture (Android gesture navigation and mobile
     // Chrome swallow it), so a swipe to the right that starts anywhere in the left 45% of the screen opens the
     // sidebar, and a swipe to the left anywhere closes it.
+    // On a phone (overlay sidebar) the sidebar follows the finger 1:1 and settles quickly on release, decided by
+    // distance or flick speed, like the system back gesture. Once a sideways drag is recognised the page may
+    // not scroll or cancel it any more (preventDefault), so it works over every row: notes, groups, sections.
     let tracking = false, startX = 0, startY = 0, startT = 0, wasCollapsed = false, edgeOnly = false;
-    const openZone = () => window.innerWidth; // with word wrap on a rightward swipe anywhere opens the sidebar
+    let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
+    let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0;
+    const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
+    const overlayMode = () => window.innerWidth <= 768;
+    const hiddenX = () => -(sbW + 20);
+    const sidebarEl = () => $('sidebar');
+    const scrimEl = () => $('mobileSidebarScrim');
+    const selectionBlocks = () => {
+      const ta = $('noteContentInput');
+      if (ta && document.activeElement === ta && ta.selectionStart !== ta.selectionEnd) return true;
+      const sel = document.getSelection && document.getSelection();
+      return !!(sel && !sel.isCollapsed && String(sel).length);
+    };
+    const setPos = (x, animate) => {
+      const sb = sidebarEl(), sc = scrimEl();
+      if (!sb) return;
+      const tr = animate ? `transform ${SWIPE_MS}ms ${SWIPE_EASE}` : 'none';
+      sb.style.transition = tr;
+      sb.style.transform = `translateX(${Math.round(x)}px)`;
+      sb.style.opacity = '1'; sb.style.visibility = 'visible';
+      if (sc) {
+        sc.style.transition = animate ? `opacity ${SWIPE_MS}ms ${SWIPE_EASE}` : 'none';
+        sc.style.opacity = String(Math.max(0, Math.min(1, 1 - x / hiddenX())));
+      }
+    };
+    const clearInline = () => {
+      const sb = sidebarEl(), sc = scrimEl();
+      if (sb) { sb.style.transition = ''; sb.style.transform = ''; sb.style.opacity = ''; sb.style.visibility = ''; }
+      if (sc) { sc.style.transition = ''; sc.style.opacity = ''; }
+      document.body.classList.remove('sidebar-swiping');
+    };
+    const beginDrag = () => {
+      if (settleTimer) { clearTimeout(settleTimer); settleTimer = 0; clearInline(); }
+      const sb = sidebarEl();
+      sbW = (sb && sb.offsetWidth) || 276;
+      mode = 'drag';
+      document.body.classList.add('sidebar-swiping');
+      if (peekOpenTimer) { clearTimeout(peekOpenTimer); peekOpenTimer = null; }
+    };
+    const dragX = (dx) => wasCollapsed ? Math.min(0, Math.max(hiddenX(), hiddenX() + dx)) : Math.min(0, Math.max(hiddenX(), dx));
+    const finishDrag = (dx) => {
+      const x = dragX(dx);
+      const progress = 1 - x / hiddenX(); // 0 = closed, 1 = open
+      let open = progress > 0.5;
+      if (Math.abs(velX) > 0.35) open = velX > 0; // a quick flick decides on its own
+      setPos(open ? 0 : hiddenX(), true);
+      mode = null;
+      settleTimer = setTimeout(() => {
+        settleTimer = 0;
+        const st = global.BN_STORAGE.getState();
+        if (open === !!st.sidebarCollapsed) toggleSidebar(); // state now matches where the sidebar already is
+        // let the class-based position take over without a second animation
+        const sb = sidebarEl(); if (sb) sb.style.transition = 'none';
+        requestAnimationFrame(() => { clearInline(); });
+      }, SWIPE_MS + 10);
+    };
+
     document.addEventListener('touchstart', (e) => {
       if (!isCompactUi()) return;
       if (!e.touches || e.touches.length !== 1) return;
       if (touchDragActive) return;
       if (document.querySelector('.modal-backdrop.open')) return;
-      if (e.target && e.target.closest && e.target.closest('.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"]')) return;
+      if (e.target && e.target.closest && e.target.closest('.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu')) return;
       const st = global.BN_STORAGE.getState();
       wasCollapsed = !!st.sidebarCollapsed;
-      startX = e.touches[0].clientX;
+      startX = lastX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
-      startT = Date.now();
+      startT = lastT = Date.now();
+      velX = 0; mode = null;
       // Without word wrap the editor scrolls sideways itself: only the edge strip opens the sidebar there
       edgeOnly = document.body.classList.contains('no-word-wrap') && !!(e.target && e.target.closest && e.target.closest('#editorScroll'));
-      if (wasCollapsed && startX > (edgeOnly ? 40 : openZone())) return;
+      if (wasCollapsed && edgeOnly && startX > 40) return;
       tracking = true;
     }, { passive: true });
 
-    // Decide during the move as well: Android WebView often ends a sideways swipe with touchcancel (it hands
-    // the gesture to scrolling), so waiting only for touchend made "swipe right to open" silently fail.
-    const decide = (pt, final) => {
-      if (!tracking || touchDragActive) return false;
-      const dx = pt.clientX - startX;
-      const dy = pt.clientY - startY;
-      if (Math.abs(dx) <= Math.abs(dy) * 1.4) return false;
-      if (Date.now() - startT > 900) { if (final) tracking = false; return false; }
-      const ta = $('noteContentInput');
-      if (ta && document.activeElement === ta && ta.selectionStart !== ta.selectionEnd) return false;
-      const sel = document.getSelection && document.getSelection();
-      if (sel && !sel.isCollapsed && String(sel).length) return false;
-      const st = global.BN_STORAGE.getState();
-      if (wasCollapsed && st.sidebarCollapsed && dx >= 64) { tracking = false; toggleSidebar(); return true; }
-      if (!wasCollapsed && !st.sidebarCollapsed && dx <= -56) { tracking = false; toggleSidebar(); return true; }
-      return false;
-    };
     document.addEventListener('touchmove', (e) => {
-      if (tracking && e.touches && e.touches.length === 1) decide(e.touches[0], false);
-    }, { passive: true });
+      if (!tracking || !e.touches || e.touches.length !== 1) return;
+      if (touchDragActive) { if (mode === 'drag') finishDrag(0); tracking = false; return; }
+      const pt = e.touches[0];
+      const dx = pt.clientX - startX, dy = pt.clientY - startY;
+      const now = Date.now();
+      if (now > lastT) velX = 0.6 * velX + 0.4 * ((pt.clientX - lastX) / (now - lastT));
+      lastX = pt.clientX; lastT = now;
+      if (mode === null) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        const sideways = Math.abs(dx) > Math.abs(dy) * 1.15;
+        const rightWay = wasCollapsed ? dx > 0 : dx < 0;
+        if (!sideways || !rightWay || selectionBlocks()) { mode = 'none'; tracking = false; return; }
+        if (!overlayMode()) {
+          // Wide Android tablets: the sidebar is not an overlay, a plain toggle after a clear swipe
+          if (Math.abs(dx) >= 56) { tracking = false; toggleSidebar(); }
+          return;
+        }
+        beginDrag();
+      }
+      if (mode === 'drag') {
+        if (e.cancelable) e.preventDefault();
+        setPos(dragX(dx), false);
+      }
+    }, { passive: false });
 
-    document.addEventListener('touchend', (e) => {
-      if (!tracking || !e.changedTouches || !e.changedTouches.length) return;
-      decide(e.changedTouches[0], true);
+    const end = (e, cancelled) => {
+      if (!tracking) return;
       tracking = false;
-    }, { passive: true });
+      if (mode !== 'drag') { mode = null; return; }
+      const pt = e && e.changedTouches && e.changedTouches.length ? e.changedTouches[0] : null;
+      // touchcancel (WebView took the gesture): finish from the last known finger position
+      finishDrag((pt && !cancelled ? pt.clientX : lastX) - startX);
+    };
+    document.addEventListener('touchend', (e) => end(e, false), { passive: true });
+    document.addEventListener('touchcancel', (e) => end(e, true), { passive: true });
+  }
 
-    document.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
+  // ------------------------------------------------------------------------
+  // Automatic update check: the newest GitHub release (tag vX.Y.Z) is compared with this build's version
+  // (written in by scripts/build.py). A newer one shows a popup with a download button, once per version a day.
+  // ------------------------------------------------------------------------
+  const APP_VERSION = '__BN_APP_VERSION__';
+  const UPDATE_REPO = 'EgeGurkan/ByteNotes';
+  const UPDATE_SEEN_KEY = 'bn_update_prompted';
+  function parseVersion(v) {
+    const m = String(v || '').trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null;
+  }
+  function isNewerVersion(remote, local) {
+    const a = parseVersion(remote), b = parseVersion(local);
+    if (!a || !b) return false;
+    for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
+    return false;
+  }
+  let updateCheckAt = 0;
+  async function checkForUpdate(manual) {
+    if (!parseVersion(APP_VERSION)) return null; // unbuilt source: no version to compare
+    if (!manual && Date.now() - updateCheckAt < 6 * 3600000) return null;
+    updateCheckAt = Date.now();
+    let rel = null;
+    try {
+      const res = await global.BN_BRIDGE.httpFetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', {
+        headers: { Accept: 'application/vnd.github+json' }
+      });
+      if (!res || !res.ok) return null;
+      rel = JSON.parse(res.body || '{}');
+    } catch (_) { return null; }
+    if (!rel || rel.draft || rel.prerelease || !isNewerVersion(rel.tag_name, APP_VERSION)) return null;
+    const latest = String(rel.tag_name).replace(/^v/i, '');
+    let seen = {};
+    try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
+    if (!manual && seen.v === latest && Date.now() - (Number(seen.at) || 0) < 24 * 3600000) return latest;
+    try { global.localStorage.setItem(UPDATE_SEEN_KEY, JSON.stringify({ v: latest, at: Date.now() })); } catch (_) {}
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const want = global.BN_BRIDGE.isAndroid ? 'ByteNotes.apk' : (global.BN_BRIDGE.isDesktop ? 'ByteNotes.exe' : '');
+    const asset = want ? assets.find((a) => a && a.name === want) : null;
+    const url = global.BN_BRIDGE.isDesktop || !asset ? (rel.html_url || ('https://github.com/' + UPDATE_REPO + '/releases/latest')) : asset.browser_download_url;
+    if (!global.BN_BRIDGE.isDesktop && !global.BN_BRIDGE.isAndroid) {
+      // Web: the page itself is the newest version after a reload
+      openConfirmDialog({
+        title: t('updateAvailableTitle'), body: t('updateAvailableBody', { latest, current: APP_VERSION }),
+        buttons: [{ label: t('updateLater') }, { label: t('updateReload'), variant: 'primary', onClick: () => global.location.reload() }]
+      });
+      return latest;
+    }
+    openConfirmDialog({
+      title: t('updateAvailableTitle'), body: t('updateAvailableBody', { latest, current: APP_VERSION }),
+      buttons: [{ label: t('updateLater') }, { label: t('updateDownload'), variant: 'primary', onClick: () => openLinkExternal(url) }]
+    });
+    return latest;
+  }
+  global.BN_CHECK_UPDATE = () => checkForUpdate(true);
+  function initUpdateCheck() {
+    if (!parseVersion(APP_VERSION)) return;
+    const run = () => { if (!document.hidden && !document.querySelector('.modal-backdrop.open')) checkForUpdate(false); };
+    setTimeout(run, 8000);
+    setInterval(run, 3600000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); });
   }
 
   function initFocusVisibilitySync() {
@@ -4388,6 +4580,11 @@
         return;
       }
       const st = global.BN_STORAGE.getState();
+      // Session expired while the app was in the background: renew it silently (Windows / Android) and resume
+      if (bgSyncAuthPaused && st.mode === 'sync' && global.BN_GOOGLE_SYNC && global.BN_GOOGLE_SYNC.canSilentRefresh && global.BN_GOOGLE_SYNC.canSilentRefresh()) {
+        global.BN_GOOGLE_SYNC.refreshAccessToken().then((ok) => { if (ok) { bgSyncAuthPaused = false; restartPeriodicSync(); runFullSync(false, { background: true }); } });
+        return;
+      }
       restartPeriodicSync();
       if (st.mode !== 'sync' || !st.google || !st.google.accessToken) return;
       if (Number(st.settings.syncIntervalMin) === 0 || bgSyncAuthPaused) return;
@@ -4698,7 +4895,7 @@
       <div class="setting-card"><div class="setting-label">${t('bgLabel')}</div><div class="bg-grid">${BG_STYLES.map((bg) => `<button type="button" class="bg-swatch ${curBg === bg ? 'active' : ''}" data-bg-pick="${bg}"><span class="bg-preview ${bg}" style="${bg === 'custom' ? customThumb : ''}"></span><span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`).join('')}</div></div>
       ${customBgCardHtml}
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
-      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="12" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="1" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.01" value="${g.acrylicOpacity}" /></div></div>
+      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="1" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.01" value="${g.acrylicOpacity}" /></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap === true ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
@@ -4813,7 +5010,7 @@
     return `<div class="setting-card"><div class="setting-label">🪟 ${t('widgetSettingsTitle')}</div><div class="setting-desc" style="margin-bottom:8px;">${global.BN_BRIDGE.isDesktop ? t('widgetSettingsDescDesktop') : t('widgetSettingsDescAndroid')}</div>` +
       `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('widgetThemeLabel')}</div><div class="segmented">${['app', 'light', 'dark'].map((th) => `<button type="button" class="${w.theme === th ? 'active' : ''}" data-wtheme="${th}">${t('widgetTheme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetOpacityLabel')} (<span id="widgetOpacityVal">${Math.round(w.opacity * 100)}%</span>)</div><input id="widgetOpacityRange" type="range" min="0.5" max="1" step="0.01" value="${w.opacity}" /></div>` +
-      `<div class="setting-row"><div class="setting-label">${t('widgetFontSizeLabel')} (<span id="widgetFontVal">${w.fontSize}px</span>)</div><input id="widgetFontRange" type="range" min="11" max="22" step="1" value="${w.fontSize}" /></div>` +
+      `<div class="setting-row"><div class="setting-label">${t('widgetFontSizeLabel')} (<span id="widgetFontVal">${w.fontSize}px</span>)</div><input id="widgetFontRange" type="range" min="10" max="22" step="1" value="${w.fontSize}" /></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetShowTitleLabel')}</div><label class="toggle"><input id="chkWidgetTitle" type="checkbox" ${w.showTitle !== false ? 'checked' : ''} /><span class="toggle-track"></span></label></div>` +
       `<div class="setting-row"><div class="setting-desc">${t('widgetAddHint')}</div><button type="button" class="bn-btn sm primary" id="btnAddWidget">＋ ${t('widgetAddBtn')}</button></div></div>`;
   }

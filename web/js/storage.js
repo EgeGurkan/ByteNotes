@@ -634,12 +634,19 @@
     return false;
   }
 
+  const PROTECTED_EDIT_KEYS = ['title', 'content', 'richHtml', 'richFor', 'media', 'attachments', 'grid'];
   function updateNote(id, patch, opts) {
     const note = getNoteById(id);
     if (!note || !patch || typeof patch !== 'object') return note || null;
     const cleanPatch = Object.assign({}, patch);
     // createdAt is immutable once set
     if (note.createdAt) delete cleanPatch.createdAt;
+    // "Protect from editing": the text, title, photos, files and table stay as they are
+    // (pin, colour, group, tags, protection flags… can still change)
+    if (note.protectEdit && !(opts && opts.ignoreProtect)) {
+      PROTECTED_EDIT_KEYS.forEach((k) => { delete cleanPatch[k]; });
+      if (!Object.keys(cleanPatch).length) return note;
+    }
     let changed = false;
     for (const k of Object.keys(cleanPatch)) {
       if (!valuesEqual(note[k], cleanPatch[k])) {
@@ -790,9 +797,11 @@
     if (fileNoteHook && note && note.localFilePath) { try { fileNoteHook(note, opts || {}); } catch (_) {} }
   }
 
-  function moveNoteToTrash(id) {
+  function moveNoteToTrash(id, opts) {
     const note = getNoteById(id);
-    if (!note) return;
+    if (!note) return false;
+    // "Protect from deletion" (right-click menu): the note cannot be moved to the trash
+    if (note.protectDelete && !(opts && opts.ignoreProtect)) return false;
     fileNoteReleased(note);
     note.deleted = true;
     note.updatedAt = new Date().toISOString();
@@ -802,6 +811,7 @@
     }
     if (!note.isLocalOnly && !note.isCompare) notifyCloudDirty();
     persist();
+    return true;
   }
 
   function restoreNote(id) {
