@@ -71,6 +71,7 @@ public sealed class MainForm : Form
         MinimumSize = new Size(560, 420);
         BackColor = Color.FromArgb(24, 28, 34);
         DoubleBuffered = true;
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("ByteNotes-Desktop/1.0");
 
         _appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ByteNotes");
         _settingsFile = Path.Combine(_appDataRoot, "Settings.json");
@@ -388,6 +389,17 @@ public sealed class MainForm : Form
 
             int useDark = dark ? 1 : 0;
             NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, sizeof(int));
+
+            try
+            {
+                if (_webView.CoreWebView2?.Profile != null)
+                {
+                    _webView.CoreWebView2.Profile.PreferredColorScheme = dark
+                        ? CoreWebView2PreferredColorScheme.Dark
+                        : CoreWebView2PreferredColorScheme.Light;
+                }
+            }
+            catch { }
 
             int backdrop = acrylic ? NativeMethods.DWMSBT_TRANSIENTWINDOW : NativeMethods.DWMSBT_NONE;
             NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
