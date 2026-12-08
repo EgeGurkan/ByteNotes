@@ -5149,12 +5149,26 @@
   // ------------------------------------------------------------------------
   // Settings Modal (5 Tabs, Zero Snapshots / Zero 0x00 Gutter)
   // ------------------------------------------------------------------------
-  function openSettingsModal(tab) { if (tab) settingsTab = tab; renderSettingsModal(); openModal('settingsModal'); }
+  function openSettingsModal(tab) { if (tab) settingsTab = tab; renderSettingsModal(true); openModal('settingsModal'); }
 
-  function renderSettingsModal() {
+  function renderSettingsModal(forceRebuild) {
     const host = $('settingsModal');
     const isDesk = !!global.BN_BRIDGE.isDesktop;
     if (!isDesk && settingsTab === 'desktop') settingsTab = 'appearance';
+    const existingDialog = host.querySelector('.modal-dialog.settings-fixed');
+    const existingBody = $('settingsTabBody');
+    if (!forceRebuild && existingDialog && existingBody) {
+      host.querySelectorAll('[data-stab]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-stab') === settingsTab);
+      });
+      existingBody.scrollTop = 0;
+      if (settingsTab === 'appearance') renderSettingsAppearance(existingBody);
+      else if (settingsTab === 'general') renderSettingsGeneral(existingBody);
+      else if (settingsTab === 'desktop') renderSettingsDesktop(existingBody);
+      else if (settingsTab === 'sync') renderSettingsSync(existingBody);
+      else if (settingsTab === 'data') renderSettingsData(existingBody);
+      return;
+    }
     const tabs = [
       { id: 'appearance', label: '🎨 ' + t('tabAppearance') },
       { id: 'general', label: '✨ ' + t('tabGeneral') },
@@ -5162,7 +5176,8 @@
       { id: 'sync', label: '☁️ ' + t('tabSync') },
       { id: 'data', label: '📦 ' + t('tabData') }
     ];
-    host.innerHTML = `<div class="modal-dialog settings-fixed"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}<div class="settings-version"><span id="settingsVersionText">${global.BN_SEARCH.escapeHtml(t('appVersionLabel', { v: parseVersion(APP_VERSION) ? APP_VERSION : 'dev' }))}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}"><span class="ver-spin-icon">⟳</span></button></div></nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
+    const noAnimClass = host.classList.contains('open') ? ' no-enter-anim' : '';
+    host.innerHTML = `<div class="modal-dialog settings-fixed${noAnimClass}"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}<div class="settings-version"><span id="settingsVersionText">${global.BN_SEARCH.escapeHtml(t('appVersionLabel', { v: parseVersion(APP_VERSION) ? APP_VERSION : 'dev' }))}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}"><span class="ver-spin-icon">⟳</span></button></div></nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
     $('btnCloseSettings').addEventListener('click', () => { recordingHotkey = false; closeModal('settingsModal'); });
     $('btnCheckUpdate').addEventListener('click', async () => {
       const btn = $('btnCheckUpdate'), txt = $('settingsVersionText');
@@ -5172,7 +5187,7 @@
       if (txt && latest !== null) txt.textContent = latest ? t('updateNewVersion', { v: latest }) : t('updateUpToDate', { v: APP_VERSION });
       else if (txt) txt.textContent = t('updateCheckFailed');
     });
-    host.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => { recordingHotkey = false; settingsTab = b.getAttribute('data-stab'); renderSettingsModal(); }));
+    host.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => { recordingHotkey = false; settingsTab = b.getAttribute('data-stab'); renderSettingsModal(false); }));
     const body = $('settingsTabBody');
     if (settingsTab === 'appearance') renderSettingsAppearance(body);
     else if (settingsTab === 'general') renderSettingsGeneral(body);
@@ -5373,7 +5388,7 @@
     bindShortcutSettingsCard(body, () => { const y = body.scrollTop; renderSettingsGeneral(body); body.scrollTop = y; });
     bindAiSearchSettingsCard();
     body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
-    body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(); }));
+    body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(true); }));
     body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
     if ($('chkAlwaysTop')) $('chkAlwaysTop').addEventListener('change', (e) => { s.alwaysOnTop = e.target.checked; global.BN_STORAGE.persist(); global.BN_BRIDGE.setAlwaysOnTop(s.alwaysOnTop); });
     if ($('emailProviderSelect')) $('emailProviderSelect').addEventListener('change', (e) => { s.email.provider = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); });

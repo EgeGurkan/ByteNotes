@@ -37,6 +37,7 @@
   overflow: hidden;
   animation: bnModalIn 260ms var(--ease-spring);
 }
+.modal-dialog.no-enter-anim { animation: none; }
 .modal-dialog.compact { max-width: 480px; }
 .modal-dialog.wide { max-width: 820px; }
 /* Fixed uniform size across all Settings tabs (#1) */

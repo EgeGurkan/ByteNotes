@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 50" in gradle_text and 'versionName "3.7.7"' in gradle_text, "android/app/build.gradle must be versionCode 50 / 3.7.7")
+    assert_true("versionCode 51" in gradle_text and 'versionName "3.7.8"' in gradle_text, "android/app/build.gradle must be versionCode 51 / 3.7.8")
     br_368 = (ROOT / "web" / "js" / "bridge.js").read_text(encoding="utf-8")
     mf_368 = (ROOT / "desktop" / "MainForm.cs").read_text(encoding="utf-8")
     assert_true("if (n && n.share && n.share.sheetId) return true;" in br_368 and "bool isLocal = !isShared &&" in mf_368, "shared notes are stored like other synced notes (not kept on the device)")
