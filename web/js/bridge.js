@@ -55,10 +55,14 @@
   }
 
   const SESSION_TOKEN_KEY = 'bytenotes_session_google_tokens';
-  const SESSION_SYNC_CACHE_KEY = 'bytenotes_session_sync_cache';
+  const SESSION_SYNC_CACHE_KEY = 'bytenotes_session_sync_cache'; // before 3.7.2 (read once, then removed)
+  // 3.7.2: synced and shared notes are cached on the device (browser / Android: localStorage; Windows:
+  // SyncCache\cache.json) and shown at once on start; the sync then takes the newer side of each note.
+  // Removed on sign-out, "switch to local without keeping the notes" and reset.
+  const SYNC_CACHE_KEY = 'bytenotes_sync_cache_v1';
 
   // Shared notes carry isLocalOnly (they stay out of the personal sheet) but they are cloud notes too:
-  // like every synced note they are never stored on the device for good (rebuilt from Drive on sync).
+  // they live in the synced-note cache, not in the main state.
   function isCloudSyncedNote(n) {
     if (n && n.share && n.share.sheetId) return true;
     return !!(n && !n.isLocalOnly && !n.isCompare && !n.localFilePath);
@@ -74,6 +78,7 @@
 
   function clearSyncTempCache() {
     try { sessionStorage.removeItem(SESSION_SYNC_CACHE_KEY); } catch (_) {}
+    try { localStorage.removeItem(SYNC_CACHE_KEY); } catch (_) {}
     if (isDesktop) {
       return invokeDesktop('clearSyncTempCache', {}).catch(() => ({ cleared: false }));
     }
@@ -88,7 +93,7 @@
         clone.google.tokenExpiry = 0;
         clone.google.clientSecret = '';
       }
-      // Synced cloud notes MUST NEVER be persistently stored in localStorage
+      // Synced cloud notes are kept apart in the synced-note cache (SYNC_CACHE_KEY), not in the main state
       if (clone && clone.mode === 'sync' && Array.isArray(clone.notes)) {
         clone.notes = clone.notes.filter((n) => !isCloudSyncedNote(n));
       }
@@ -96,6 +101,50 @@
     } catch (_) {
       return '{}';
     }
+  }
+
+  function readSyncCache() {
+    let list = [];
+    try { const p = JSON.parse(localStorage.getItem(SYNC_CACHE_KEY) || '[]'); if (Array.isArray(p)) list = p; } catch (_) {}
+    try {
+      const old = JSON.parse(sessionStorage.getItem(SESSION_SYNC_CACHE_KEY) || '[]');
+      if (Array.isArray(old) && old.length) list = mergeCachedNotes(list, old);
+    } catch (_) {}
+    return list;
+  }
+  // Same id on both sides: the newer copy wins (a delete wins a tie)
+  function mergeCachedNotes(base, extra) {
+    const out = Array.isArray(base) ? base.slice() : [];
+    const idx = new Map(out.map((n, i) => [n && n.id, i]));
+    (Array.isArray(extra) ? extra : []).forEach((n) => {
+      if (!n || !n.id) return;
+      if (!idx.has(n.id)) { idx.set(n.id, out.length); out.push(n); return; }
+      const cur = out[idx.get(n.id)];
+      const a = Date.parse((cur && cur.updatedAt) || 0) || 0, b = Date.parse(n.updatedAt || 0) || 0;
+      if (b > a || (b === a && n.deleted && !(cur && cur.deleted))) out[idx.get(n.id)] = n;
+    });
+    return out;
+  }
+  // Writes the synced-note cache; when the browser storage is full it keeps the notes without the photo /
+  // file bytes already in Drive (downloaded again on sync) and, last, without their cloud-kept versions.
+  function writeSyncCache(cloudNotes) {
+    const attempts = [
+      (n) => n,
+      (n) => Object.assign({}, n, {
+        media: (n.media || []).map((m) => (m && m.driveFileId ? Object.assign({}, m, { dataUrl: '' }) : m)),
+        attachments: (n.attachments || []).map((a) => (a && a.driveFileId ? Object.assign({}, a, { dataUrl: '' }) : a))
+      }),
+      (n) => Object.assign({}, n, {
+        media: (n.media || []).map((m) => (m && m.driveFileId ? Object.assign({}, m, { dataUrl: '' }) : m)),
+        attachments: (n.attachments || []).map((a) => (a && a.driveFileId ? Object.assign({}, a, { dataUrl: '' }) : a)),
+        versions: n.share ? n.versions : []
+      })
+    ];
+    for (const map of attempts) {
+      try { localStorage.setItem(SYNC_CACHE_KEY, JSON.stringify(cloudNotes.map(map))); return true; } catch (_) {}
+    }
+    try { localStorage.removeItem(SYNC_CACHE_KEY); } catch (_) {}
+    return false;
   }
 
   async function loadPortableState() {
@@ -117,19 +166,9 @@
             if (tok && typeof tok.accessToken === 'string') parsed.google.accessToken = tok.accessToken;
             if (tok && typeof tok.tokenExpiry === 'number') parsed.google.tokenExpiry = tok.tokenExpiry;
           }
-          if (parsed.mode === 'sync') {
-            const cacheRaw = sessionStorage.getItem(SESSION_SYNC_CACHE_KEY);
-            if (cacheRaw) {
-              const cachedNotes = JSON.parse(cacheRaw);
-              if (Array.isArray(cachedNotes) && cachedNotes.length) {
-                const existing = Array.isArray(parsed.notes) ? parsed.notes : [];
-                const seen = new Set(existing.map((n) => n.id));
-                parsed.notes = existing.concat(cachedNotes.filter((n) => n && n.id && !seen.has(n.id)));
-              }
-            }
-          }
         } catch (_) {}
       }
+      if (parsed && !isDesktop && parsed.mode === 'sync') parsed.notes = mergeCachedNotes(parsed.notes, readSyncCache());
       if (parsed && isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.loadOAuthSession === 'function') {
         try {
           const tokRaw = global.ByteNotesAndroid.loadOAuthSession();
@@ -149,7 +188,19 @@
   async function savePortableState(stateObj) {
     // Never write raw OAuth accessToken, tokenExpiry, clientSecret, or synced cloud notes to localStorage
     const sanitizedJson = sanitizeStateForLocalStorage(stateObj);
-    try { localStorage.setItem('bytenotes_state_v1', sanitizedJson); } catch (_) {}
+    let mainSaved = false;
+    try { localStorage.setItem('bytenotes_state_v1', sanitizedJson); mainSaved = true; } catch (_) {}
+    if (!mainSaved) {
+      // Storage full: this device's own notes come first, the synced-note cache can be rebuilt from Drive
+      try { localStorage.removeItem(SYNC_CACHE_KEY); localStorage.setItem('bytenotes_state_v1', sanitizedJson); mainSaved = true; } catch (_) {}
+    }
+    if (!isDesktop) {
+      if (stateObj && stateObj.mode === 'sync' && Array.isArray(stateObj.notes)) {
+        if (mainSaved) writeSyncCache(stateObj.notes.filter((n) => isCloudSyncedNote(n)));
+      } else {
+        try { localStorage.removeItem(SYNC_CACHE_KEY); } catch (_) {}
+      }
+    }
     if (!isDesktop && !isAndroid) {
       try {
         const g = stateObj && stateObj.google;
@@ -161,12 +212,7 @@
         } else {
           sessionStorage.removeItem(SESSION_TOKEN_KEY);
         }
-        if (stateObj && stateObj.mode === 'sync' && Array.isArray(stateObj.notes)) {
-          const cloudNotes = stateObj.notes.filter((n) => isCloudSyncedNote(n));
-          sessionStorage.setItem(SESSION_SYNC_CACHE_KEY, JSON.stringify(cloudNotes));
-        } else {
-          sessionStorage.removeItem(SESSION_SYNC_CACHE_KEY);
-        }
+        sessionStorage.removeItem(SESSION_SYNC_CACHE_KEY);
       } catch (_) {}
     }
     if (isAndroid && global.ByteNotesAndroid) {

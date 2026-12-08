@@ -321,7 +321,7 @@
     $('noteTitleInput').addEventListener('input', (e) => {
       lastUserTypeAt = Date.now();
       if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
-      let n = global.BN_STORAGE.getActiveNote();
+      let n = editorTargetNote(null);
       if (!n) {
         if (!e.target.value) return;
         n = global.BN_STORAGE.createNote({ title: e.target.value, content: '', groupId: newNoteTargetGroup(), select: true });
@@ -329,6 +329,7 @@
         return;
       }
       if (e.target.value === (n.title || '')) return;
+      if (editBlocked(n)) { e.target.value = n.title || ''; return; }
       global.BN_STORAGE.updateNote(n.id, { title: e.target.value });
       renderSidebar(); updateCanvasChips(); updateCanvasDates(); scheduleEditSync();
     });
@@ -363,6 +364,7 @@
     $('singleNoteImportInput').addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0]; if (!file) return;
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      if (editBlocked(n)) return;
       const ext = getFileExtLower(file.name);
       if (OFFICE_EXTS.includes(ext)) {
         const buf = await file.arrayBuffer();
@@ -1926,6 +1928,7 @@
     return {
       onTitleChanged: renderSidebar,
       onNoteMutated: () => { renderSidebar(); scheduleEditSync(); },
+      onEditProtected: (note) => editBlocked(note),
       onOpenInlineFileDiff: (relPath, leftText, rightText) => openInlineFileDiffModal(relPath, leftText, rightText),
       onSaveDraftAs: (note, content) => exportSingleNote(Object.assign({}, note, { content }), (note.fileExt || '.txt').replace(/^\./, '') || 'txt'),
       // Compare edits live in drafts; ask before a side with unsaved draft changes is replaced
@@ -2006,12 +2009,16 @@
   }
 
   function renderNoteGrid() {
-    const container = $('noteGridSection'), note = global.BN_STORAGE.getActiveNote();
+    const container = $('noteGridSection'), real = global.BN_STORAGE.getActiveNote();
     if (!container || !global.BN_OFFICE) return;
+    // Edit-protected: the table is drawn from a copy (the grid code edits its note in place) and is read-only
+    const locked = !!(real && real.protectEdit && real.grid);
+    const note = locked ? Object.assign({}, real, { grid: JSON.parse(JSON.stringify(real.grid)) }) : real;
     global.BN_OFFICE.renderGrid(container, note, {
       t,
       onGridChanged: (grid, viewOnly) => {
         if (!note) return;
+        if (locked) { if (!viewOnly) { editBlocked(real); renderNoteGrid(); } return; }
         if (viewOnly) {
           global.BN_STORAGE.persist();
           return;
@@ -2024,7 +2031,7 @@
       },
       onExport: (fmt) => exportSingleNote(note, fmt),
       onRemoveGrid: () => {
-        if (!note) return;
+        if (!note || editBlocked(real)) return;
         openConfirmDialog({
           title: t('gridRemoveConfirmTitle'),
           body: t('gridRemoveConfirmBody'),
@@ -2041,7 +2048,7 @@
         });
       },
       onRenameSheet: (sheetIdx, curName, done) => {
-        if (!note || !note.grid) return;
+        if (!note || !note.grid || editBlocked(real)) return;
         const host = $('confirmModal');
         host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('gridRenameSheetPrompt')}</h3><button type="button" class="icon-btn" id="btnCloseRenSh">✕</button></div><div class="modal-body"><input id="renSheetInput" class="bn-input" value="${global.BN_SEARCH.escapeHtml(curName || '')}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelRenSh">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveRenSh">${t('save')}</button></div></div>`;
         const commit = () => {
@@ -2060,10 +2067,17 @@
         openModal('confirmModal'); setTimeout(() => { $('renSheetInput').focus(); $('renSheetInput').select(); }, 40);
       }
     });
+    container.classList.toggle('grid-protected', locked);
+    if (locked) {
+      container.querySelectorAll('.bn-grid-cell-input').forEach((inp) => { inp.readOnly = true; });
+      ['btnGridAddRow', 'btnGridDelRow', 'btnGridAddCol', 'btnGridDelCol', 'btnGridRemove', 'btnGridAddSheet'].forEach((id) => { const b = container.querySelector('#' + id); if (b) b.disabled = true; });
+      container.querySelectorAll('[data-sheet-del]').forEach((b) => { b.disabled = true; });
+    }
   }
 
   function createOrFocusGrid() {
     const note = global.BN_STORAGE.getActiveNote(); if (!note || !global.BN_OFFICE) return;
+    if (!note.grid && editBlocked(note)) return;
     if (!note.grid) {
       global.BN_STORAGE.updateNote(note.id, { grid: global.BN_OFFICE.createDefaultGrid(t('gridSheetDefault') + '1') });
       renderNoteGrid();
@@ -2118,7 +2132,7 @@
         global.BN_STORAGE.openOrCreateLocalFileNote(localPath, content, { grid, fileExt: ext });
       } else if (intoActiveNote) {
         const active = global.BN_STORAGE.getActiveNote();
-        if (active) {
+        if (active && !editBlocked(active)) {
           global.BN_STORAGE.updateNote(active.id, { title: parsedTitle || active.title, content, grid, fileExt: ext });
         }
       } else {
@@ -2726,6 +2740,7 @@
 
   function loadActiveNoteIntoEditor(animate) {
     const note = global.BN_STORAGE.getActiveNote(), scroll = $('editorScroll');
+    editorNoteId = note ? note.id : null;
     const apply = () => {
       markWeatherStale();
       if (lockShownNoteId && (!note || note.id !== lockShownNoteId)) { relockNote(lockShownNoteId); lockShownNoteId = null; }
@@ -2766,8 +2781,10 @@
   // Right-click "Protect from editing": title, text, photos and files are read-only (the note can still be
   // pinned, coloured, moved, tagged or deleted)
   let editProtectHintAt = 0;
+  const protectedMediaSnap = new Map(); // photo layout of edit-protected notes, put back if moved
   function applyNoteProtectionUi(note) {
     const ro = !!(note && note.protectEdit);
+    if (ro) protectedMediaSnap.set(note.id, JSON.stringify(note.media || []));
     document.body.classList.toggle('note-edit-protected', ro);
     document.body.classList.toggle('note-delete-protected', !!(note && note.protectDelete));
     const ta = $('noteContentInput'), ti = $('noteTitleInput'), rich = $('richEditor');
@@ -2777,11 +2794,20 @@
     const del = $('btnNoteDelete');
     if (del) del.classList.toggle('chip-disabled', !!(note && note.protectDelete));
   }
-  function hintEditProtected() {
-    const n = global.BN_STORAGE.getActiveNote();
+  function hintEditProtected(target) {
+    const n = target || global.BN_STORAGE.getActiveNote();
     if (!n || !n.protectEdit || Date.now() - editProtectHintAt < 4000) return;
     editProtectHintAt = Date.now();
     showMiniPopup(t('appName'), t('noteEditProtected'), 'info');
+  }
+  // Every path that changes a note's text, title, table, photos or attachments asks this first:
+  // true = the note is protected from editing (a short hint is shown) and nothing may change
+  function editBlocked(note) {
+    const n = note && note.id ? (global.BN_STORAGE.getNoteById(note.id) || note) : note;
+    if (!n || !n.protectEdit) return false;
+    editProtectHintAt = 0;
+    hintEditProtected(n);
+    return true;
   }
 
   function updateCanvasChips() {
@@ -2939,7 +2965,7 @@
   // General File Attachments (#29) & Reminders (#35) & Multi-File Drop (#11)
   // ------------------------------------------------------------------------
   function handleAttachmentsAdded(files) {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    const note = global.BN_STORAGE.getActiveNote(); if (!note || editBlocked(note)) return;
     if (!Array.isArray(note.attachments)) note.attachments = [];
     files.forEach((file) => {
       const reader = new FileReader();
@@ -2983,6 +3009,7 @@
     bar.querySelectorAll('[data-att-rm]').forEach((b) => {
       b.addEventListener('click', () => {
         const rid = b.getAttribute('data-att-rm');
+        if (editBlocked(note)) return;
         global.BN_STORAGE.updateNote(note.id, { attachments: note.attachments.filter((x) => x.id !== rid) });
         renderAttachmentsBar(); scheduleEditSync();
       });
@@ -3136,7 +3163,7 @@
   // Free-Positioned Photos (Add / Update)
   // ------------------------------------------------------------------------
   function handlePhotosAdded(files, dropX, dropY) {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    const note = global.BN_STORAGE.getActiveNote(); if (!note || editBlocked(note)) return;
     if (!Array.isArray(note.media)) note.media = [];
     let idx = 0;
     files.forEach((file) => {
@@ -3173,6 +3200,13 @@
 
   function handleMediaUpdated() {
     const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
+    if (note.protectEdit) {
+      // photos were moved/resized in place: put the saved layout back
+      editBlocked(note);
+      const saved = protectedMediaSnap.get(note.id);
+      if (saved) { note.media = JSON.parse(saved); global.BN_EDITOR.renderMedia(note); }
+      return;
+    }
     global.BN_STORAGE.updateNote(note.id, { media: note.media });
     scheduleEditSync();
   }
@@ -3396,10 +3430,30 @@
     } catch (_) {}
   }
 
+  // The note whose text is on screen. Typing is only ever saved into that note: if it was removed or the
+  // selection moved underneath (a sync, another window), it is selected again or brought back with the same
+  // id and what is on screen. It never falls through to "the first note in the list".
+  let editorNoteId = null;
+  function editorTargetNote(seed) {
+    const S = global.BN_STORAGE;
+    const note = S.getActiveNote();
+    if (!editorNoteId || (note && note.id === editorNoteId)) return note;
+    const own = S.getNoteById(editorNoteId);
+    if (own && !own.deleted) { S.selectNote(own.id, false); renderSidebar(); return own; }
+    const titleEl = $('noteTitleInput'), ta = $('noteContentInput');
+    const back = S.createNote({
+      id: own ? undefined : editorNoteId, title: titleEl ? titleEl.value : '',
+      content: seed != null ? seed : (ta ? ta.value : ''), groupId: S.ROOT_GROUP_ID, select: true
+    });
+    editorNoteId = back.id;
+    renderSidebar(); updateCanvasChips();
+    return back;
+  }
+
   function handleContentEdit(newValue, richHtml) {
     lastUserTypeAt = Date.now();
     if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
-    let note = global.BN_STORAGE.getActiveNote();
+    let note = editorTargetNote(newValue);
     if (!note) {
       if (!newValue) return;
       note = global.BN_STORAGE.createNote({ title: '', content: newValue, groupId: newNoteTargetGroup(), select: true });
@@ -3896,6 +3950,7 @@
       `<button type="button" data-cact="icon">✨ ${note.icon ? t('ctxChangeIcon') : t('ctxSetIcon')}</button>` +
       `<button type="button" data-cact="cmp">⇄ ${t('ctxCompare')}</button>` +
       `<button type="button" data-cact="dup">📄 ${t('ctxDuplicate')}</button>` +
+      `<button type="button" data-cact="ver">🕘 ${t('ctxVersions')}</button>` +
       `<button type="button" data-cact="arch">📦 ${note.archived ? t('ctxUnarchive') : t('ctxArchive')}</button>` +
       `<button type="button" data-cact="send">📤 ${t('ctxSend')}</button>` +
       `<button type="button" data-cact="share">🤝 ${t('shareNote')}</button>` +
@@ -3950,7 +4005,7 @@
           global.BN_STORAGE.updateNote(note.id, { pinned: !note.pinned });
           renderSidebar(); updateCanvasChips(); scheduleEditSync();
         }
-        else if (act === 'ren') { openRenameNoteDialog(note); }
+        else if (act === 'ren') { if (!editBlocked(note)) openRenameNoteDialog(note); }
         else if (act === 'remind') { openReminderModal(note.id); }
         else if (act === 'icon') {
           openIconPickerPopover(anchorPos, note.icon || '', (picked) => {
@@ -3965,6 +4020,7 @@
           showActiveCompare();
         }
         else if (act === 'dup') { global.BN_STORAGE.duplicateNote(note.id); renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync(); }
+        else if (act === 'ver') openVersionsDialog(note.id);
         else if (act === 'arch') {
           const u = global.BN_STORAGE.toggleArchiveNote(note.id); renderSidebar(); loadActiveNoteIntoEditor(true);
           showMiniPopup(t('appName'), u && u.archived ? t('noteArchived') : t('noteUnarchived'), 'info'); scheduleEditSync();
@@ -3991,7 +4047,7 @@
           global.BN_STORAGE.updateNote(note.id, { [key]: on });
           renderSidebar();
           const active = global.BN_STORAGE.getActiveNote();
-          if (active && active.id === note.id) applyNoteProtectionUi(active);
+          if (active && active.id === note.id) { applyNoteProtectionUi(active); if (key === 'protectEdit') renderNoteGrid(); }
           if (on) showMiniPopup(t('appName'), t(key === 'protectDelete' ? 'noteProtectDeleteOn' : 'noteProtectEditOn'), 'info');
           scheduleEditSync();
         }
@@ -4115,11 +4171,93 @@
     openModal('confirmModal'); setTimeout(() => { $('renCmpInput').focus(); $('renCmpInput').select(); }, 40);
   }
 
+  // ---- Version history (right-click > View Previous Version) ------------------------------------------
+  function versionStamp(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso || '');
+    const p = (x) => String(x).padStart(2, '0');
+    return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  function versionPreviewHtml(v) {
+    const esc = global.BN_SEARCH.escapeHtml;
+    if (typeof v.content === 'string' && v.content.startsWith('BNENC1:')) return `<div class="ver-locked">🔒 ${esc(t('verLocked'))}</div>`;
+    let html = `<div class="ver-prev-title">${esc(v.title || t('untitled'))}</div>`;
+    if (v.grid && Array.isArray(v.grid.sheets) && v.grid.sheets.length) {
+      const sh = v.grid.sheets[Math.min(v.grid.activeSheet || 0, v.grid.sheets.length - 1)] || v.grid.sheets[0];
+      const rows = (sh.rows || []).slice(0, 200);
+      html += `<div class="ver-prev-grid"><table>${rows.map((r) => `<tr>${(r || []).slice(0, 30).map((c) => `<td>${esc(String(c == null ? '' : c))}</td>`).join('')}</tr>`).join('')}</table></div>`;
+    }
+    if (v.content) html += `<pre class="ver-prev-text">${esc(v.content)}</pre>`;
+    return html;
+  }
+  function openVersionsDialog(noteId) {
+    const S = global.BN_STORAGE, esc = global.BN_SEARCH.escapeHtml;
+    const note = S.getNoteById(noteId);
+    if (!note) return;
+    const list = S.getNoteVersions(note.id);
+    const host = $('confirmModal');
+    const items = list.map((v, i) => {
+      const size = v.grid ? t('verTableRows', { n: ((v.grid.sheets && v.grid.sheets[0] && v.grid.sheets[0].rows) || []).length }) : t('verChars', { n: (v.content || '').length });
+      const first = String(v.content || '').startsWith('BNENC1:') ? '🔒' : (String(v.content || '').split('\n').find((l) => l.trim()) || v.title || '').slice(0, 60);
+      return `<button type="button" class="ver-item${i === 0 ? ' active' : ''}" data-ver="${i}"><span class="ver-when">${esc(versionStamp(v.at))}</span><span class="ver-meta">${esc(size)}</span><span class="ver-first">${esc(first)}</span></button>`;
+    }).join('');
+    host.innerHTML = `<div class="modal-dialog versions-dialog"><div class="modal-header"><h3 class="modal-title">🕘 ${esc(t('verTitle'))} — ${esc(note.title || t('untitled'))}</h3><button type="button" class="icon-btn" id="btnCloseVer">✕</button></div>` +
+      `<div class="modal-body">${list.length ? `<div class="ver-wrap"><div class="ver-list" id="verList">${items}</div><div class="ver-preview" id="verPreview"></div></div>` : `<p class="ver-empty">${esc(t('verEmpty'))}</p>`}</div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnVerClose">${esc(t('verClose'))}</button>${list.length ? `<button type="button" class="bn-btn primary" id="btnVerRestore">${esc(t('verRestore'))}</button>` : ''}</div></div>`;
+    let sel = 0;
+    const show = () => {
+      const pv = $('verPreview'); if (pv) { pv.innerHTML = versionPreviewHtml(list[sel]); pv.scrollTop = 0; }
+      host.querySelectorAll('.ver-item').forEach((b) => b.classList.toggle('active', Number(b.getAttribute('data-ver')) === sel));
+    };
+    host.querySelectorAll('.ver-item').forEach((b) => b.addEventListener('click', () => { sel = Number(b.getAttribute('data-ver')) || 0; show(); }));
+    $('btnCloseVer').addEventListener('click', () => closeModal('confirmModal'));
+    $('btnVerClose').addEventListener('click', () => closeModal('confirmModal'));
+    if (list.length) {
+      show();
+      $('btnVerRestore').addEventListener('click', () => {
+        const v = list[sel];
+        closeModal('confirmModal');
+        openConfirmDialog({
+          title: t('verRestoreTitle'), body: t('verRestoreBody'),
+          buttons: [
+            { label: t('cancel'), onClick: () => openVersionsDialog(note.id) },
+            { label: t('verCopy'), onClick: () => restoreVersionAs(note.id, v, 'copy') },
+            { label: t('verOverwrite'), variant: 'primary', onClick: () => restoreVersionAs(note.id, v, 'overwrite') }
+          ]
+        });
+      });
+    }
+    openModal('confirmModal');
+  }
+  function restoreVersionAs(noteId, v, mode) {
+    const S = global.BN_STORAGE;
+    const note = S.getNoteById(noteId);
+    if (!note) return;
+    if (mode === 'overwrite') {
+      if (editBlocked(note)) return;
+      const res = S.restoreNoteVersion(note.id, v.at, 'overwrite');
+      if (!res) return;
+      const active = S.getActiveNote();
+      if (active && active.id === note.id) loadActiveNoteIntoEditor(true);
+      renderSidebar(); updateCanvasChips(); scheduleEditSync();
+      if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
+      showMiniPopup(t('appName'), t('verRestored'), 'info');
+      return;
+    }
+    // "Note name - date time" (the time of the restored version)
+    const copy = S.restoreNoteVersion(note.id, v.at, 'copy', `${(note.title || v.title || t('untitled')).trim()} - ${versionStamp(v.at)}`);
+    if (!copy) return;
+    renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync();
+    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+    showMiniPopup(t('appName'), t('verCopied'), 'info');
+  }
+
   function openRenameNoteDialog(note) {
     const host = $('confirmModal');
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('renameNoteTitle')}</h3><button type="button" class="icon-btn" id="btnCloseRenNote">✕</button></div><div class="modal-body"><input id="renNoteInput" class="bn-input" placeholder="${t('renameNotePlaceholder')}" value="${global.BN_SEARCH.escapeHtml(note.title || '')}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelRenNote">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveRenNote">${t('save')}</button></div></div>`;
     const commit = () => {
       const v = $('renNoteInput').value.trim();
+      if (editBlocked(note)) { closeModal('confirmModal'); return; }
       global.BN_STORAGE.updateNote(note.id, { title: v });
       const active = global.BN_STORAGE.getActiveNote();
       if (active && active.id === note.id) { $('noteTitleInput').value = v; updateCanvasChips(); updateCanvasDates(); }
@@ -4411,6 +4549,7 @@
     let tracking = false, startX = 0, startY = 0, startT = 0, wasCollapsed = false, edgeOnly = false;
     let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
     let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0, lastSwipeDoneAt = 0, lastRejectedAt = 0;
+    let pendStartX = 0, pendY = 0, scrollEl = null, scrollTop0 = 0;
     const SWIPE_EXCLUDE = '.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu';
     const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
     const overlayMode = () => window.innerWidth <= 768;
@@ -4453,8 +4592,9 @@
     const finishDrag = (dx) => {
       const x = dragX(dx);
       const progress = 1 - x / hiddenX(); // 0 = closed, 1 = open
-      let open = progress > 0.5;
-      if (Math.abs(velX) > 0.35) open = velX > 0; // a quick flick decides on its own
+      // past 40 % of the way it goes on; a quick flick decides on its own
+      let open = wasCollapsed ? progress > 0.4 : progress > 0.6;
+      if (Math.abs(velX) > 0.3) open = velX > 0;
       setPos(open ? 0 : hiddenX(), true);
       mode = null;
       lastSwipeDoneAt = Date.now();
@@ -4479,12 +4619,15 @@
       startX = lastX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
       startT = lastT = Date.now();
-      velX = 0; mode = null;
+      velX = 0; mode = null; pendStartX = startX; pendY = startY;
       // Without word wrap the editor scrolls sideways itself: only the edge strip opens the sidebar there
       edgeOnly = document.body.classList.contains('no-word-wrap') && !!(e.target && e.target.closest && e.target.closest('#editorScroll'));
       if (wasCollapsed && edgeOnly && startX > 40) return;
+      scrollEl = (e.target && e.target.closest && e.target.closest('.sidebar-scroll, #sidebarNotesList, #editorScroll, .compare-view, .calendar-view')) || null;
+      scrollTop0 = scrollEl ? scrollEl.scrollTop : 0;
       tracking = true;
     }, { passive: true });
+    const pageScrolled = () => !!scrollEl && Math.abs(scrollEl.scrollTop - scrollTop0) > 2;
 
     document.addEventListener('touchmove', (e) => {
       if (!tracking || !e.touches || e.touches.length !== 1) return;
@@ -4494,11 +4637,28 @@
       const now = Date.now();
       if (now > lastT) velX = 0.6 * velX + 0.4 * ((pt.clientX - lastX) / (now - lastT));
       lastX = pt.clientX; lastT = now;
-      if (mode === null) {
+      if (mode === null || mode === 'pending') {
         if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-        const sideways = Math.abs(dx) > Math.abs(dy) * 1.15;
-        const rightWay = wasCollapsed ? dx > 0 : dx < 0;
-        if (!sideways || !rightWay || selectionBlocks()) { mode = 'none'; tracking = false; lastRejectedAt = Date.now(); return; }
+        // A thumb on a phone often starts a little downwards/upwards, or even the other way, before it moves
+        // sideways. Measure from where the finger turned (furthest point the "wrong" way) and keep watching
+        // while nothing has scrolled; only a real scroll or a long vertical move ends the watch.
+        if (wasCollapsed ? pt.clientX < pendStartX : pt.clientX > pendStartX) { pendStartX = pt.clientX; pendY = pt.clientY; }
+        const ddx = pt.clientX - pendStartX;
+        // the vertical reference follows the finger until it starts moving sideways (a thumb that first pulls
+        // down, e.g. the "pull to refresh" hint shows, and then swipes left is still a sideways swipe)
+        if (Math.abs(ddx) < 8) pendY = pt.clientY;
+        const ddy = pt.clientY - pendY;
+        const sideways = Math.abs(ddx) > Math.abs(ddy) * 0.9 || (Math.abs(ddx) >= 36 && Math.abs(ddx) > Math.abs(ddy) * 0.6);
+        const rightWay = wasCollapsed ? ddx > 0 : ddx < 0;
+        const ready = mode === null ? Math.abs(ddx) >= 10 : Math.abs(ddx) >= 24;
+        // Selecting text or a long vertical move: certainly not a sidebar swipe (the native backup is told so too).
+        // The list scrolled a little (the thumb's first nudge was vertical): the page lets go, and the Android
+        // app's native watcher decides from the whole gesture (it reports only a clearly sideways swipe).
+        if (selectionBlocks() || (Math.abs(dy) > 240 && Math.abs(ddx) < 24)) { mode = 'none'; tracking = false; lastRejectedAt = Date.now(); return; }
+        if (pageScrolled()) { mode = 'none'; tracking = false; return; }
+        if (!sideways || !rightWay || !ready) { mode = 'pending'; return; }
+        // the drag starts from where the finger turned, so the sidebar follows from its current place
+        startX = pendStartX;
         if (!overlayMode()) {
           // Wide Android tablets: the sidebar is not an overlay, a plain toggle after a clear swipe
           if (Math.abs(dx) >= 56) { tracking = false; lastSwipeDoneAt = Date.now(); toggleSidebar(); }
@@ -4508,14 +4668,19 @@
       }
       if (mode === 'drag') {
         if (e.cancelable) e.preventDefault();
-        setPos(dragX(dx), false);
+        setPos(dragX(pt.clientX - startX), false);
       }
     }, { passive: false });
 
     const end = (e, cancelled) => {
       if (!tracking) return;
       tracking = false;
-      if (mode !== 'drag') { mode = null; return; }
+      if (mode !== 'drag') {
+        // watched to the end without ever becoming a sideways swipe: the page decided (no native backup).
+        // A touchcancel means the WebView took the rest of the gesture: the native backup decides then.
+        if (mode === 'pending' && !cancelled) lastRejectedAt = Date.now();
+        mode = null; return;
+      }
       const pt = e && e.changedTouches && e.changedTouches.length ? e.changedTouches[0] : null;
       // touchcancel (WebView took the gesture): finish from the last known finger position
       finishDrag((pt && !cancelled ? pt.clientX : lastX) - startX);

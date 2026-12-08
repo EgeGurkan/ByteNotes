@@ -199,7 +199,7 @@ public class MainActivity extends AppCompatActivity {
         // clear sideways swipe once the finger lifts. Some WebViews keep a swipe over the sidebar's note rows
         // for their own scrolling, so the page never sees it; the page ignores this when it already handled it.
         webView.setOnTouchListener(new View.OnTouchListener() {
-            private float downX, downY;
+            private float downX, downY, minX, minXY, maxX, maxXY;
             private long downT;
             private boolean multi;
 
@@ -208,16 +208,26 @@ public class MainActivity extends AppCompatActivity {
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         downX = ev.getX(); downY = ev.getY(); downT = ev.getEventTime(); multi = false;
+                        minX = maxX = downX; minXY = maxXY = downY;
                         break;
                     case MotionEvent.ACTION_POINTER_DOWN:
                         multi = true;
                         break;
+                    case MotionEvent.ACTION_MOVE:
+                        // where the finger turned: a thumb often first nudges down or the other way, then swipes
+                        if (ev.getX() < minX) { minX = ev.getX(); minXY = ev.getY(); }
+                        if (ev.getX() > maxX) { maxX = ev.getX(); maxXY = ev.getY(); }
+                        break;
                     case MotionEvent.ACTION_UP: {
                         if (multi) break;
                         float d = Math.max(1f, getResources().getDisplayMetrics().density);
-                        float dx = (ev.getX() - downX) / d, dy = (ev.getY() - downY) / d;
+                        // measured from the turning point (furthest right for a left swipe, furthest left for a right one)
+                        float lx = (ev.getX() - maxX) / d, ly = (ev.getY() - maxXY) / d;
+                        float rx = (ev.getX() - minX) / d, ry = (ev.getY() - minXY) / d;
+                        boolean left = -lx > rx;
+                        float dx = left ? lx : rx, dy = left ? ly : ry;
                         long dt = ev.getEventTime() - downT;
-                        if (Math.abs(dx) >= 56f && Math.abs(dx) > Math.abs(dy) * 1.3f && dt < 900) {
+                        if (Math.abs(dx) >= 56f && Math.abs(dx) > Math.abs(dy) * 1.3f && dt < 1500) {
                             final String js = "window.BN_NATIVE_SWIPE&&window.BN_NATIVE_SWIPE(" + (dx > 0 ? 1 : -1) + ","
                                     + Math.round(downX / d) + "," + Math.round(downY / d) + ")";
                             // after the page has had the touch end, so a swipe it already handled is not done twice

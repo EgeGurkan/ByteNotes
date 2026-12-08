@@ -75,13 +75,24 @@ public sealed class MainForm : Form
         _appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ByteNotes");
         _settingsFile = Path.Combine(_appDataRoot, "Settings.json");
         _tempDir = Path.Combine(_appDataRoot, "Temp");
-        _syncCacheDir = Path.Combine(_tempDir, "sync_display_cache");
+        // 3.7.2: synced and shared notes are cached for good (shown at once on start, then synced);
+        // the cache is removed only on sign-out, "switch to local without keeping" and reset.
+        _syncCacheDir = Path.Combine(_appDataRoot, "SyncCache");
         _notesDir = Path.Combine(_appDataRoot, "Notes");
         _xlsxFile = Path.Combine(_notesDir, "Notes.xlsx");
         _mediaDir = Path.Combine(_notesDir, "Media");
         _attachmentsDir = Path.Combine(_notesDir, "Attachments");
         EnsureAppDataDirs();
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => ClearSyncTempCache();
+        try
+        {
+            // Older versions kept the cache in Temp\sync_display_cache (deleted on exit): move a leftover one over
+            var legacyCache = Path.Combine(_tempDir, "sync_display_cache", "cache.json");
+            var newCache = Path.Combine(_syncCacheDir, "cache.json");
+            if (File.Exists(legacyCache) && !File.Exists(newCache)) { Directory.CreateDirectory(_syncCacheDir); File.Move(legacyCache, newCache); }
+            var legacyDir = Path.Combine(_tempDir, "sync_display_cache");
+            if (Directory.Exists(legacyDir)) Directory.Delete(legacyDir, recursive: true);
+        }
+        catch { }
 
         if (startupArgs != null)
         {
@@ -447,7 +458,7 @@ public sealed class MainForm : Form
             return;
         }
         // Real exit: let the web layer flush pending unsaved edits to Google Drive first (max 8s),
-        // then delete the volatile Temp\sync_display_cache.
+        // then close (the synced-note cache in SyncCache stays for the next start).
         if (!_exitFlushStarted && _webReady && _webView.CoreWebView2 != null
             && e.CloseReason is CloseReason.UserClosing or CloseReason.ApplicationExitCall)
         {
@@ -463,7 +474,6 @@ public sealed class MainForm : Form
             fallback.Start();
             return;
         }
-        ClearSyncTempCache();
         _pipeCts.Cancel();
         if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
         _trayIcon.Visible = false;
@@ -1328,7 +1338,7 @@ public sealed class MainForm : Form
         }
 
         // Write ONLY local notes to %LOCALAPPDATA%\ByteNotes\Notes\Notes.xlsx (+ Media & Attachments).
-        // Synced cloud notes in sync mode stay strictly in volatile Temp\sync_display_cache (deleted on signOut & exit).
+        // Synced cloud notes in sync mode go to SyncCache\cache.json (the cache shown at start; deleted on sign-out / reset).
         bool isSyncMode = string.Equals(root["mode"]?.GetValue<string>(), "sync", StringComparison.OrdinalIgnoreCase);
         var xlsxRows = new List<Dictionary<string, string>>();
         var volatileCloudNotes = new JsonArray();
@@ -1440,6 +1450,8 @@ public sealed class MainForm : Form
                     ["rich_html"] = Str("richHtml"),
                     ["rich_for"] = Str("richFor"),
                     ["share_json"] = n["share"] is JsonObject shareObj ? shareObj.ToJsonString() : "",
+                    // Last 10 earlier versions of the note (title, text, table, formatting), newest first
+                    ["versions_json"] = n["versions"] is JsonArray versionsArr && versionsArr.Count > 0 ? versionsArr.ToJsonString() : "",
                     // "delete" / "edit" / "delete,edit": note protected against deletion and/or editing
                     ["protect"] = string.Join(",", new[] { BoolVal("protectDelete") ? "delete" : "", BoolVal("protectEdit") ? "edit" : "" }.Where(s => s.Length > 0))
                 });
@@ -1450,7 +1462,9 @@ public sealed class MainForm : Form
         if (isSyncMode && volatileCloudNotes.Count > 0)
         {
             Directory.CreateDirectory(_syncCacheDir);
-            await File.WriteAllTextAsync(Path.Combine(_syncCacheDir, "cache.json"), volatileCloudNotes.ToJsonString(), Encoding.UTF8);
+            var cacheFile = Path.Combine(_syncCacheDir, "cache.json");
+            await File.WriteAllTextAsync(cacheFile + ".tmp", volatileCloudNotes.ToJsonString(), Encoding.UTF8);
+            File.Move(cacheFile + ".tmp", cacheFile, overwrite: true);
         }
         else
         {
@@ -1484,7 +1498,8 @@ public sealed class MainForm : Form
         var root = JsonNode.Parse(settingsRaw)?.AsObject();
         if (root == null) return settingsRaw;
 
-        if (File.Exists(_xlsxFile))
+        var cacheExists = File.Exists(Path.Combine(_syncCacheDir, "cache.json"));
+        if (File.Exists(_xlsxFile) || cacheExists)
         {
             var rows = XlsxWorkbook.ReadNotes(_xlsxFile);
             var notesArr = new JsonArray();
@@ -1581,10 +1596,11 @@ public sealed class MainForm : Form
                     ["protectDelete"] = G("protect").Contains("delete"),
                     ["protectEdit"] = G("protect").Contains("edit")
                 };
+                try { var vj = G("versions_json"); if (!string.IsNullOrWhiteSpace(vj) && JsonNode.Parse(vj) is JsonArray versionsNode) noteObj["versions"] = versionsNode; } catch { }
                 try { var sj = G("share_json"); if (!string.IsNullOrWhiteSpace(sj) && JsonNode.Parse(sj) is JsonObject shareNode) noteObj["share"] = shareNode; } catch { }
                 notesArr.Add(noteObj);
             }
-            // Merge volatile in-session sync display cache if still present (deleted on exit & signOut),
+            // Merge the synced-note cache (SyncCache\cache.json, deleted on sign-out),
             // deduplicating by note id and keeping the newest updatedAt.
             var byId = new Dictionary<string, (int Index, DateTimeOffset UpdatedAt, bool Deleted)>(StringComparer.Ordinal);
             static DateTimeOffset ParseNoteUpdated(JsonObject obj)

@@ -33,15 +33,15 @@ function makeDevice(name, flags) {
     httpFetch: async (url, opts) => {
       const o = opts || {};
       if (url.includes('fields=modifiedTime')) return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: 'm' + modCounter }) };
-      if (url.includes('Notes!A1:V:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
-      if (url.includes('Notes!A1:V') && o.method === 'PUT') {
+      if (url.includes('Notes!A1:W:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
+      if (url.includes('Notes!A1:W') && o.method === 'PUT') {
         // Like the Sheets API: blank cells are cleared and trailing empty rows are not returned on read
         const rows = JSON.parse(o.body).values;
         while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
         sheetRows = rows; modCounter++; sheetWrites++;
         return { ok: true, status: 200, body: '{}' };
       }
-      if (url.includes('Notes!A1:V')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
+      if (url.includes('Notes!A1:W')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
       if (url.includes('Settings!A5:B5') && o.method === 'PUT') { groupsCell = JSON.parse(o.body).values[0][1]; modCounter++; groupWrites++; return { ok: true, status: 200, body: '{}' }; }
       if (url.includes('Settings!A6:E200') && o.method === 'PUT') {
         const rows = JSON.parse(o.body).values; while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
@@ -337,7 +337,7 @@ function check(cond, msg) {
   check(phone.S.getGroupById(cgid) && phone.S.getGroupById(cgid).color === 'purple' && desk.S.getGroupById(cgid).color === 'purple', 'group color synced');
   check(phone.note(C2).content === env && desk.note(C2).content === env && !phone.note(C2).color, 'locked envelope synced unchanged, no stray color');
   const rowC1 = sheetRows.find((r) => r[0] === C1);
-  check(rowC1.length === 22 && JSON.parse(rowC1[21]).id === C1, 'meta_json cell carries the note id');
+  check(rowC1.length === 23 && JSON.parse(rowC1[21]).id === C1, 'meta_json cell carries the note id');
   // An older app version rewrites A:U in another order (leaves V as it was): ids no longer match V
   const idxC1 = sheetRows.findIndex((r) => r[0] === C1), idxC2 = sheetRows.findIndex((r) => r[0] === C2);
   const a = sheetRows[idxC1].slice(0, 21), b = sheetRows[idxC2].slice(0, 21);
@@ -406,6 +406,65 @@ function check(cond, msg) {
   check(inSheet(offline2.id) && !fresh.note(offline2.id).isLocalOnly, 'note made while sync was off joins when sync is back');
   check(!inSheet(keptLocal.id) && fresh.note(keptLocal.id).isLocalOnly, 'earlier #Local note still local');
   check(!fst.google.joinPending, 'join flag cleared after the sync');
+
+  console.log('13. New blank note + a sync before typing: the note survives and nothing else changes (3.7.2 data-loss fix)');
+  await syncAll([web]);
+  const otherBefore = JSON.stringify(web.note(B));
+  const blankNew = web.S.createNote({ title: '', content: '', select: true }) // exactly what 'New note' makes: no title, no tags;
+  await sleep(3);
+  await web.sync(); await sleep(3); // e.g. opening and closing the sidebar or switching apps triggers a sync
+  check(web.has(blankNew.id), 'the just-created blank note is still there after the sync');
+  check(web.S.getState().activeNoteId === blankNew.id, 'it is still the open note');
+  { const act = web.S.getActiveNote(); web.edit(act.id, 'typed after the sync'); } await sleep(3); // the editor writes into the active note
+  check(web.note(blankNew.id).content === 'typed after the sync' && JSON.stringify(web.note(B)) === otherBefore, 'typing lands in the new note; the other note is untouched');
+  const blank2 = web.S.createNote({ title: '', content: '', select: false });
+  web.S.selectNote(B, false); await sleep(3); await web.sync(); await sleep(3);
+  check(web.has(blank2.id), 'a blank note made after the last sync is kept even when not open');
+
+  console.log('14. Version history: kept per edit session, synced in column W, conflicts keep the losing text, restore, limits');
+  await syncAll([web, phone, desk]);
+  const idle = (dev, id) => { dev.note(id).updatedAt = new Date(Date.now() - 120000).toISOString(); };
+  const V = web.S.createNote({ title: 'versioned', content: 'v1 text', select: false }).id;
+  await sleep(3); await syncAll([web, phone, desk]);
+  idle(web, V); web.edit(V, 'v2 text'); await sleep(3);
+  check((web.note(V).versions || []).some((v) => v.content === 'v1 text'), 'starting to edit after a pause keeps the earlier text as a version');
+  web.edit(V, 'v2 text more'); await sleep(3);
+  check(web.note(V).versions.filter((v) => v.content.startsWith('v2')).length === 0, 'continuous typing does not add a version per keystroke');
+  await syncAll([web, phone, desk]);
+  const rowV = sheetRows.find((r) => r[0] === V);
+  check(rowV.length === 23 && JSON.parse(rowV[22]).id === V && JSON.parse(rowV[22]).v.some((x) => x.c === 'v1 text'), 'versions_json (column W) carries the note id and the version');
+  check(phone.note(V).versions.some((v) => v.content === 'v1 text') && desk.note(V).versions.some((v) => v.content === 'v1 text'), 'phone and desktop received the version');
+  // Conflict: phone and desktop edit offline, desktop later; the phone text is kept as a version everywhere
+  phone.edit(V, 'phone text'); await sleep(5); desk.edit(V, 'desk text'); await sleep(3);
+  await phone.sync(); await desk.sync(); await phone.sync(); await web.sync();
+  check(phone.note(V).content === 'desk text' && web.note(V).content === 'desk text', 'newer edit wins on every device');
+  check(['phone', 'web', 'desk'].every((nm) => ({ phone, web, desk })[nm].note(V).versions.some((v) => v.content === 'phone text')), 'the losing phone text is a version on every device');
+  // Remote wins over an older unsynced edit on this device: the local text is kept as a version
+  web.edit(V, 'web unsynced'); web.note(V).updatedAt = new Date(Date.now() - 30000).toISOString();
+  desk.edit(V, 'desk again'); await sleep(3); await desk.sync(); await web.sync();
+  check(web.note(V).content === 'desk again' && web.note(V).versions.some((v) => v.content === 'web unsynced'), 'a sync that replaces unsynced text here keeps it as a version');
+  // Restore: overwrite (current text kept) and as a separate note "Name - date time"
+  const old = web.S.getNoteVersions(V).find((v) => v.content === 'v1 text');
+  web.S.restoreNoteVersion(V, old.at, 'copy', 'versioned - 08.12.2026 10:00');
+  const copyNote = web.S.getState().notes.find((n) => n.title === 'versioned - 08.12.2026 10:00');
+  check(copyNote && copyNote.content === 'v1 text' && copyNote.id !== V && web.note(V).content === 'desk again', 'restore as a separate note keeps the original');
+  web.S.restoreNoteVersion(V, old.at, 'overwrite');
+  check(web.note(V).content === 'v1 text' && web.note(V).versions.some((v) => v.content === 'desk again'), 'restore by overwrite keeps the replaced text as a version');
+  await syncAll([web, phone, desk]);
+  check(phone.note(V).content === 'v1 text' && desk.note(V).content === 'v1 text', 'the restored text synced');
+  // At most 10, newest first
+  for (let i = 0; i < 14; i++) web.S.addNoteVersion(web.note(V), { at: new Date(Date.now() - (20 - i) * 60000).toISOString(), title: 'versioned', content: 'bulk ' + i });
+  const vs = web.note(V).versions;
+  check(vs.length === 10 && vs.every((v, i) => i === 0 || vs[i - 1].at >= v.at), 'at most 10 versions, newest first');
+  await syncAll([web, phone, desk]);
+  check(phone.note(V).versions.length === 10 && JSON.stringify(phone.note(V).versions.map((v) => v.at)) === JSON.stringify(web.note(V).versions.map((v) => v.at)), 'every device converges on the same 10 versions');
+  const writesBefore = sheetWrites; await syncAll([web, phone, desk]);
+  check(sheetWrites === writesBefore, 'versions do not cause repeated sheet writes');
+  // Locking a note with a password removes its readable versions
+  idle(web, V); web.edit(V, 'BNENC1:c2FsdA==:210000:aXY=:Y3Q='); await sleep(3);
+  check((web.note(V).versions || []).length === 0, 'a password-locked note keeps no readable versions');
+  await syncAll([web, phone, desk]);
+  check((phone.note(V).versions || []).every((v) => v.content.startsWith('BNENC1:')), 'other devices drop the readable versions too');
 
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

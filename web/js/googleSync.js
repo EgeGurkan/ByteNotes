@@ -250,8 +250,9 @@
     'bg_style', 'font_family', 'font_color', 'font_size',
     'pinned', 'source_provider', 'source_external_id',
     'created_at', 'updated_at', 'deleted',
-    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon', 'rich_json', 'meta_json'
+    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon', 'rich_json', 'meta_json', 'versions_json'
   ];
+  const VERSIONS_CELL_MAX = 48000; // one Sheets cell; the newest versions that fit are kept in the cloud
   const RICH_CELL_MAX = 48000; // Sheets cell limit is 50k chars; bigger formatting just stays on this device
 
   const apiHost = () => (global.BN_GOOGLE_API_BASE ? global.BN_GOOGLE_API_BASE.replace(/\/$/, '') : 'https://www.googleapis.com');
@@ -777,6 +778,41 @@
     return { color: undefined };
   }
 
+  // versions_json (column W, 3.7.2): the note's earlier versions, newest first, with the note id (a row an
+  // older app version moved can never give its history to another note). Fits one cell: a version that
+  // does not fit is sent without its table/formatting, and the rest is kept only on the devices.
+  function versionsCell(note, isExternal) {
+    const list = (!isExternal && Array.isArray(note.versions)) ? note.versions : [];
+    if (!list.length) return '';
+    const out = { id: note.id || '', v: [] };
+    let size = JSON.stringify(out).length;
+    for (const v of list) {
+      let item = { at: v.at, t: v.title || '', c: v.content || '' };
+      if (v.grid) item.g = v.grid;
+      if (v.richHtml) { item.h = v.richHtml; item.hf = v.richFor || ''; }
+      let len = JSON.stringify(item).length + 1;
+      if (size + len > VERSIONS_CELL_MAX) { item = { at: v.at, t: v.title || '', c: v.content || '' }; len = JSON.stringify(item).length + 1; }
+      if (size + len > VERSIONS_CELL_MAX) break;
+      out.v.push(item); size += len;
+    }
+    return out.v.length ? JSON.stringify(out) : '';
+  }
+  function parseVersionsCell(raw, id) {
+    if (!raw) return [];
+    try {
+      const o = JSON.parse(raw);
+      if (o && o.id === id && Array.isArray(o.v)) {
+        return o.v.map((x) => {
+          const v = { at: x.at, title: x.t || '', content: x.c || '' };
+          if (x.g) v.grid = x.g;
+          if (x.h) { v.richHtml = x.h; v.richFor = x.hf || ''; }
+          return v;
+        });
+      }
+    } catch (_) {}
+    return [];
+  }
+
   function serializeNoteToSheetRow(note) {
     const isExternal = !!(note.sourceProvider && note.sourceProvider.trim());
     const mediaMeta = (note.media || []).map((m) => ({
@@ -802,7 +838,8 @@
       isExternal ? '[]' : JSON.stringify(attMeta),
       note.icon || '',
       richCell(note, isExternal),
-      metaCell(note)
+      metaCell(note),
+      versionsCell(note, isExternal)
     ];
   }
 
@@ -825,6 +862,7 @@
       color: meta.color,
       protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
       order: meta.order, orderAt: meta.orderAt,
+      versions: global.BN_STORAGE.cleanVersions ? global.BN_STORAGE.cleanVersions(parseVersionsCell(row[22], row[0] || '')) : [],
       tags: Array.isArray(tags) ? tags : [],
       media: Array.isArray(media) ? media : [],
       attachments: Array.isArray(attachments) ? attachments : [],
@@ -910,8 +948,8 @@
     // Deduplicate local state.notes by id before merge
     state.notes = dedupeNotesById(state.notes);
 
-    // 1. Pull remote rows from Notes!A1:V (deduplicating duplicate sheet rows by id)
-    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:V`);
+    // 1. Pull remote rows from Notes!A1:W (deduplicating duplicate sheet rows by id)
+    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:W`);
     const remoteMap = new Map();
     const metaHeader = !!((remote.values || [])[0] && remote.values[0][21] === 'meta_json');
     (remote.values || []).slice(1).forEach((r) => {
@@ -949,7 +987,7 @@
         (!Array.isArray(n.media) || !n.media.length) && (!Array.isArray(n.attachments) || !n.attachments.length) &&
         !n.grid && (n.tags || []).every(autoTag);
       const remoteHasNotes = Array.from(remoteMap.values()).some((r) => !r.deleted && r.id !== calId0);
-      if (remoteHasNotes) state.notes = state.notes.filter((n) => remoteMap.has(n.id) || !isBlankNote(n));
+      if (remoteHasNotes) state.notes = state.notes.filter((n) => remoteMap.has(n.id) || n.id === state.activeNoteId || !isBlankNote(n));
       const desktopLocalDefault = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop) &&
         !(state.settings && state.settings.desktopNewNoteTag === 'sync');
       if (desktopLocalDefault) {
@@ -966,9 +1004,13 @@
       }
     }
 
-    // Drop untouched startup starter/blank notes not present remotely when remote already has notes
+    // Drop untouched startup starter notes not present remotely when remote already has notes.
+    // Never the note that is open, and never a blank note made after the last sync (a "New note" the user is
+    // about to write into): dropping it made the open editor fall through to another note and overwrite it.
     if (remoteMap.size > 0) {
-      state.notes = state.notes.filter((n) => remoteMap.has(n.id) || !isUntouchedStartupNote(n));
+      const lastSyncTs = Date.parse(state.google.lastSyncAt || 0) || 0;
+      const keepFresh = (n) => n.id === state.activeNoteId || (lastSyncTs && (Date.parse(n.createdAt || 0) || 0) >= lastSyncTs - 60000);
+      state.notes = state.notes.filter((n) => remoteMap.has(n.id) || keepFresh(n) || !isUntouchedStartupNote(n));
     }
 
     const localMap = new Map();
@@ -1027,10 +1069,30 @@
     }
 
     // 2. Merge remote notes (skipping any note moved to Local via pendingRemoteDeletes)
+    //    Version history: both sides' versions are merged; the copy that loses (this device's text replaced by a
+    //    newer cloud text, or a cloud text changed on another device that this device's newer edit replaces)
+    //    is kept as a version, so nothing a sync overwrites is lost.
+    const S_ = global.BN_STORAGE;
+    const sameText = (a, b) => (a.title || '') === (b.title || '') && (a.content || '') === (b.content || '');
     const updatedNoteIds = updatedNoteIdsPre;
     for (const [id, rNote] of remoteMap.entries()) {
       const lNote = localMap.get(id);
+      // A cached copy whose photo / file bytes were left out (full browser storage) gets them again from Drive
+      if (lNote && !isLocalNote(lNote) && [].concat(lNote.media || [], lNote.attachments || []).some((x) => x && x.driveFileId && !x.dataUrl)) {
+        await downloadMissingMedia(lNote);
+      }
+      if (lNote && !isLocalNote(lNote) && S_.mergeNoteVersions) {
+        S_.mergeNoteVersions(lNote, rNote.versions);
+        const rTs = tsOf(rNote), lTs = tsOf(lNote);
+        if (!sameText(lNote, rNote) && !rNote.sourceProvider && !lNote.sourceProvider) {
+          // (only when this device changed the note since its last sync: an unchanged copy is a state the
+          //  other device already had, and that device keeps its own versions)
+          if (rTs > lTs && syncedStamps[id] !== (lNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(lNote));
+          else if (lTs > rTs && syncedStamps[id] && syncedStamps[id] !== (rNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(rNote));
+        }
+      }
       if (!lNote) {
+        if (S_.mergeNoteVersions) S_.mergeNoteVersions(rNote, []);
         await downloadMissingMedia(rNote);
         if (typeof rNote.order !== 'number') {
           // No synced position yet: show it on top of its group, like a note created here
@@ -1068,6 +1130,7 @@
         if (!lNote.createdAt && rNote.createdAt) lNote.createdAt = rNote.createdAt;
         lNote.updatedAt = rNote.updatedAt; lNote.deleted = rNote.deleted;
         lNote.isDefaultWelcome = false;
+        if (S_.mergeNoteVersions) S_.mergeNoteVersions(lNote, []); // locked elsewhere -> readable versions go
       } else if (!isLocalNote(lNote) && rNote.groupId && rNote.groupId !== lNote.groupId && tsOf(rNote) === tsOf(lNote) &&
         knownGroupIds.has(rNote.groupId) && (!knownGroupIds.has(lNote.groupId) || lNote.groupId === PERSONAL_GID() ||
         (rNote.groupId !== PERSONAL_GID() && rNote.groupId > lNote.groupId))) {
@@ -1135,7 +1198,7 @@
 
     fixNoteGroups(state, gres && gres.hint);
 
-    // 4. Conditionally write Notes!A1:V ONLY if rows actually changed or pendingRemoteDeletes exist
+    // 4. Conditionally write Notes!A1:W ONLY if rows actually changed or pendingRemoteDeletes exist
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
     const remoteRawRows = remote.values || [];
     let sheetWritten = false;
@@ -1144,8 +1207,8 @@
       // other devices never read a transiently empty sheet.
       const padded = values.slice();
       while (padded.length < remoteRawRows.length) padded.push(NOTES_HEADERS.map(() => ''));
-      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:V?valueInputOption=RAW`, {
-        method: 'PUT', body: { range: 'Notes!A1:V', majorDimension: 'ROWS', values: padded }
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:W?valueInputOption=RAW`, {
+        method: 'PUT', body: { range: 'Notes!A1:W', majorDimension: 'ROWS', values: padded }
       });
       sheetWritten = true;
     }
@@ -1334,12 +1397,12 @@
   }
 
   async function writeSharedRow(sheetId, note) {
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:V?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Notes!A1:V', majorDimension: 'ROWS', values: [NOTES_HEADERS, sharedRowFor(note)] }
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:W?valueInputOption=RAW`, {
+      method: 'PUT', body: { range: 'Notes!A1:W', majorDimension: 'ROWS', values: [NOTES_HEADERS, sharedRowFor(note)] }
     });
   }
   async function readSharedRow(sheetId) {
-    const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:V`);
+    const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:W`);
     const rows = (res.values || []).slice(1).filter((r) => r && r[0]);
     return rows.length ? deserializeRowToNote(rows[0]) : null;
   }
@@ -1504,8 +1567,22 @@
         const remote = await readSharedRow(n.share.sheetId);
         const lt = Date.parse(n.updatedAt || 0) || 0;
         const rt = remote ? (Date.parse(remote.updatedAt || 0) || 0) : -1;
-        if (remote && rt > lt) { adoptSharedFields(n, remote); updated.push(n.id); }
+        // Version history travels in the shared row too; the side a sync replaces is kept as a version
+        const S_ = global.BN_STORAGE;
+        let versionsChanged = false;
+        if (remote && S_.mergeNoteVersions) {
+          S_.mergeNoteVersions(n, remote.versions);
+          const differs = (n.title || '') !== (remote.title || '') || (n.content || '') !== (remote.content || '');
+          if (differs && rt > lt && n.share.seen !== (n.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(n));
+          else if (differs && lt > rt && n.share.seen && n.share.seen !== (remote.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(remote));
+          versionsChanged = JSON.stringify(S_.cleanVersions(remote.versions)) !== JSON.stringify(n.versions || []);
+        }
+        if (remote && rt > lt) { adoptSharedFields(n, remote); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id); }
         else if (!remote || lt > rt) { await writeSharedRow(n.share.sheetId, n); }
+        // Same text on both sides, but this device has versions the shared row lacks (only once: the cell keeps what fits)
+        const cellBody = (x) => { const c = versionsCell(x, false); return c ? JSON.stringify(JSON.parse(c).v) : ''; };
+        if (remote && rt >= lt && versionsChanged && cellBody(n) !== cellBody(remote)) await writeSharedRow(n.share.sheetId, n);
+        n.share.seen = n.updatedAt || '';
         if (n.share.error) delete n.share.error;
       } catch (err) {
         n.share.error = err.message || String(err);

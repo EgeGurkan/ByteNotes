@@ -278,9 +278,9 @@ def verify_static_security() -> None:
 
     # 3. Secure token storage + volatile-only cloud sync cache (NO synced notes in localStorage or Notes.xlsx)
     assert "sanitizeStateForLocalStorage" in bridge and "SESSION_TOKEN_KEY" in bridge and "clearSessionTokens" in bridge, "bridge.js token stripping/sessionStorage missing!"
-    assert "SESSION_SYNC_CACHE_KEY" in bridge and "isCloudSyncedNote" in bridge and "clearSyncTempCache" in bridge, "bridge.js volatile sync cache missing!"
+    assert "SESSION_SYNC_CACHE_KEY" in bridge and "isCloudSyncedNote" in bridge and "clearSyncTempCache" in bridge, "bridge.js synced-note cache missing!"
     assert "clone.mode === 'sync'" in bridge and "clone.notes.filter((n) => !isCloudSyncedNote(n))" in bridge, "Synced cloud notes must be stripped from localStorage!"
-    assert "sync_display_cache" in main_cs and "if (isSyncMode && !isLocal)" in main_cs and "ClearSyncTempCache" in main_cs, "MainForm.cs must exclude synced cloud notes from Notes.xlsx and clean temp cache on exit!"
+    assert "sync_display_cache" in main_cs and "if (isSyncMode && !isLocal)" in main_cs and "ClearSyncTempCache" in main_cs, "MainForm.cs must keep synced cloud notes out of Notes.xlsx (in the SyncCache) and clear that cache on sign-out!"
     assert "ProtectedData.Protect" in main_cs and "ProtectedData.Unprotect" in main_cs and '"dpapi:"' in main_cs, "MainForm.cs DPAPI token encryption missing!"
 
     # 4. Strict https:// avatar URL check

@@ -266,8 +266,110 @@
       if (typeof n.fileExt !== 'string') n.fileExt = '';
       if (typeof n.isSessionEphemeral !== 'boolean') n.isSessionEphemeral = false;
       if (typeof n.isDefaultWelcome !== 'boolean') n.isDefaultWelcome = false;
+      n.versions = cleanVersions(n.versions);
     });
     return merged;
+  }
+
+  // ---- Version history (3.7.2) ------------------------------------------------------------------------
+  // Each note keeps its last VERSION_MAX earlier states (title, text, table, formatting), newest first.
+  // A version is taken when an edit session starts (the note was not changed for VERSION_IDLE_MS), during a
+  // long session every VERSION_SESSION_MS, before a restore, and when a sync replaces this device's copy.
+  // They are kept on the device and in the cloud row (googleSync merges both sides).
+  const VERSION_MAX = 10;
+  const VERSION_IDLE_MS = 60000;
+  const VERSION_SESSION_MS = 10 * 60000;
+  const lastSnapAt = new Map(); // noteId -> when this device last took a version during an edit session
+  function isEnvelopeText(t) { return typeof t === 'string' && t.startsWith('BNENC1:'); }
+  function cleanVersion(v) {
+    if (!v || typeof v !== 'object') return null;
+    const at = isNaN(Date.parse(v.at)) ? '' : String(v.at);
+    if (!at) return null;
+    const out = { at, title: String(v.title || ''), content: String(v.content || '') };
+    if (v.grid && typeof v.grid === 'object' && Array.isArray(v.grid.sheets)) out.grid = v.grid;
+    if (typeof v.richHtml === 'string' && v.richHtml && typeof v.richFor === 'string') { out.richHtml = v.richHtml; out.richFor = v.richFor; }
+    return out;
+  }
+  function versionSig(v) { return (v.title || '') + '\u0001' + (v.content || '') + '\u0001' + (v.grid ? JSON.stringify(v.grid) : ''); }
+  // Newest first, one entry per distinct state, at most VERSION_MAX; same input -> same order on every device
+  function cleanVersions(list) {
+    const seen = new Set();
+    const out = [];
+    (Array.isArray(list) ? list : []).map(cleanVersion).filter(Boolean)
+      .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : (versionSig(a) < versionSig(b) ? -1 : 1)))
+      .forEach((v) => { const s = versionSig(v); if (!seen.has(s)) { seen.add(s); out.push(v); } });
+    return out.slice(0, VERSION_MAX);
+  }
+  function snapshotOfNote(note, at) {
+    const v = { at: at || note.updatedAt || note.createdAt || new Date().toISOString(), title: note.title || '', content: note.content || '' };
+    if (note.grid) v.grid = JSON.parse(JSON.stringify(note.grid));
+    if (note.richHtml && note.richFor && note.richHtml.length < 200000) { v.richHtml = note.richHtml; v.richFor = note.richFor; }
+    return v;
+  }
+  function versionable(note) { return !!(note && !note.isCompare && !isCalendarNote(note)); }
+  // Adds a version (e.g. the state a sync is about to replace). Empty states and states already kept are skipped.
+  function addNoteVersion(note, version) {
+    if (!versionable(note)) return false;
+    const v = cleanVersion(version);
+    if (!v || (!v.title.trim() && !v.content.trim() && !v.grid)) return false;
+    // A password-locked note never keeps readable text in its history
+    if (isEnvelopeText(note.content) && !isEnvelopeText(v.content)) return false;
+    const sig = versionSig(v);
+    const list = Array.isArray(note.versions) ? note.versions : [];
+    if (list.some((x) => versionSig(x) === sig)) return false;
+    note.versions = cleanVersions(list.concat([v]));
+    return note.versions.some((x) => versionSig(x) === sig);
+  }
+  function mergeNoteVersions(note, otherList) {
+    if (!versionable(note)) return false;
+    const before = JSON.stringify(note.versions || []);
+    let merged = cleanVersions((note.versions || []).concat(Array.isArray(otherList) ? otherList : []));
+    if (isEnvelopeText(note.content)) merged = merged.filter((x) => isEnvelopeText(x.content));
+    note.versions = merged;
+    return JSON.stringify(merged) !== before;
+  }
+  function getNoteVersions(id) {
+    const n = getNoteById(id);
+    if (!n) return [];
+    const cur = versionSig(snapshotOfNote(n));
+    return (n.versions || []).filter((v) => versionSig(v) !== cur);
+  }
+  // Called by updateNote before a text / title / table change is applied
+  function maybeSnapshotBeforeEdit(note) {
+    if (!versionable(note)) return;
+    const now = Date.now();
+    const lastEdit = Date.parse(note.updatedAt || 0) || 0;
+    const snapAt = lastSnapAt.get(note.id) || 0;
+    const sessionStart = now - lastEdit > VERSION_IDLE_MS;
+    const longSession = snapAt && now - snapAt > VERSION_SESSION_MS;
+    if (sessionStart || longSession) {
+      addNoteVersion(note, snapshotOfNote(note));
+      lastSnapAt.set(note.id, now);
+    } else if (!snapAt) {
+      lastSnapAt.set(note.id, now);
+    }
+  }
+  // Restore a version: overwrite the note (its current state is kept as a version first) or make a new note
+  function restoreNoteVersion(id, at, mode, newTitle) {
+    const n = getNoteById(id);
+    const v = n && (n.versions || []).find((x) => x.at === at);
+    if (!n || !v) return null;
+    if (mode === 'copy') {
+      const copy = createNote({
+        title: newTitle || v.title, content: v.content, grid: v.grid || null, groupId: n.groupId === LOCAL_GROUP_ID ? undefined : n.groupId,
+        isLocalOnly: !!(n.isLocalOnly || n.localFilePath || n.share),
+        tags: (n.tags || []).filter((x) => /^(local|googledrive)$/i.test(String(x))),
+        icon: n.icon || '', color: n.color || '', select: true
+      });
+      if (copy && v.richHtml) { copy.richHtml = v.richHtml; copy.richFor = v.richFor || ''; persist(); }
+      return copy;
+    }
+    if (n.protectEdit) return null;
+    addNoteVersion(n, snapshotOfNote(n, new Date().toISOString()));
+    lastSnapAt.set(n.id, Date.now());
+    updateNote(n.id, { title: v.title, content: v.content, grid: v.grid ? JSON.parse(JSON.stringify(v.grid)) : null, richHtml: v.richHtml || null, richFor: v.richFor || '' }, { noVersion: true });
+    if (!n.isLocalOnly) notifyCloudDirty();
+    return n;
   }
 
   async function init() {
@@ -655,8 +757,13 @@
       }
     }
     if (!changed) return note;
-    if ((Object.prototype.hasOwnProperty.call(cleanPatch, 'title') && cleanPatch.title !== note.title) ||
-        (Object.prototype.hasOwnProperty.call(cleanPatch, 'content') && cleanPatch.content !== note.content)) {
+    const has = (k) => Object.prototype.hasOwnProperty.call(cleanPatch, k);
+    const textChange = (has('title') && cleanPatch.title !== note.title) || (has('content') && cleanPatch.content !== note.content) ||
+      (has('grid') && !valuesEqual(cleanPatch.grid, note.grid));
+    if (textChange && !(opts && opts.noVersion)) maybeSnapshotBeforeEdit(note);
+    // Locking a note with a password: its earlier readable versions are removed
+    if (has('content') && isEnvelopeText(cleanPatch.content) && !isEnvelopeText(note.content)) note.versions = [];
+    if ((has('title') && cleanPatch.title !== note.title) || (has('content') && cleanPatch.content !== note.content)) {
       note.isDefaultWelcome = false;
     }
     if (Object.prototype.hasOwnProperty.call(cleanPatch, 'content') && cleanPatch.content !== note.content && cleanPatch.dirty === undefined) {
@@ -1068,7 +1175,8 @@
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
-    createNote, updateNote, duplicateNote, moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
+    createNote, updateNote, duplicateNote, VERSION_MAX, addNoteVersion, mergeNoteVersions, getNoteVersions, restoreNoteVersion, snapshotOfNote, cleanVersions,
+moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
     toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,

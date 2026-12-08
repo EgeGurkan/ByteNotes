@@ -203,10 +203,17 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
 
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });
-  check(desk.G.NOTES_HEADERS[20] === 'rich_json' && row.length === 22 && desk.G.NOTES_HEADERS[21] === 'meta_json', 'row has 22 columns: rich_json then meta_json');
+  check(desk.G.NOTES_HEADERS[20] === 'rich_json' && row.length === 23 && desk.G.NOTES_HEADERS[21] === 'meta_json' && desk.G.NOTES_HEADERS[22] === 'versions_json', 'row has 23 columns: rich_json, meta_json, versions_json');
   check(desk.G.deserializeRowToNote(row).richHtml === '<b>a</b>', 'rich text round-trips through the sheet');
   const shifted = row.slice(); shifted[0] = 'other';
   check(desk.G.deserializeRowToNote(shifted).richHtml === null, 'formatting is ignored when it belongs to another note id');
+  const vrow = desk.G.serializeNoteToSheetRow({ id: 'n2', title: 't', content: 'now', tags: [], media: [], attachments: [], versions: [{ at: '2026-12-01T10:00:00.000Z', title: 't', content: 'before' }] });
+  check(desk.G.deserializeRowToNote(vrow).versions[0].content === 'before', 'versions round-trip through the sheet (shared rows too)');
+  const vshift = vrow.slice(); vshift[0] = 'other';
+  check(desk.G.deserializeRowToNote(vshift).versions.length === 0, 'versions are ignored when they belong to another note id');
+  const huge = Array.from({ length: 10 }, (_, i) => ({ at: new Date(Date.UTC(2026, 11, 1, 10, 59 - i)).toISOString(), title: 't', content: String(i).repeat(9000) }));
+  const hcell = desk.G.serializeNoteToSheetRow({ id: 'n3', title: 't', content: 'x', tags: [], media: [], attachments: [], versions: huge })[22];
+  check(hcell.length <= 48000 && JSON.parse(hcell).v.length >= 4 && JSON.parse(hcell).v[0].at === huge[0].at, 'big versions: the newest that fit one Sheets cell are kept in the cloud');
 
   console.log(`[shared-notes] all ${passed} checks passed`);
 })().catch((e) => { console.error(e.stack || e); process.exit(1); });

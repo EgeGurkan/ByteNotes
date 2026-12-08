@@ -447,6 +447,14 @@
     if (!d || !d.dirty) return;
     const note = global.BN_STORAGE.getNoteById(d.noteId);
     if (!note) { d.dirty = false; return; }
+    // Edit-protected note: nothing is written (not the note, not its file on disk); the draft is dropped
+    if (note.protectEdit) {
+      d.dirty = false;
+      d.content = getNoteComparableText(note);
+      if (callbacks && callbacks.onEditProtected) callbacks.onEditProtected(note);
+      if (callbacks && callbacks.onNoteMutated) callbacks.onNoteMutated();
+      return;
+    }
     const isGridBacked = !!note.grid && !(note.content && String(note.content).trim());
     if (isGridBacked && global.BN_OFFICE && typeof global.BN_OFFICE.parseCsvText === 'function') {
       const delim = getNoteDelim(note, d.content);
