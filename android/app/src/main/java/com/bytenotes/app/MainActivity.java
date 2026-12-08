@@ -14,6 +14,8 @@ import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.util.Base64;
 import androidx.core.app.NotificationCompat;
+import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.webkit.DownloadListener;
@@ -190,6 +192,43 @@ public class MainActivity extends AppCompatActivity {
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 filePickerLauncher.launch(Intent.createChooser(intent, "Import Notes"));
                 return true;
+            }
+        });
+
+        // Sidebar swipe backup: watch every finger gesture (without consuming it) and tell the page about a
+        // clear sideways swipe once the finger lifts. Some WebViews keep a swipe over the sidebar's note rows
+        // for their own scrolling, so the page never sees it; the page ignores this when it already handled it.
+        webView.setOnTouchListener(new View.OnTouchListener() {
+            private float downX, downY;
+            private long downT;
+            private boolean multi;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = ev.getX(); downY = ev.getY(); downT = ev.getEventTime(); multi = false;
+                        break;
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        multi = true;
+                        break;
+                    case MotionEvent.ACTION_UP: {
+                        if (multi) break;
+                        float d = Math.max(1f, getResources().getDisplayMetrics().density);
+                        float dx = (ev.getX() - downX) / d, dy = (ev.getY() - downY) / d;
+                        long dt = ev.getEventTime() - downT;
+                        if (Math.abs(dx) >= 56f && Math.abs(dx) > Math.abs(dy) * 1.3f && dt < 900) {
+                            final String js = "window.BN_NATIVE_SWIPE&&window.BN_NATIVE_SWIPE(" + (dx > 0 ? 1 : -1) + ","
+                                    + Math.round(downX / d) + "," + Math.round(downY / d) + ")";
+                            // after the page has had the touch end, so a swipe it already handled is not done twice
+                            v.postDelayed(() -> webView.evaluateJavascript(js, null), 140);
+                        }
+                        break;
+                    }
+                    default:
+                        break;
+                }
+                return false; // the WebView still gets every event
             }
         });
 

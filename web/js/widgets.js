@@ -126,7 +126,8 @@
       return Object.assign({
         id,
         missing: false,
-        readOnly: truncated || gridOnly,
+        // Notes protected from editing cannot be typed into from a desktop widget either
+        readOnly: truncated || gridOnly || !!n.protectEdit,
         title: n.title || '',
         content: truncated ? full.slice(0, limit) : full,
         updatedAt: n.updatedAt || '',

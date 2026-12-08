@@ -1684,16 +1684,16 @@
       });
       $('btnToggleCompareSection').addEventListener('contextmenu', (ev) => openSectionIconMenu(ev, 'compare'));
     }
-    if ($('btnSidebarNewCompare')) $('btnSidebarNewCompare').addEventListener('click', () => {
+    if ($('btnSidebarNewCompare')) $('btnSidebarNewCompare').addEventListener('click', (ev) => {
+      ev.stopPropagation();
       global.BN_STORAGE.createCompareJob({ kind: 'notes', title: t('newCompare') });
-      renderSidebar(); renderActiveWorkspace(false);
+      showActiveCompare();
     });
     listEl.querySelectorAll('[data-cmp-id]').forEach((el) => {
       el.addEventListener('click', (ev) => {
         if (ev.target.closest('[data-cmp-close]')) return;
-        selectedGroupId = null;
         global.BN_STORAGE.selectCompareJob(el.getAttribute('data-cmp-id'));
-        renderSidebar(); renderActiveWorkspace(false);
+        showActiveCompare();
       });
       el.addEventListener('contextmenu', (ev) => {
         if (ev.target.closest('[data-cmp-close]')) return;
@@ -1724,6 +1724,16 @@
     if ($('btnToggleArchiveSection')) $('btnToggleArchiveSection').addEventListener('click', () => {
       const state = global.BN_STORAGE.getState(); state.archiveCollapsed = !state.archiveCollapsed; global.BN_STORAGE.persist(); renderSidebar();
     });
+  }
+
+  // A new or chosen comparison opens straight away, like a new note or the calendar: on phones the
+  // sidebar closes so the comparison is on screen; the Compare section is expanded so its entry shows
+  function showActiveCompare() {
+    selectedGroupId = null;
+    const st = global.BN_STORAGE.getState();
+    if (st.compareCollapsed) { st.compareCollapsed = false; global.BN_STORAGE.persist(); }
+    renderSidebar(); renderActiveWorkspace(false);
+    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
   }
 
   async function handleSelectNote(id) {
@@ -3115,7 +3125,7 @@
             const n1 = global.BN_COMPARE.ensureNoteForDroppedFile(a, t1);
             const n2 = global.BN_COMPARE.ensureNoteForDroppedFile(b, t2);
             global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: n1.id, rightNoteId: n2.id, title: `${a.file.name} vs ${b.file.name}` });
-            renderSidebar(); renderActiveWorkspace(false);
+            showActiveCompare();
           }
         }
       ]
@@ -3171,6 +3181,8 @@
   function applyWidgetEdit(noteId, content) {
     const note = global.BN_STORAGE.getNoteById(noteId);
     if (!note || note.deleted || isNoteLocked(note) || (note.content || '') === content) return false;
+    // Edit-protected: the widget is read-only; a stray edit puts the note's text back on the widget
+    if (note.protectEdit) { if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(true); return false; }
     global.BN_STORAGE.updateNote(note.id, { content });
     if (note.localFilePath && global.BN_BRIDGE.isDesktop) saveLocalFileSmart(note, false);
     const active = global.BN_STORAGE.getActiveNote();
@@ -3950,7 +3962,7 @@
         else if (act === 'cmp') {
           // Only the chosen note is placed on the left; the right side starts empty (no default notes)
           global.BN_STORAGE.createCompareJob({ kind: 'notes', leftNoteId: note.id, rightNoteId: '', title: `${note.title || t('untitled')} vs —` });
-          renderSidebar(); renderActiveWorkspace(false);
+          showActiveCompare();
         }
         else if (act === 'dup') { global.BN_STORAGE.duplicateNote(note.id); renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync(); }
         else if (act === 'arch') {
@@ -4398,7 +4410,8 @@
     // not scroll or cancel it any more (preventDefault), so it works over every row: notes, groups, sections.
     let tracking = false, startX = 0, startY = 0, startT = 0, wasCollapsed = false, edgeOnly = false;
     let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
-    let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0;
+    let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0, lastSwipeDoneAt = 0, lastRejectedAt = 0;
+    const SWIPE_EXCLUDE = '.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu';
     const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
     const overlayMode = () => window.innerWidth <= 768;
     const hiddenX = () => -(sbW + 20);
@@ -4444,6 +4457,7 @@
       if (Math.abs(velX) > 0.35) open = velX > 0; // a quick flick decides on its own
       setPos(open ? 0 : hiddenX(), true);
       mode = null;
+      lastSwipeDoneAt = Date.now();
       settleTimer = setTimeout(() => {
         settleTimer = 0;
         const st = global.BN_STORAGE.getState();
@@ -4459,7 +4473,7 @@
       if (!e.touches || e.touches.length !== 1) return;
       if (touchDragActive) return;
       if (document.querySelector('.modal-backdrop.open')) return;
-      if (e.target && e.target.closest && e.target.closest('.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu')) return;
+      if (e.target && e.target.closest && e.target.closest(SWIPE_EXCLUDE)) return;
       const st = global.BN_STORAGE.getState();
       wasCollapsed = !!st.sidebarCollapsed;
       startX = lastX = e.touches[0].clientX;
@@ -4484,10 +4498,10 @@
         if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
         const sideways = Math.abs(dx) > Math.abs(dy) * 1.15;
         const rightWay = wasCollapsed ? dx > 0 : dx < 0;
-        if (!sideways || !rightWay || selectionBlocks()) { mode = 'none'; tracking = false; return; }
+        if (!sideways || !rightWay || selectionBlocks()) { mode = 'none'; tracking = false; lastRejectedAt = Date.now(); return; }
         if (!overlayMode()) {
           // Wide Android tablets: the sidebar is not an overlay, a plain toggle after a clear swipe
-          if (Math.abs(dx) >= 56) { tracking = false; toggleSidebar(); }
+          if (Math.abs(dx) >= 56) { tracking = false; lastSwipeDoneAt = Date.now(); toggleSidebar(); }
           return;
         }
         beginDrag();
@@ -4508,6 +4522,28 @@
     };
     document.addEventListener('touchend', (e) => end(e, false), { passive: true });
     document.addEventListener('touchcancel', (e) => end(e, true), { passive: true });
+
+    // Android app: the native WebView also watches each finger gesture and reports a clear sideways swipe
+    // shortly after the finger lifts (dir 1 = to the right, -1 = to the left; start point in CSS px).
+    // Some Android WebViews hand a swipe over the sidebar's note rows to their own scrolling, so the page
+    // sees no (or a cancelled) touch stream. When the page did not already handle this swipe, it is done here.
+    global.BN_NATIVE_SWIPE = (dir, x, y) => {
+      if (!isCompactUi() || touchDragActive) return false;
+      if (mode === 'drag') { tracking = false; finishDrag(lastX - startX); return true; } // the touch end never arrived
+      if (settleTimer || Date.now() - lastSwipeDoneAt < 900) return false;
+      // the page saw this gesture and decided it was not a sidebar swipe (scrolling, selecting text)
+      if (Date.now() - lastRejectedAt < 1500 && lastRejectedAt >= startT) return false;
+      if (document.querySelector('.modal-backdrop.open')) return false;
+      const el = document.elementFromPoint(Number(x) || 0, Number(y) || 0);
+      if (el && el.closest && el.closest(SWIPE_EXCLUDE)) return false;
+      if (selectionBlocks()) return false;
+      const collapsed = !!global.BN_STORAGE.getState().sidebarCollapsed;
+      if ((dir > 0) !== collapsed) return false; // right opens a closed sidebar, left closes an open one
+      if (collapsed && document.body.classList.contains('no-word-wrap') && el && el.closest && el.closest('#editorScroll') && x > 40) return false;
+      lastSwipeDoneAt = Date.now();
+      toggleSidebar();
+      return true;
+    };
   }
 
   // ------------------------------------------------------------------------
