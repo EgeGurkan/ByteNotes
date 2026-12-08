@@ -4729,6 +4729,8 @@
     return false;
   }
   let updateCheckAt = 0;
+  // Returns the newer version (prompt shown), '' when this is the newest, null when the check failed
+  let startupPromptDone = false;
   async function checkForUpdate(manual) {
     if (!parseVersion(APP_VERSION)) return null; // unbuilt source: no version to compare
     if (!manual && Date.now() - updateCheckAt < 6 * 3600000) return null;
@@ -4741,11 +4743,15 @@
       if (!res || !res.ok) return null;
       rel = JSON.parse(res.body || '{}');
     } catch (_) { return null; }
-    if (!rel || rel.draft || rel.prerelease || !isNewerVersion(rel.tag_name, APP_VERSION)) return null;
+    if (!rel || !rel.tag_name) return null;
+    if (rel.draft || rel.prerelease || !isNewerVersion(rel.tag_name, APP_VERSION)) return '';
     const latest = String(rel.tag_name).replace(/^v/i, '');
     let seen = {};
     try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
-    if (!manual && seen.v === latest && Date.now() - (Number(seen.at) || 0) < 24 * 3600000) return latest;
+    // The Windows app asks once at every start; otherwise a skipped version is asked again after a day
+    const firstDesktopCheck = global.BN_BRIDGE.isDesktop && !startupPromptDone;
+    startupPromptDone = true;
+    if (!manual && !firstDesktopCheck && seen.v === latest && Date.now() - (Number(seen.at) || 0) < 24 * 3600000) return latest;
     try { global.localStorage.setItem(UPDATE_SEEN_KEY, JSON.stringify({ v: latest, at: Date.now() })); } catch (_) {}
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const want = global.BN_BRIDGE.isAndroid ? 'ByteNotes.apk' : (global.BN_BRIDGE.isDesktop ? 'ByteNotes.exe' : '');
@@ -4769,7 +4775,7 @@
   function initUpdateCheck() {
     if (!parseVersion(APP_VERSION)) return;
     const run = () => { if (!document.hidden && !document.querySelector('.modal-backdrop.open')) checkForUpdate(false); };
-    setTimeout(run, 8000);
+    setTimeout(run, global.BN_BRIDGE.isDesktop ? 3000 : 8000);
     setInterval(run, 3600000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); });
   }
@@ -5053,8 +5059,16 @@
       { id: 'sync', label: '☁️ ' + t('tabSync') },
       { id: 'data', label: '📦 ' + t('tabData') }
     ];
-    host.innerHTML = `<div class="modal-dialog settings-fixed"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}</nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
+    host.innerHTML = `<div class="modal-dialog settings-fixed"><div class="modal-header"><h2 class="modal-title">${t('settingsTitle')}</h2><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}<div class="settings-version"><span id="settingsVersionText">${global.BN_SEARCH.escapeHtml(t('appVersionLabel', { v: parseVersion(APP_VERSION) ? APP_VERSION : 'dev' }))}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}">⟳</button></div></nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
     $('btnCloseSettings').addEventListener('click', () => { recordingHotkey = false; closeModal('settingsModal'); });
+    $('btnCheckUpdate').addEventListener('click', async () => {
+      const btn = $('btnCheckUpdate'), txt = $('settingsVersionText');
+      btn.classList.add('spinning'); btn.disabled = true;
+      const latest = await checkForUpdate(true, { keepOpen: true });
+      btn.classList.remove('spinning'); btn.disabled = false;
+      if (txt && latest !== null) txt.textContent = latest ? t('updateNewVersion', { v: latest }) : t('updateUpToDate', { v: APP_VERSION });
+      else if (txt) txt.textContent = t('updateCheckFailed');
+    });
     host.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => { recordingHotkey = false; settingsTab = b.getAttribute('data-stab'); renderSettingsModal(); }));
     const body = $('settingsTabBody');
     if (settingsTab === 'appearance') renderSettingsAppearance(body);

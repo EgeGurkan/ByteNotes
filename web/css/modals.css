@@ -766,3 +766,18 @@ body.is-android .sync-popup {
   .ver-list { flex: 0 0 auto; max-height: 34%; }
   .ver-preview { flex: 1 1 auto; }
 }
+
+/* Settings: app version + update check at the bottom of the tab list (same look as the note's date line) */
+.settings-version {
+  margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 8px 6px 2px;
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--modal-muted); opacity: 0.75;
+}
+.settings-version span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-version-btn {
+  border: none; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1;
+  padding: 2px 4px; border-radius: 6px; flex-shrink: 0;
+}
+.settings-version-btn:hover { background: var(--modal-card); color: var(--modal-text); }
+.settings-version-btn.spinning { animation: bnVerSpin 0.8s linear infinite; }
+@keyframes bnVerSpin { to { transform: rotate(360deg); } }
+@media (max-width: 720px) { .settings-version { margin-top: 0; margin-left: auto; padding: 0 4px; } }
