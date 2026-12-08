@@ -189,6 +189,8 @@ A built-in, local-only diff workspace.
 
 ## Privacy & security
 
+[Privacy Policy](https://egegurkan.github.io/ByteNotes/privacy.html) · [Terms of Service](https://egegurkan.github.io/ByteNotes/terms.html)
+
 - **No Byte Notes server.** The app talks to Google APIs only when you turn on Google Sync. Two optional commands make their own requests, only when you use them: `/weather` asks Open-Meteo for the chosen coordinates, and `/search` sends the query to the Google Gemini API with your own key.
 - **Least-privilege Google scopes:** `openid`, `email`, `profile` and `drive.file`. Byte Notes can see only the files it created, so your `ByteNotes` folder and Sheet stay private to your account. The Drive permissions API is used only by *Share & co-edit*, and only to give **one named Google account** edit access to that one shared note's spreadsheet; nothing is ever made public or link-shared. The Sheets scope (`spreadsheets`) is requested only after you share or join a co-edited note, because opening a sheet someone else created needs it.
 - **Synced notes are not stored on the device for good.** Google Drive notes (shared notes included) live only for the session (desktop: a Temp cache deleted on exit; browser: the tab's session storage) and come back from Drive on the next sync. Without a connection, a freshly started app shows only local notes.

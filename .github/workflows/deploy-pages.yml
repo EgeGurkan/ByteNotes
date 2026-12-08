@@ -36,6 +36,8 @@ jobs:
         run: |
           mkdir -p _site
           cp index.html _site/index.html
+          # Privacy policy and terms (linked from the Google OAuth consent screen)
+          cp site/privacy.html site/terms.html site/legal.css _site/
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
