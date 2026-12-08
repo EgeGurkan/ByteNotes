@@ -25,6 +25,7 @@ Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, 
 
 <img width="1078" height="718" alt="1" src="https://github.com/user-attachments/assets/19312b47-d975-4b1d-9c87-c82210ea692f" />
 <img width="1078" height="718" alt="2" src="https://github.com/user-attachments/assets/2d2c6501-80d6-4d54-82ba-c9b162008f6f" />
+<img width="1078" height="718" alt="1" src="https://github.com/user-attachments/assets/0866808f-dc9d-4952-be23-414da4c11cc3" />
 
 ## Contents
 
