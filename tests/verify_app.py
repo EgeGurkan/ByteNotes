@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 54" in gradle_text and 'versionName "3.7.11"' in gradle_text, "android/app/build.gradle must be versionCode 54 / 3.7.11")
+    assert_true("versionCode 55" in gradle_text and 'versionName "3.7.12"' in gradle_text, "android/app/build.gradle must be versionCode 55 / 3.7.12")
     assert_true("#settingsModal.modal-backdrop.open" in (ROOT / "web" / "css" / "modals.css").read_text(encoding="utf-8") and "body.is-android .modal-backdrop" in (ROOT / "web" / "css" / "modals.css").read_text(encoding="utf-8"), "modals.css must disable backdrop blur and entrance animations on Settings/Android to prevent black flicker")
     assert_true("DefaultRequestHeaders.UserAgent.ParseAdd" in main_cs, "desktop/MainForm.cs must set a User-Agent header for GitHub API update checks")
     assert_true("--cursor-ibeam-dark" in (ROOT / "web" / "css" / "theme.css").read_text(encoding="utf-8"), "web/css/theme.css must define high-contrast RGBA I-beam cursor tokens")

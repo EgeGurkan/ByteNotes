@@ -1471,25 +1471,26 @@
     // Sync-service tags (#Local, #GoogleDrive, …) are shown by the origin badge itself, never twice
     const customTags = (note.tags || []).filter((tg) => !findServiceTag(tg)).slice(0, 2).map((tg) => `<span class="tag-chip-sm">#${global.BN_SEARCH.escapeHtml(tg)}</span>`).join('');
     const locked = isNoteLocked(note);
+    const originBadgeHtml = badge.showInSidebar
+      ? `<span class="origin-badge ${badge.cls}" title="${escB(badge.title)}">${escB(badge.label)}</span>`
+      : '';
+    const metaHtml = (note.pinned ? '<span class="pin-dot">★</span>' : '') + originBadgeHtml + customTags;
     if (isCardsView() && !$('sidebar').classList.contains('tabs-mode')) {
-      // Card view: title in bold, as much of the body as fits, the next reminder; the color fills the card
+      // Card view: title in bold with tags aligned on the right, body preview, and reminder/lock chips
       const hasTitle = !!(note.title && note.title.trim());
       const body = locked ? '' : cardPreviewText(note);
       // Rich notes keep their look in the card (text colours, bold, …); sizes are evened out by CSS
       const richBody = (!locked && body && global.BN_RICH && note.richHtml && global.BN_RICH.isRichValid(note)) ? global.BN_RICH.sanitize(note.richHtml) : '';
       const nextRem = nextReminderOf(note);
       const chips = (nextRem ? `<span class="note-card-chip">🔔 ${escB(formatReminderChip(nextRem))}</span>` : '') +
-        (locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '') + customTags;
+        (locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '');
+      const showHead = hasTitle || !body || !!metaHtml;
       return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
-        ((hasTitle || !body) ? `<div class="note-card-head">${nIcon}<span class="note-card-title">${titleHtml}</span>${note.pinned ? '<span class="pin-dot">★</span>' : ''}</div>` : '') +
+        (showHead ? `<div class="note-card-head">${(hasTitle || !body) ? `<span class="note-card-title-wrap">${nIcon}<span class="note-card-title">${titleHtml}</span></span>` : ''}${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` : '') +
         (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (richBody ? `<div class="note-card-body rich">${richBody}</div>` : body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
         (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
         `</div>`;
     }
-    const originBadgeHtml = badge.showInSidebar
-      ? `<span class="origin-badge ${badge.cls}" title="${escB(badge.title)}">${escB(badge.label)}</span>`
-      : '';
-    const metaHtml = (note.pinned ? '<span class="pin-dot">★</span>' : '') + originBadgeHtml + customTags;
     return `<div class="note-item ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
       `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span>${locked ? '<span class="note-lock-mark" aria-hidden="true">🔒</span>' : ''}</span>` +
       `${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` +
