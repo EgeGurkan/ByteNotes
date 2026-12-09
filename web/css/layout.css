@@ -858,7 +858,8 @@ body.compact-ui .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bot
 #btnSidebarView.active { color: var(--accent); background: var(--accent-soft); }
 
 /* ---- Card view: every note as a rounded card with as much of its text as fits ---- */
-/* Card view keeps the exact same .folder-children spacing and collapse behavior as list view */
+/* Card view: configurable vertical gap between cards (default 5px); list view stays at 2px */
+.cards-view .folder-children:has(> .note-card) { gap: var(--card-gap, 5px); }
 .note-item.note-card {
   gap: 6px; padding: 11px 13px 12px; border-radius: 14px;
   background: color-mix(in srgb, var(--sidebar-text) 6%, transparent);
