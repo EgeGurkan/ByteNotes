@@ -14,6 +14,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -50,6 +52,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -87,6 +90,8 @@ public class MainActivity extends AppCompatActivity {
     private static volatile String pendingOAuthResultJson = "";
     private volatile ServerSocket activeOAuthServer = null;
     private volatile String activeOAuthReqId = "";
+    private final Object resumeLock = new Object();
+    private volatile boolean activityResumed = false;
     private final ExecutorService httpPool = Executors.newCachedThreadPool();
     private volatile int safeInsetTopCss = 0;
     private volatile int safeInsetBottomCss = 0;
@@ -295,7 +300,96 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        synchronized (resumeLock) {
+            activityResumed = true;
+            resumeLock.notifyAll();
+        }
         deliverPendingOAuthResult();
+    }
+
+    @Override
+    protected void onPause() {
+        synchronized (resumeLock) {
+            activityResumed = false;
+        }
+        super.onPause();
+    }
+
+    private void waitForForeground(long maxMs) {
+        long deadline = System.currentTimeMillis() + maxMs;
+        synchronized (resumeLock) {
+            while (!activityResumed) {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0) break;
+                try {
+                    resumeLock.wait(rem);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    private HttpURLConnection openNetworkConnection(URL url) throws IOException {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getApplicationContext().getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null && Build.VERSION.SDK_INT >= 23) {
+                Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    return (HttpURLConnection) active.openConnection(url);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return (HttpURLConnection) url.openConnection();
+    }
+
+    private static final class FormHttpResult {
+        final int code;
+        final String body;
+        FormHttpResult(int code, String body) { this.code = code; this.body = body; }
+    }
+
+    /**
+     * Posts a form payload with retry/backoff on transient DNS/network errors (e.g. Android blocking
+     * background UID DNS right as the app resumes from the system browser during OAuth).
+     */
+    private FormHttpResult postFormWithRetry(String urlStr, byte[] bodyBytes, int maxAttempts) throws IOException {
+        final long[] delaysMs = new long[]{300L, 500L, 800L, 1200L, 1500L, 2000L, 2500L};
+        IOException lastIo = null;
+        for (int attempt = 0; attempt < Math.max(1, maxAttempts); attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = openNetworkConnection(new URL(urlStr));
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bodyBytes);
+                }
+                int respCode = conn.getResponseCode();
+                String respText = readStreamAll(respCode >= 200 && respCode < 300 ? conn.getInputStream() : conn.getErrorStream());
+                return new FormHttpResult(respCode, respText);
+            } catch (IOException ioEx) {
+                lastIo = ioEx;
+                if (attempt + 1 >= maxAttempts) break;
+                long waitMs = delaysMs[Math.min(attempt, delaysMs.length - 1)];
+                try {
+                    Thread.sleep(waitMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            } finally {
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Exception ignored) {}
+                }
+            }
+        }
+        throw lastIo != null ? lastIo : new IOException("Network request failed.");
     }
 
     @Override
@@ -621,12 +715,38 @@ public class MainActivity extends AppCompatActivity {
                 String token = "";
                 long expiresIn = 3500L;
                 String failMsg = "";
+                String returnIntentUri = "intent://oauth/callback?done=1#Intent;scheme=bytenotes;package=com.bytenotes.app;end";
 
                 if (!stateValid) {
                     failMsg = "OAuth state mismatch (CSRF protection triggered).";
                 } else if (code.isEmpty()) {
                     failMsg = "Google OAuth failed: " + (oauthErr.isEmpty() ? "no authorization code returned." : oauthErr);
-                } else {
+                }
+
+                // Respond to the browser FIRST so it immediately hands focus back to Byte Notes via bytenotes://.
+                // On modern Android, backgrounded apps have DNS/network restricted; exchanging the OAuth code
+                // before returning to foreground frequently triggers UnknownHostException for oauth2.googleapis.com.
+                String html = failMsg.isEmpty()
+                        ? "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;text-align:center;'>"
+                          + "<h3>Byte Notes</h3><p>Google ile giris tamamlandi / Signed in! Uygulamaya donuluyor...</p>"
+                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;'>Byte Notes'a Don / Return</a></p>"
+                          + "<p><a href='bytenotes://oauth/callback?done=1' style='color:#93c5fd;font-size:13px;'>bytenotes://oauth/callback?done=1</a></p>"
+                          + "<script>setTimeout(function(){location.href='bytenotes://oauth/callback?done=1';},80);</script></body></html>"
+                        : "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;text-align:center;'>"
+                          + "<h3>Google OAuth</h3><p>" + escapeHtml(failMsg) + "</p>"
+                          + "<p style='color:#9aa4b2;font-size:12px;'>redirect_uri: " + escapeHtml(redirectUri) + "</p>"
+                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#374151;color:#fff;text-decoration:none;'>Byte Notes'a Don / Return</a></p>"
+                          + "</body></html>";
+                try {
+                    writeHttpResponse(callbackClient.getOutputStream(), 200, "OK", "text/html; charset=utf-8", html);
+                } finally {
+                    closeQuietly(callbackClient);
+                }
+
+                if (failMsg.isEmpty()) {
+                    // Wait briefly for MainActivity to come back to foreground so Android lifts background DNS blocks.
+                    waitForForeground(3000L);
+
                     StringBuilder form = new StringBuilder();
                     form.append("client_id=").append(URLEncoder.encode(cleanClientId, "UTF-8"));
                     form.append("&code=").append(URLEncoder.encode(code, "UTF-8"));
@@ -637,18 +757,10 @@ public class MainActivity extends AppCompatActivity {
                         form.append("&client_secret=").append(URLEncoder.encode(cleanSecret, "UTF-8"));
                     }
 
-                    HttpURLConnection conn = (HttpURLConnection) new URL("https://oauth2.googleapis.com/token").openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(20000);
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
                     byte[] bodyBytes = form.toString().getBytes(StandardCharsets.UTF_8);
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(bodyBytes);
-                    }
-                    int respCode = conn.getResponseCode();
-                    String respText = readStreamAll(respCode >= 200 && respCode < 300 ? conn.getInputStream() : conn.getErrorStream());
+                    FormHttpResult res = postFormWithRetry("https://oauth2.googleapis.com/token", bodyBytes, 8);
+                    int respCode = res.code;
+                    String respText = res.body;
                     if (respCode >= 200 && respCode < 300) {
                         JSONObject tj = new JSONObject(respText);
                         token = tj.optString("access_token", "");
@@ -673,24 +785,6 @@ public class MainActivity extends AppCompatActivity {
                     } else {
                         failMsg = "Token exchange failed (" + respCode + "): " + respText + " (redirect_uri: " + redirectUri + ")";
                     }
-                }
-
-                String returnIntentUri = "intent://oauth/callback?done=1#Intent;scheme=bytenotes;package=com.bytenotes.app;end";
-                String html = failMsg.isEmpty()
-                        ? "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;text-align:center;'>"
-                          + "<h3>Byte Notes</h3><p>Google ile giris tamamlandi / Signed in! Uygulamaya donuluyor...</p>"
-                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;'>Byte Notes'a Don / Return</a></p>"
-                          + "<p><a href='bytenotes://oauth/callback?done=1' style='color:#93c5fd;font-size:13px;'>bytenotes://oauth/callback?done=1</a></p>"
-                          + "<script>setTimeout(function(){location.href='bytenotes://oauth/callback?done=1';},150);</script></body></html>"
-                        : "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;text-align:center;'>"
-                          + "<h3>Google OAuth</h3><p>" + escapeHtml(failMsg) + "</p>"
-                          + "<p style='color:#9aa4b2;font-size:12px;'>redirect_uri: " + escapeHtml(redirectUri) + "</p>"
-                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#374151;color:#fff;text-decoration:none;'>Byte Notes'a Don / Return</a></p>"
-                          + "</body></html>";
-                try {
-                    writeHttpResponse(callbackClient.getOutputStream(), 200, "OK", "text/html; charset=utf-8", html);
-                } finally {
-                    closeQuietly(callbackClient);
                 }
 
                 if (failMsg.isEmpty()) {
@@ -806,40 +900,55 @@ public class MainActivity extends AppCompatActivity {
                     String method = req.optString("method", "GET").toUpperCase();
                     String responseType = req.optString("responseType", "text");
 
-                    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                    conn.setRequestMethod(method);
-                    conn.setConnectTimeout(20000);
-                    conn.setReadTimeout(45000);
-                    conn.setInstanceFollowRedirects(true);
+                    int status = 0;
+                    byte[] rawBytes = new byte[0];
+                    for (int attempt = 0; attempt < 3; attempt++) {
+                        HttpURLConnection conn = null;
+                        try {
+                            conn = openNetworkConnection(new URL(url));
+                            conn.setRequestMethod(method);
+                            conn.setConnectTimeout(20000);
+                            conn.setReadTimeout(45000);
+                            conn.setInstanceFollowRedirects(true);
 
-                    JSONObject hdrs = req.optJSONObject("headers");
-                    if (hdrs != null) {
-                        Iterator<String> it = hdrs.keys();
-                        while (it.hasNext()) {
-                            String k = it.next();
-                            conn.setRequestProperty(k, hdrs.optString(k, ""));
+                            JSONObject hdrs = req.optJSONObject("headers");
+                            if (hdrs != null) {
+                                Iterator<String> it = hdrs.keys();
+                                while (it.hasNext()) {
+                                    String k = it.next();
+                                    conn.setRequestProperty(k, hdrs.optString(k, ""));
+                                }
+                            }
+
+                            if ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method)) {
+                                conn.setDoOutput(true);
+                                byte[] outBytes;
+                                if (!req.isNull("bodyBase64")) {
+                                    String b64 = req.optString("bodyBase64", "");
+                                    outBytes = b64.isEmpty() ? new byte[0] : Base64.decode(b64, Base64.DEFAULT);
+                                } else if (!req.isNull("body")) {
+                                    outBytes = req.optString("body", "").getBytes(StandardCharsets.UTF_8);
+                                } else {
+                                    outBytes = new byte[0];
+                                }
+                                conn.setFixedLengthStreamingMode(outBytes.length);
+                                try (OutputStream os = conn.getOutputStream()) {
+                                    if (outBytes.length > 0) os.write(outBytes);
+                                }
+                            }
+
+                            status = conn.getResponseCode();
+                            rawBytes = readStreamAllBytes(status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream());
+                            break;
+                        } catch (UnknownHostException uhe) {
+                            if (attempt >= 2) throw uhe;
+                            try { Thread.sleep(400L * (attempt + 1)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw uhe; }
+                        } finally {
+                            if (conn != null) {
+                                try { conn.disconnect(); } catch (Exception ignored) {}
+                            }
                         }
                     }
-
-                    if ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method)) {
-                        conn.setDoOutput(true);
-                        byte[] outBytes;
-                        if (!req.isNull("bodyBase64")) {
-                            String b64 = req.optString("bodyBase64", "");
-                            outBytes = b64.isEmpty() ? new byte[0] : Base64.decode(b64, Base64.DEFAULT);
-                        } else if (!req.isNull("body")) {
-                            outBytes = req.optString("body", "").getBytes(StandardCharsets.UTF_8);
-                        } else {
-                            outBytes = new byte[0];
-                        }
-                        conn.setFixedLengthStreamingMode(outBytes.length);
-                        try (OutputStream os = conn.getOutputStream()) {
-                            if (outBytes.length > 0) os.write(outBytes);
-                        }
-                    }
-
-                    int status = conn.getResponseCode();
-                    byte[] rawBytes = readStreamAllBytes(status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream());
                     String body = "base64".equals(responseType)
                             ? Base64.encodeToString(rawBytes, Base64.NO_WRAP)
                             : new String(rawBytes, StandardCharsets.UTF_8);
@@ -889,15 +998,9 @@ public class MainActivity extends AppCompatActivity {
                         form.append("&refresh_token=").append(URLEncoder.encode(refresh, "UTF-8"));
                         form.append("&grant_type=refresh_token");
                         if (!secret.isEmpty()) form.append("&client_secret=").append(URLEncoder.encode(secret, "UTF-8"));
-                        HttpURLConnection conn = (HttpURLConnection) new URL("https://oauth2.googleapis.com/token").openConnection();
-                        conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(15000);
-                        conn.setReadTimeout(20000);
-                        conn.setDoOutput(true);
-                        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
-                        try (OutputStream os = conn.getOutputStream()) { os.write(form.toString().getBytes(StandardCharsets.UTF_8)); }
-                        int code = conn.getResponseCode();
-                        String text = readStreamAll(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+                        FormHttpResult res = postFormWithRetry("https://oauth2.googleapis.com/token", form.toString().getBytes(StandardCharsets.UTF_8), 5);
+                        int code = res.code;
+                        String text = res.body;
                         if (code >= 200 && code < 300) {
                             JSONObject tj = new JSONObject(text);
                             String token = tj.optString("access_token", "");

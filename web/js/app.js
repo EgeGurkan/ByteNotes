@@ -373,7 +373,8 @@
     // Edit-protected note: typing, pasting and dropping into the note do nothing (with a short hint)
     const inProtectedEditor = (e) => document.body.classList.contains('note-edit-protected') &&
       !!(e.target && e.target.closest && e.target.closest('#editorScroll')) &&
-      !(e.target.closest('.note-tag-bar'));
+      !(e.target.closest('.note-tag-bar')) &&
+      !(e.target.closest('#noteLockGate'));
     ['paste', 'drop', 'cut', 'beforeinput'].forEach((type) => document.addEventListener(type, (e) => {
       if (!inProtectedEditor(e)) return;
       e.preventDefault(); e.stopImmediatePropagation();
