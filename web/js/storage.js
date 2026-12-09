@@ -281,6 +281,37 @@
   const VERSION_MAX = 10;
   const sessionBase = new Map(); // noteId -> snapshot of the note when this visit's editing started
   function isEnvelopeText(t) { return typeof t === 'string' && t.startsWith('BNENC1:'); }
+  function cloneVersionMedia(list) {
+    if (!Array.isArray(list) || !list.length) return [];
+    return list.filter((m) => m && typeof m === 'object' && (m.id || m.dataUrl || m.driveFileId)).map((m) => {
+      const o = {
+        id: String(m.id || uid('med')),
+        x: Number(m.x) || 24, y: Number(m.y) || 24,
+        width: Number(m.width) || 240, height: Number(m.height) || 180,
+        zIndex: Number(m.zIndex) || 1,
+        name: String(m.name || ''), mimeType: String(m.mimeType || 'image/png'),
+        driveFileId: String(m.driveFileId || '')
+      };
+      if (m.behind) o.behind = true;
+      if (m.locked) o.locked = true;
+      if (typeof m.dataUrl === 'string' && m.dataUrl) o.dataUrl = m.dataUrl;
+      return o;
+    });
+  }
+  function cloneVersionAttachments(list) {
+    if (!Array.isArray(list) || !list.length) return [];
+    return list.filter((a) => a && typeof a === 'object' && (a.id || a.name || a.driveFileId)).map((a) => {
+      const o = {
+        id: String(a.id || uid('att')),
+        name: String(a.name || 'file'),
+        mimeType: String(a.mimeType || 'application/octet-stream'),
+        size: Number(a.size) || 0,
+        driveFileId: String(a.driveFileId || '')
+      };
+      if (typeof a.dataUrl === 'string' && a.dataUrl) o.dataUrl = a.dataUrl;
+      return o;
+    });
+  }
   function cleanVersion(v) {
     if (!v || typeof v !== 'object') return null;
     const at = isNaN(Date.parse(v.at)) ? '' : String(v.at);
@@ -288,9 +319,17 @@
     const out = { at, title: String(v.title || ''), content: String(v.content || '') };
     if (v.grid && typeof v.grid === 'object' && Array.isArray(v.grid.sheets)) out.grid = v.grid;
     if (typeof v.richHtml === 'string' && v.richHtml && typeof v.richFor === 'string') { out.richHtml = v.richHtml; out.richFor = v.richFor; }
+    const media = cloneVersionMedia(v.media);
+    if (media.length) out.media = media;
+    const attachments = cloneVersionAttachments(v.attachments);
+    if (attachments.length) out.attachments = attachments;
     return out;
   }
-  function versionSig(v) { return (v.title || '') + '\u0001' + (v.content || '') + '\u0001' + (v.grid ? JSON.stringify(v.grid) : ''); }
+  function versionSig(v) {
+    const mSig = Array.isArray(v.media) && v.media.length ? v.media.map((m) => `${m.id}:${m.driveFileId || ''}:${m.x},${m.y},${m.width},${m.height}`).join(',') : '';
+    const aSig = Array.isArray(v.attachments) && v.attachments.length ? v.attachments.map((a) => `${a.id}:${a.name}:${a.driveFileId || ''}:${a.size || 0}`).join(',') : '';
+    return (v.title || '') + '\u0001' + (v.content || '') + '\u0001' + (v.grid ? JSON.stringify(v.grid) : '') + '\u0001' + mSig + '\u0001' + aSig;
+  }
   // Newest first, one entry per distinct state, at most VERSION_MAX; same input -> same order on every device
   function cleanVersions(list) {
     const seen = new Set();
@@ -304,6 +343,10 @@
     const v = { at: at || note.updatedAt || note.createdAt || new Date().toISOString(), title: note.title || '', content: note.content || '' };
     if (note.grid) v.grid = JSON.parse(JSON.stringify(note.grid));
     if (note.richHtml && note.richFor && note.richHtml.length < 200000) { v.richHtml = note.richHtml; v.richFor = note.richFor; }
+    const media = cloneVersionMedia(note.media);
+    if (media.length) v.media = media;
+    const attachments = cloneVersionAttachments(note.attachments);
+    if (attachments.length) v.attachments = attachments;
     return v;
   }
   function versionable(note) { return !!(note && !note.isCompare && !isCalendarNote(note)); }
@@ -311,12 +354,15 @@
   function addNoteVersion(note, version) {
     if (!versionable(note)) return false;
     const v = cleanVersion(version);
-    if (!v || (!v.title.trim() && !v.content.trim() && !v.grid)) return false;
+    if (!v || (!v.title.trim() && !v.content.trim() && !v.grid && !(v.media && v.media.length) && !(v.attachments && v.attachments.length))) return false;
     // A password-locked note never keeps readable text in its history
     if (isEnvelopeText(note.content) && !isEnvelopeText(v.content)) return false;
     const sig = versionSig(v);
     const list = Array.isArray(note.versions) ? note.versions : [];
     if (list.some((x) => versionSig(x) === sig)) return false;
+    while (list.some((x) => x.at === v.at)) {
+      v.at = new Date((Date.parse(v.at) || Date.now()) + 1).toISOString();
+    }
     note.versions = cleanVersions(list.concat([v]));
     return note.versions.some((x) => versionSig(x) === sig);
   }
@@ -365,13 +411,26 @@
         tags: (n.tags || []).filter((x) => /^(local|googledrive)$/i.test(String(x))),
         icon: n.icon || '', color: n.color || '', select: true
       });
-      if (copy && v.richHtml) { copy.richHtml = v.richHtml; copy.richFor = v.richFor || ''; persist(); }
+      if (copy) {
+        if (v.richHtml) { copy.richHtml = v.richHtml; copy.richFor = v.richFor || ''; }
+        if (v.media && v.media.length) copy.media = cloneVersionMedia(v.media);
+        if (v.attachments && v.attachments.length) copy.attachments = cloneVersionAttachments(v.attachments);
+        persist();
+      }
       return copy;
     }
     if (n.protectEdit) return null;
     addNoteVersion(n, snapshotOfNote(n, new Date().toISOString()));
     sessionBase.delete(n.id);
-    updateNote(n.id, { title: v.title, content: v.content, grid: v.grid ? JSON.parse(JSON.stringify(v.grid)) : null, richHtml: v.richHtml || null, richFor: v.richFor || '' }, { noVersion: true });
+    updateNote(n.id, {
+      title: v.title,
+      content: v.content,
+      grid: v.grid ? JSON.parse(JSON.stringify(v.grid)) : null,
+      richHtml: v.richHtml || null,
+      richFor: v.richFor || '',
+      media: cloneVersionMedia(v.media),
+      attachments: cloneVersionAttachments(v.attachments)
+    }, { noVersion: true });
     if (!n.isLocalOnly) notifyCloudDirty();
     return n;
   }
@@ -766,7 +825,9 @@
     if (!changed) return note;
     const has = (k) => Object.prototype.hasOwnProperty.call(cleanPatch, k);
     const textChange = (has('title') && cleanPatch.title !== note.title) || (has('content') && cleanPatch.content !== note.content) ||
-      (has('grid') && !valuesEqual(cleanPatch.grid, note.grid));
+      (has('grid') && !valuesEqual(cleanPatch.grid, note.grid)) ||
+      (has('media') && !valuesEqual(cleanPatch.media, note.media)) ||
+      (has('attachments') && !valuesEqual(cleanPatch.attachments, note.attachments));
     if (textChange && !(opts && opts.noVersion)) maybeSnapshotBeforeEdit(note);
     // Locking a note with a password: its earlier readable versions are removed
     if (has('content') && isEnvelopeText(cleanPatch.content) && !isEnvelopeText(note.content)) note.versions = [];

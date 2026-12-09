@@ -362,7 +362,8 @@ public sealed class MainForm : Form
             _widgets.PickNote += widgetId => { ShowAndFocus(); DispatchToWeb("widgetPickNote", new { widgetId }); };
             _widgets.NewNoteFor += widgetId => { ShowAndFocus(); DispatchToWeb("widgetNewNote", new { widgetId }); };
             _widgets.NeedSync += RequestWidgetSync;
-            _widgets.EditNote += (noteId, content) => { if (_webReady) DispatchToWeb("widgetEditNote", new { noteId, content }); };
+            _widgets.EditNote += (noteId, content, runs, styles) => { if (_webReady) DispatchToWeb("widgetEditNote", new { noteId, content, runs, styles }); };
+            _widgets.RenameNote += (noteId, title) => { if (_webReady) DispatchToWeb("widgetRenameNote", new { noteId, title }); };
             _widgets.ShowAll();
         }
         catch { }

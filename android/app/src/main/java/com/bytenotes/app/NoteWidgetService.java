@@ -1,0 +1,152 @@
+package com.bytenotes.app;
+
+import android.appwidget.AppWidgetManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.text.SpannableStringBuilder;
+import android.util.TypedValue;
+import android.widget.RemoteViews;
+import android.widget.RemoteViewsService;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * RemoteViewsService that powers vertical scrolling inside the Android home-screen note widget
+ * while preserving rich text formatting (bold, italic, underline, strike-through, colours, sizes, font family).
+ */
+public class NoteWidgetService extends RemoteViewsService {
+
+    @Override
+    public RemoteViewsFactory onGetViewFactory(Intent intent) {
+        return new NoteRemoteViewsFactory(getApplicationContext(), intent);
+    }
+
+    private static final class NoteRemoteViewsFactory implements RemoteViewsFactory {
+        private final Context ctx;
+        private final int widgetId;
+        private final List<CharSequence> lines = new ArrayList<>();
+        private int textColor = Color.parseColor("#E8EDF3");
+        private float fontSizeSp = 15f;
+        private String noteId = "";
+        private boolean pickMode = false;
+
+        NoteRemoteViewsFactory(Context ctx, Intent intent) {
+            this.ctx = ctx;
+            this.widgetId = intent != null
+                    ? intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+                    : AppWidgetManager.INVALID_APPWIDGET_ID;
+        }
+
+        @Override
+        public void onCreate() {
+            loadData();
+        }
+
+        @Override
+        public void onDataSetChanged() {
+            loadData();
+        }
+
+        private void loadData() {
+            lines.clear();
+            SharedPreferences p = NoteWidgetProvider.prefs(ctx);
+            noteId = p.getString("w_" + widgetId, "");
+            JSONObject theme, labels, note = null;
+            try { theme = new JSONObject(p.getString("theme", "{}")); } catch (Exception e) { theme = new JSONObject(); }
+            try { labels = new JSONObject(p.getString("labels", "{}")); } catch (Exception e) { labels = new JSONObject(); }
+            if (!noteId.isEmpty()) {
+                try { note = new JSONObject(p.getString("n_" + noteId, "")); } catch (Exception ignored) { note = null; }
+            }
+
+            boolean dark = theme.optBoolean("dark", true);
+            int fg = NoteWidgetProvider.parseColorSafe(theme, "fg", dark ? Color.parseColor("#E8EDF3") : Color.parseColor("#1B1F24"));
+            int muted = NoteWidgetProvider.parseColorSafe(theme, "muted", dark ? Color.parseColor("#9AA4B2") : Color.parseColor("#5B6470"));
+            fontSizeSp = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 15)));
+
+            if (noteId.isEmpty() || note == null) {
+                pickMode = noteId.isEmpty();
+                textColor = muted;
+                String pick = labels.optString("pick", ctx.getString(R.string.widget_tap_to_pick));
+                lines.add(noteId.isEmpty() ? pick : "…");
+                return;
+            }
+
+            boolean missing = note.optBoolean("missing", false);
+            pickMode = missing;
+            if (missing) {
+                textColor = muted;
+                lines.add(labels.optString("missing", "This note is not available."));
+                return;
+            }
+
+            textColor = fg;
+            CharSequence formatted = NoteWidgetProvider.coloredContent(note);
+            if (formatted == null || formatted.length() == 0) {
+                lines.add("");
+                return;
+            }
+
+            // Split into lines while preserving all Spannable spans on each line
+            int len = formatted.length();
+            int start = 0;
+            for (int i = 0; i <= len; i++) {
+                if (i == len || formatted.charAt(i) == '\n') {
+                    CharSequence seg = formatted.subSequence(start, i);
+                    lines.add(seg.length() == 0 ? " " : new SpannableStringBuilder(seg));
+                    start = i + 1;
+                }
+            }
+            if (lines.isEmpty()) lines.add(" ");
+        }
+
+        @Override
+        public void onDestroy() {
+            lines.clear();
+        }
+
+        @Override
+        public int getCount() {
+            return lines.size();
+        }
+
+        @Override
+        public RemoteViews getViewAt(int position) {
+            RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_note_item);
+            CharSequence text = (position >= 0 && position < lines.size()) ? lines.get(position) : "";
+            rv.setTextViewText(R.id.widget_item_text, text);
+            rv.setTextColor(R.id.widget_item_text, textColor);
+            rv.setTextViewTextSize(R.id.widget_item_text, TypedValue.COMPLEX_UNIT_SP, fontSizeSp);
+
+            Intent fillIn = new Intent();
+            if (pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET, widgetId);
+            else if (!noteId.isEmpty()) fillIn.putExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE, noteId);
+            rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn);
+            return rv;
+        }
+
+        @Override
+        public RemoteViews getLoadingView() {
+            return null;
+        }
+
+        @Override
+        public int getViewTypeCount() {
+            return 1;
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public boolean hasStableIds() {
+            return false;
+        }
+    }
+}

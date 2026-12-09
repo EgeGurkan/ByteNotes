@@ -129,6 +129,11 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                     slim.put("color", n.optString("color", ""));
                     JSONArray runs = n.optJSONArray("runs");
                     if (runs != null) slim.put("runs", runs);
+                    JSONArray styles = n.optJSONArray("styles");
+                    if (styles != null) slim.put("styles", styles);
+                    JSONArray fontFamilies = n.optJSONArray("fontFamilies");
+                    if (fontFamilies != null) slim.put("fontFamilies", fontFamilies);
+                    if (n.has("fontScale")) slim.put("fontScale", n.optDouble("fontScale", 1.0));
                     ed.putString("n_" + id, slim.toString());
                 }
             }
@@ -161,7 +166,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
 
     /** Note text as it looks in the app: colours (runs = [start, length, "#rrggbb"]), bold / italic / underline /
      *  strike-through and sizes (styles = [start, length, flags, em]), its font family and size. */
-    private static CharSequence coloredContent(JSONObject note) {
+    static CharSequence coloredContent(JSONObject note) {
         String text = note.optString("content", "");
         JSONArray runs = note.optJSONArray("runs");
         JSONArray styles = note.optJSONArray("styles");
@@ -203,6 +208,10 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             }
         }
         return sp;
+    }
+
+    static int parseColorSafe(JSONObject o, String key, int fallback) {
+        return parseColor(o, key, fallback);
     }
 
     private static int parseColor(JSONObject o, String key, int fallback) {
@@ -293,11 +302,28 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             else intent.putExtra(EXTRA_OPEN_NOTE, noteId);
         }
 
+        Intent svcIntent = new Intent(ctx, NoteWidgetService.class);
+        svcIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId);
+        svcIntent.setData(android.net.Uri.parse(svcIntent.toUri(Intent.URI_INTENT_SCHEME)));
+        rv.setRemoteAdapter(R.id.widget_content_list, svcIntent);
+        rv.setEmptyView(R.id.widget_content_list, R.id.widget_content);
+
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getActivity(ctx, widgetId, intent, flags);
         rv.setOnClickPendingIntent(R.id.widget_root, pi);
+        rv.setOnClickPendingIntent(R.id.widget_title, pi);
+
+        int tplFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) tplFlags |= PendingIntent.FLAG_MUTABLE;
+        Intent tplIntent = new Intent(ctx, MainActivity.class);
+        tplIntent.setAction("com.bytenotes.app.WIDGET_ITEM_" + widgetId);
+        tplIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent tplPi = PendingIntent.getActivity(ctx, 9000 + widgetId, tplIntent, tplFlags);
+        rv.setPendingIntentTemplate(R.id.widget_content_list, tplPi);
+
         mgr.updateAppWidget(widgetId, rv);
+        mgr.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_content_list);
     }
 
     private static int mixColor(int a, int b, float k) {

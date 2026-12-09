@@ -25,7 +25,13 @@ internal sealed class WidgetTheme
     public string CustomBgBase64 = "";
     public double CustomBgOpacity = 0.45;
     public string LOpen = "Open Note", LChange = "Change Note…", LNew = "New Note", LOnTop = "Always on Top", LClose = "Remove Widget",
-        LMissing = "This note was deleted or is not available.", LUntitled = "Untitled";
+        LMissing = "This note was deleted or is not available.", LUntitled = "Untitled",
+        LRename = "Rename Title", LFormat = "Format", LCustomize = "Customize",
+        LFollowTheme = "Follow App Theme", LLight = "Light", LDark = "Dark", LOled = "OLED Black",
+        LOpacity = "Opacity", LFontSize = "Font Size", LShowTitle = "Show Title",
+        LClearFormat = "Clear Formatting", LResetCustomize = "Reset to App Theme",
+        LBold = "Bold", LItalic = "Italic", LUnderline = "Underline", LStrike = "Strikethrough",
+        LColor = "Text Color", LDefaultColor = "Default Color";
 
     private static Color Hex(JsonElement o, string key, Color fallback)
     {
@@ -52,6 +58,33 @@ internal sealed class WidgetTheme
         return t;
     }
 
+    /// <summary>Copy of this theme with per-widget right-click overrides (null = follow app theme).</summary>
+    public WidgetTheme WithOverrides(WidgetRecord rec)
+    {
+        if (string.IsNullOrEmpty(rec.ThemeMode) && !rec.OpacityOverride.HasValue && !rec.FontSizeOverride.HasValue && !rec.ShowTitleOverride.HasValue)
+            return this;
+        var t = (WidgetTheme)MemberwiseClone();
+        if (rec.ThemeMode == "light")
+        {
+            t.Dark = false; t.Back = Color.FromArgb(0xF7, 0xF8, 0xFA); t.Fore = Color.FromArgb(0x1B, 0x1F, 0x24);
+            t.Muted = Color.FromArgb(0x5B, 0x64, 0x70); t.Border = Color.FromArgb(0xD9, 0xDD, 0xE3);
+        }
+        else if (rec.ThemeMode == "dark")
+        {
+            t.Dark = true; t.Back = Color.FromArgb(0x1E, 0x22, 0x29); t.Fore = Color.FromArgb(0xE8, 0xED, 0xF3);
+            t.Muted = Color.FromArgb(0x9A, 0xA4, 0xB2); t.Border = Color.FromArgb(0x34, 0x3A, 0x44);
+        }
+        else if (rec.ThemeMode == "oled")
+        {
+            t.Dark = true; t.Back = Color.Black; t.Fore = Color.FromArgb(0xF1, 0xF5, 0xF9);
+            t.Muted = Color.FromArgb(0x94, 0xA3, 0xB8); t.Border = Color.FromArgb(0x26, 0x2A, 0x31);
+        }
+        if (rec.OpacityOverride.HasValue) t.Opacity = Math.Clamp(rec.OpacityOverride.Value, 0.4, 1.0);
+        if (rec.FontSizeOverride.HasValue) t.FontSize = Math.Clamp(rec.FontSizeOverride.Value, 10f, 24f);
+        if (rec.ShowTitleOverride.HasValue) t.ShowTitle = rec.ShowTitleOverride.Value;
+        return t;
+    }
+
     public static WidgetTheme FromJson(JsonElement payload)
     {
         var t = new WidgetTheme();
@@ -74,6 +107,12 @@ internal sealed class WidgetTheme
             string L(string k, string fb) => lb.TryGetProperty(k, out var v) && v.GetString() is string s && s.Length > 0 ? s : fb;
             t.LOpen = L("open", t.LOpen); t.LChange = L("change", t.LChange); t.LNew = L("newNote", t.LNew); t.LOnTop = L("onTop", t.LOnTop);
             t.LClose = L("close", t.LClose); t.LMissing = L("missing", t.LMissing); t.LUntitled = L("untitled", t.LUntitled);
+            t.LRename = L("rename", t.LRename); t.LFormat = L("format", t.LFormat); t.LCustomize = L("customize", t.LCustomize);
+            t.LFollowTheme = L("followTheme", t.LFollowTheme); t.LLight = L("light", t.LLight); t.LDark = L("dark", t.LDark); t.LOled = L("oled", t.LOled);
+            t.LOpacity = L("opacity", t.LOpacity); t.LFontSize = L("fontSize", t.LFontSize); t.LShowTitle = L("showTitle", t.LShowTitle);
+            t.LClearFormat = L("clearFormat", t.LClearFormat); t.LResetCustomize = L("resetCustomize", t.LResetCustomize);
+            t.LBold = L("bold", t.LBold); t.LItalic = L("italic", t.LItalic); t.LUnderline = L("underline", t.LUnderline); t.LStrike = L("strike", t.LStrike);
+            t.LColor = L("color", t.LColor); t.LDefaultColor = L("defaultColor", t.LDefaultColor);
         }
         return t;
     }
@@ -116,11 +155,18 @@ internal sealed class WidgetRecord
     public int W { get; set; } = 300;
     public int H { get; set; } = 220;
     public bool TopMost { get; set; }
+    // Per-widget visual overrides (null = follow the app theme by default)
+    public string? ThemeMode { get; set; }
+    public double? OpacityOverride { get; set; }
+    public float? FontSizeOverride { get; set; }
+    public bool? ShowTitleOverride { get; set; }
 }
 
 /// <summary>Plain-text, borderless RichTextBox that never shows its own scrollbars (the widget scrolls it).</summary>
 internal sealed class WidgetEditor : RichTextBox
 {
+    public event Action<FontStyle>? FormatShortcutPressed;
+
     public WidgetEditor()
     {
         BorderStyle = BorderStyle.None;
@@ -136,7 +182,7 @@ internal sealed class WidgetEditor : RichTextBox
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        // Keep the note plain text: paste only the text part of the clipboard
+        // Keep the note clean: paste only the text part of the clipboard
         bool paste = (e.Control && e.KeyCode == Keys.V) || (e.Shift && e.KeyCode == Keys.Insert);
         if (paste)
         {
@@ -146,6 +192,13 @@ internal sealed class WidgetEditor : RichTextBox
                 try { if (Clipboard.ContainsText()) SelectedText = Clipboard.GetText(TextDataFormat.UnicodeText).Replace("\r\n", "\n"); } catch { }
             }
             return;
+        }
+        if (e.Control && !e.Alt && !ReadOnly)
+        {
+            if (e.KeyCode == Keys.B) { e.Handled = true; e.SuppressKeyPress = true; FormatShortcutPressed?.Invoke(FontStyle.Bold); return; }
+            if (e.KeyCode == Keys.I) { e.Handled = true; e.SuppressKeyPress = true; FormatShortcutPressed?.Invoke(FontStyle.Italic); return; }
+            if (e.KeyCode == Keys.U) { e.Handled = true; e.SuppressKeyPress = true; FormatShortcutPressed?.Invoke(FontStyle.Underline); return; }
+            if (e.Shift && e.KeyCode == Keys.X) { e.Handled = true; e.SuppressKeyPress = true; FormatShortcutPressed?.Invoke(FontStyle.Strikeout); return; }
         }
         base.OnKeyDown(e);
     }
@@ -191,14 +244,18 @@ internal sealed class NoteWidgetForm : Form
     private Color _bgAvgColor = Color.FromArgb(30, 34, 41);
     private readonly WidgetViewport _view = new();
     private readonly WidgetEditor _editor = new();
+    private readonly TextBox _titleEditor = new() { BorderStyle = BorderStyle.None, Visible = false };
     private readonly System.Windows.Forms.Timer _editTimer = new() { Interval = 700 };
     private readonly ContextMenuStrip _menu = new();
-    private readonly ToolStripMenuItem _miOpen = new(), _miChange = new(), _miNew = new(), _miTop = new(), _miClose = new();
+    private readonly ToolStripMenuItem _miOpen = new(), _miRename = new(), _miChange = new(), _miNew = new(), _miFormat = new(), _miCustomize = new(), _miTop = new(), _miClose = new();
+    private string _rawTitle = "";
+    private bool _editingTitle;
 
     private bool HasCustomBg => _bgComposite != null && (_useCustomBg || _theme.BgStyle == "custom");
 
-    public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser;
-    public event Action<NoteWidgetForm, string>? EditRequested;
+    public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser, CustomizationChanged;
+    public event Action<NoteWidgetForm, string, List<object[]>, List<object[]>>? EditRequested;
+    public event Action<NoteWidgetForm, string>? RenameRequested;
 
     public NoteWidgetForm(WidgetRecord rec)
     {
@@ -217,20 +274,30 @@ internal sealed class NoteWidgetForm : Form
         KeyPreview = true;
 
         _miOpen.Click += (_, _) => OpenRequested?.Invoke(this);
+        _miRename.Click += (_, _) => BeginTitleEdit();
         _miChange.Click += (_, _) => ChangeRequested?.Invoke(this);
         _miNew.Click += (_, _) => NewRequested?.Invoke(this);
         _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
         _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
-        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, _miChange, _miNew, new ToolStripSeparator(), _miTop, new ToolStripSeparator(), _miClose });
+        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, _miRename, _miChange, _miNew, new ToolStripSeparator(), _miFormat, _miCustomize, _miTop, new ToolStripSeparator(), _miClose });
+        _menu.Opening += (_, _) => RebuildDynamicSubmenus();
         ModernTrayMenu.Apply(_menu, true);
         ContextMenuStrip = _menu;
         UpdateMenuTexts();
+
+        _titleEditor.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter) { e.Handled = true; e.SuppressKeyPress = true; CommitTitleEdit(true); }
+            else if (e.KeyCode == Keys.Escape) { e.Handled = true; e.SuppressKeyPress = true; CommitTitleEdit(false); }
+        };
+        _titleEditor.LostFocus += (_, _) => CommitTitleEdit(true);
 
         _view.ContextMenuStrip = _menu;
         _view.PaintTitle = PaintTitle;
         _view.MouseDown += OnViewportMouseDown;
         _view.MouseWheel += (_, e) => ScrollBy(-e.Delta);
         _editor.ContextMenuStrip = _menu;
+        _editor.FormatShortcutPressed += ToggleSelectionStyle;
         _editor.MouseWheel += (_, e) => ScrollBy(-e.Delta);
         _editor.ContentsResized += (_, _) => LayoutEditor();
         _editor.SelectionChanged += (_, _) => { if (!_settingText) EnsureCaretVisible(); };
@@ -247,6 +314,7 @@ internal sealed class NoteWidgetForm : Form
             }
         };
         _editTimer.Tick += (_, _) => FlushEdit();
+        _view.Controls.Add(_titleEditor);
         _view.Controls.Add(_editor);
         Controls.Add(_view);
 
@@ -266,10 +334,244 @@ internal sealed class NoteWidgetForm : Form
     private void UpdateMenuTexts()
     {
         _miOpen.Text = _theme.LOpen;
+        _miRename.Text = _theme.LRename;
+        _miRename.Enabled = !_readOnly && !_missing;
         _miChange.Text = _theme.LChange;
         _miNew.Text = _theme.LNew;
+        _miFormat.Text = _theme.LFormat;
+        _miFormat.Enabled = !_readOnly && !_missing;
+        _miCustomize.Text = _theme.LCustomize;
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
+    }
+
+    private void RebuildDynamicSubmenus()
+    {
+        UpdateMenuTexts();
+        // Format submenu
+        _miFormat.DropDownItems.Clear();
+        if (!_readOnly && !_missing)
+        {
+            var curStyle = _editor.SelectionFont?.Style ?? FontStyle.Regular;
+            void AddFmt(string label, FontStyle st)
+            {
+                var mi = new ToolStripMenuItem((curStyle.HasFlag(st) ? "✓  " : "") + label);
+                mi.Click += (_, _) => ToggleSelectionStyle(st);
+                _miFormat.DropDownItems.Add(mi);
+            }
+            AddFmt(_theme.LBold + "  (Ctrl+B)", FontStyle.Bold);
+            AddFmt(_theme.LItalic + "  (Ctrl+I)", FontStyle.Italic);
+            AddFmt(_theme.LUnderline + "  (Ctrl+U)", FontStyle.Underline);
+            AddFmt(_theme.LStrike + "  (Ctrl+Shift+X)", FontStyle.Strikeout);
+            _miFormat.DropDownItems.Add(new ToolStripSeparator());
+            var colorMenu = new ToolStripMenuItem(_theme.LColor);
+            var presets = new (string name, string hex)[] {
+                ("Red", "#ef4444"), ("Orange", "#f97316"), ("Yellow", "#eab308"),
+                ("Green", "#22c55e"), ("Blue", "#3b82f6"), ("Purple", "#a855f7"), ("Pink", "#ec4899")
+            };
+            foreach (var (name, hex) in presets)
+            {
+                var c = ColorTranslator.FromHtml(hex);
+                var ci = new ToolStripMenuItem("●  " + name) { ForeColor = c };
+                ci.Click += (_, _) => ApplySelectionColor(c);
+                colorMenu.DropDownItems.Add(ci);
+            }
+            colorMenu.DropDownItems.Add(new ToolStripSeparator());
+            var defC = new ToolStripMenuItem(_theme.LDefaultColor);
+            defC.Click += (_, _) => ApplySelectionColor(_theme.Fore);
+            colorMenu.DropDownItems.Add(defC);
+            _miFormat.DropDownItems.Add(colorMenu);
+            _miFormat.DropDownItems.Add(new ToolStripSeparator());
+            var clearMi = new ToolStripMenuItem(_theme.LClearFormat);
+            clearMi.Click += (_, _) => ClearSelectionFormatting();
+            _miFormat.DropDownItems.Add(clearMi);
+        }
+
+        // Customize submenu (default follows app theme, right-click allows per-widget overrides)
+        _miCustomize.DropDownItems.Clear();
+        void AddThemeItem(string label, string? mode)
+        {
+            var mi = new ToolStripMenuItem((Record.ThemeMode == mode ? "✓  " : "") + label);
+            mi.Click += (_, _) => { Record.ThemeMode = mode; CustomizationChanged?.Invoke(this); };
+            _miCustomize.DropDownItems.Add(mi);
+        }
+        AddThemeItem(_theme.LFollowTheme, null);
+        AddThemeItem(_theme.LLight, "light");
+        AddThemeItem(_theme.LDark, "dark");
+        AddThemeItem(_theme.LOled, "oled");
+        _miCustomize.DropDownItems.Add(new ToolStripSeparator());
+
+        var opMenu = new ToolStripMenuItem(_theme.LOpacity);
+        var opFollow = new ToolStripMenuItem((!Record.OpacityOverride.HasValue ? "✓  " : "") + _theme.LFollowTheme);
+        opFollow.Click += (_, _) => { Record.OpacityOverride = null; CustomizationChanged?.Invoke(this); };
+        opMenu.DropDownItems.Add(opFollow);
+        foreach (double op in new[] { 1.0, 0.90, 0.80, 0.70, 0.55 })
+        {
+            var pct = (int)Math.Round(op * 100) + "%";
+            var oi = new ToolStripMenuItem((Record.OpacityOverride.HasValue && Math.Abs(Record.OpacityOverride.Value - op) < 0.02 ? "✓  " : "") + pct);
+            double captured = op;
+            oi.Click += (_, _) => { Record.OpacityOverride = captured; CustomizationChanged?.Invoke(this); };
+            opMenu.DropDownItems.Add(oi);
+        }
+        _miCustomize.DropDownItems.Add(opMenu);
+
+        var fsMenu = new ToolStripMenuItem(_theme.LFontSize);
+        var fsFollow = new ToolStripMenuItem((!Record.FontSizeOverride.HasValue ? "✓  " : "") + _theme.LFollowTheme);
+        fsFollow.Click += (_, _) => { Record.FontSizeOverride = null; CustomizationChanged?.Invoke(this); };
+        fsMenu.DropDownItems.Add(fsFollow);
+        foreach (float fs in new[] { 12f, 14f, 16f, 18f, 20f })
+        {
+            var fi = new ToolStripMenuItem((Record.FontSizeOverride.HasValue && Math.Abs(Record.FontSizeOverride.Value - fs) < 0.1f ? "✓  " : "") + ((int)fs) + " px");
+            float captured = fs;
+            fi.Click += (_, _) => { Record.FontSizeOverride = captured; CustomizationChanged?.Invoke(this); };
+            fsMenu.DropDownItems.Add(fi);
+        }
+        _miCustomize.DropDownItems.Add(fsMenu);
+
+        var stMi = new ToolStripMenuItem((_theme.ShowTitle ? "✓  " : "") + _theme.LShowTitle);
+        stMi.Click += (_, _) => { Record.ShowTitleOverride = !_theme.ShowTitle; CustomizationChanged?.Invoke(this); };
+        _miCustomize.DropDownItems.Add(stMi);
+
+        _miCustomize.DropDownItems.Add(new ToolStripSeparator());
+        var resetMi = new ToolStripMenuItem(_theme.LResetCustomize);
+        resetMi.Click += (_, _) =>
+        {
+            Record.ThemeMode = null;
+            Record.OpacityOverride = null;
+            Record.FontSizeOverride = null;
+            Record.ShowTitleOverride = null;
+            CustomizationChanged?.Invoke(this);
+        };
+        _miCustomize.DropDownItems.Add(resetMi);
+        ModernTrayMenu.SetTheme(_menu, _theme.Dark);
+    }
+
+    private void BeginTitleEdit()
+    {
+        if (_readOnly || _missing) return;
+        if (!_theme.ShowTitle) { Record.ShowTitleOverride = true; CustomizationChanged?.Invoke(this); }
+        _editingTitle = true;
+        _scroll = 0;
+        LayoutAll();
+        using var tf = TitleFont();
+        int th = TextRenderer.MeasureText("Ag", tf).Height + 4;
+        _titleEditor.Font = TitleFont();
+        _titleEditor.BackColor = HasCustomBg ? _bgAvgColor : _theme.Back;
+        _titleEditor.ForeColor = _theme.Fore;
+        _titleEditor.Bounds = new Rectangle(PAD_X, 3, Math.Max(40, _view.ClientSize.Width - PAD_X * 2), th);
+        _titleEditor.Text = _rawTitle;
+        _titleEditor.Visible = true;
+        _titleEditor.BringToFront();
+        _titleEditor.Focus();
+        _titleEditor.SelectAll();
+        _view.Invalidate();
+    }
+
+    private void CommitTitleEdit(bool save)
+    {
+        if (!_editingTitle) return;
+        _editingTitle = false;
+        var next = _titleEditor.Text.Replace("\r", "").Replace("\n", " ").Trim();
+        _titleEditor.Visible = false;
+        if (save && next != _rawTitle)
+        {
+            _rawTitle = next;
+            _title = string.IsNullOrWhiteSpace(next) ? _theme.LUntitled : next;
+            RenameRequested?.Invoke(this, next);
+        }
+        _view.Invalidate();
+    }
+
+    private void ToggleSelectionStyle(FontStyle style)
+    {
+        if (_readOnly || _missing) return;
+        if (_editor.SelectionLength == 0 && _editor.TextLength > 0) _editor.SelectAll();
+        var baseFont = _editor.SelectionFont ?? _editor.Font;
+        var nextStyle = baseFont.Style ^ style;
+        try
+        {
+            using var nf = new Font(baseFont.FontFamily, baseFont.Size, nextStyle, baseFont.Unit);
+            _editor.SelectionFont = nf;
+        }
+        catch { }
+        MarkFormatDirty();
+    }
+
+    private void ApplySelectionColor(Color color)
+    {
+        if (_readOnly || _missing) return;
+        if (_editor.SelectionLength == 0 && _editor.TextLength > 0) _editor.SelectAll();
+        _editor.SelectionColor = color;
+        MarkFormatDirty();
+    }
+
+    private void ClearSelectionFormatting()
+    {
+        if (_readOnly || _missing) return;
+        if (_editor.SelectionLength == 0 && _editor.TextLength > 0) _editor.SelectAll();
+        _editor.SelectionFont = _editor.Font;
+        _editor.SelectionColor = _theme.Fore;
+        MarkFormatDirty();
+    }
+
+    private void MarkFormatDirty()
+    {
+        _dirty = true;
+        _formatted = true;
+        _lastLocalEdit = DateTime.UtcNow;
+        _editTimer.Stop();
+        _editTimer.Start();
+    }
+
+    private (List<object[]> colors, List<object[]> styles) ExtractRuns()
+    {
+        var colors = new List<object[]>();
+        var styles = new List<object[]>();
+        int total = _editor.TextLength;
+        if (total <= 0) return (colors, styles);
+        int selStart = _editor.SelectionStart, selLen = _editor.SelectionLength;
+        bool prevSetting = _settingText;
+        _settingText = true;
+        try
+        {
+            int defArgb = _theme.Fore.ToArgb();
+            int curCStart = -1; string curCHex = "";
+            int curSStart = -1; int curSFlags = 0; float curSEm = 1f;
+            for (int i = 0; i < total; i++)
+            {
+                _editor.Select(i, 1);
+                var c = _editor.SelectionColor;
+                string hex = (c.ToArgb() != defArgb) ? $"#{c.R:x2}{c.G:x2}{c.B:x2}" : "";
+                if (hex != curCHex)
+                {
+                    if (!string.IsNullOrEmpty(curCHex) && curCStart >= 0) colors.Add(new object[] { curCStart, i - curCStart, curCHex });
+                    curCHex = hex;
+                    curCStart = string.IsNullOrEmpty(hex) ? -1 : i;
+                }
+                var f = _editor.SelectionFont ?? _editor.Font;
+                int fl = (f.Bold ? 1 : 0) | (f.Italic ? 2 : 0) | (f.Underline ? 4 : 0) | (f.Strikeout ? 8 : 0);
+                float em = MathF.Round(Math.Clamp(f.Size / Math.Max(6f, _fontPx), 0.6f, 3f) * 100f) / 100f;
+                bool hasStyle = fl != 0 || MathF.Abs(em - 1f) > 0.05f;
+                if (!hasStyle) { fl = 0; em = 1f; }
+                if (fl != curSFlags || MathF.Abs(em - curSEm) > 0.02f)
+                {
+                    if ((curSFlags != 0 || MathF.Abs(curSEm - 1f) > 0.05f) && curSStart >= 0)
+                        styles.Add(new object[] { curSStart, i - curSStart, curSFlags, Math.Round(curSEm, 2) });
+                    curSFlags = fl; curSEm = em;
+                    curSStart = hasStyle ? i : -1;
+                }
+            }
+            if (!string.IsNullOrEmpty(curCHex) && curCStart >= 0) colors.Add(new object[] { curCStart, total - curCStart, curCHex });
+            if ((curSFlags != 0 || MathF.Abs(curSEm - 1f) > 0.05f) && curSStart >= 0)
+                styles.Add(new object[] { curSStart, total - curSStart, curSFlags, Math.Round(curSEm, 2) });
+        }
+        catch { }
+        finally
+        {
+            _editor.Select(Math.Min(selStart, total), Math.Min(selLen, Math.Max(0, total - selStart)));
+            _settingText = prevSetting;
+        }
+        return (colors, styles);
     }
 
     /// <summary>True while the user is typing here, so incoming refreshes must not overwrite the text.</summary>
@@ -284,6 +586,7 @@ internal sealed class NoteWidgetForm : Form
         _missing = missing;
         _readOnly = missing || readOnly;
         _useCustomBg = useCustomBg;
+        _rawTitle = title ?? "";
         _title = string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!;
         var text = (missing ? theme.LMissing : (content ?? "")).Replace("\r\n", "\n");
         Opacity = theme.Opacity;
@@ -535,9 +838,9 @@ internal sealed class NoteWidgetForm : Form
         _dirty = false;
         _lastLocalEdit = DateTime.UtcNow;
         var text = _editor.Text.Replace("\r\n", "\n");
-        if (text == _syncedText) return;
+        var (colors, styles) = ExtractRuns();
         _syncedText = text;
-        EditRequested?.Invoke(this, text);
+        EditRequested?.Invoke(this, text, colors, styles);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -582,7 +885,7 @@ internal sealed class NoteWidgetForm : Form
     private void LayoutAll()
     {
         _view.Bounds = new Rectangle(GRIP, 6, Math.Max(20, ClientSize.Width - GRIP * 2), Math.Max(20, ClientSize.Height - 6 - GRIP));
-        if (_theme.ShowTitle)
+        if (_theme.ShowTitle && !_editingTitle)
         {
             using var tf = TitleFont();
             _titleH = 4 + TextRenderer.MeasureText("Ag", tf).Height + 13; // title + divider + gap
@@ -659,7 +962,7 @@ internal sealed class NoteWidgetForm : Form
         {
             g.DrawImageUnscaled(_bgComposite, -_view.Left, -_view.Top);
         }
-        if (_theme.ShowTitle)
+        if (_theme.ShowTitle && !_editingTitle)
         {
             int y = 4 - _scroll;
             if (y + _titleH >= 0)
@@ -709,6 +1012,11 @@ internal sealed class NoteWidgetForm : Form
 
     private void OnViewportMouseDown(object? sender, MouseEventArgs e)
     {
+        if (e.Button == MouseButtons.Left && _theme.ShowTitle && !_readOnly && !_missing && e.Clicks == 2 && e.Y >= 0 && e.Y < _titleH - _scroll)
+        {
+            BeginTitleEdit();
+            return;
+        }
         if (e.Button == MouseButtons.Left && HasCustomBg && !_readOnly && e.Clicks == 1 && e.Y >= _titleH - _scroll)
         {
             _editingCustomBg = true;
@@ -777,7 +1085,8 @@ internal sealed class NoteWidgetManager
     public event Action<string>? PickNote;          // widgetId
     public event Action<string>? NewNoteFor;        // widgetId: create a note and show it in this widget
     public event Action? NeedSync;
-    public event Action<string, string>? EditNote;  // noteId, new plain-text content
+    public event Action<string, string, List<object[]>, List<object[]>>? EditNote;  // noteId, content, runs, styles
+    public event Action<string, string>? RenameNote; // noteId, new title
 
     public NoteWidgetManager(string appDataRoot)
     {
@@ -824,17 +1133,28 @@ internal sealed class NoteWidgetManager
         f.ChangeRequested += w => PickNote?.Invoke(w.Record.Id);
         f.NewRequested += w => NewNoteFor?.Invoke(w.Record.Id);
         f.CloseRequested += w => Remove(w.Record.Id);
-        f.EditRequested += (w, text) =>
+        f.EditRequested += (w, text, colors, styles) =>
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
             if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
-            // Edited in the widget: the run positions belong to the old text (the font stays)
-            if (_runs.TryGetValue(nid, out var fm)) _runs[nid] = new WidgetNoteFormat { Families = fm.Families, Scale = fm.Scale };
-            // Other widgets showing the same note follow the edit right away
+            var nextFmt = new WidgetNoteFormat();
+            if (_runs.TryGetValue(nid, out var fm)) { nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale; }
+            foreach (var r in colors) nextFmt.Colors.Add(((int)r[0], (int)r[1], (string)r[2]));
+            foreach (var r in styles) nextFmt.Styles.Add(((int)r[0], (int)r[1], (int)r[2], Convert.ToSingle(r[3])));
+            _runs[nid] = nextFmt;
             foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
-            EditNote?.Invoke(nid, text);
+            EditNote?.Invoke(nid, text, colors, styles);
         };
+        f.RenameRequested += (w, title) =>
+        {
+            var nid = w.Record.NoteId;
+            if (string.IsNullOrEmpty(nid)) return;
+            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (title, cur.content, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
+            foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
+            RenameNote?.Invoke(nid, title);
+        };
+        f.CustomizationChanged += w => { Save(); Apply(w); };
         f.LayoutChangedByUser += _ => { _saveTimer.Stop(); _saveTimer.Start(); };
         _forms[rec.Id] = f;
         Apply(f);
@@ -845,8 +1165,9 @@ internal sealed class NoteWidgetManager
     {
         try
         {
-            if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? _theme : _theme.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
-            else f.SetData(_theme, "", "…", false, true, false);
+            var th = _theme.WithOverrides(f.Record);
+            if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? th : th.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
+            else f.SetData(th, "", "…", false, true, false);
         }
         catch { } // a widget refresh must never bring down the app
     }

@@ -570,24 +570,26 @@ body.compact-ui .modal-dialog {
   gap: 8px;
 }
 
-/* Sync Error Mini Popup (Auto-dismiss configurable, default 5s) */
+/* Sync Error / Info Mini Popup (compact, stays inside sidebar bounds, 2x faster auto-dismiss) */
 .sync-popup {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  left: 10px;
+  right: auto;
+  bottom: calc(10px + var(--safe-bottom, 0px));
   z-index: 800;
-  width: 310px;
-  max-width: calc(100vw - 36px);
-  border-radius: 12px;
+  width: calc(var(--sidebar-width, 248px) - 20px);
+  min-width: 196px;
+  max-width: calc(100vw - 20px);
+  border-radius: 10px;
   /* Opaque, no backdrop blur: on Android the blurred layer sometimes skipped painting the message text */
   background: rgb(28, 23, 30);
   border: 1px solid rgba(255, 107, 114, 0.42);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.44);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.40);
   color: #fce7f3;
   overflow: hidden;
   display: none;
   flex-direction: column;
-  animation: bnPopIn 220ms var(--ease-spring);
+  animation: bnPopIn 200ms var(--ease-spring);
 }
 .sync-popup.visible { display: flex; }
 .sync-popup.info {
@@ -596,23 +598,23 @@ body.compact-ui .modal-dialog {
   color: #e0f2fe;
 }
 .sync-popup-body {
-  padding: 11px 13px;
+  padding: 8px 10px;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 .sync-popup-title {
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 650;
   color: var(--danger);
 }
 .sync-popup.info .sync-popup-title { color: var(--accent); }
 .sync-popup-msg {
-  font-size: 12px;
+  font-size: 11px;
   opacity: 0.88;
   margin-top: 2px;
-  line-height: 1.38;
+  line-height: 1.32;
   white-space: pre-line;
   overflow-wrap: anywhere;
   color: inherit;
@@ -623,8 +625,10 @@ body.compact-ui .modal-dialog {
   color: inherit;
   opacity: 0.65;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1;
+  padding: 0 2px;
+  flex-shrink: 0;
 }
 .sync-popup-close:hover { opacity: 1; }
 .sync-popup-progress {
@@ -639,7 +643,7 @@ html[data-theme="light"] .sync-popup {
   background: #ffffff;
   color: #1f2937;
   border-color: rgba(220, 38, 38, 0.35);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
 }
 html[data-theme="light"] .sync-popup.info {
   background: #ffffff;
@@ -647,12 +651,12 @@ html[data-theme="light"] .sync-popup.info {
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 html[data-theme="light"] .sync-popup-msg { opacity: 0.92; }
-/* Phones: centred at the bottom of the screen */
+/* Phones: stay inside the 276px mobile sidebar bounds, left-aligned (not centered across the screen) */
 body.compact-ui .sync-popup,
 body.is-android .sync-popup {
-  left: 0; right: 0; margin: 0 auto;
-  bottom: calc(14px + var(--safe-bottom, 0px));
-  width: min(360px, calc(100vw - 28px)); max-width: none;
+  left: 10px; right: auto; margin: 0;
+  bottom: calc(10px + var(--safe-bottom, 0px));
+  width: min(256px, calc(100vw - 20px)); max-width: calc(100vw - 20px);
 }
 
 @media (max-width: 680px) {

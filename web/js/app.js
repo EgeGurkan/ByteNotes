@@ -64,13 +64,34 @@
   let ptrBound = false;
   let swipeBound = false;
 
+  let safeInsetsPx = { top: 0, bottom: 0, left: 0, right: 0 };
+  let activeTouchDragCleanup = null;
+  function clearAllTouchDragGhosts() {
+    if (typeof activeTouchDragCleanup === 'function') {
+      const fn = activeTouchDragCleanup;
+      activeTouchDragCleanup = null;
+      try { fn(); } catch (_) {}
+    }
+    document.querySelectorAll('.touch-drag-ghost').forEach((g) => { if (g.parentNode) g.parentNode.removeChild(g); });
+    document.body.classList.remove('touch-dragging');
+    touchDragActive = false;
+  }
+  window.addEventListener('blur', clearAllTouchDragGhosts);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearAllTouchDragGhosts(); });
+
   global.BN_SET_SAFE_INSETS = function (top, bottom, left, right) {
     const r = document.documentElement;
     if (!r) return;
-    r.style.setProperty('--bn-safe-top', Math.max(0, Math.round(Number(top) || 0)) + 'px');
-    r.style.setProperty('--bn-safe-bottom', Math.max(0, Math.round(Number(bottom) || 0)) + 'px');
-    r.style.setProperty('--bn-safe-left', Math.max(0, Math.round(Number(left) || 0)) + 'px');
-    r.style.setProperty('--bn-safe-right', Math.max(0, Math.round(Number(right) || 0)) + 'px');
+    safeInsetsPx = {
+      top: Math.max(0, Math.round(Number(top) || 0)),
+      bottom: Math.max(0, Math.round(Number(bottom) || 0)),
+      left: Math.max(0, Math.round(Number(left) || 0)),
+      right: Math.max(0, Math.round(Number(right) || 0))
+    };
+    r.style.setProperty('--bn-safe-top', safeInsetsPx.top + 'px');
+    r.style.setProperty('--bn-safe-bottom', safeInsetsPx.bottom + 'px');
+    r.style.setProperty('--bn-safe-left', safeInsetsPx.left + 'px');
+    r.style.setProperty('--bn-safe-right', safeInsetsPx.right + 'px');
     try { updateTopbarCompaction(); updateTopbarTitleBounds(); updateCanvasDatesCompact(); } catch (_) {}
   };
 
@@ -225,6 +246,7 @@
         },
         openPicker: openWidgetNotePicker,
         editNote: applyWidgetEdit,
+        renameNote: applyWidgetRename,
         // Widget menu "New Note": a new empty note, opened in the app and shown by that widget
         newNote: () => {
           createAndOpenNewNote();
@@ -602,8 +624,16 @@
     });
     global.BN_BRIDGE.onHostEvent('androidBack', () => {
       for (const id of ['confirmModal', 'pluginsModal', 'settingsModal', 'onboardingModal']) { if ($(id).classList.contains('open')) { closeModal(id); return; } }
-      // The phone's edge "back" swipe toggles the sidebar: closes it when open, opens it again when closed
-      if (window.innerWidth <= 720) toggleSidebar();
+      if ($('contextMenu') && $('contextMenu').classList.contains('open')) { closeContextMenu(); return; }
+      if ($('noteIoMenu') && $('noteIoMenu').classList.contains('open')) { closeNoteIoMenu(); return; }
+      if ($('noteStylePopover') && $('noteStylePopover').classList.contains('open')) { closeNoteStylePopover(); return; }
+      if ($('iconPickerPopover') && $('iconPickerPopover').classList.contains('open')) { closeIconPickerPopover(); return; }
+      if ($('emojiPickerPopover') && $('emojiPickerPopover').classList.contains('open')) { closeEmojiPickerPopover(); return; }
+      // Mobile back button/gesture: open sidebar when collapsed, toggle when on phone width
+      const state = global.BN_STORAGE.getState();
+      if (global.BN_BRIDGE.isAndroid || window.innerWidth <= 768) {
+        if (state.sidebarCollapsed || window.innerWidth <= 768) toggleSidebar();
+      }
     });
     global.BN_BRIDGE.onHostEvent('oauthCallback', async (payload) => {
       try {
@@ -1192,6 +1222,7 @@
   }
 
   function toggleSidebar() {
+    clearAllTouchDragGhosts();
     if (peekOpenTimer) { clearTimeout(peekOpenTimer); peekOpenTimer = null; }
     if (peekCloseTimer) { clearTimeout(peekCloseTimer); peekCloseTimer = null; }
     const shell = $('appShell');
@@ -1333,6 +1364,7 @@
   }
 
   function renderSidebar() {
+    clearAllTouchDragGhosts();
     const state = global.BN_STORAGE.getState();
     const listEl = $('sidebarNotesList');
     const isTabs = $('sidebar').classList.contains('tabs-mode');
@@ -1578,10 +1610,13 @@
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
           timer = 0;
+          if (!el.isConnected || el.offsetParent === null) { cleanup(); return; }
+          const r = el.getBoundingClientRect();
+          if (r.width < 10 || r.height < 10) { cleanup(); return; }
           armed = true; touchDragActive = true;
+          activeTouchDragCleanup = cleanup;
           suppressContextMenuUntil = Date.now() + 1500;
           dragPayload = { kind: isGroup ? 'group' : 'note', id };
-          const r = el.getBoundingClientRect();
           gx = sx - r.left; gy = sy - r.top;
           ghost = el.cloneNode(true);
           ghost.classList.add('touch-drag-ghost');
@@ -1977,6 +2012,7 @@
     return {
       onTitleChanged: renderSidebar,
       onNoteMutated: () => { renderSidebar(); scheduleEditSync(); },
+      onToast: (fname) => showMiniPopup(t('appName'), t('fileSavedToast') + (fname ? ` (${fname})` : ''), 'info'),
       onEditProtected: (note) => editBlocked(note),
       onOpenInlineFileDiff: (relPath, leftText, rightText) => openInlineFileDiffModal(relPath, leftText, rightText),
       onSaveDraftAs: (note, content) => exportSingleNote(Object.assign({}, note, { content }), (note.fileExt || '.txt').replace(/^\./, '') || 'txt'),
@@ -2361,6 +2397,9 @@
       sealLockedNow(noteId).finally(() => NL().forget(noteId));
     } else NL().forget(noteId);
   }
+  const PW_EYE_OFF_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"></path><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+  const PW_EYE_ON_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+
   function setLockGate(note) {
     const scroll = $('editorScroll');
     let gate = $('noteLockGate');
@@ -2374,12 +2413,21 @@
     gate.innerHTML = `<form class="lock-gate-card" autocomplete="off">` +
       `<div class="lock-gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path><circle cx="12" cy="15.5" r="1.2" fill="currentColor"></circle></svg></div>` +
       `<div class="lock-gate-title">${esc(t('lockedTitle'))}</div><div class="lock-gate-desc">${esc(t('lockedDesc'))}</div>` +
-      `<div class="lock-gate-row"><input id="lockGateInput" class="bn-input" type="password" autocomplete="current-password" placeholder="${esc(t('lockPw'))}" /><button type="submit" class="bn-btn primary" id="lockGateBtn">${esc(t('lockOpenBtn'))}</button></div>` +
+      `<div class="lock-gate-row"><div class="pw-input-wrap"><input id="lockGateInput" class="bn-input" type="password" autocomplete="current-password" placeholder="${esc(t('lockPw'))}" /><button type="button" class="pw-eye-btn" id="lockGateEye" aria-label="Show password" aria-pressed="false">${PW_EYE_OFF_SVG}</button></div><button type="submit" class="bn-btn primary" id="lockGateBtn">${esc(t('lockOpenBtn'))}</button></div>` +
       ((lockUnlockCount.get(note.id) || 0) >= 1 ? `<label class="bn-check-row lock-gate-keep"><input type="checkbox" id="lockGateKeep" /> <span>${esc(t('lockKeepSession'))}</span></label>` : '') +
       `<div id="lockGateErr" class="lock-gate-err" aria-live="polite"></div></form>`;
     const anchor = $('editorBodyWrap');
     anchor.parentNode.insertBefore(gate, anchor);
-    const form = gate.querySelector('form'), input = gate.querySelector('#lockGateInput'), err = gate.querySelector('#lockGateErr'), btn = gate.querySelector('#lockGateBtn');
+    const form = gate.querySelector('form'), input = gate.querySelector('#lockGateInput'), err = gate.querySelector('#lockGateErr'), btn = gate.querySelector('#lockGateBtn'), eye = gate.querySelector('#lockGateEye');
+    if (eye) {
+      eye.addEventListener('click', () => {
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        eye.innerHTML = show ? PW_EYE_ON_SVG : PW_EYE_OFF_SVG;
+        eye.setAttribute('aria-pressed', show ? 'true' : 'false');
+        input.focus();
+      });
+    }
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!input.value) { input.focus(); return; }
@@ -2408,17 +2456,29 @@
     const esc = global.BN_SEARCH.escapeHtml;
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🔒 ${esc(t('lockSetTitle'))}</h3><button type="button" class="icon-btn" id="btnLockClose">✕</button></div>` +
       `<div class="modal-body"><p class="setting-desc" style="margin:0 0 10px;line-height:1.5;">${esc(t('lockSetDesc'))}</p>` +
-      `<label class="setting-label" for="lockPw1">${esc(t('lockPw'))}</label><input id="lockPw1" class="bn-input" type="password" autocomplete="new-password" />` +
-      `<label class="setting-label" for="lockPw2">${esc(t('lockPw2'))}</label><input id="lockPw2" class="bn-input" type="password" autocomplete="new-password" />` +
+      `<label class="setting-label" for="lockPw1">${esc(t('lockPw'))}</label><div class="pw-input-wrap"><input id="lockPw1" class="bn-input" type="password" autocomplete="new-password" /><button type="button" class="pw-eye-btn" id="btnLockPwEye" aria-label="Show password" aria-pressed="false">${PW_EYE_OFF_SVG}</button></div>` +
+      `<div id="lockPw2Wrap" class="pw-confirm-wrap"><label class="setting-label" for="lockPw2">${esc(t('lockPw2'))}</label><input id="lockPw2" class="bn-input" type="password" autocomplete="new-password" /></div>` +
       `<div id="lockErr" class="setting-desc" style="color:var(--danger);min-height:1.3em;margin-top:6px;"></div></div>` +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnLockCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnLockSave">🔒 ${esc(t('lockSetBtn'))}</button></div></div>`;
     const close = () => closeModal('confirmModal');
     $('btnLockClose').addEventListener('click', close);
     $('btnLockCancel').addEventListener('click', close);
+    let pwVisible = false;
+    $('btnLockPwEye').addEventListener('click', () => {
+      pwVisible = !pwVisible;
+      const pw1 = $('lockPw1'), pw2 = $('lockPw2'), pw2Wrap = $('lockPw2Wrap'), eye = $('btnLockPwEye');
+      pw1.type = pwVisible ? 'text' : 'password';
+      eye.innerHTML = pwVisible ? PW_EYE_ON_SVG : PW_EYE_OFF_SVG;
+      eye.setAttribute('aria-pressed', pwVisible ? 'true' : 'false');
+      if (pw2Wrap) pw2Wrap.style.display = pwVisible ? 'none' : '';
+      if (pw2) pw2.disabled = pwVisible;
+      $('lockErr').textContent = '';
+      pw1.focus();
+    });
     const save = async () => {
       const p1 = $('lockPw1').value, p2 = $('lockPw2').value;
       if (p1.length < 4) { $('lockErr').textContent = t('lockTooShort'); $('lockPw1').focus(); return; }
-      if (p1 !== p2) { $('lockErr').textContent = t('lockMismatch'); $('lockPw2').focus(); return; }
+      if (!pwVisible && p1 !== p2) { $('lockErr').textContent = t('lockMismatch'); $('lockPw2').focus(); return; }
       $('btnLockSave').disabled = true;
       const fresh = global.BN_STORAGE.getNoteById(note.id);
       if (!fresh || isNoteLocked(fresh)) { close(); return; }
@@ -2443,7 +2503,7 @@
     };
     $('btnLockSave').addEventListener('click', save);
     $('lockPw2').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
-    $('lockPw1').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('lockPw2').focus(); } });
+    $('lockPw1').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (pwVisible) save(); else $('lockPw2').focus(); } });
     openModal('confirmModal');
     setTimeout(() => { const el = $('lockPw1'); if (el) el.focus(); }, 40);
   }
@@ -3263,15 +3323,49 @@
   }
 
   // Desktop widget edit -> note content (same save path as typing in the editor)
-  function applyWidgetEdit(noteId, content) {
+  function applyWidgetEdit(noteId, content, runs, styles) {
     const note = global.BN_STORAGE.getNoteById(noteId);
-    if (!note || note.deleted || isNoteLocked(note) || (note.content || '') === content) return false;
+    if (!note || note.deleted || isNoteLocked(note)) return false;
     // Edit-protected: the widget is read-only; a stray edit puts the note's text back on the widget
     if (note.protectEdit) { if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(true); return false; }
-    global.BN_STORAGE.updateNote(note.id, { content });
+    const hasRuns = (Array.isArray(runs) && runs.length > 0) || (Array.isArray(styles) && styles.length > 0);
+    let nextRichHtml = null, nextRichFor = '';
+    if (hasRuns && global.BN_RICH && typeof global.BN_RICH.fromRuns === 'function') {
+      nextRichHtml = global.BN_RICH.fromRuns(content, runs, styles);
+      if (nextRichHtml && global.BN_RICH.hasFormatting(nextRichHtml)) {
+        nextRichFor = global.BN_RICH.fingerprint ? global.BN_RICH.fingerprint(content) : content;
+      } else {
+        nextRichHtml = null;
+      }
+    }
+    const patch = { content };
+    if (Array.isArray(runs) || Array.isArray(styles)) {
+      patch.richHtml = nextRichHtml;
+      patch.richFor = nextRichFor;
+    }
+    if ((note.content || '') === content && (patch.richHtml === undefined || (note.richHtml || null) === (patch.richHtml || null))) return false;
+    global.BN_STORAGE.updateNote(note.id, patch);
     if (note.localFilePath && global.BN_BRIDGE.isDesktop) saveLocalFileSmart(note, false);
     const active = global.BN_STORAGE.getActiveNote();
     if (active && active.id === note.id && !global.BN_STORAGE.getActiveCompareJob()) loadActiveNoteIntoEditor(false);
+    renderSidebar();
+    scheduleEditSync();
+    return true;
+  }
+
+  function applyWidgetRename(noteId, title) {
+    const note = global.BN_STORAGE.getNoteById(noteId);
+    if (!note || note.deleted || note.protectEdit) return false;
+    const clean = String(title || '').replace(/[\r\n]+/g, ' ').trim();
+    if ((note.title || '') === clean) return false;
+    global.BN_STORAGE.updateNote(note.id, { title: clean });
+    const active = global.BN_STORAGE.getActiveNote();
+    if (active && active.id === note.id && !global.BN_STORAGE.getActiveCompareJob()) {
+      const inp = $('noteTitleInput');
+      if (inp && document.activeElement !== inp) inp.value = clean;
+      const btn = $('btnNoteFolder');
+      if (btn) btn.textContent = clean || t('untitled');
+    }
     renderSidebar();
     scheduleEditSync();
     return true;
@@ -3979,11 +4073,14 @@
   function positionContextMenu(ev) {
     const menu = $('contextMenu');
     menu.classList.add('open');
-    const mw = menu.offsetWidth || 200, mh = menu.offsetHeight || 220;
-    const x = Math.min(ev.clientX, window.innerWidth - mw - 10);
-    const y = Math.min(ev.clientY, window.innerHeight - mh - 10);
-    menu.style.left = Math.max(8, x) + 'px';
-    menu.style.top = Math.max(8, y) + 'px';
+    const st = safeInsetsPx.top || 0, sb = safeInsetsPx.bottom || 0, sl = safeInsetsPx.left || 0, sr = safeInsetsPx.right || 0;
+    const availH = Math.max(120, window.innerHeight - st - sb - 20);
+    menu.style.maxHeight = availH + 'px';
+    const mw = menu.offsetWidth || 200, mh = Math.min(menu.offsetHeight || 220, availH);
+    const x = Math.min(ev.clientX, window.innerWidth - sr - mw - 10);
+    const y = Math.min(ev.clientY, window.innerHeight - sb - mh - 10);
+    menu.style.left = Math.max(sl + 8, x) + 'px';
+    menu.style.top = Math.max(st + 8, y) + 'px';
   }
   function closeContextMenu() { const m = $('contextMenu'); if (m) m.classList.remove('open'); }
 
@@ -4233,6 +4330,14 @@
     const esc = global.BN_SEARCH.escapeHtml;
     if (typeof v.content === 'string' && v.content.startsWith('BNENC1:')) return `<div class="ver-locked">🔒 ${esc(t('verLocked'))}</div>`;
     let html = `<div class="ver-prev-title">${esc(v.title || t('untitled'))}</div>`;
+    const mCount = Array.isArray(v.media) ? v.media.length : 0;
+    const aCount = Array.isArray(v.attachments) ? v.attachments.length : 0;
+    if (mCount || aCount) {
+      const badges = [];
+      if (mCount) badges.push(`🖼️ ${mCount}`);
+      if (aCount) badges.push(`📎 ${aCount} (${v.attachments.map((a) => a.name).filter(Boolean).slice(0, 3).join(', ')})`);
+      html += `<div class="ver-prev-meta" style="font-size:12px;opacity:0.78;margin-bottom:8px;">${esc(badges.join(' · '))}</div>`;
+    }
     if (v.grid && Array.isArray(v.grid.sheets) && v.grid.sheets.length) {
       const sh = v.grid.sheets[Math.min(v.grid.activeSheet || 0, v.grid.sheets.length - 1)] || v.grid.sheets[0];
       const rows = (sh.rows || []).slice(0, 200);
@@ -4292,6 +4397,8 @@
       if (active && active.id === note.id) loadActiveNoteIntoEditor(true);
       renderSidebar(); updateCanvasChips(); scheduleEditSync();
       if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
+      const needsDrive = (res.media || []).some((m) => m.driveFileId && !m.dataUrl) || (res.attachments || []).some((a) => a.driveFileId && !a.dataUrl);
+      if (needsDrive) runFullSync(false, { background: true, force: true });
       showMiniPopup(t('appName'), t('verRestored'), 'info');
       return;
     }
@@ -4299,6 +4406,8 @@
     const copy = S.restoreNoteVersion(note.id, v.at, 'copy', `${(note.title || v.title || t('untitled')).trim()} - ${versionStamp(v.at)}`);
     if (!copy) return;
     renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync();
+    const copyNeedsDrive = (copy.media || []).some((m) => m.driveFileId && !m.dataUrl) || (copy.attachments || []).some((a) => a.driveFileId && !a.dataUrl);
+    if (copyNeedsDrive) runFullSync(false, { background: true, force: true });
     if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
     showMiniPopup(t('appName'), t('verCopied'), 'info');
   }
@@ -4885,9 +4994,13 @@
     }, delayMs);
   }
 
+  let pendingFollowupSync = false;
   async function runFullSync(manual, opts) {
-    if (isSyncing) return;
     const o = opts || {};
+    if (isSyncing) {
+      if (manual || o.force || !o.background) pendingFollowupSync = true;
+      return;
+    }
     const state = global.BN_STORAGE.getState(); isSyncing = true;
     // Local notes are saved on this device first: pending file writes (opened files) and the local store
     flushLocalFileSave();
@@ -4980,7 +5093,15 @@
       updateSyncStatusUI('error');
       if (manual || !o.background) showMiniPopup(t('syncFailedTitle'), msg, 'error');
     }
-    finally { isSyncing = false; $('syncPulseBar').classList.remove('active'); $('btnSyncNow').classList.remove('spinning'); }
+    finally {
+      isSyncing = false;
+      $('syncPulseBar').classList.remove('active');
+      $('btnSyncNow').classList.remove('spinning');
+      if (pendingFollowupSync) {
+        pendingFollowupSync = false;
+        setTimeout(() => runFullSync(false, { background: true, force: true }), 180);
+      }
+    }
   }
 
   async function importOAuthJsonFile(file, opts) {
@@ -5031,7 +5152,8 @@
     // Never show a box with only a title: a missing message used to leave an empty popup
     const msg = message == null ? '' : String(message).trim();
     if (!msg || msg === 'undefined' || msg === 'null') { try { console.warn('[Byte Notes] popup without message skipped:', title); } catch (_) {} return; }
-    const popup = $('syncPopup'), prog = $('syncPopupProgress'), secs = Math.max(1, Number(global.BN_STORAGE.getState().settings.syncErrorPopupSec) || 5);
+    const popup = $('syncPopup'), prog = $('syncPopupProgress'), baseSecs = Math.max(1, Number(global.BN_STORAGE.getState().settings.syncErrorPopupSec) || 5);
+    const secs = Math.max(0.8, baseSecs / 2);
     $('syncPopupTitle').textContent = String(title || t('appName')); $('syncPopupMsg').textContent = msg;
     popup.classList.toggle('info', variant === 'info');
     // Restart from hidden so the new text is painted in a fresh frame (Android WebView could keep the

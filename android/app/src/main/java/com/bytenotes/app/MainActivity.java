@@ -5,17 +5,21 @@ import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
+import android.provider.MediaStore;
 import android.util.Base64;
 import androidx.core.app.NotificationCompat;
 import android.view.MotionEvent;
@@ -497,7 +501,9 @@ public class MainActivity extends AppCompatActivity {
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
             PendingIntent pi = PendingIntent.getActivity(this, 2001, tapIntent, piFlags);
             NotificationCompat.Builder b = new NotificationCompat.Builder(this, chId)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_stat_bytenotes)
+                    .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher))
+                    .setColor(0xFF2563EB)
                     .setContentTitle("Byte Notes")
                     .setContentText(isTr ? "Giriş başarılı — Uygulamaya dönmek için dokunun." : "Sign-in successful — Tap to return to Byte Notes.")
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -1074,6 +1080,31 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public boolean saveDownloadFile(String filename, String content, String mimeType) {
+            try {
+                String safeName = (filename == null || filename.trim().isEmpty()) ? "export.txt" : filename.replaceAll("[\\\\/:*?\"<>|]", "_");
+                String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? "text/plain" : mimeType;
+                byte[] bytes = (content != null ? content : "").getBytes(StandardCharsets.UTF_8);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri != null) {
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) { os.write(bytes); os.flush(); return true; }
+                        }
+                    }
+                }
+                shareNote(safeName, content != null ? content : "");
+                return true;
+            } catch (Exception e) {
+                try { shareNote(filename, content); return true; } catch (Exception ignored) { return false; }
+            }
+        }
+
+        @JavascriptInterface
         public void showNotification(String title, String body) {
             runOnUiThread(() -> {
                 try {
@@ -1084,11 +1115,18 @@ public class MainActivity extends AppCompatActivity {
                         NotificationChannel ch = new NotificationChannel(chId, "Byte Notes Reminders", NotificationManager.IMPORTANCE_HIGH);
                         nm.createNotificationChannel(ch);
                     }
+                    Intent tapIntent = new Intent(MainActivity.this, MainActivity.class);
+                    tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+                    PendingIntent pi = PendingIntent.getActivity(MainActivity.this, 2002, tapIntent, piFlags);
                     NotificationCompat.Builder b = new NotificationCompat.Builder(MainActivity.this, chId)
-                            .setSmallIcon(R.mipmap.ic_launcher)
+                            .setSmallIcon(R.drawable.ic_stat_bytenotes)
+                            .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher))
+                            .setColor(0xFF2563EB)
                             .setContentTitle(title != null ? title : "Byte Notes")
                             .setContentText(body != null ? body : "")
                             .setPriority(NotificationCompat.PRIORITY_HIGH)
+                            .setContentIntent(pi)
                             .setAutoCancel(true);
                     nm.notify((int) (System.currentTimeMillis() & 0x7fffffff), b.build());
                 } catch (Exception ignored) {

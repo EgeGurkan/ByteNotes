@@ -234,6 +234,11 @@
     document.addEventListener('mouseup', () => {
       if (document.activeElement === textarea) requestAnimationFrame(updateCaretPosition);
     });
+    document.addEventListener('pointerdown', (e) => {
+      if (mediaLayer && !e.target.closest('.note-media-item, .media-toolbar, .media-resize-handle')) {
+        mediaLayer.querySelectorAll('.note-media-item.selected').forEach((el) => el.classList.remove('selected'));
+      }
+    });
     document.addEventListener('pointerup', () => {
       if (document.activeElement === textarea) requestAnimationFrame(updateCaretPosition);
     });
@@ -740,9 +745,13 @@
     lastValueLength = textarea.value.length;
     if (newline) requestAnimationFrame(() => { updateCaretPosition(); triggerNewlineAnimation(); });
     if (newline) maybeRunSearchLine();
-    caretEl.classList.add('typing');
-    if (typingTimer) clearTimeout(typingTimer);
-    typingTimer = setTimeout(() => caretEl.classList.remove('typing'), 420);
+    if (!shouldUseNativeCaret()) {
+      caretEl.classList.add('typing');
+      if (typingTimer) clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => caretEl.classList.remove('typing'), 420);
+    } else {
+      caretEl.classList.remove('typing', 'visible');
+    }
     updateCaretPosition(); checkSlashTrigger();
     requestAnimationFrame(keepCaretClearOfFooter);
     if (typeof onContentChanged === 'function') onContentChanged(textarea.value);
@@ -1021,31 +1030,47 @@
       };
       place();
 
+      const selectBox = () => {
+        mediaLayer.querySelectorAll('.note-media-item.selected').forEach((el) => { if (el !== box) el.classList.remove('selected'); });
+        box.classList.add('selected');
+      };
+
       const startDrag = (ev) => {
         if (locked) return;
+        if (ev.button != null && ev.button !== 0) return;
         ev.preventDefault(); ev.stopPropagation();
+        selectBox();
+        const pid = ev.pointerId;
         const startX = ev.clientX, startY = ev.clientY;
         const origX = m.x || 0, origY = m.y || 0;
         box.classList.add('dragging');
+        const capTarget = ev.currentTarget && ev.currentTarget.setPointerCapture ? ev.currentTarget : box;
+        if (pid != null && capTarget.setPointerCapture) { try { capTarget.setPointerCapture(pid); } catch (_) {} }
         const onMove = (mv) => {
+          if (pid != null && mv.pointerId != null && mv.pointerId !== pid) return;
+          mv.preventDefault();
           m.x = Math.max(0, Math.round(origX + (mv.clientX - startX)));
           m.y = Math.max(0, Math.round(origY + (mv.clientY - startY)));
           place();
         };
-        const onUp = () => {
+        const onUp = (up) => {
+          if (pid != null && up && up.pointerId != null && up.pointerId !== pid) return;
           box.classList.remove('dragging');
-          window.removeEventListener('mousemove', onMove);
-          window.removeEventListener('mouseup', onUp);
+          if (pid != null && capTarget.releasePointerCapture) { try { capTarget.releasePointerCapture(pid); } catch (_) {} }
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
           autoResize();
           changed();
         };
-        window.addEventListener('mousemove', onMove);
-        window.addEventListener('mouseup', onUp);
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       };
 
       bar.querySelectorAll('[data-mact]').forEach((b) => {
         const act = b.getAttribute('data-mact');
-        b.addEventListener('mousedown', (ev) => {
+        b.addEventListener('pointerdown', (ev) => {
           if (act === 'move') { startDrag(ev); return; }
           ev.stopPropagation();
           if (behind) ev.preventDefault(); // keep the caret in the text
@@ -1070,30 +1095,43 @@
       });
 
       // Drag to move (photos above the text: anywhere on the photo; behind it: the ✥ grip)
-      box.addEventListener('mousedown', (ev) => {
+      box.addEventListener('pointerdown', (ev) => {
         if (ev.target.closest('.media-toolbar') || (handle && ev.target === handle)) return;
+        selectBox();
         if (locked) return;
         startDrag(ev);
       });
 
-      // Drag handle to resize
-      if (handle) handle.addEventListener('mousedown', (ev) => {
+      // Drag handle to resize (mouse + touch via Pointer Events)
+      if (handle) handle.addEventListener('pointerdown', (ev) => {
+        if (ev.button != null && ev.button !== 0) return;
         ev.preventDefault(); ev.stopPropagation();
+        selectBox();
+        const pid = ev.pointerId;
         const startX = ev.clientX, startY = ev.clientY;
         const origW = m.width || 240, origH = m.height || 180;
+        box.classList.add('dragging');
+        if (pid != null && handle.setPointerCapture) { try { handle.setPointerCapture(pid); } catch (_) {} }
         const onMove = (mv) => {
+          if (pid != null && mv.pointerId != null && mv.pointerId !== pid) return;
+          mv.preventDefault();
           m.width = Math.max(80, Math.round(origW + (mv.clientX - startX)));
           m.height = Math.max(60, Math.round(origH + (mv.clientY - startY)));
           place();
         };
-        const onUp = () => {
-          window.removeEventListener('mousemove', onMove);
-          window.removeEventListener('mouseup', onUp);
+        const onUp = (up) => {
+          if (pid != null && up && up.pointerId != null && up.pointerId !== pid) return;
+          box.classList.remove('dragging');
+          if (pid != null && handle.releasePointerCapture) { try { handle.releasePointerCapture(pid); } catch (_) {} }
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
           autoResize();
           changed();
         };
-        window.addEventListener('mousemove', onMove);
-        window.addEventListener('mouseup', onUp);
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       });
 
       if (behind) {

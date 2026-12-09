@@ -722,8 +722,59 @@
     const sel = document.getSelection(); sel.removeAllRanges(); sel.addRange(r);
   }
 
+  // Rebuild sanitized richHtml from plain text + color runs ([start, len, "#rrggbb"]) + style runs ([start, len, flags, em])
+  function fromRuns(plainText, runs, styles) {
+    const text = String(plainText || '').replace(/\r\n?/g, '\n');
+    const cRuns = Array.isArray(runs) ? runs : [];
+    const sRuns = Array.isArray(styles) ? styles : [];
+    if (!cRuns.length && !sRuns.length) return null;
+    const len = text.length;
+    if (!len) return null;
+    const pts = new Set([0, len]);
+    cRuns.forEach((r) => {
+      if (!Array.isArray(r) || r.length < 3) return;
+      const s = Math.max(0, Math.min(len, Number(r[0]) || 0));
+      const e = Math.max(s, Math.min(len, s + (Number(r[1]) || 0)));
+      if (e > s) { pts.add(s); pts.add(e); }
+    });
+    sRuns.forEach((r) => {
+      if (!Array.isArray(r) || r.length < 4) return;
+      const s = Math.max(0, Math.min(len, Number(r[0]) || 0));
+      const e = Math.max(s, Math.min(len, s + (Number(r[1]) || 0)));
+      if (e > s) { pts.add(s); pts.add(e); }
+    });
+    const sorted = Array.from(pts).sort((a, b) => a - b);
+    let html = '';
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i], b = sorted[i + 1];
+      if (b <= a) continue;
+      let flags = 0, em = 1, color = '';
+      for (const r of sRuns) {
+        if (!Array.isArray(r) || r.length < 4) continue;
+        const rs = Number(r[0]) || 0, re = rs + (Number(r[1]) || 0);
+        if (rs <= a && re >= b) { flags |= (Number(r[2]) || 0); const rem = Number(r[3]) || 1; if (Math.abs(rem - 1) > 0.01) em = rem; }
+      }
+      for (const r of cRuns) {
+        if (!Array.isArray(r) || r.length < 3) continue;
+        const rs = Number(r[0]) || 0, re = rs + (Number(r[1]) || 0);
+        if (rs <= a && re >= b && /^#[0-9a-f]{6}$/i.test(String(r[2] || ''))) color = String(r[2]).toLowerCase();
+      }
+      let seg = escHtml(text.slice(a, b)).replace(/\n/g, '<br>');
+      if (flags & 8) seg = `<s>${seg}</s>`;
+      if (flags & 4) seg = `<u>${seg}</u>`;
+      if (flags & 2) seg = `<i>${seg}</i>`;
+      if (flags & 1) seg = `<b>${seg}</b>`;
+      const styleParts = [];
+      if (color) styleParts.push(`color:${color}`);
+      if (Math.abs(em - 1) > 0.01) styleParts.push(`font-size:${Math.round(Math.max(0.6, Math.min(3, em)) * 100) / 100}em`);
+      if (styleParts.length) seg = `<span${color ? ` data-bn-c="${color}"` : ''} style="${styleParts.join(';')}">${seg}</span>`;
+      html += seg;
+    }
+    return sanitize(html);
+  }
+
   global.BN_RICH = {
-    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns,
+    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

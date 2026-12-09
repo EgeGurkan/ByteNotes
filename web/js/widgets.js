@@ -67,7 +67,13 @@
     const t = ctx.t;
     return {
       open: t('widgetOpenNote'), change: t('widgetChangeNote'), newNote: t('widgetNewNote'), onTop: t('widgetAlwaysOnTop'),
-      close: t('widgetClose'), missing: t('widgetNoteMissing'), pick: t('widgetTapToPick'), untitled: t('untitled')
+      close: t('widgetClose'), missing: t('widgetNoteMissing'), pick: t('widgetTapToPick'), untitled: t('untitled'),
+      rename: t('widgetRename'), format: t('widgetFormat'), customize: t('widgetCustomize'),
+      followTheme: t('widgetFollowTheme'), light: t('widgetThemeLight'), dark: t('widgetThemeDark'), oled: t('widgetThemeOled'),
+      opacity: t('widgetOpacity'), fontSize: t('widgetFontSize'), showTitle: t('widgetShowTitle'),
+      clearFormat: t('widgetClearFormat'), resetCustomize: t('widgetResetCustomize'),
+      bold: t('widgetBold'), italic: t('widgetItalic'), underline: t('widgetUnderline'), strike: t('widgetStrike'),
+      color: t('widgetColor'), defaultColor: t('widgetDefaultColor')
     };
   }
 
@@ -200,10 +206,14 @@
         const id = ctx.newNote();
         if (id) assignWidget(p.widgetId, id);
       });
-      // Text typed into a desktop widget is saved into the note (and synced like any other edit)
+      // Text and formatting edited in a desktop widget are saved into the note (and synced like any other edit)
       global.BN_BRIDGE.onHostEvent('widgetEditNote', (p) => {
         if (!p || !p.noteId || typeof p.content !== 'string' || !ctx.editNote) return;
-        if (ctx.editNote(p.noteId, p.content)) syncNow(false);
+        if (ctx.editNote(p.noteId, p.content, p.runs, p.styles)) syncNow(false);
+      });
+      global.BN_BRIDGE.onHostEvent('widgetRenameNote', (p) => {
+        if (!p || !p.noteId || typeof p.title !== 'string' || !ctx.renameNote) return;
+        if (ctx.renameNote(p.noteId, p.title)) syncNow(false);
       });
       global.BN_BRIDGE.widgetHello().catch(() => {});
     } else {

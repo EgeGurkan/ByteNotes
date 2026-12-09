@@ -1144,9 +1144,23 @@
       });
       container.querySelector('#btnCmpExportDiff').addEventListener('click', () => {
         const lines = diffRows.map((r) => (r.type === 'same' ? '  ' + r.left : r.type === 'rem' ? '- ' + r.left : r.type === 'add' ? '+ ' + r.right : `- ${r.left}\n+ ${r.right}`));
-        const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+        const diffText = lines.join('\n');
+        const fname = (job.title || 'compare').replace(/[\\/:*?"<>|]/g, '_') + '.diff';
+        if (global.BN_BRIDGE && global.BN_BRIDGE.isAndroid && global.ByteNotesAndroid) {
+          if (typeof global.ByteNotesAndroid.saveDownloadFile === 'function') {
+            try {
+              const ok = global.ByteNotesAndroid.saveDownloadFile(fname, diffText, 'text/plain');
+              if (ok && callbacks && callbacks.onToast) callbacks.onToast(fname);
+              if (ok) return;
+            } catch (_) {}
+          }
+          if (typeof global.ByteNotesAndroid.shareNote === 'function') {
+            try { global.ByteNotesAndroid.shareNote(fname, diffText); return; } catch (_) {}
+          }
+        }
+        const blob = new Blob([diffText], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
-        const a = document.createElement('a'); a.href = url; a.download = (job.title || 'compare').replace(/[\\/:*?"<>|]/g, '_') + '.diff';
+        const a = document.createElement('a'); a.href = url; a.download = fname;
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });

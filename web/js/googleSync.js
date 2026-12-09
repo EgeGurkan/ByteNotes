@@ -18,9 +18,11 @@
   let pendingOAuthState = '';
   let lastKnownRemoteModifiedTime = '';
   let hasLocalUnsyncedChanges = false;
+  let localDirtySeq = 0;
 
   function markLocalDirty() {
     hasLocalUnsyncedChanges = true;
+    localDirtySeq++;
   }
 
   function resetRemoteSyncCache() {
@@ -796,7 +798,20 @@
       let item = { at: v.at, t: v.title || '', c: v.content || '' };
       if (v.grid) item.g = v.grid;
       if (v.richHtml) { item.h = v.richHtml; item.hf = v.richFor || ''; }
+      if (Array.isArray(v.media) && v.media.length) {
+        item.m = v.media.map((m) => ({
+          id: m.id, x: m.x, y: m.y, width: m.width, height: m.height, zIndex: m.zIndex || 1,
+          name: m.name || '', mimeType: m.mimeType || 'image/png', driveFileId: m.driveFileId || '',
+          ...(m.behind ? { behind: true } : {}), ...(m.locked ? { locked: true } : {})
+        }));
+      }
+      if (Array.isArray(v.attachments) && v.attachments.length) {
+        item.a = v.attachments.map((a) => ({
+          id: a.id, name: a.name || '', mimeType: a.mimeType || 'application/octet-stream', size: a.size || 0, driveFileId: a.driveFileId || ''
+        }));
+      }
       let len = JSON.stringify(item).length + 1;
+      if (size + len > VERSIONS_CELL_MAX) { item = { at: v.at, t: v.title || '', c: v.content || '', ...(item.m ? { m: item.m } : {}), ...(item.a ? { a: item.a } : {}) }; len = JSON.stringify(item).length + 1; }
       if (size + len > VERSIONS_CELL_MAX) { item = { at: v.at, t: v.title || '', c: v.content || '' }; len = JSON.stringify(item).length + 1; }
       if (size + len > VERSIONS_CELL_MAX) break;
       out.v.push(item); size += len;
@@ -812,6 +827,8 @@
           const v = { at: x.at, title: x.t || '', content: x.c || '' };
           if (x.g) v.grid = x.g;
           if (x.h) { v.richHtml = x.h; v.richFor = x.hf || ''; }
+          if (Array.isArray(x.m) && x.m.length) v.media = x.m;
+          if (Array.isArray(x.a) && x.a.length) v.attachments = x.a;
           return v;
         });
       }
@@ -884,6 +901,7 @@
     const state = global.BN_STORAGE.getState();
     if (state.mode !== 'sync') return { skipped: true, updatedNoteIds: [] };
     if (!state.google.accessToken) throw new Error('Google account not connected.');
+    const syncStartDirtySeq = localDirtySeq;
 
     const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
     let checkedModifiedTime = '';
@@ -1319,7 +1337,7 @@
       } catch (err) { sharedErrors.push(err.message || String(err)); }
     }
 
-    hasLocalUnsyncedChanges = false;
+    hasLocalUnsyncedChanges = (localDirtySeq !== syncStartDirtySeq);
     if (sheetWritten || settingsWritten || !checkedModifiedTime) {
       try {
         const postMeta = await apiRequest(`${apiHost()}/drive/v3/files/${spreadsheetId}?fields=modifiedTime`);
