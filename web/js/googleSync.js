@@ -1155,12 +1155,48 @@
         lNote.updatedAt = rNote.updatedAt; lNote.deleted = rNote.deleted;
         lNote.isDefaultWelcome = false;
         if (S_.mergeNoteVersions) S_.mergeNoteVersions(lNote, []); // locked elsewhere -> readable versions go
-      } else if (!isLocalNote(lNote) && rNote.groupId && rNote.groupId !== lNote.groupId && tsOf(rNote) === tsOf(lNote) &&
-        knownGroupIds.has(rNote.groupId) && (!knownGroupIds.has(lNote.groupId) || lNote.groupId === PERSONAL_GID() ||
-        (rNote.groupId !== PERSONAL_GID() && rNote.groupId > lNote.groupId))) {
-        // Same edit, different group: an older app version (or a device that never synced groups) wrote the
-        // default group. Prefer the real group so every device converges on it.
-        lNote.groupId = rNote.groupId;
+      } else if (!isLocalNote(lNote) && tsOf(rNote) === tsOf(lNote)) {
+        // Equal timestamp: converge groupId and adopt any remote media/attachments missing locally
+        // (heals notes uploaded by older versions that mutated media/attachments without bumping updatedAt).
+        if (rNote.groupId && rNote.groupId !== lNote.groupId &&
+          knownGroupIds.has(rNote.groupId) && (!knownGroupIds.has(lNote.groupId) || lNote.groupId === PERSONAL_GID() ||
+          (rNote.groupId !== PERSONAL_GID() && rNote.groupId > lNote.groupId))) {
+          lNote.groupId = rNote.groupId;
+        }
+        const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
+        if (!isExternal) {
+          let mediaOrAttAdded = false;
+          const localMediaIds = new Set((lNote.media || []).map((m) => m && m.id).filter(Boolean));
+          for (const rm of (rNote.media || [])) {
+            if (!rm || !rm.id) continue;
+            if (!localMediaIds.has(rm.id)) {
+              if (!Array.isArray(lNote.media)) lNote.media = [];
+              lNote.media.push(Object.assign({}, rm, { dataUrl: rm.dataUrl || '' }));
+              localMediaIds.add(rm.id);
+              mediaOrAttAdded = true;
+            } else if (rm.driveFileId) {
+              const lm = (lNote.media || []).find((x) => x && x.id === rm.id);
+              if (lm && !lm.driveFileId) { lm.driveFileId = rm.driveFileId; mediaOrAttAdded = true; }
+            }
+          }
+          const localAttIds = new Set((lNote.attachments || []).map((a) => a && a.id).filter(Boolean));
+          for (const ra of (rNote.attachments || [])) {
+            if (!ra || !ra.id) continue;
+            if (!localAttIds.has(ra.id)) {
+              if (!Array.isArray(lNote.attachments)) lNote.attachments = [];
+              lNote.attachments.push(Object.assign({}, ra, { dataUrl: ra.dataUrl || '' }));
+              localAttIds.add(ra.id);
+              mediaOrAttAdded = true;
+            } else if (ra.driveFileId) {
+              const la = (lNote.attachments || []).find((x) => x && x.id === ra.id);
+              if (la && !la.driveFileId) { la.driveFileId = ra.driveFileId; mediaOrAttAdded = true; }
+            }
+          }
+          if (mediaOrAttAdded) {
+            await downloadMissingMedia(lNote);
+            if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id);
+          }
+        }
       }
     }
 

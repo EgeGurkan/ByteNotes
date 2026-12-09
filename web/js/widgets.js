@@ -6,7 +6,7 @@
 (function (global) {
   'use strict';
 
-  const DEFAULTS = { theme: 'app', opacity: 0.85, fontSize: 15, showTitle: true };
+  const DEFAULTS = { opacity: 0.85, fontSize: 15, showTitle: true };
   const WIDGET_EDIT_LIMIT = 200000;
   let ctx = null;          // { t, openNote(id), resolveTheme(pref), openPicker(cb) }
   let lastSig = '';
@@ -28,19 +28,19 @@
     const s = state.settings;
     const g = s.globalStyle || {};
     const w = getSettings();
-    const appTheme = ctx.resolveTheme(s.theme);
-    const mode = w.theme === 'app' ? appTheme : w.theme; // 'light' | 'dark' | 'oled'
+    const mode = ctx.resolveTheme(s.theme); // 'light' | 'dark' | 'oled'
     const palettes = {
       light: { bg: '#F7F8FA', fg: '#1B1F24', muted: '#5B6470', border: '#D9DDE3', accent: '#2563EB' },
       dark: { bg: '#1E2229', fg: '#E8EDF3', muted: '#9AA4B2', border: '#343A44', accent: '#63B3FF' },
       oled: { bg: '#000000', fg: '#F1F5F9', muted: '#94A3B8', border: '#262A31', accent: '#63B3FF' }
     };
     let p = palettes[mode] || palettes.dark;
-    if (w.theme === 'app' && global.BN_BACKGROUNDS) {
+    if (global.BN_BACKGROUNDS) {
       const ov = global.BN_BACKGROUNDS.getWidgetPaletteOverride(g.bgStyle, g.seasonalMode, mode);
       if (ov) p = Object.assign({}, p, ov);
     }
     const needCustomBg = !!g.customBgDataUrl && (
+      isDesktop() ||
       g.bgStyle === 'custom' ||
       (Array.isArray(ids) && ids.some((id) => {
         const n = global.BN_STORAGE.getNoteById(id);
@@ -51,15 +51,20 @@
       ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(g.customBgDataUrl, () => syncNow(true))
       : '';
     const customBgOpacity = Math.min(1, Math.max(0.05, Number(g.customBgOpacity != null ? g.customBgOpacity : 0.5)));
+    const seasonalPal = global.BN_BACKGROUNDS ? global.BN_BACKGROUNDS.getWidgetPaletteOverride('seasonal', g.seasonalMode, mode) : null;
     return Object.assign({
       mode,
       dark: p.dark !== undefined ? p.dark : mode !== 'light',
       opacity: Math.min(1, Math.max(0.4, Number(w.opacity) || 1)),
       fontSize: Math.min(24, Math.max(10, Number(w.fontSize) || 14)),
       showTitle: w.showTitle !== false,
+      showLineNumbers: !!s.showLineNumbers,
+      lineRuleStyle: s.showLineRules ? (s.lineRuleStyle === 'dots' ? 'dots' : 'line') : 'none',
+      lineRuleOpacity: Math.min(1, Math.max(0.05, Number(s.lineRuleOpacity != null ? s.lineRuleOpacity : 0.25))),
       bgStyle: g.bgStyle || 'acrylic',
       customBgBase64,
-      customBgOpacity
+      customBgOpacity,
+      seasonal: seasonalPal || null
     }, p);
   }
 
@@ -73,7 +78,10 @@
       opacity: t('widgetOpacity'), fontSize: t('widgetFontSize'), showTitle: t('widgetShowTitle'),
       clearFormat: t('widgetClearFormat'), resetCustomize: t('widgetResetCustomize'),
       bold: t('widgetBold'), italic: t('widgetItalic'), underline: t('widgetUnderline'), strike: t('widgetStrike'),
-      color: t('widgetColor'), defaultColor: t('widgetDefaultColor')
+      color: t('widgetColor'), defaultColor: t('widgetDefaultColor'),
+      bgPaper: t('bgPaper'), bgWhite: t('bgWhite'), bgAcrylic: t('bgAcrylic'), bgBlack: t('bgBlack'),
+      bgSeasonal: t('bgSeasonal'), bgMatrix: t('bgMatrix'), bgCustom: t('bgCustom'), bgColor: t('bgColor'),
+      lineNumbers: t('showLineNumbersLabel'), lineRuleOff: t('lineRuleOff'), lineRuleLine: t('lineRuleLine'), lineRuleDots: t('lineRuleDots')
     };
   }
 
@@ -129,6 +137,20 @@
       const families = String(eff.fontFamily || '').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
       const baseSize = Number(g.fontSize) || 15;
       const fontScale = n.fontSize ? Math.min(3, Math.max(0.5, Number(n.fontSize) / baseSize)) : 1;
+      // Attachments and media items (media shown as attachments in widgets too)
+      const attachments = [];
+      if (Array.isArray(n.attachments)) {
+        n.attachments.forEach((a) => {
+          if (!a) return;
+          attachments.push({ name: String(a.name || 'file'), kind: 'file' });
+        });
+      }
+      if (Array.isArray(n.media)) {
+        n.media.forEach((m) => {
+          if (!m) return;
+          attachments.push({ name: String(m.name || 'image'), kind: 'media' });
+        });
+      }
       return Object.assign({
         id,
         missing: false,
@@ -141,7 +163,7 @@
         color: tintHex(n.color),
         fontFamilies: families,
         fontScale: Math.round(fontScale * 1000) / 1000
-      }, runs.length ? { runs } : {}, styles.length ? { styles } : {});
+      }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
   }

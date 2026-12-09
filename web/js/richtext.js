@@ -562,7 +562,8 @@
 
   function onRichPaste(e) {
     const cd = e.clipboardData; if (!cd) return;
-    const files = Array.from(cd.items || []).filter((it) => it.kind === 'file' && it.type && it.type.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+    const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
+    const files = Array.from(cd.items || []).filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter((f) => isImg(f));
     if (files.length && typeof cb.onImages === 'function') { e.preventDefault(); cb.onImages(files); return; }
     const html = cd.getData('text/html'), text = cd.getData('text/plain');
     e.preventDefault();

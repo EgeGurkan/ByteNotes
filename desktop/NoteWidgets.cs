@@ -21,17 +21,23 @@ internal sealed class WidgetTheme
     public double Opacity = 0.85;
     public float FontSize = 15f;
     public bool ShowTitle = true;
+    public bool ShowLineNumbers = false;
+    public string LineRuleStyle = "none"; // "none" | "line" | "dots"
+    public double LineRuleOpacity = 0.25;
     public string BgStyle = "acrylic";
     public string CustomBgBase64 = "";
     public double CustomBgOpacity = 0.45;
+    public bool SeasonalDark = true;
+    public Color SeasonalBack = Color.FromArgb(0x11, 0x1E, 0x30);
+    public Color SeasonalFore = Color.FromArgb(0xED, 0xF4, 0xFC);
+    public Color SeasonalMuted = Color.FromArgb(0x8F, 0xA8, 0xC8);
+    public Color SeasonalBorder = Color.FromArgb(0x24, 0x3A, 0x57);
     public string LOpen = "Open Note", LChange = "Change Note…", LNew = "New Note", LOnTop = "Always on Top", LClose = "Remove Widget",
         LMissing = "This note was deleted or is not available.", LUntitled = "Untitled",
-        LRename = "Rename Title", LFormat = "Format", LCustomize = "Customize",
-        LFollowTheme = "Follow App Theme", LLight = "Light", LDark = "Dark", LOled = "OLED Black",
-        LOpacity = "Opacity", LFontSize = "Font Size", LShowTitle = "Show Title",
-        LClearFormat = "Clear Formatting", LResetCustomize = "Reset to App Theme",
-        LBold = "Bold", LItalic = "Italic", LUnderline = "Underline", LStrike = "Strikethrough",
-        LColor = "Text Color", LDefaultColor = "Default Color";
+        LRename = "Rename Title", LShowTitle = "Show Title", LResetCustomize = "Reset to App Theme",
+        LLineNumbers = "Line Numbers", LLineRuleOff = "Off", LLineRuleLine = "Line", LLineRuleDots = "Dots",
+        LBgPaper = "Paper", LBgWhite = "White", LBgAcrylic = "Acrylic", LBgBlack = "Black",
+        LBgSeasonal = "Seasons", LBgMatrix = "Matrix", LBgCustom = "Custom", LBgColor = "Color";
 
     private static Color Hex(JsonElement o, string key, Color fallback)
     {
@@ -58,30 +64,69 @@ internal sealed class WidgetTheme
         return t;
     }
 
-    /// <summary>Copy of this theme with per-widget right-click overrides (null = follow app theme).</summary>
+    /// <summary>Copy of this theme with per-widget right-click background overrides (null = follow app background).</summary>
     public WidgetTheme WithOverrides(WidgetRecord rec)
     {
-        if (string.IsNullOrEmpty(rec.ThemeMode) && !rec.OpacityOverride.HasValue && !rec.FontSizeOverride.HasValue && !rec.ShowTitleOverride.HasValue)
+        var bgOv = rec.BgStyleOverride;
+        if (string.IsNullOrEmpty(bgOv) && !rec.OpacityOverride.HasValue && !rec.FontSizeOverride.HasValue && !rec.ShowTitleOverride.HasValue && !rec.ShowLineNumbersOverride.HasValue && string.IsNullOrEmpty(rec.LineRuleStyleOverride))
             return this;
         var t = (WidgetTheme)MemberwiseClone();
-        if (rec.ThemeMode == "light")
+        if (!string.IsNullOrEmpty(bgOv))
         {
-            t.Dark = false; t.Back = Color.FromArgb(0xF7, 0xF8, 0xFA); t.Fore = Color.FromArgb(0x1B, 0x1F, 0x24);
-            t.Muted = Color.FromArgb(0x5B, 0x64, 0x70); t.Border = Color.FromArgb(0xD9, 0xDD, 0xE3);
-        }
-        else if (rec.ThemeMode == "dark")
-        {
-            t.Dark = true; t.Back = Color.FromArgb(0x1E, 0x22, 0x29); t.Fore = Color.FromArgb(0xE8, 0xED, 0xF3);
-            t.Muted = Color.FromArgb(0x9A, 0xA4, 0xB2); t.Border = Color.FromArgb(0x34, 0x3A, 0x44);
-        }
-        else if (rec.ThemeMode == "oled")
-        {
-            t.Dark = true; t.Back = Color.Black; t.Fore = Color.FromArgb(0xF1, 0xF5, 0xF9);
-            t.Muted = Color.FromArgb(0x94, 0xA3, 0xB8); t.Border = Color.FromArgb(0x26, 0x2A, 0x31);
+            t.BgStyle = bgOv;
+            if (bgOv == "paper")
+            {
+                t.Dark = false; t.Back = Color.FromArgb(0xFA, 0xF6, 0xEE); t.Fore = Color.FromArgb(0x2A, 0x24, 0x1D);
+                t.Muted = Color.FromArgb(0x7A, 0x6E, 0x5D); t.Border = Color.FromArgb(0xE4, 0xDA, 0xC8);
+            }
+            else if (bgOv == "white")
+            {
+                t.Dark = false; t.Back = Color.White; t.Fore = Color.FromArgb(0x1B, 0x1F, 0x24);
+                t.Muted = Color.FromArgb(0x5B, 0x64, 0x70); t.Border = Color.FromArgb(0xD9, 0xDD, 0xE3);
+            }
+            else if (bgOv == "acrylic")
+            {
+                t.Back = t.Dark ? Color.FromArgb(0x1E, 0x22, 0x29) : Color.FromArgb(0xF7, 0xF8, 0xFA);
+                t.Fore = t.Dark ? Color.FromArgb(0xE8, 0xED, 0xF3) : Color.FromArgb(0x1B, 0x1F, 0x24);
+                t.Muted = t.Dark ? Color.FromArgb(0x9A, 0xA4, 0xB2) : Color.FromArgb(0x5B, 0x64, 0x70);
+                t.Border = t.Dark ? Color.FromArgb(0x34, 0x3A, 0x44) : Color.FromArgb(0xD9, 0xDD, 0xE3);
+                t.Opacity = Math.Min(t.Opacity, 0.85);
+            }
+            else if (bgOv == "black")
+            {
+                t.Dark = true; t.Back = Color.FromArgb(0x05, 0x06, 0x08); t.Fore = Color.FromArgb(0xF1, 0xF5, 0xF9);
+                t.Muted = Color.FromArgb(0x94, 0xA3, 0xB8); t.Border = Color.FromArgb(0x26, 0x2A, 0x31);
+            }
+            else if (bgOv == "seasonal")
+            {
+                t.Dark = SeasonalDark; t.Back = SeasonalBack; t.Fore = SeasonalFore;
+                t.Muted = SeasonalMuted; t.Border = SeasonalBorder;
+            }
+            else if (bgOv == "matrix")
+            {
+                t.Dark = true; t.Back = Color.FromArgb(0x06, 0x10, 0x0A); t.Fore = Color.FromArgb(0xD8, 0xF8, 0xE6);
+                t.Muted = Color.FromArgb(0x7B, 0xC8, 0x9C); t.Border = Color.FromArgb(0x1B, 0x3B, 0x28);
+            }
+            else if (bgOv.StartsWith("color:#", StringComparison.OrdinalIgnoreCase) && bgOv.Length == 13)
+            {
+                try
+                {
+                    var c = ColorTranslator.FromHtml(bgOv.Substring(6));
+                    bool light = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0 > 0.56;
+                    t.Dark = !light;
+                    t.Back = c;
+                    t.Fore = light ? Color.FromArgb(0x11, 0x18, 0x27) : Color.FromArgb(0xF3, 0xF6, 0xFB);
+                    t.Muted = light ? Color.FromArgb(0x4B, 0x55, 0x63) : Color.FromArgb(0x9A, 0xA4, 0xB2);
+                    t.Border = light ? Color.FromArgb(0xCB, 0xD5, 0xE1) : Color.FromArgb(0x3B, 0x42, 0x52);
+                }
+                catch { }
+            }
         }
         if (rec.OpacityOverride.HasValue) t.Opacity = Math.Clamp(rec.OpacityOverride.Value, 0.4, 1.0);
         if (rec.FontSizeOverride.HasValue) t.FontSize = Math.Clamp(rec.FontSizeOverride.Value, 10f, 24f);
         if (rec.ShowTitleOverride.HasValue) t.ShowTitle = rec.ShowTitleOverride.Value;
+        if (rec.ShowLineNumbersOverride.HasValue) t.ShowLineNumbers = rec.ShowLineNumbersOverride.Value;
+        if (!string.IsNullOrEmpty(rec.LineRuleStyleOverride)) t.LineRuleStyle = rec.LineRuleStyleOverride;
         return t;
     }
 
@@ -98,21 +143,32 @@ internal sealed class WidgetTheme
             if (th.TryGetProperty("opacity", out var op) && op.TryGetDouble(out var o)) t.Opacity = Math.Clamp(o, 0.4, 1.0);
             if (th.TryGetProperty("fontSize", out var fs) && fs.TryGetDouble(out var f)) t.FontSize = (float)Math.Clamp(f, 10, 24);
             if (th.TryGetProperty("showTitle", out var st)) t.ShowTitle = st.ValueKind != JsonValueKind.False;
+            if (th.TryGetProperty("showLineNumbers", out var sln)) t.ShowLineNumbers = sln.ValueKind == JsonValueKind.True;
+            if (th.TryGetProperty("lineRuleStyle", out var lrs) && lrs.GetString() is string lrstr) t.LineRuleStyle = lrstr;
+            if (th.TryGetProperty("lineRuleOpacity", out var lro) && lro.TryGetDouble(out var lrop)) t.LineRuleOpacity = Math.Clamp(lrop, 0.05, 1.0);
             if (th.TryGetProperty("bgStyle", out var bs) && bs.GetString() is string bstr) t.BgStyle = bstr;
             if (th.TryGetProperty("customBgBase64", out var cb) && cb.GetString() is string cstr) t.CustomBgBase64 = cstr;
             if (th.TryGetProperty("customBgOpacity", out var co) && co.TryGetDouble(out var cop)) t.CustomBgOpacity = Math.Clamp(cop, 0.05, 1.0);
+            if (th.TryGetProperty("seasonal", out var sp) && sp.ValueKind == JsonValueKind.Object)
+            {
+                t.SeasonalDark = !sp.TryGetProperty("dark", out var sd) || sd.ValueKind != JsonValueKind.False;
+                t.SeasonalBack = Hex(sp, "bg", t.SeasonalBack);
+                t.SeasonalFore = Hex(sp, "fg", t.SeasonalFore);
+                t.SeasonalMuted = Hex(sp, "muted", t.SeasonalMuted);
+                t.SeasonalBorder = Hex(sp, "border", t.SeasonalBorder);
+            }
         }
         if (payload.TryGetProperty("labels", out var lb) && lb.ValueKind == JsonValueKind.Object)
         {
             string L(string k, string fb) => lb.TryGetProperty(k, out var v) && v.GetString() is string s && s.Length > 0 ? s : fb;
             t.LOpen = L("open", t.LOpen); t.LChange = L("change", t.LChange); t.LNew = L("newNote", t.LNew); t.LOnTop = L("onTop", t.LOnTop);
             t.LClose = L("close", t.LClose); t.LMissing = L("missing", t.LMissing); t.LUntitled = L("untitled", t.LUntitled);
-            t.LRename = L("rename", t.LRename); t.LFormat = L("format", t.LFormat); t.LCustomize = L("customize", t.LCustomize);
-            t.LFollowTheme = L("followTheme", t.LFollowTheme); t.LLight = L("light", t.LLight); t.LDark = L("dark", t.LDark); t.LOled = L("oled", t.LOled);
-            t.LOpacity = L("opacity", t.LOpacity); t.LFontSize = L("fontSize", t.LFontSize); t.LShowTitle = L("showTitle", t.LShowTitle);
-            t.LClearFormat = L("clearFormat", t.LClearFormat); t.LResetCustomize = L("resetCustomize", t.LResetCustomize);
-            t.LBold = L("bold", t.LBold); t.LItalic = L("italic", t.LItalic); t.LUnderline = L("underline", t.LUnderline); t.LStrike = L("strike", t.LStrike);
-            t.LColor = L("color", t.LColor); t.LDefaultColor = L("defaultColor", t.LDefaultColor);
+            t.LRename = L("rename", t.LRename); t.LShowTitle = L("showTitle", t.LShowTitle); t.LResetCustomize = L("resetCustomize", t.LResetCustomize);
+            t.LLineNumbers = L("lineNumbers", t.LLineNumbers); t.LLineRuleOff = L("lineRuleOff", t.LLineRuleOff);
+            t.LLineRuleLine = L("lineRuleLine", t.LLineRuleLine); t.LLineRuleDots = L("lineRuleDots", t.LLineRuleDots);
+            t.LBgPaper = L("bgPaper", t.LBgPaper); t.LBgWhite = L("bgWhite", t.LBgWhite); t.LBgAcrylic = L("bgAcrylic", t.LBgAcrylic);
+            t.LBgBlack = L("bgBlack", t.LBgBlack); t.LBgSeasonal = L("bgSeasonal", t.LBgSeasonal); t.LBgMatrix = L("bgMatrix", t.LBgMatrix);
+            t.LBgCustom = L("bgCustom", t.LBgCustom); t.LBgColor = L("bgColor", t.LBgColor);
         }
         return t;
     }
@@ -123,6 +179,7 @@ internal sealed class WidgetNoteFormat
 {
     public List<(int start, int len, string color)> Colors = new();
     public List<(int start, int len, int flags, float em)> Styles = new();
+    public List<(string name, string kind)> Attachments = new();
     public string[] Families = Array.Empty<string>();
     public float Scale = 1f;
     public bool HasRuns => Colors.Count > 0 || Styles.Count > 0;
@@ -155,17 +212,23 @@ internal sealed class WidgetRecord
     public int W { get; set; } = 300;
     public int H { get; set; } = 220;
     public bool TopMost { get; set; }
-    // Per-widget visual overrides (null = follow the app theme by default)
+    // Per-widget visual overrides (null = follow the app background by default)
+    public string? BgStyleOverride { get; set; }
     public string? ThemeMode { get; set; }
     public double? OpacityOverride { get; set; }
     public float? FontSizeOverride { get; set; }
     public bool? ShowTitleOverride { get; set; }
+    public bool? ShowLineNumbersOverride { get; set; }
+    public string? LineRuleStyleOverride { get; set; }
 }
 
 /// <summary>Plain-text, borderless RichTextBox that never shows its own scrollbars (the widget scrolls it).</summary>
 internal sealed class WidgetEditor : RichTextBox
 {
+    private const int WM_PAINT = 0x000F;
     public event Action<FontStyle>? FormatShortcutPressed;
+    public string LineRuleStyle = "none"; // "none" | "line" | "dots"
+    public Color RuleColor = Color.FromArgb(64, 154, 164, 178);
 
     public WidgetEditor()
     {
@@ -177,7 +240,37 @@ internal sealed class WidgetEditor : RichTextBox
         AcceptsTab = true;
         EnableAutoDragDrop = false;
         ShortcutsEnabled = true;
-        HideSelection = true;
+        HideSelection = false;
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == WM_PAINT && (LineRuleStyle == "line" || LineRuleStyle == "dots") && Visible && Width > 8 && Height > 8)
+        {
+            try
+            {
+                using var g = CreateGraphics();
+                int lineH = Math.Max(12, Font.Height);
+                int startY = 0;
+                try { startY = GetPositionFromCharIndex(0).Y; } catch { }
+                int y = startY + lineH - 1;
+                if (LineRuleStyle == "line")
+                {
+                    using var pen = new Pen(RuleColor, 1f);
+                    for (; y < ClientSize.Height; y += lineH)
+                        g.DrawLine(pen, 0, y, ClientSize.Width, y);
+                }
+                else
+                {
+                    using var brush = new SolidBrush(RuleColor);
+                    for (; y < ClientSize.Height; y += lineH)
+                        for (int x = 2; x < ClientSize.Width; x += 6)
+                            g.FillRectangle(brush, x, y, 1, 1);
+                }
+            }
+            catch { }
+        }
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -216,6 +309,561 @@ internal sealed class WidgetViewport : Panel
     protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); PaintTitle?.Invoke(e.Graphics); }
 }
 
+/// <summary>Inline 3-option segmented control for widget line guides (Off / Line / Dots), hosted directly in the right-click menu.</summary>
+internal sealed class WidgetLineRulePicker : Control
+{
+    private static readonly string[] Modes = { "none", "line", "dots" };
+    private string[] _labels = { "Off", "Line", "Dots" };
+    private string _active = "none";
+    private bool _dark = true;
+    private int _hoverIdx = -1;
+    public event Action<string>? ModePicked;
+
+    public WidgetLineRulePicker()
+    {
+        DoubleBuffered = true;
+        Size = new Size(256, 30);
+        Cursor = Cursors.Hand;
+    }
+
+    public void Configure(WidgetTheme theme, string activeMode)
+    {
+        _dark = theme.Dark;
+        _active = string.IsNullOrEmpty(activeMode) ? "none" : activeMode;
+        _labels = new[]
+        {
+            string.IsNullOrWhiteSpace(theme.LLineRuleOff) ? "Off" : theme.LLineRuleOff,
+            string.IsNullOrWhiteSpace(theme.LLineRuleLine) ? "Line" : theme.LLineRuleLine,
+            string.IsNullOrWhiteSpace(theme.LLineRuleDots) ? "Dots" : theme.LLineRuleDots
+        };
+        BackColor = _dark ? Color.FromArgb(39, 39, 41) : Color.FromArgb(249, 249, 249);
+        Invalidate();
+    }
+
+    private Rectangle CellRect(int idx)
+    {
+        int pad = 4, gap = 4;
+        int cw = (Width - pad * 2 - gap * 2) / 3;
+        return new Rectangle(pad + idx * (cw + gap), 3, cw, Height - 6);
+    }
+
+    private int HitIndex(Point pt)
+    {
+        for (int i = 0; i < 3; i++)
+            if (CellRect(i).Contains(pt)) return i;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int idx = HitIndex(e.Location);
+        if (idx != _hoverIdx) { _hoverIdx = idx; Invalidate(); }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hoverIdx != -1) { _hoverIdx = -1; Invalidate(); }
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (e.Button != MouseButtons.Left) return;
+        int idx = HitIndex(e.Location);
+        if (idx >= 0 && idx < Modes.Length) ModePicked?.Invoke(Modes[idx]);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+        var cardBg = _dark ? Color.FromArgb(48, 50, 56) : Color.FromArgb(238, 240, 244);
+        var cardHover = _dark ? Color.FromArgb(62, 65, 73) : Color.FromArgb(224, 228, 234);
+        var activeBg = _dark ? Color.FromArgb(42, 68, 102) : Color.FromArgb(219, 234, 254);
+        var textCol = _dark ? Color.FromArgb(232, 236, 242) : Color.FromArgb(28, 32, 38);
+        var accent = _dark ? Color.FromArgb(99, 179, 255) : Color.FromArgb(37, 99, 235);
+        var borderCol = _dark ? Color.FromArgb(68, 72, 80) : Color.FromArgb(208, 212, 220);
+
+        using var f = new Font("Segoe UI", 8f, FontStyle.Regular, GraphicsUnit.Point);
+        for (int i = 0; i < 3; i++)
+        {
+            var r = CellRect(i);
+            bool active = string.Equals(_active, Modes[i], StringComparison.OrdinalIgnoreCase);
+            bool hover = i == _hoverIdx;
+            using (var cb = new SolidBrush(active ? activeBg : (hover ? cardHover : cardBg))) g.FillRectangle(cb, r);
+            using (var cp = new Pen(active ? accent : borderCol, active ? 1.4f : 1f)) g.DrawRectangle(cp, r);
+            string prefix = i == 1 ? "─ " : (i == 2 ? "··· " : "");
+            TextRenderer.DrawText(g, prefix + _labels[i], f, r, active ? accent : textCol,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+    }
+}
+
+/// <summary>Inline 2x4 background selector hosted directly inside the widget right-click menu (no 2nd popup):
+/// Paper, White, Acrylic, Black, Seasons, Matrix, Custom, and Colorwheel.</summary>
+internal sealed class WidgetBgPickerPanel : Control
+{
+    private static readonly string[] Keys = { "paper", "white", "acrylic", "black", "seasonal", "matrix", "custom", "color" };
+    private string[] _labels = { "Paper", "White", "Acrylic", "Black", "Seasons", "Matrix", "Custom", "Color" };
+    private string _activeBg = "acrylic";
+    private bool _dark = true;
+    private int _hoverIdx = -1;
+    public event Action<string>? BackgroundPicked;
+
+    public WidgetBgPickerPanel()
+    {
+        DoubleBuffered = true;
+        Size = new Size(256, 108);
+        Cursor = Cursors.Hand;
+    }
+
+    public void Configure(WidgetTheme theme, string? activeBg)
+    {
+        _dark = theme.Dark;
+        _activeBg = string.IsNullOrEmpty(activeBg) ? (theme.BgStyle ?? "acrylic") : activeBg;
+        _labels = new[]
+        {
+            ShortLabel(theme.LBgPaper, "Paper"),
+            ShortLabel(theme.LBgWhite, "White"),
+            ShortLabel(theme.LBgAcrylic, "Acrylic"),
+            ShortLabel(theme.LBgBlack, "Black"),
+            ShortLabel(theme.LBgSeasonal, "Seasons"),
+            ShortLabel(theme.LBgMatrix, "Matrix"),
+            ShortLabel(theme.LBgCustom, "Custom"),
+            ShortLabel(theme.LBgColor, "Color")
+        };
+        BackColor = _dark ? Color.FromArgb(39, 39, 41) : Color.FromArgb(249, 249, 249);
+        Invalidate();
+    }
+
+    private static string ShortLabel(string raw, string fallback)
+    {
+        var s = string.IsNullOrWhiteSpace(raw) ? fallback : raw.Trim();
+        int paren = s.IndexOf('(');
+        if (paren > 1) s = s.Substring(0, paren).Trim();
+        return s;
+    }
+
+    private Rectangle CellRect(int idx)
+    {
+        int col = idx % 4, row = idx / 4;
+        int pad = 4, gap = 4;
+        int cw = (Width - pad * 2 - gap * 3) / 4;
+        int ch = (Height - pad * 2 - gap) / 2;
+        return new Rectangle(pad + col * (cw + gap), pad + row * (ch + gap), cw, ch);
+    }
+
+    private int HitIndex(Point pt)
+    {
+        for (int i = 0; i < 8; i++)
+            if (CellRect(i).Contains(pt)) return i;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int idx = HitIndex(e.Location);
+        if (idx != _hoverIdx) { _hoverIdx = idx; Invalidate(); }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hoverIdx != -1) { _hoverIdx = -1; Invalidate(); }
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (e.Button != MouseButtons.Left) return;
+        int idx = HitIndex(e.Location);
+        if (idx >= 0 && idx < Keys.Length) BackgroundPicked?.Invoke(Keys[idx]);
+    }
+
+    internal static void DrawColorWheel(Graphics g, RectangleF r)
+    {
+        Color[] stops = {
+            Color.FromArgb(0xef, 0x44, 0x44), Color.FromArgb(0xf9, 0x73, 0x16),
+            Color.FromArgb(0xea, 0xb3, 0x08), Color.FromArgb(0x22, 0xc5, 0x5e),
+            Color.FromArgb(0x14, 0xb8, 0xa6), Color.FromArgb(0x3b, 0x82, 0xf6),
+            Color.FromArgb(0xa8, 0x55, 0xf7), Color.FromArgb(0xec, 0x48, 0x99)
+        };
+        float sweep = 360f / stops.Length;
+        for (int i = 0; i < stops.Length; i++)
+        {
+            using var b = new SolidBrush(stops[i]);
+            g.FillPie(b, r.X, r.Y, r.Width, r.Height, i * sweep - 90f, sweep + 1.5f);
+        }
+        using var ring = new Pen(Color.FromArgb(215, 255, 255, 255), 1.2f);
+        g.DrawEllipse(ring, r);
+    }
+
+    private static GraphicsPath Rounded(Rectangle r, int rad)
+    {
+        int d = rad * 2;
+        var p = new GraphicsPath();
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+        var cardBg = _dark ? Color.FromArgb(48, 50, 56) : Color.FromArgb(238, 240, 244);
+        var cardHover = _dark ? Color.FromArgb(62, 65, 73) : Color.FromArgb(224, 228, 234);
+        var textCol = _dark ? Color.FromArgb(232, 236, 242) : Color.FromArgb(28, 32, 38);
+        var accent = _dark ? Color.FromArgb(99, 179, 255) : Color.FromArgb(37, 99, 235);
+        var borderCol = _dark ? Color.FromArgb(68, 72, 80) : Color.FromArgb(208, 212, 220);
+        bool isColorActive = _activeBg.StartsWith("color:#", StringComparison.OrdinalIgnoreCase);
+
+        using var labelFont = new Font("Segoe UI", 7.5f, FontStyle.Regular, GraphicsUnit.Point);
+        for (int i = 0; i < 8; i++)
+        {
+            var r = CellRect(i);
+            var key = Keys[i];
+            bool active = key == "color" ? isColorActive : string.Equals(_activeBg, key, StringComparison.OrdinalIgnoreCase);
+            bool hover = i == _hoverIdx;
+
+            using var cardPath = Rounded(r, 6);
+            using (var cb = new SolidBrush(hover ? cardHover : cardBg)) g.FillPath(cb, cardPath);
+            using (var cp = new Pen(active ? accent : borderCol, active ? 1.6f : 1f)) g.DrawPath(cp, cardPath);
+
+            var sw = new Rectangle(r.X + 5, r.Y + 5, r.Width - 10, 20);
+            using var swPath = Rounded(sw, 4);
+            if (key == "paper")
+            {
+                using var b = new SolidBrush(Color.FromArgb(0xFA, 0xF6, 0xEE));
+                g.FillPath(b, swPath);
+            }
+            else if (key == "white")
+            {
+                using var b = new SolidBrush(Color.White);
+                g.FillPath(b, swPath);
+            }
+            else if (key == "acrylic")
+            {
+                using var b = new LinearGradientBrush(sw, Color.FromArgb(145, 120, 170, 220), Color.FromArgb(135, 210, 160, 120), 45f);
+                g.FillPath(b, swPath);
+            }
+            else if (key == "black")
+            {
+                using var b = new SolidBrush(Color.FromArgb(0x05, 0x06, 0x08));
+                g.FillPath(b, swPath);
+            }
+            else if (key == "seasonal")
+            {
+                using var b = new LinearGradientBrush(sw, Color.FromArgb(0x2B, 0x4C, 0x7E), Color.FromArgb(0xE5, 0x98, 0x9B), 45f);
+                g.FillPath(b, swPath);
+            }
+            else if (key == "matrix")
+            {
+                using var b = new LinearGradientBrush(sw, Color.FromArgb(0x04, 0x0A, 0x07), Color.FromArgb(0x09, 0x24, 0x15), 90f);
+                g.FillPath(b, swPath);
+                using var mf = new Font("Consolas", 7f, FontStyle.Bold, GraphicsUnit.Point);
+                TextRenderer.DrawText(g, "01 λ", mf, sw, Color.FromArgb(0x4A, 0xDE, 0x80),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+            else if (key == "custom")
+            {
+                using var b = new LinearGradientBrush(sw, Color.FromArgb(110, 99, 179, 255), Color.FromArgb(110, 167, 139, 250), 45f);
+                g.FillPath(b, swPath);
+            }
+            else if (key == "color")
+            {
+                if (isColorActive)
+                {
+                    try
+                    {
+                        using var b = new SolidBrush(ColorTranslator.FromHtml(_activeBg.Substring(6)));
+                        g.FillPath(b, swPath);
+                    }
+                    catch { }
+                }
+                float d = 15f;
+                var wr = new RectangleF(sw.X + (sw.Width - d) / 2f, sw.Y + (sw.Height - d) / 2f, d, d);
+                DrawColorWheel(g, wr);
+            }
+            using (var sp = new Pen(Color.FromArgb(70, 128, 128, 128), 1f)) g.DrawPath(sp, swPath);
+
+            var lr = new Rectangle(r.X + 2, sw.Bottom + 2, r.Width - 4, r.Bottom - sw.Bottom - 4);
+            TextRenderer.DrawText(g, _labels[i], labelFont, lr, textCol,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+    }
+}
+
+/// <summary>Floating non-activating formatting toolbar shown above selected text in a desktop widget
+/// (matches the desktop app's rich-format-bar: B, I, U, S, A-, A+, color swatches, colorwheel, clear).</summary>
+internal sealed class WidgetFormatBar : Form
+{
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WM_MOUSEACTIVATE = 0x0021;
+    private const int MA_NOACTIVATE = 3;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint SWP_HIDEWINDOW = 0x0080;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOZORDER = 0x0004;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    private bool _barShown;
+
+    private static readonly Color[] Swatches = {
+        Color.FromArgb(0xef, 0x44, 0x44),
+        Color.FromArgb(0xf9, 0x73, 0x16),
+        Color.FromArgb(0x22, 0xc5, 0x5e),
+        Color.FromArgb(0x3b, 0x82, 0xf6),
+        Color.FromArgb(0xa8, 0x55, 0xf7)
+    };
+
+    private sealed class Btn
+    {
+        public string Id = "";
+        public Rectangle Rect;
+        public string Text = "";
+        public FontStyle Style;
+        public Color SwatchColor;
+        public bool IsWheel;
+        public bool Active;
+    }
+
+    private readonly List<Btn> _btns = new();
+    private bool _dark = true;
+    private int _hoverIdx = -1;
+
+    public event Action<FontStyle>? StyleClicked;
+    public event Action<int>? SizeStepClicked;
+    public event Action<Color>? ColorClicked;
+    public event Action? ColorWheelClicked;
+    public event Action? ClearClicked;
+
+    public WidgetFormatBar()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        BuildButtons();
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            return cp;
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
+        base.WndProc(ref m);
+    }
+
+    private void BuildButtons()
+    {
+        _btns.Clear();
+        int x = 6, h = 26, y = 5;
+        void Add(string id, string text, int w, FontStyle st = FontStyle.Regular, Color? sw = null, bool wheel = false)
+        {
+            _btns.Add(new Btn { Id = id, Rect = new Rectangle(x, y, w, h), Text = text, Style = st, SwatchColor = sw ?? Color.Empty, IsWheel = wheel });
+            x += w + 2;
+        }
+        Add("bold", "B", 26, FontStyle.Bold);
+        Add("italic", "I", 24, FontStyle.Italic);
+        Add("underline", "U", 26, FontStyle.Underline);
+        Add("strike", "S", 26, FontStyle.Strikeout);
+        x += 5;
+        Add("smaller", "A−", 28);
+        Add("larger", "A+", 28);
+        x += 5;
+        for (int i = 0; i < Swatches.Length; i++) Add("sw" + i, "", 20, FontStyle.Regular, Swatches[i]);
+        Add("wheel", "", 24, FontStyle.Regular, null, true);
+        x += 5;
+        Add("clear", "⌀", 26);
+        ClientSize = new Size(x + 4, 36);
+    }
+
+    public void UpdateState(bool dark, FontStyle activeStyle)
+    {
+        bool themeChanged = _dark != dark;
+        _dark = dark;
+        foreach (var b in _btns)
+        {
+            b.Active = b.Id switch
+            {
+                "bold" => activeStyle.HasFlag(FontStyle.Bold),
+                "italic" => activeStyle.HasFlag(FontStyle.Italic),
+                "underline" => activeStyle.HasFlag(FontStyle.Underline),
+                "strike" => activeStyle.HasFlag(FontStyle.Strikeout),
+                _ => false
+            };
+        }
+        if (themeChanged && IsHandleCreated) ApplyDwm();
+        Invalidate();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyDwm();
+    }
+
+    private void ApplyDwm()
+    {
+        try
+        {
+            int round = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            var border = _dark ? Color.FromArgb(62, 66, 76) : Color.FromArgb(206, 210, 218);
+            int colorRef = border.R | (border.G << 8) | (border.B << 16);
+            NativeMethods.DwmSetWindowAttribute(Handle, 34, ref colorRef, sizeof(int));
+        }
+        catch { }
+    }
+
+    public void ShowAtScreenPoint(Point anchorTop, Point anchorBottom)
+    {
+        if (!IsHandleCreated) CreateHandle();
+        var wa = Screen.FromPoint(anchorTop).WorkingArea;
+        int x = Math.Clamp(anchorTop.X - Width / 2, wa.Left + 6, Math.Max(wa.Left + 6, wa.Right - Width - 6));
+        int y = anchorTop.Y - Height - 8;
+        if (y < wa.Top + 6) y = anchorBottom.Y + 8;
+        y = Math.Clamp(y, wa.Top + 6, Math.Max(wa.Top + 6, wa.Bottom - Height - 6));
+        SetWindowPos(Handle, HWND_TOPMOST, x, y, Width, Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        _barShown = true;
+        Invalidate();
+    }
+
+    public void HideNoActivate()
+    {
+        if (!_barShown && !Visible) return;
+        _barShown = false;
+        if (IsHandleCreated)
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW);
+        else if (Visible)
+            Hide();
+    }
+
+    private int HitIndex(Point pt)
+    {
+        for (int i = 0; i < _btns.Count; i++)
+            if (_btns[i].Rect.Contains(pt)) return i;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int idx = HitIndex(e.Location);
+        if (idx != _hoverIdx) { _hoverIdx = idx; Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hoverIdx != -1) { _hoverIdx = -1; Invalidate(); }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        int idx = HitIndex(e.Location);
+        if (idx < 0 || idx >= _btns.Count) return;
+        var b = _btns[idx];
+        switch (b.Id)
+        {
+            case "bold": StyleClicked?.Invoke(FontStyle.Bold); break;
+            case "italic": StyleClicked?.Invoke(FontStyle.Italic); break;
+            case "underline": StyleClicked?.Invoke(FontStyle.Underline); break;
+            case "strike": StyleClicked?.Invoke(FontStyle.Strikeout); break;
+            case "smaller": SizeStepClicked?.Invoke(-2); break;
+            case "larger": SizeStepClicked?.Invoke(2); break;
+            case "wheel": ColorWheelClicked?.Invoke(); break;
+            case "clear": ClearClicked?.Invoke(); break;
+            default:
+                if (b.SwatchColor != Color.Empty) ColorClicked?.Invoke(b.SwatchColor);
+                break;
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var bg = _dark ? Color.FromArgb(34, 37, 43) : Color.FromArgb(250, 250, 252);
+        var hoverBg = _dark ? Color.FromArgb(56, 60, 68) : Color.FromArgb(228, 232, 238);
+        var activeBg = _dark ? Color.FromArgb(46, 78, 122) : Color.FromArgb(214, 230, 255);
+        var fg = _dark ? Color.FromArgb(240, 242, 246) : Color.FromArgb(24, 28, 34);
+        var activeFg = _dark ? Color.FromArgb(124, 196, 255) : Color.FromArgb(29, 78, 216);
+        var sepCol = _dark ? Color.FromArgb(62, 66, 74) : Color.FromArgb(218, 222, 228);
+        g.Clear(bg);
+
+        // Draw subtle separators between button groups
+        using var sepPen = new Pen(sepCol, 1f);
+        foreach (int afterIdx in new[] { 3, 5, 11 })
+        {
+            if (afterIdx < _btns.Count)
+            {
+                int sx = _btns[afterIdx].Rect.Right + 3;
+                g.DrawLine(sepPen, sx, 8, sx, Height - 8);
+            }
+        }
+
+        for (int i = 0; i < _btns.Count; i++)
+        {
+            var b = _btns[i];
+            if (b.Active || i == _hoverIdx)
+            {
+                using var bb = new SolidBrush(b.Active ? activeBg : hoverBg);
+                g.FillRectangle(bb, b.Rect);
+            }
+            if (b.IsWheel)
+            {
+                float d = 15f;
+                WidgetBgPickerPanel.DrawColorWheel(g, new RectangleF(b.Rect.X + (b.Rect.Width - d) / 2f, b.Rect.Y + (b.Rect.Height - d) / 2f, d, d));
+            }
+            else if (b.SwatchColor != Color.Empty)
+            {
+                float d = 13f;
+                var dr = new RectangleF(b.Rect.X + (b.Rect.Width - d) / 2f, b.Rect.Y + (b.Rect.Height - d) / 2f, d, d);
+                using var sb = new SolidBrush(b.SwatchColor);
+                g.FillEllipse(sb, dr);
+                using var sp = new Pen(Color.FromArgb(160, 255, 255, 255), 1f);
+                g.DrawEllipse(sp, dr);
+            }
+            else
+            {
+                using var f = new Font("Segoe UI", 9f, b.Style, GraphicsUnit.Point);
+                TextRenderer.DrawText(g, b.Text, f, b.Rect, b.Active ? activeFg : fg,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            }
+        }
+    }
+}
+
 /// <summary>Borderless, rounded, draggable/resizable desktop window that shows one note and lets you edit it.
 /// The title scrolls away with the text; double-click the title (or the empty frame) to open the note in the app.</summary>
 internal sealed class NoteWidgetForm : Form
@@ -226,8 +874,10 @@ internal sealed class NoteWidgetForm : Form
     public WidgetRecord Record { get; }
     private WidgetTheme _theme = new();
     private string _title = "";
-    private bool _missing, _readOnly, _settingText, _useCustomBg, _editingCustomBg;
-    private int _scroll, _titleH, _contentH;
+    private bool _missing, _readOnly, _settingText, _useCustomBg, _editingCustomBg, _pickingColor;
+    private int _scroll, _titleH, _attH, _contentH, _gutterW;
+    private List<(string name, string kind)> _attachments = new();
+    private readonly List<Rectangle> _attRects = new();
     private DateTime _lastLocalEdit = DateTime.MinValue;
     private bool _dirty;
     private string _syncedText = "";
@@ -247,11 +897,19 @@ internal sealed class NoteWidgetForm : Form
     private readonly TextBox _titleEditor = new() { BorderStyle = BorderStyle.None, Visible = false };
     private readonly System.Windows.Forms.Timer _editTimer = new() { Interval = 700 };
     private readonly ContextMenuStrip _menu = new();
-    private readonly ToolStripMenuItem _miOpen = new(), _miRename = new(), _miChange = new(), _miNew = new(), _miFormat = new(), _miCustomize = new(), _miTop = new(), _miClose = new();
+    private readonly WidgetLineRulePicker _lineRulePicker = new();
+    private readonly ToolStripControlHost _lineRulePickerHost;
+    private readonly WidgetBgPickerPanel _bgPicker = new();
+    private readonly ToolStripControlHost _bgPickerHost;
+    private readonly ToolStripMenuItem _miOpen = new(), _miRename = new(), _miChange = new(), _miNew = new(), _miShowTitle = new(), _miLineNumbers = new(), _miResetBg = new(), _miTop = new(), _miClose = new();
+    private readonly WidgetFormatBar _formatBar = new();
     private string _rawTitle = "";
     private bool _editingTitle;
 
-    private bool HasCustomBg => _bgComposite != null && (_useCustomBg || _theme.BgStyle == "custom");
+    private bool WantsCustomBg => string.IsNullOrEmpty(Record.BgStyleOverride)
+        ? (_useCustomBg || _theme.BgStyle == "custom")
+        : Record.BgStyleOverride == "custom";
+    private bool HasCustomBg => _bgComposite != null && WantsCustomBg;
 
     public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser, CustomizationChanged;
     public event Action<NoteWidgetForm, string, List<object[]>, List<object[]>>? EditRequested;
@@ -273,17 +931,54 @@ internal sealed class NoteWidgetForm : Form
         Text = "Byte Notes Widget";
         KeyPreview = true;
 
+        _lineRulePickerHost = new ToolStripControlHost(_lineRulePicker) { AutoSize = false, Size = _lineRulePicker.Size };
+        _lineRulePicker.ModePicked += mode =>
+        {
+            _menu.Close();
+            Record.LineRuleStyleOverride = mode;
+            CustomizationChanged?.Invoke(this);
+        };
+        _bgPickerHost = new ToolStripControlHost(_bgPicker) { AutoSize = false, Size = _bgPicker.Size };
+        _bgPicker.BackgroundPicked += OnBgPicked;
+
         _miOpen.Click += (_, _) => OpenRequested?.Invoke(this);
         _miRename.Click += (_, _) => BeginTitleEdit();
         _miChange.Click += (_, _) => ChangeRequested?.Invoke(this);
         _miNew.Click += (_, _) => NewRequested?.Invoke(this);
+        _miShowTitle.Click += (_, _) => { Record.ShowTitleOverride = !_theme.ShowTitle; CustomizationChanged?.Invoke(this); };
+        _miLineNumbers.Click += (_, _) => { Record.ShowLineNumbersOverride = !_theme.ShowLineNumbers; CustomizationChanged?.Invoke(this); };
+        _miResetBg.Click += (_, _) =>
+        {
+            Record.BgStyleOverride = null;
+            Record.ThemeMode = null;
+            Record.OpacityOverride = null;
+            Record.FontSizeOverride = null;
+            Record.ShowTitleOverride = null;
+            Record.ShowLineNumbersOverride = null;
+            Record.LineRuleStyleOverride = null;
+            CustomizationChanged?.Invoke(this);
+        };
         _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
         _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
-        _menu.Items.AddRange(new ToolStripItem[] { _miOpen, _miRename, _miChange, _miNew, new ToolStripSeparator(), _miFormat, _miCustomize, _miTop, new ToolStripSeparator(), _miClose });
-        _menu.Opening += (_, _) => RebuildDynamicSubmenus();
+        _menu.Items.AddRange(new ToolStripItem[] {
+            _miOpen, _miRename, _miChange, _miNew,
+            new ToolStripSeparator(),
+            _miShowTitle, _miLineNumbers, _lineRulePickerHost,
+            new ToolStripSeparator(),
+            _bgPickerHost, _miResetBg,
+            new ToolStripSeparator(),
+            _miTop, _miClose
+        });
+        _menu.Opening += (_, _) => PrepareContextMenu();
         ModernTrayMenu.Apply(_menu, true);
         ContextMenuStrip = _menu;
         UpdateMenuTexts();
+
+        _formatBar.StyleClicked += st => { ToggleSelectionStyle(st); UpdateFormatBar(); };
+        _formatBar.SizeStepClicked += delta => { StepSelectionFontSize(delta); UpdateFormatBar(); };
+        _formatBar.ColorClicked += c => { ApplySelectionColor(c); UpdateFormatBar(); };
+        _formatBar.ColorWheelClicked += PickSelectionColorDialog;
+        _formatBar.ClearClicked += () => { ClearSelectionFormatting(); UpdateFormatBar(); };
 
         _titleEditor.KeyDown += (_, e) =>
         {
@@ -297,13 +992,22 @@ internal sealed class NoteWidgetForm : Form
         _view.MouseDown += OnViewportMouseDown;
         _view.MouseWheel += (_, e) => ScrollBy(-e.Delta);
         _editor.ContextMenuStrip = _menu;
-        _editor.FormatShortcutPressed += ToggleSelectionStyle;
-        _editor.MouseWheel += (_, e) => ScrollBy(-e.Delta);
+        _editor.FormatShortcutPressed += st => { ToggleSelectionStyle(st); UpdateFormatBar(); };
+        _editor.MouseWheel += (_, e) => { ScrollBy(-e.Delta); HideFormatBar(); };
+        _editor.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) HideFormatBar(); };
         _editor.ContentsResized += (_, _) => LayoutEditor();
-        _editor.SelectionChanged += (_, _) => { if (!_settingText) EnsureCaretVisible(); };
+        _editor.SelectionChanged += (_, _) =>
+        {
+            if (_settingText) return;
+            EnsureCaretVisible();
+            if (_editor.SelectionLength <= 0) HideFormatBar();
+        };
+        _editor.MouseUp += (_, _) => { if (!_settingText && IsHandleCreated) BeginInvoke(new Action(UpdateFormatBar)); };
+        _editor.KeyUp += (_, _) => { if (!_settingText) UpdateFormatBar(); };
         _editor.TextChanged += (_, _) => OnEditorTextChanged();
         _editor.LostFocus += (_, _) =>
         {
+            if (!_pickingColor) HideFormatBar();
             FlushEdit();
             if (HasCustomBg && _editingCustomBg)
             {
@@ -319,8 +1023,8 @@ internal sealed class NoteWidgetForm : Form
         Controls.Add(_view);
 
         ResizeEnd += (_, _) => SaveBounds();
-        Move += (_, _) => { if (Visible) SaveBounds(); };
-        Resize += (_, _) => { EnsureCustomBgComposite(); LayoutAll(); };
+        Move += (_, _) => { HideFormatBar(); if (Visible) SaveBounds(); };
+        Resize += (_, _) => { HideFormatBar(); EnsureCustomBgComposite(); LayoutAll(); };
         LayoutAll();
     }
 
@@ -338,112 +1042,109 @@ internal sealed class NoteWidgetForm : Form
         _miRename.Enabled = !_readOnly && !_missing;
         _miChange.Text = _theme.LChange;
         _miNew.Text = _theme.LNew;
-        _miFormat.Text = _theme.LFormat;
-        _miFormat.Enabled = !_readOnly && !_missing;
-        _miCustomize.Text = _theme.LCustomize;
+        _miShowTitle.Text = (_theme.ShowTitle ? "✓  " : "") + _theme.LShowTitle;
+        _miLineNumbers.Text = (_theme.ShowLineNumbers ? "✓  " : "") + _theme.LLineNumbers;
+        _miResetBg.Text = _theme.LResetCustomize;
+        _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride);
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
     }
 
-    private void RebuildDynamicSubmenus()
+    private void PrepareContextMenu()
     {
+        HideFormatBar();
         UpdateMenuTexts();
-        // Format submenu
-        _miFormat.DropDownItems.Clear();
-        if (!_readOnly && !_missing)
-        {
-            var curStyle = _editor.SelectionFont?.Style ?? FontStyle.Regular;
-            void AddFmt(string label, FontStyle st)
-            {
-                var mi = new ToolStripMenuItem((curStyle.HasFlag(st) ? "✓  " : "") + label);
-                mi.Click += (_, _) => ToggleSelectionStyle(st);
-                _miFormat.DropDownItems.Add(mi);
-            }
-            AddFmt(_theme.LBold + "  (Ctrl+B)", FontStyle.Bold);
-            AddFmt(_theme.LItalic + "  (Ctrl+I)", FontStyle.Italic);
-            AddFmt(_theme.LUnderline + "  (Ctrl+U)", FontStyle.Underline);
-            AddFmt(_theme.LStrike + "  (Ctrl+Shift+X)", FontStyle.Strikeout);
-            _miFormat.DropDownItems.Add(new ToolStripSeparator());
-            var colorMenu = new ToolStripMenuItem(_theme.LColor);
-            var presets = new (string name, string hex)[] {
-                ("Red", "#ef4444"), ("Orange", "#f97316"), ("Yellow", "#eab308"),
-                ("Green", "#22c55e"), ("Blue", "#3b82f6"), ("Purple", "#a855f7"), ("Pink", "#ec4899")
-            };
-            foreach (var (name, hex) in presets)
-            {
-                var c = ColorTranslator.FromHtml(hex);
-                var ci = new ToolStripMenuItem("●  " + name) { ForeColor = c };
-                ci.Click += (_, _) => ApplySelectionColor(c);
-                colorMenu.DropDownItems.Add(ci);
-            }
-            colorMenu.DropDownItems.Add(new ToolStripSeparator());
-            var defC = new ToolStripMenuItem(_theme.LDefaultColor);
-            defC.Click += (_, _) => ApplySelectionColor(_theme.Fore);
-            colorMenu.DropDownItems.Add(defC);
-            _miFormat.DropDownItems.Add(colorMenu);
-            _miFormat.DropDownItems.Add(new ToolStripSeparator());
-            var clearMi = new ToolStripMenuItem(_theme.LClearFormat);
-            clearMi.Click += (_, _) => ClearSelectionFormatting();
-            _miFormat.DropDownItems.Add(clearMi);
-        }
-
-        // Customize submenu (default follows app theme, right-click allows per-widget overrides)
-        _miCustomize.DropDownItems.Clear();
-        void AddThemeItem(string label, string? mode)
-        {
-            var mi = new ToolStripMenuItem((Record.ThemeMode == mode ? "✓  " : "") + label);
-            mi.Click += (_, _) => { Record.ThemeMode = mode; CustomizationChanged?.Invoke(this); };
-            _miCustomize.DropDownItems.Add(mi);
-        }
-        AddThemeItem(_theme.LFollowTheme, null);
-        AddThemeItem(_theme.LLight, "light");
-        AddThemeItem(_theme.LDark, "dark");
-        AddThemeItem(_theme.LOled, "oled");
-        _miCustomize.DropDownItems.Add(new ToolStripSeparator());
-
-        var opMenu = new ToolStripMenuItem(_theme.LOpacity);
-        var opFollow = new ToolStripMenuItem((!Record.OpacityOverride.HasValue ? "✓  " : "") + _theme.LFollowTheme);
-        opFollow.Click += (_, _) => { Record.OpacityOverride = null; CustomizationChanged?.Invoke(this); };
-        opMenu.DropDownItems.Add(opFollow);
-        foreach (double op in new[] { 1.0, 0.90, 0.80, 0.70, 0.55 })
-        {
-            var pct = (int)Math.Round(op * 100) + "%";
-            var oi = new ToolStripMenuItem((Record.OpacityOverride.HasValue && Math.Abs(Record.OpacityOverride.Value - op) < 0.02 ? "✓  " : "") + pct);
-            double captured = op;
-            oi.Click += (_, _) => { Record.OpacityOverride = captured; CustomizationChanged?.Invoke(this); };
-            opMenu.DropDownItems.Add(oi);
-        }
-        _miCustomize.DropDownItems.Add(opMenu);
-
-        var fsMenu = new ToolStripMenuItem(_theme.LFontSize);
-        var fsFollow = new ToolStripMenuItem((!Record.FontSizeOverride.HasValue ? "✓  " : "") + _theme.LFollowTheme);
-        fsFollow.Click += (_, _) => { Record.FontSizeOverride = null; CustomizationChanged?.Invoke(this); };
-        fsMenu.DropDownItems.Add(fsFollow);
-        foreach (float fs in new[] { 12f, 14f, 16f, 18f, 20f })
-        {
-            var fi = new ToolStripMenuItem((Record.FontSizeOverride.HasValue && Math.Abs(Record.FontSizeOverride.Value - fs) < 0.1f ? "✓  " : "") + ((int)fs) + " px");
-            float captured = fs;
-            fi.Click += (_, _) => { Record.FontSizeOverride = captured; CustomizationChanged?.Invoke(this); };
-            fsMenu.DropDownItems.Add(fi);
-        }
-        _miCustomize.DropDownItems.Add(fsMenu);
-
-        var stMi = new ToolStripMenuItem((_theme.ShowTitle ? "✓  " : "") + _theme.LShowTitle);
-        stMi.Click += (_, _) => { Record.ShowTitleOverride = !_theme.ShowTitle; CustomizationChanged?.Invoke(this); };
-        _miCustomize.DropDownItems.Add(stMi);
-
-        _miCustomize.DropDownItems.Add(new ToolStripSeparator());
-        var resetMi = new ToolStripMenuItem(_theme.LResetCustomize);
-        resetMi.Click += (_, _) =>
-        {
-            Record.ThemeMode = null;
-            Record.OpacityOverride = null;
-            Record.FontSizeOverride = null;
-            Record.ShowTitleOverride = null;
-            CustomizationChanged?.Invoke(this);
-        };
-        _miCustomize.DropDownItems.Add(resetMi);
         ModernTrayMenu.SetTheme(_menu, _theme.Dark);
+        _lineRulePicker.Configure(_theme, Record.LineRuleStyleOverride ?? _theme.LineRuleStyle);
+        _bgPicker.Configure(_theme, Record.BgStyleOverride ?? _theme.BgStyle);
+    }
+
+    private void OnBgPicked(string bgKey)
+    {
+        _menu.Close();
+        if (bgKey == "color")
+        {
+            _pickingColor = true;
+            try
+            {
+                using var dlg = new ColorDialog { FullOpen = true, Color = _theme.Back };
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    var c = dlg.Color;
+                    Record.BgStyleOverride = $"color:#{c.R:x2}{c.G:x2}{c.B:x2}";
+                    CustomizationChanged?.Invoke(this);
+                }
+            }
+            finally { _pickingColor = false; }
+            return;
+        }
+        Record.BgStyleOverride = bgKey;
+        CustomizationChanged?.Invoke(this);
+    }
+
+    private void HideFormatBar()
+    {
+        _formatBar.HideNoActivate();
+    }
+
+    private void UpdateFormatBar()
+    {
+        if (_readOnly || _missing || !_editor.Focused || _editor.SelectionLength <= 0 || !Visible || (Control.MouseButtons & MouseButtons.Left) != 0)
+        {
+            HideFormatBar();
+            return;
+        }
+        try
+        {
+            int s0 = _editor.SelectionStart;
+            int s1 = Math.Min(_editor.TextLength, s0 + _editor.SelectionLength);
+            var p0 = _editor.GetPositionFromCharIndex(s0);
+            var p1 = _editor.GetPositionFromCharIndex(Math.Max(s0, s1 - 1));
+            int lineH = Math.Max(14, _editor.Font.Height);
+            int midX = (p0.X + p1.X) / 2;
+            var screenTop = _editor.PointToScreen(new Point(midX, Math.Min(p0.Y, p1.Y)));
+            var screenBot = _editor.PointToScreen(new Point(midX, Math.Max(p0.Y, p1.Y) + lineH));
+            var curStyle = _editor.SelectionFont?.Style ?? FontStyle.Regular;
+            _formatBar.UpdateState(_theme.Dark, curStyle);
+            _formatBar.ShowAtScreenPoint(screenTop, screenBot);
+        }
+        catch { HideFormatBar(); }
+    }
+
+    private void StepSelectionFontSize(int delta)
+    {
+        if (_readOnly || _missing || _editor.SelectionLength <= 0) return;
+        var baseFont = _editor.SelectionFont ?? _editor.Font;
+        float nextPx = Math.Clamp(baseFont.Size + delta, 8f, 48f);
+        try
+        {
+            using var nf = new Font(baseFont.FontFamily, nextPx, baseFont.Style, baseFont.Unit);
+            _editor.SelectionFont = nf;
+        }
+        catch { }
+        MarkFormatDirty();
+    }
+
+    private void PickSelectionColorDialog()
+    {
+        if (_readOnly || _missing || _editor.SelectionLength <= 0) return;
+        int selStart = _editor.SelectionStart, selLen = _editor.SelectionLength;
+        _pickingColor = true;
+        try
+        {
+            using var dlg = new ColorDialog { FullOpen = true, Color = _editor.SelectionColor };
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+            {
+                _editor.Focus();
+                _editor.Select(selStart, selLen);
+                ApplySelectionColor(dlg.Color);
+            }
+        }
+        finally
+        {
+            _pickingColor = false;
+            UpdateFormatBar();
+        }
     }
 
     private void BeginTitleEdit()
@@ -586,6 +1287,9 @@ internal sealed class NoteWidgetForm : Form
         _missing = missing;
         _readOnly = missing || readOnly;
         _useCustomBg = useCustomBg;
+        _attachments = (!missing && fmt != null && fmt.Attachments != null)
+            ? new List<(string name, string kind)>(fmt.Attachments)
+            : new List<(string name, string kind)>();
         _rawTitle = title ?? "";
         _title = string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!;
         var text = (missing ? theme.LMissing : (content ?? "")).Replace("\r\n", "\n");
@@ -606,6 +1310,9 @@ internal sealed class NoteWidgetForm : Form
         _editor.ReadOnly = _readOnly;
         _editor.Cursor = _readOnly ? Cursors.Arrow : Cursors.IBeam;
         _editor.Visible = showEditor;
+        _editor.LineRuleStyle = missing ? "none" : (_theme.LineRuleStyle ?? "none");
+        int ruleAlpha = Math.Clamp((int)Math.Round(theme.LineRuleOpacity * 255), 24, 180);
+        _editor.RuleColor = Color.FromArgb(ruleAlpha, theme.Muted);
         if (fontChanged || _editor.Font.Size != px || _editor.Font.Name != family)
         {
             _fontFamily = family; _fontPx = px;
@@ -629,6 +1336,7 @@ internal sealed class NoteWidgetForm : Form
         if (!IsUserEditing) ApplyFormatting(missing ? null : fmt, missing ? theme.Muted : theme.Fore);
         _settingText = false;
         LayoutAll();
+        _editor.Invalidate();
         _view.Invalidate();
         Invalidate();
     }
@@ -734,7 +1442,7 @@ internal sealed class NoteWidgetForm : Form
 
     private void EnsureCustomBgComposite()
     {
-        bool want = (_useCustomBg || _theme.BgStyle == "custom") && !string.IsNullOrEmpty(_theme.CustomBgBase64);
+        bool want = WantsCustomBg && !string.IsNullOrEmpty(_theme.CustomBgBase64);
         if (!want)
         {
             _bgComposite?.Dispose(); _bgComposite = null;
@@ -813,6 +1521,8 @@ internal sealed class NoteWidgetForm : Form
     {
         if (disposing)
         {
+            _formatBar.Hide();
+            _formatBar.Dispose();
             _bgComposite?.Dispose(); _bgComposite = null;
             _bgSrcImage?.Dispose(); _bgSrcImage = null;
         }
@@ -822,6 +1532,7 @@ internal sealed class NoteWidgetForm : Form
     private void OnEditorTextChanged()
     {
         if (_settingText || _readOnly) return;
+        if (_theme.ShowLineNumbers) _view.Invalidate();
         if (!_dirty && _editor.Text == _syncedText) return; // formatting-only change
         _dirty = true;
         _lastLocalEdit = DateTime.UtcNow;
@@ -845,6 +1556,7 @@ internal sealed class NoteWidgetForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        HideFormatBar();
         FlushEdit();
         base.OnFormClosing(e);
     }
@@ -882,6 +1594,40 @@ internal sealed class NoteWidgetForm : Form
 
     private Font TitleFont() => new("Segoe UI Semibold", _theme.FontSize + 1.5f, FontStyle.Regular, GraphicsUnit.Pixel);
 
+    private int MeasureGutterWidth()
+    {
+        if (!_theme.ShowLineNumbers || _missing) return 0;
+        int lines = Math.Max(1, _editor.Lines.Length);
+        int digits = Math.Max(2, lines.ToString().Length);
+        using var f = new Font("Consolas", Math.Max(9f, _fontPx * 0.82f), FontStyle.Regular, GraphicsUnit.Pixel);
+        int w = TextRenderer.MeasureText(new string('9', digits), f, Size.Empty, TextFormatFlags.NoPadding).Width;
+        return Math.Max(24, w + 12);
+    }
+
+    private int LayoutAttachments()
+    {
+        _attRects.Clear();
+        if (_missing || _attachments.Count == 0) return 0;
+        int availW = Math.Max(40, _view.ClientSize.Width - PAD_X * 2);
+        int x = PAD_X, y = 0, chipH = 20, gapX = 5, gapY = 4;
+        using var f = new Font("Segoe UI", Math.Max(10f, _theme.FontSize - 3.5f), FontStyle.Regular, GraphicsUnit.Pixel);
+        for (int i = 0; i < _attachments.Count; i++)
+        {
+            var (name, kind) = _attachments[i];
+            string prefix = kind == "media" ? "🖼 " : "📎 ";
+            string label = name.Length > 22 ? name.Substring(0, 19) + "…" : name;
+            int cw = Math.Min(availW, TextRenderer.MeasureText(prefix + label, f, Size.Empty, TextFormatFlags.NoPadding).Width + 14);
+            if (x > PAD_X && x + cw > PAD_X + availW)
+            {
+                x = PAD_X;
+                y += chipH + gapY;
+            }
+            _attRects.Add(new Rectangle(x, y, cw, chipH));
+            x += cw + gapX;
+        }
+        return y + chipH + 8;
+    }
+
     private void LayoutAll()
     {
         _view.Bounds = new Rectangle(GRIP, 6, Math.Max(20, ClientSize.Width - GRIP * 2), Math.Max(20, ClientSize.Height - 6 - GRIP));
@@ -891,10 +1637,12 @@ internal sealed class NoteWidgetForm : Form
             _titleH = 4 + TextRenderer.MeasureText("Ag", tf).Height + 13; // title + divider + gap
         }
         else _titleH = 4;
+        _attH = LayoutAttachments();
         LayoutEditor();
     }
 
-    private int MaxScroll => Math.Max(0, _titleH + _contentH + 8 - _view.ClientSize.Height);
+    private int BodyTop => _titleH + _attH;
+    private int MaxScroll => Math.Max(0, BodyTop + _contentH + 8 - _view.ClientSize.Height);
 
     private int MeasureContentHeight()
     {
@@ -922,16 +1670,18 @@ internal sealed class NoteWidgetForm : Form
     private void LayoutEditor()
     {
         _scroll = Math.Clamp(_scroll, 0, MaxScroll);
-        int w = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
+        _gutterW = MeasureGutterWidth();
+        int w = Math.Max(10, _view.ClientSize.Width - PAD_X * 2 - _gutterW);
         if (_editor.Width != w) _editor.Width = w;
         _contentH = MeasureContentHeight();
         // Editor is always taller than its text (plus slack for the line being typed) and fills the empty area below it,
         // so it never scrolls itself; the widget scrolls title + text together.
         int lineH = _editor.Font.Height;
-        int h = Math.Max(_contentH + lineH * 2, _view.ClientSize.Height - _titleH + _scroll);
-        var b = new Rectangle(PAD_X, _titleH - _scroll, w, h);
+        int h = Math.Max(_contentH + lineH * 2, _view.ClientSize.Height - BodyTop + _scroll);
+        var b = new Rectangle(PAD_X + _gutterW, BodyTop - _scroll, w, h);
         if (_editor.Bounds != b) _editor.Bounds = b;
         _view.Invalidate();
+        if (_editor.LineRuleStyle != "none") _editor.Invalidate();
         Invalidate(new Rectangle(ClientSize.Width - GRIP, 0, GRIP, ClientSize.Height));
     }
 
@@ -976,13 +1726,115 @@ internal sealed class NoteWidgetForm : Form
                 g.DrawLine(pen, PAD_X, ly, _view.ClientSize.Width - PAD_X, ly);
             }
         }
+        if (!_missing && _attachments.Count > 0 && _attRects.Count == _attachments.Count)
+        {
+            int attBaseY = _titleH - _scroll;
+            if (attBaseY + _attH >= 0 && attBaseY <= _view.ClientSize.Height)
+            {
+                var chipBg = _theme.Dark ? Color.FromArgb(46, 52, 62) : Color.FromArgb(232, 236, 242);
+                var chipBorder = _theme.Border;
+                using var chipBrush = new SolidBrush(chipBg);
+                using var chipPen = new Pen(chipBorder, 1f);
+                using var af = new Font("Segoe UI", Math.Max(10f, _theme.FontSize - 3.5f), FontStyle.Regular, GraphicsUnit.Pixel);
+                for (int i = 0; i < _attachments.Count; i++)
+                {
+                    var r = _attRects[i];
+                    var dr = new Rectangle(r.X, attBaseY + r.Y, r.Width, r.Height);
+                    if (dr.Bottom < 0 || dr.Top > _view.ClientSize.Height) continue;
+                    g.FillRectangle(chipBrush, dr);
+                    g.DrawRectangle(chipPen, dr);
+                    var (name, kind) = _attachments[i];
+                    string prefix = kind == "media" ? "🖼 " : "📎 ";
+                    string label = name.Length > 22 ? name.Substring(0, 19) + "…" : name;
+                    TextRenderer.DrawText(g, prefix + label, af, new Rectangle(dr.X + 5, dr.Y, dr.Width - 8, dr.Height), _theme.Fore,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                }
+            }
+        }
+        int bodyY = BodyTop - _scroll;
+        int lineH = Math.Max(12, _editor.Font.Height);
+        string ruleStyle = _missing ? "none" : (_theme.LineRuleStyle ?? "none");
+        int ruleAlpha = Math.Clamp((int)Math.Round(_theme.LineRuleOpacity * 255), 24, 180);
+        Color ruleCol = Color.FromArgb(ruleAlpha, _theme.Muted);
+
+        if (_gutterW > 0 && !_missing)
+        {
+            int gx = PAD_X;
+            int divX = PAD_X + _gutterW - 5;
+            using (var gp = new Pen(Color.FromArgb(70, _theme.Border), 1f))
+                g.DrawLine(gp, divX, Math.Max(0, bodyY), divX, _view.ClientSize.Height);
+            using var nf = new Font("Consolas", Math.Max(9f, _fontPx * 0.82f), FontStyle.Regular, GraphicsUnit.Pixel);
+            var text = _editor.Text ?? "";
+            int lineNum = 1, idx = 0;
+            while (true)
+            {
+                int py = bodyY;
+                try { py = _editor.Top + _editor.GetPositionFromCharIndex(idx).Y; } catch { py = bodyY + (lineNum - 1) * lineH; }
+                if (py + lineH >= 0 && py <= _view.ClientSize.Height)
+                {
+                    TextRenderer.DrawText(g, lineNum.ToString(), nf, new Rectangle(gx, py, _gutterW - 9, lineH), _theme.Muted,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+                int nl = text.IndexOf('\n', idx);
+                if (nl < 0) break;
+                idx = nl + 1;
+                lineNum++;
+                if (idx >= text.Length)
+                {
+                    int pyLast = py + lineH;
+                    if (pyLast + lineH >= 0 && pyLast <= _view.ClientSize.Height)
+                    {
+                        TextRenderer.DrawText(g, lineNum.ToString(), nf, new Rectangle(gx, pyLast, _gutterW - 9, lineH), _theme.Muted,
+                            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    }
+                    break;
+                }
+            }
+            if (ruleStyle == "line" || ruleStyle == "dots")
+            {
+                int startY = bodyY;
+                try { startY = _editor.Top + _editor.GetPositionFromCharIndex(0).Y; } catch { }
+                int y = startY + lineH - 1;
+                if (ruleStyle == "line")
+                {
+                    using var rp = new Pen(ruleCol, 1f);
+                    for (; y < _view.ClientSize.Height; y += lineH)
+                        if (y >= bodyY) g.DrawLine(rp, gx, y, divX, y);
+                }
+                else
+                {
+                    using var rb = new SolidBrush(ruleCol);
+                    for (; y < _view.ClientSize.Height; y += lineH)
+                        if (y >= bodyY)
+                            for (int x = gx + 2; x < divX; x += 6) g.FillRectangle(rb, x, y, 1, 1);
+                }
+            }
+        }
+
         if (HasCustomBg && !_editingCustomBg)
         {
-            int bodyY = _titleH - _scroll;
-            int bodyW = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
+            int bodyX = PAD_X + _gutterW;
+            int bodyW = Math.Max(10, _view.ClientSize.Width - PAD_X * 2 - _gutterW);
             int bodyH = Math.Max(10, _view.ClientSize.Height - bodyY);
-            if (!DrawFormattedText(g, new Rectangle(PAD_X, bodyY, bodyW, bodyH)))
-                TextRenderer.DrawText(g, _editor.Text ?? "", _editor.Font, new Rectangle(PAD_X, bodyY, bodyW, bodyH), _missing ? _theme.Muted : _theme.Fore,
+            if (ruleStyle == "line" || ruleStyle == "dots")
+            {
+                int y = bodyY + lineH - 1;
+                if (ruleStyle == "line")
+                {
+                    using var rp = new Pen(ruleCol, 1f);
+                    for (; y < _view.ClientSize.Height; y += lineH)
+                        if (y >= bodyY) g.DrawLine(rp, bodyX, y, bodyX + bodyW, y);
+                }
+                else
+                {
+                    using var rb = new SolidBrush(ruleCol);
+                    for (; y < _view.ClientSize.Height; y += lineH)
+                        if (y >= bodyY)
+                            for (int x = bodyX + 2; x < bodyX + bodyW; x += 6) g.FillRectangle(rb, x, y, 1, 1);
+                }
+            }
+            if (!DrawFormattedText(g, new Rectangle(bodyX, bodyY, bodyW, bodyH)))
+                TextRenderer.DrawText(g, _editor.Text ?? "", _editor.Font, new Rectangle(bodyX, bodyY, bodyW, bodyH), _missing ? _theme.Muted : _theme.Fore,
                     TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         }
     }
@@ -1012,12 +1864,25 @@ internal sealed class NoteWidgetForm : Form
 
     private void OnViewportMouseDown(object? sender, MouseEventArgs e)
     {
+        if (e.Button == MouseButtons.Left && !_missing && _attRects.Count > 0)
+        {
+            int attBaseY = _titleH - _scroll;
+            foreach (var r in _attRects)
+            {
+                var dr = new Rectangle(r.X, attBaseY + r.Y, r.Width, r.Height);
+                if (dr.Contains(e.Location))
+                {
+                    OpenRequested?.Invoke(this);
+                    return;
+                }
+            }
+        }
         if (e.Button == MouseButtons.Left && _theme.ShowTitle && !_readOnly && !_missing && e.Clicks == 2 && e.Y >= 0 && e.Y < _titleH - _scroll)
         {
             BeginTitleEdit();
             return;
         }
-        if (e.Button == MouseButtons.Left && HasCustomBg && !_readOnly && e.Clicks == 1 && e.Y >= _titleH - _scroll)
+        if (e.Button == MouseButtons.Left && HasCustomBg && !_readOnly && e.Clicks == 1 && e.Y >= BodyTop - _scroll)
         {
             _editingCustomBg = true;
             _editor.BackColor = _bgAvgColor;
@@ -1139,7 +2004,7 @@ internal sealed class NoteWidgetManager
             if (string.IsNullOrEmpty(nid)) return;
             if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
             var nextFmt = new WidgetNoteFormat();
-            if (_runs.TryGetValue(nid, out var fm)) { nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale; }
+            if (_runs.TryGetValue(nid, out var fm)) { nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale; nextFmt.Attachments = new List<(string, string)>(fm.Attachments); }
             foreach (var r in colors) nextFmt.Colors.Add(((int)r[0], (int)r[1], (string)r[2]));
             foreach (var r in styles) nextFmt.Styles.Add(((int)r[0], (int)r[1], (int)r[2], Convert.ToSingle(r[3])));
             _runs[nid] = nextFmt;
@@ -1243,6 +2108,16 @@ internal sealed class NoteWidgetManager
                 if (n.TryGetProperty("fontFamilies", out var fa) && fa.ValueKind == JsonValueKind.Array)
                     fmt.Families = fa.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToArray();
                 if (n.TryGetProperty("fontScale", out var fsc) && fsc.TryGetDouble(out var sc)) fmt.Scale = (float)Math.Clamp(sc, 0.5, 3.0);
+                if (n.TryGetProperty("attachments", out var ata) && ata.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var a in ata.EnumerateArray())
+                    {
+                        if (a.ValueKind != JsonValueKind.Object) continue;
+                        var nm = a.TryGetProperty("name", out var nv) ? nv.GetString() ?? "" : "";
+                        var kd = a.TryGetProperty("kind", out var kv) ? kv.GetString() ?? "file" : "file";
+                        if (!string.IsNullOrWhiteSpace(nm)) fmt.Attachments.Add((nm, kd));
+                    }
+                }
                 _runs[id] = fmt;
             }
         }

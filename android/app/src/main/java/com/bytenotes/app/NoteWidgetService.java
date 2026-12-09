@@ -10,6 +10,7 @@ import android.util.TypedValue;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -85,9 +86,28 @@ public class NoteWidgetService extends RemoteViewsService {
             }
 
             textColor = fg;
+            JSONArray atts = note.optJSONArray("attachments");
+            if (atts != null && atts.length() > 0) {
+                SpannableStringBuilder attLine = new SpannableStringBuilder();
+                for (int i = 0; i < atts.length(); i++) {
+                    JSONObject a = atts.optJSONObject(i);
+                    if (a == null) continue;
+                    String name = a.optString("name", "").trim();
+                    if (name.isEmpty()) continue;
+                    String kind = a.optString("kind", "file");
+                    if (attLine.length() > 0) attLine.append("   ");
+                    attLine.append("media".equals(kind) ? "\uD83D\uDDBC " : "\uD83D\uDCCE ");
+                    attLine.append(name.length() > 26 ? name.substring(0, 23) + "…" : name);
+                }
+                if (attLine.length() > 0) {
+                    attLine.setSpan(new android.text.style.ForegroundColorSpan(muted), 0, attLine.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    attLine.setSpan(new android.text.style.RelativeSizeSpan(0.86f), 0, attLine.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    lines.add(attLine);
+                }
+            }
             CharSequence formatted = NoteWidgetProvider.coloredContent(note);
             if (formatted == null || formatted.length() == 0) {
-                lines.add("");
+                if (lines.isEmpty()) lines.add("");
                 return;
             }
 

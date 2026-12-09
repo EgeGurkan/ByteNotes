@@ -1364,6 +1364,18 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, refreshed);
                     break;
                 }
+                case "decodeImageToPng":
+                {
+                    var b64 = payload.TryGetProperty("base64", out var bp) ? bp.GetString() ?? "" : "";
+                    if (string.IsNullOrEmpty(b64)) { SendBridgeReply(id, true, new { ok = false }); break; }
+                    var raw = Convert.FromBase64String(b64);
+                    var png = await Task.Run(() => WicImageDecoder.DecodeToPng(raw));
+                    if (png != null && png.Length > 0)
+                        SendBridgeReply(id, true, new { ok = true, base64 = Convert.ToBase64String(png) });
+                    else
+                        SendBridgeReply(id, true, new { ok = false });
+                    break;
+                }
                 case "clearGoogleRefresh":
                 {
                     try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }

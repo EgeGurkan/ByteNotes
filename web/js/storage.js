@@ -815,19 +815,21 @@
       PROTECTED_EDIT_KEYS.forEach((k) => { delete cleanPatch[k]; });
       if (!Object.keys(cleanPatch).length) return note;
     }
-    let changed = false;
-    for (const k of Object.keys(cleanPatch)) {
-      if (!valuesEqual(note[k], cleanPatch[k])) {
-        changed = true;
-        break;
+    let changed = !!(opts && opts.forceChange);
+    if (!changed) {
+      for (const k of Object.keys(cleanPatch)) {
+        if (!valuesEqual(note[k], cleanPatch[k])) {
+          changed = true;
+          break;
+        }
       }
     }
     if (!changed) return note;
     const has = (k) => Object.prototype.hasOwnProperty.call(cleanPatch, k);
     const textChange = (has('title') && cleanPatch.title !== note.title) || (has('content') && cleanPatch.content !== note.content) ||
       (has('grid') && !valuesEqual(cleanPatch.grid, note.grid)) ||
-      (has('media') && !valuesEqual(cleanPatch.media, note.media)) ||
-      (has('attachments') && !valuesEqual(cleanPatch.attachments, note.attachments));
+      (has('media') && ((opts && opts.forceChange) || !valuesEqual(cleanPatch.media, note.media))) ||
+      (has('attachments') && ((opts && opts.forceChange) || !valuesEqual(cleanPatch.attachments, note.attachments)));
     if (textChange && !(opts && opts.noVersion)) maybeSnapshotBeforeEdit(note);
     // Locking a note with a password: its earlier readable versions are removed
     if (has('content') && isEnvelopeText(cleanPatch.content) && !isEnvelopeText(note.content)) note.versions = [];

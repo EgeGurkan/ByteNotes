@@ -10,8 +10,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -1077,6 +1079,31 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Exception ignored) {
                 }
             });
+        }
+
+        @JavascriptInterface
+        public String decodeImageToPng(String base64, String ext) {
+            if (base64 == null || base64.isEmpty()) return "";
+            try {
+                byte[] raw = Base64.decode(base64, Base64.DEFAULT);
+                Bitmap bmp = null;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    try {
+                        ImageDecoder.Source src = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(raw));
+                        bmp = ImageDecoder.decodeBitmap(src);
+                    } catch (Throwable ignored) {}
+                }
+                if (bmp == null) {
+                    bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                }
+                if (bmp == null) return "";
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+                bmp.recycle();
+                return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+            } catch (Throwable ignored) {
+                return "";
+            }
         }
 
         @JavascriptInterface

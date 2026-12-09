@@ -28,7 +28,10 @@
     { tag: 'Shared', provider: 'shared' }
   ];
   const COLOR_PRESETS = ['auto', '#1b1f24', '#2a241d', '#e8edf4', '#63b3ff', '#4ade80', '#f59e0b', '#f472b6'];
-  const BG_STYLES = ['paper', 'white', 'acrylic', 'black', 'seasonal', 'matrix', 'custom'];
+  const BG_STYLES = ['paper', 'white', 'acrylic', 'black', 'seasonal', 'matrix', 'custom', 'color'];
+  const isColorBg = (bg) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isColorBg && global.BN_BACKGROUNDS.isColorBg(bg));
+  const parseColorBg = (bg, fb) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.parseColorBg) ? global.BN_BACKGROUNDS.parseColorBg(bg, fb) : (fb || '#1e293b');
+  const isLightHexColor = (hex) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isLightHexColor && global.BN_BACKGROUNDS.isLightHexColor(hex));
   const OFFICE_EXTS = ['.docx', '.doc', '.xlsx', '.xls', '.csv', '.tsv'];
   const EMAIL_PROVIDERS = [
     { id: 'gmail', labelKey: 'emailProviderGmail', url: 'https://mail.google.com/mail/?view=cm&fs=1&to={to}&su={subject}&body={body}' },
@@ -1038,7 +1041,8 @@
       }
       const files = cls.files.filter((x) => x && x.file);
       if (!files.length) return;
-      const images = files.filter((x) => x.file.type && x.file.type.startsWith('image/'));
+      const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
+      const images = files.filter((x) => isImg(x.file));
       if (images.length === files.length && where === 'editor') { handlePhotosAdded(images.map((x) => x.file)); return; }
       if (files.length === 2) { await handleTwoFilesDropped(files); return; }
       for (const fi of files) await openDroppedFileAsNote(fi);
@@ -1098,7 +1102,8 @@
     document.addEventListener('paste', (ev) => {
       if (isEditableTarget(ev.target) || isEditableTarget(document.activeElement) || anyModalOpen()) return;
       const cd = ev.clipboardData; if (!cd) return;
-      const imgs = Array.from(cd.items || []).filter((it) => it.kind === 'file' && it.type && it.type.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+      const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
+      const imgs = Array.from(cd.items || []).filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter((f) => isImg(f));
       const text = cd.getData('text/plain') || '';
       if (!text.trim() && !imgs.length) return;
       ev.preventDefault();
@@ -1126,15 +1131,25 @@
 
   function applyCanvasStyle() {
     const state = global.BN_STORAGE.getState(), eff = global.BN_STORAGE.getEffectiveStyle(), pane = $('canvasPane'), root = document.documentElement;
-    pane.setAttribute('data-bg', eff.bgStyle || 'white');
+    if (isColorBg(eff.bgStyle)) {
+      const hex = parseColorBg(eff.bgStyle);
+      pane.setAttribute('data-bg', 'color');
+      pane.setAttribute('data-bg-tone', isLightHexColor(hex) ? 'light' : 'dark');
+      pane.style.setProperty('--custom-bg-color', hex);
+    } else {
+      pane.setAttribute('data-bg', eff.bgStyle || 'white');
+      pane.removeAttribute('data-bg-tone');
+      pane.style.removeProperty('--custom-bg-color');
+    }
     const fontWithEmoji = /emoji/i.test(eff.fontFamily || '') ? eff.fontFamily : `${eff.fontFamily || 'sans-serif'}${EMOJI_FONT_TAIL}`;
     root.style.setProperty('--canvas-font', fontWithEmoji); root.style.setProperty('--canvas-font-size', (eff.fontSize || 15) + 'px');
     root.style.setProperty('--canvas-line-height', String(eff.lineHeight || 1.7)); root.style.setProperty('--canvas-max-width', (eff.maxWidth || 1120) + 'px');
     root.style.setProperty('--canvas-margin-x', (eff.marginX != null ? eff.marginX : 15) + 'px');
     root.style.setProperty('--card-gap', Math.max(0, Math.min(24, Number(eff.cardGap != null ? eff.cardGap : 5))) + 'px');
     root.style.setProperty('--acrylic-blur', (eff.acrylicBlur != null ? eff.acrylicBlur : 30) + 'px'); root.style.setProperty('--acrylic-opacity', String(eff.acrylicOpacity != null ? eff.acrylicOpacity : 0.75));
+    const isMobileWrap = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || window.innerWidth <= 768;
     document.body.classList.toggle('show-line-numbers', !!state.settings.showLineNumbers);
-    document.body.classList.toggle('no-word-wrap', state.settings.wordWrap !== true);
+    document.body.classList.toggle('no-word-wrap', !isMobileWrap && state.settings.wordWrap !== true);
     document.body.classList.toggle('show-line-rules', !!state.settings.showLineRules);
     document.body.classList.toggle('rules-dots', state.settings.lineRuleStyle === 'dots');
     root.style.setProperty('--rule-op', String(clampRuleOpacity(state.settings.lineRuleOpacity)));
@@ -3077,19 +3092,19 @@
   // ------------------------------------------------------------------------
   function handleAttachmentsAdded(files) {
     const note = global.BN_STORAGE.getActiveNote(); if (!note || editBlocked(note)) return;
-    if (!Array.isArray(note.attachments)) note.attachments = [];
     files.forEach((file) => {
       const reader = new FileReader();
       reader.onload = () => {
-        note.attachments.push({
+        const cur = Array.isArray(note.attachments) ? note.attachments : [];
+        const nextAtts = cur.concat([{
           id: global.BN_STORAGE.uid(),
           name: file.name || 'attachment',
           mimeType: file.type || 'application/octet-stream',
           size: file.size || 0,
           dataUrl: String(reader.result || ''),
           driveFileId: ''
-        });
-        global.BN_STORAGE.updateNote(note.id, { attachments: note.attachments });
+        }]);
+        global.BN_STORAGE.updateNote(note.id, { attachments: nextAtts });
         renderAttachmentsBar();
         scheduleEditSync();
       };
@@ -3275,35 +3290,35 @@
   // ------------------------------------------------------------------------
   function handlePhotosAdded(files, dropX, dropY) {
     const note = global.BN_STORAGE.getActiveNote(); if (!note || editBlocked(note)) return;
-    if (!Array.isArray(note.media)) note.media = [];
+    const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
     let idx = 0;
     files.forEach((file) => {
-      if (!file.type || !file.type.startsWith('image/')) return;
+      if (!isImg(file)) return;
       const reader = new FileReader();
       const offset = idx++ * 28;
-      reader.onload = () => {
-        const dataUrl = String(reader.result || '');
-        const img = new Image();
-        img.onload = () => {
-          const maxW = 320;
-          const ratio = img.width > 0 ? img.height / img.width : 0.75;
-          const w = Math.min(maxW, img.width || 240);
-          const h = Math.max(80, Math.round(w * ratio));
-          const maxZ = Math.max(1, ...note.media.map((x) => x.zIndex || 1));
-          note.media.push({
-            id: global.BN_STORAGE.uid(),
-            x: (typeof dropX === 'number' ? dropX : 40) + offset,
-            y: (typeof dropY === 'number' ? dropY : 60) + offset,
-            width: w, height: h, zIndex: maxZ + 1,
-            name: file.name || ('photo_' + Date.now() + '.png'),
-            mimeType: file.type || 'image/png',
-            dataUrl, driveFileId: ''
-          });
-          global.BN_STORAGE.updateNote(note.id, { media: note.media });
-          global.BN_EDITOR.renderMedia(note);
-          scheduleEditSync();
-        };
-        img.src = dataUrl;
+      reader.onload = async () => {
+        const rawDataUrl = String(reader.result || '');
+        const resolved = (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.resolveDisplayableImage)
+          ? await global.BN_BACKGROUNDS.resolveDisplayableImage(file, rawDataUrl)
+          : { decoded: true, dataUrl: rawDataUrl, mimeType: file.type || 'image/png', width: 240, height: 180 };
+        const maxW = 320;
+        const ratio = resolved.width > 0 ? resolved.height / resolved.width : 0.75;
+        const w = Math.min(maxW, resolved.width || 240);
+        const h = Math.max(80, Math.round(w * ratio));
+        const curMedia = Array.isArray(note.media) ? note.media : [];
+        const maxZ = Math.max(1, ...curMedia.map((x) => x.zIndex || 1));
+        const nextMedia = curMedia.concat([{
+          id: global.BN_STORAGE.uid(),
+          x: (typeof dropX === 'number' ? dropX : 40) + offset,
+          y: (typeof dropY === 'number' ? dropY : 60) + offset,
+          width: w, height: h, zIndex: maxZ + 1,
+          name: file.name || ('photo_' + Date.now() + '.png'),
+          mimeType: resolved.mimeType || file.type || 'image/png',
+          dataUrl: resolved.dataUrl, driveFileId: ''
+        }]);
+        global.BN_STORAGE.updateNote(note.id, { media: nextMedia });
+        global.BN_EDITOR.renderMedia(note);
+        scheduleEditSync();
       };
       reader.readAsDataURL(file);
     });
@@ -3318,7 +3333,7 @@
       if (saved) { note.media = JSON.parse(saved); global.BN_EDITOR.renderMedia(note); }
       return;
     }
-    global.BN_STORAGE.updateNote(note.id, { media: note.media });
+    global.BN_STORAGE.updateNote(note.id, { media: (note.media || []).map((m) => Object.assign({}, m)) }, { forceChange: true });
     scheduleEditSync();
   }
 
@@ -3680,6 +3695,8 @@
     if (!pop || !note) return;
     const state = global.BN_STORAGE.getState(), g = state.settings.globalStyle;
     const curBg = note.bgStyle || g.bgStyle;
+    const curBgIsColor = isColorBg(curBg);
+    const curBgHex = curBgIsColor ? parseColorBg(curBg) : (isColorBg(g.bgStyle) ? parseColorBg(g.bgStyle) : '#1e293b');
     const curFont = note.fontFamily || g.fontFamily;
     const curColor = note.fontColor || g.fontColor || 'auto';
     const curSize = note.fontSize || g.fontSize || 16;
@@ -3693,11 +3710,15 @@
       (hasOverrides ? `<button type="button" class="bn-btn sm" id="nspResetBtn">${t('resetToGlobal')}</button>` : '') +
       `<button type="button" class="icon-btn" id="nspCloseBtn">✕</button></div></div>` +
       `<div><div class="nsp-section-lbl">${t('bgLabel')}</div>` +
-      `<div class="nsp-bg-grid">${BG_STYLES.map((bg) =>
-        `<button type="button" class="nsp-bg-btn ${curBg === bg ? 'active' : ''}" data-nsp-bg="${bg}">` +
-        `<span class="bg-preview ${bg}" style="${bg === 'custom' ? customThumb : ''}"></span>` +
-        `<span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`
-      ).join('')}</div>` +
+      `<div class="nsp-bg-grid">${BG_STYLES.map((bg) => {
+        const active = bg === 'color' ? curBgIsColor : curBg === bg;
+        const styleAttr = bg === 'custom' ? customThumb : (bg === 'color' && curBgIsColor ? `background:${curBgHex}` : '');
+        const inner = bg === 'color' ? '<span class="bg-colorwheel-icon"></span>' : '';
+        return `<button type="button" class="nsp-bg-btn ${active ? 'active' : ''}" data-nsp-bg="${bg}">` +
+          `<span class="bg-preview ${bg}" style="${styleAttr}">${inner}</span>` +
+          `<span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`;
+      }).join('')}</div>` +
+      `<input id="nspBgColorPicker" type="color" value="${curBgHex}" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" />` +
       (curBg === 'custom' ? `<div style="display:flex;align-items:center;gap:6px;margin-top:6px;"><button type="button" class="bn-btn sm" id="nspPickCustomImg" style="flex:1;">${t('customBgPickBtn')}</button><input id="nspCustomOpRange" type="range" min="0.05" max="1" step="0.01" value="${g.customBgOpacity != null ? g.customBgOpacity : 0.5}" style="width:90px;" /></div>` : '') +
       `</div>` +
       `<div><div class="nsp-section-lbl">${t('fontFamilyLabel')}</div>` +
@@ -3728,6 +3749,11 @@
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
         const bg = b.getAttribute('data-nsp-bg');
+        if (bg === 'color') {
+          const pk = $('nspBgColorPicker');
+          if (pk) { try { if (typeof pk.showPicker === 'function') pk.showPicker(); else pk.click(); } catch (_) { pk.click(); } }
+          return;
+        }
         if (bg === 'custom' && !g.customBgDataUrl) {
           customBgTargetScope = 'note';
           $('customBgFileInput').click();
@@ -3736,6 +3762,17 @@
         patchNoteStyle({ bgStyle: bg });
       });
     });
+    if ($('nspBgColorPicker')) {
+      $('nspBgColorPicker').addEventListener('input', (ev) => {
+        patchNoteStyle({ bgStyle: 'color:' + String(ev.target.value || '#1e293b').toLowerCase() }, false);
+        pop.querySelectorAll('[data-nsp-bg]').forEach((x) => x.classList.toggle('active', x.getAttribute('data-nsp-bg') === 'color'));
+        const prev = pop.querySelector('[data-nsp-bg="color"] .bg-preview.color');
+        if (prev) prev.style.background = ev.target.value;
+      });
+      $('nspBgColorPicker').addEventListener('change', (ev) => {
+        patchNoteStyle({ bgStyle: 'color:' + String(ev.target.value || '#1e293b').toLowerCase() }, true);
+      });
+    }
     if ($('nspPickCustomImg')) {
       $('nspPickCustomImg').addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -5071,6 +5108,7 @@
           if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
         } else {
           global.BN_EDITOR.renderMedia(nextActive);
+          renderAttachmentsBar();
         }
       }
       updateSyncStatusUI(state.mode === 'sync' ? 'synced' : 'local');
@@ -5333,6 +5371,8 @@
   function renderSettingsAppearance(body) {
     const state = global.BN_STORAGE.getState(), note = global.BN_STORAGE.getActiveNote(), isNote = styleScope === 'note' && !!note, g = state.settings.globalStyle;
     const curBg = isNote ? (note.bgStyle || g.bgStyle) : g.bgStyle, curFont = isNote ? (note.fontFamily || g.fontFamily) : g.fontFamily;
+    const curBgIsColor = isColorBg(curBg);
+    const curBgHex = curBgIsColor ? parseColorBg(curBg) : (isColorBg(g.bgStyle) ? parseColorBg(g.bgStyle) : '#1e293b');
     const curColor = isNote ? (note.fontColor || g.fontColor) : g.fontColor, curSize = isNote ? (note.fontSize || g.fontSize) : g.fontSize;
     const curMargin = g.marginX != null ? g.marginX : 15;
     const curCardGap = g.cardGap != null ? g.cardGap : 5;
@@ -5360,17 +5400,27 @@
       `</div>`;
 
     body.innerHTML = `<div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('scopeLabel')}</div><div class="setting-desc">${isNote ? (note.title || t('untitled')) : t('scopeGlobal')}</div></div><div style="display:flex;gap:8px;align-items:center;"><div class="segmented"><button type="button" class="${!isNote ? 'active' : ''}" id="scopeGlobalBtn">${t('scopeGlobal')}</button><button type="button" class="${isNote ? 'active' : ''}" id="scopeNoteBtn">${t('scopeNote')}</button></div>${isNote ? `<button type="button" class="bn-btn sm" id="resetNoteStyleBtn">${t('resetToGlobal')}</button>` : ''}</div></div></div>
-      <div class="setting-card"><div class="setting-label">${t('bgLabel')}</div><div class="bg-grid">${BG_STYLES.map((bg) => `<button type="button" class="bg-swatch ${curBg === bg ? 'active' : ''}" data-bg-pick="${bg}"><span class="bg-preview ${bg}" style="${bg === 'custom' ? customThumb : ''}"></span><span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`).join('')}</div></div>
+      <div class="setting-card"><div class="setting-label">${t('bgLabel')}</div><div class="bg-grid">${BG_STYLES.map((bg) => {
+        const active = bg === 'color' ? curBgIsColor : curBg === bg;
+        const styleAttr = bg === 'custom' ? customThumb : (bg === 'color' && curBgIsColor ? `background:${curBgHex}` : '');
+        const inner = bg === 'color' ? '<span class="bg-colorwheel-icon"></span>' : '';
+        return `<button type="button" class="bg-swatch ${active ? 'active' : ''}" data-bg-pick="${bg}"><span class="bg-preview ${bg}" style="${styleAttr}">${inner}</span><span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`;
+      }).join('')}</div><input id="settingsBgColorPicker" type="color" value="${curBgHex}" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" /></div>
       ${customBgCardHtml}
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="1" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.01" value="${g.acrylicOpacity}" /></div></div>
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap === true ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div>${(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || window.innerWidth <= 768 ? '' : `<div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap === true ? 'checked' : ''} /><span class="toggle-track"></span></label></div>`}<div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
     $('scopeNoteBtn').addEventListener('click', () => { styleScope = 'note'; renderSettingsAppearance(body); });
     if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => { global.BN_STORAGE.updateNote(note.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null }); applyCanvasStyle(); updateCanvasDates(); scheduleEditSync(); renderSettingsAppearance(body); });
     body.querySelectorAll('[data-bg-pick]').forEach((b) => b.addEventListener('click', () => {
       const bg = b.getAttribute('data-bg-pick');
+      if (bg === 'color') {
+        const pk = $('settingsBgColorPicker');
+        if (pk) { try { if (typeof pk.showPicker === 'function') pk.showPicker(); else pk.click(); } catch (_) { pk.click(); } }
+        return;
+      }
       if (bg === 'custom' && !g.customBgDataUrl) {
         customBgTargetScope = isNote ? 'note' : 'global';
         $('customBgFileInput').click();
@@ -5378,6 +5428,18 @@
       }
       updateTargetStyle('bgStyle', bg);
     }));
+    if ($('settingsBgColorPicker')) {
+      $('settingsBgColorPicker').addEventListener('input', (e) => {
+        const hex = String(e.target.value || '#1e293b').toLowerCase();
+        updateTargetStyle('bgStyle', 'color:' + hex, false);
+        body.querySelectorAll('[data-bg-pick]').forEach((x) => x.classList.toggle('active', x.getAttribute('data-bg-pick') === 'color'));
+        const prev = body.querySelector('[data-bg-pick="color"] .bg-preview.color');
+        if (prev) prev.style.background = hex;
+      });
+      $('settingsBgColorPicker').addEventListener('change', (e) => {
+        updateTargetStyle('bgStyle', 'color:' + String(e.target.value || '#1e293b').toLowerCase(), true);
+      });
+    }
     $('btnPickCustomBg').addEventListener('click', () => {
       customBgTargetScope = isNote ? 'note' : 'global';
       $('customBgFileInput').click();
@@ -5422,7 +5484,7 @@
     $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('chkLineNumbers').addEventListener('change', (e) => { state.settings.showLineNumbers = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('chkWordWrap').addEventListener('change', (e) => { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    if ($('chkWordWrap')) $('chkWordWrap').addEventListener('change', (e) => { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('chkLineRules').addEventListener('change', (e) => { state.settings.showLineRules = e.target.checked; $('lineRuleRow').classList.toggle('is-off', !e.target.checked); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     body.querySelectorAll('[data-rule-style]').forEach((b) => b.addEventListener('click', () => {
       state.settings.lineRuleStyle = b.getAttribute('data-rule-style');
@@ -5477,7 +5539,6 @@
     if (!global.BN_WIDGETS || !global.BN_WIDGETS.isSupported()) return '';
     const w = global.BN_WIDGETS.getSettings();
     return `<div class="setting-card"><div class="setting-label">🪟 ${t('widgetSettingsTitle')}</div><div class="setting-desc" style="margin-bottom:8px;">${global.BN_BRIDGE.isDesktop ? t('widgetSettingsDescDesktop') : t('widgetSettingsDescAndroid')}</div>` +
-      `<div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('widgetThemeLabel')}</div><div class="segmented">${['app', 'light', 'dark'].map((th) => `<button type="button" class="${w.theme === th ? 'active' : ''}" data-wtheme="${th}">${t('widgetTheme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}</div></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetOpacityLabel')} (<span id="widgetOpacityVal">${Math.round(w.opacity * 100)}%</span>)</div><input id="widgetOpacityRange" type="range" min="0.5" max="1" step="0.01" value="${w.opacity}" /></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetFontSizeLabel')} (<span id="widgetFontVal">${w.fontSize}px</span>)</div><input id="widgetFontRange" type="range" min="10" max="22" step="1" value="${w.fontSize}" /></div>` +
       `<div class="setting-row"><div class="setting-label">${t('widgetShowTitleLabel')}</div><label class="toggle"><input id="chkWidgetTitle" type="checkbox" ${w.showTitle !== false ? 'checked' : ''} /><span class="toggle-track"></span></label></div>` +
@@ -5489,7 +5550,6 @@
     const s = global.BN_STORAGE.getState().settings;
     const w = global.BN_WIDGETS.getSettings();
     const save = () => { s.widget = w; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); global.BN_WIDGETS.syncNow(true); };
-    body.querySelectorAll('[data-wtheme]').forEach((b) => b.addEventListener('click', () => { w.theme = b.getAttribute('data-wtheme'); save(); rerender(); }));
     $('widgetOpacityRange').addEventListener('input', (e) => { w.opacity = Math.round(Number(e.target.value) * 100) / 100; $('widgetOpacityVal').textContent = Math.round(w.opacity * 100) + '%'; save(); });
     $('widgetFontRange').addEventListener('input', (e) => { w.fontSize = Number(e.target.value); $('widgetFontVal').textContent = w.fontSize + 'px'; save(); });
     $('chkWidgetTitle').addEventListener('change', (e) => { w.showTitle = e.target.checked; save(); });

@@ -288,6 +288,26 @@ body.compact-ui .modal-dialog {
   background: linear-gradient(135deg, rgba(99, 179, 255, 0.25), rgba(167, 139, 250, 0.25));
   background-size: cover; background-position: center;
 }
+.bg-preview.color {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--input-bg);
+}
+.bg-preview.color .bg-colorwheel-icon {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: conic-gradient(#ef4444, #f97316, #eab308, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444);
+  border: 1.5px solid rgba(255, 255, 255, 0.78);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  box-sizing: border-box;
+}
+.nsp-bg-btn .bg-preview.color .bg-colorwheel-icon {
+  width: 15px;
+  height: 15px;
+}
 
 .custom-bg-preview-thumb {
   width: 52px; height: 34px; border-radius: 6px;
@@ -657,6 +677,11 @@ body.is-android .sync-popup {
   left: 10px; right: auto; margin: 0;
   bottom: calc(10px + var(--safe-bottom, 0px));
   width: min(256px, calc(100vw - 20px)); max-width: calc(100vw - 20px);
+}
+
+body.is-android .setting-row-word-wrap { display: none !important; }
+@media (max-width: 768px) {
+  .setting-row-word-wrap { display: none !important; }
 }
 
 @media (max-width: 680px) {

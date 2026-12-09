@@ -255,9 +255,10 @@
       if (!items) return;
       const imageFiles = [];
       for (const item of Array.from(items)) {
-        if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
-          const f = item.getAsFile();
-          if (f) imageFiles.push(f);
+        const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
+        const f = item.kind === 'file' ? item.getAsFile() : null;
+        if (f && isImg(f)) {
+          imageFiles.push(f);
         }
       }
       if (imageFiles.length && typeof onMediaAdded === 'function') {
@@ -291,7 +292,8 @@
       const files = e.dataTransfer && e.dataTransfer.files;
       if (!files || !files.length) return;
       const arr = Array.from(files);
-      const imgs = arr.filter((f) => f.type && f.type.startsWith('image/'));
+      const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
+      const imgs = arr.filter((f) => isImg(f));
       if (imgs.length === arr.length && typeof onMediaAdded === 'function') {
         e.preventDefault();
         const rect = editorStage.getBoundingClientRect();
@@ -959,9 +961,17 @@
   // ------------------------------------------------------------------------
   // Free-Positioned Photo Renderer & Drag/Resize Interaction
   // ------------------------------------------------------------------------
+  let mediaRepositionFns = [];
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => {
+      if (mediaRepositionFns.length) mediaRepositionFns.forEach((fn) => { try { fn(); } catch (_) {} });
+    });
+  }
+
   function renderMedia(note) {
     if (!mediaLayer) return;
     mediaLayer.innerHTML = '';
+    mediaRepositionFns = [];
     const items = (note && Array.isArray(note.media)) ? note.media : [];
     const t = global.BN_I18N.t;
     const escA = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -984,6 +994,7 @@
     };
     const order = layers();
     const lastPos = order.length - 1;
+    let mobileSnapCount = 0;
 
     // Paint order = layer order (photos behind the text share one z-index, so the DOM order stacks them)
     order.forEach((m, pos) => {
@@ -998,6 +1009,16 @@
       const img = document.createElement('img');
       img.src = m.dataUrl || '';
       img.alt = m.name || 'photo';
+      img.onerror = () => {
+        if (box.querySelector('.media-fallback-card')) return;
+        img.style.display = 'none';
+        const ext = String((m.name || '').split('.').pop() || 'IMG').toUpperCase().slice(0, 6);
+        const fb = document.createElement('div');
+        fb.className = 'media-fallback-card';
+        fb.style.cssText = 'width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:12px;box-sizing:border-box;background:var(--bg-elevated,rgba(30,34,41,0.85));color:var(--text-primary,#e8edf3);text-align:center;font-size:12px;';
+        fb.innerHTML = `<span style="padding:3px 8px;border-radius:6px;background:var(--accent-soft,rgba(99,179,255,0.2));color:var(--accent,#63b3ff);font-weight:700;letter-spacing:0.06em;">${escA(ext)}</span><span style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.85;">${escA(m.name || 'image')}</span>`;
+        box.insertBefore(fb, box.firstChild);
+      };
       box.appendChild(img);
 
       // The same buttons for every photo. A photo behind the text cannot be hovered (the text is on top),
@@ -1019,8 +1040,36 @@
         handle.className = 'media-resize-handle' + (behind ? ' media-float-grip' : '');
       }
 
+      let interacting = false;
+      let snapIdx = -1;
+      const computeRect = () => {
+        let rawX = Math.round(m.x != null ? m.x : 24);
+        let rawY = Math.round(m.y != null ? m.y : 24);
+        let w = Math.round(m.width || 240);
+        let h = Math.round(m.height || 180);
+        const isMobileView = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || window.innerWidth <= 768;
+        const availW = (mediaLayer && mediaLayer.clientWidth) || Math.max(0, window.innerWidth - 24);
+        if (!interacting && isMobileView && availW > 60) {
+          const maxW = Math.max(80, availW - 16);
+          if (w > maxW) {
+            h = Math.max(60, Math.round(h * (maxW / Math.max(1, w))));
+            w = maxW;
+          }
+          // Desktop photo placed too far right for mobile screen: bring to top-left so it stays reachable
+          if (rawX + w > availW + 8 || rawX >= availW - 40) {
+            if (snapIdx < 0) snapIdx = mobileSnapCount++;
+            const step = Math.min(snapIdx, 5) * 12;
+            rawX = 8 + step;
+            rawY = 8 + step;
+          }
+        }
+        return { x: Math.max(0, rawX), y: Math.max(0, rawY), w, h };
+      };
+
+      let curRect = { x: 24, y: 24, w: 240, h: 180 };
       const place = () => {
-        const x = Math.round(m.x || 24), y = Math.round(m.y || 24), w = Math.round(m.width || 240), h = Math.round(m.height || 180);
+        curRect = computeRect();
+        const { x, y, w, h } = curRect;
         box.style.left = x + 'px'; box.style.top = y + 'px';
         box.style.width = w + 'px'; box.style.height = h + 'px';
         if (behind) {
@@ -1029,6 +1078,7 @@
         }
       };
       place();
+      mediaRepositionFns.push(place);
 
       const selectBox = () => {
         mediaLayer.querySelectorAll('.note-media-item.selected').forEach((el) => { if (el !== box) el.classList.remove('selected'); });
@@ -1040,9 +1090,10 @@
         if (ev.button != null && ev.button !== 0) return;
         ev.preventDefault(); ev.stopPropagation();
         selectBox();
+        interacting = true;
         const pid = ev.pointerId;
         const startX = ev.clientX, startY = ev.clientY;
-        const origX = m.x || 0, origY = m.y || 0;
+        const origX = curRect.x, origY = curRect.y;
         box.classList.add('dragging');
         const capTarget = ev.currentTarget && ev.currentTarget.setPointerCapture ? ev.currentTarget : box;
         if (pid != null && capTarget.setPointerCapture) { try { capTarget.setPointerCapture(pid); } catch (_) {} }
@@ -1055,6 +1106,7 @@
         };
         const onUp = (up) => {
           if (pid != null && up && up.pointerId != null && up.pointerId !== pid) return;
+          interacting = false;
           box.classList.remove('dragging');
           if (pid != null && capTarget.releasePointerCapture) { try { capTarget.releasePointerCapture(pid); } catch (_) {} }
           window.removeEventListener('pointermove', onMove);
@@ -1107,9 +1159,10 @@
         if (ev.button != null && ev.button !== 0) return;
         ev.preventDefault(); ev.stopPropagation();
         selectBox();
+        interacting = true;
         const pid = ev.pointerId;
         const startX = ev.clientX, startY = ev.clientY;
-        const origW = m.width || 240, origH = m.height || 180;
+        const origW = curRect.w, origH = curRect.h;
         box.classList.add('dragging');
         if (pid != null && handle.setPointerCapture) { try { handle.setPointerCapture(pid); } catch (_) {} }
         const onMove = (mv) => {
@@ -1121,6 +1174,7 @@
         };
         const onUp = (up) => {
           if (pid != null && up && up.pointerId != null && up.pointerId !== pid) return;
+          interacting = false;
           box.classList.remove('dragging');
           if (pid != null && handle.releasePointerCapture) { try { handle.releasePointerCapture(pid); } catch (_) {} }
           window.removeEventListener('pointermove', onMove);

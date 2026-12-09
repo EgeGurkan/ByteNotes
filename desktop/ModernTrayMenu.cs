@@ -44,6 +44,11 @@ internal static class ModernTrayMenu
                 sep.Height = 11;
                 sep.Margin = Padding.Empty;
             }
+            else if (item is ToolStripControlHost)
+            {
+                item.Padding = Padding.Empty;
+                item.Margin = new Padding(4, 2, 4, 2);
+            }
             else
             {
                 item.Padding = new Padding(10, 6, 14, 6);
@@ -68,17 +73,25 @@ internal static class ModernTrayMenu
     private static void FitWidth(ContextMenuStrip menu)
     {
         int maxText = 0;
+        int maxHost = 0;
         foreach (ToolStripItem item in menu.Items)
         {
             if (item is ToolStripSeparator || !item.Available) continue;
+            if (item is ToolStripControlHost host)
+            {
+                int hw = host.Control != null ? host.Control.Width + host.Margin.Horizontal : host.Width;
+                maxHost = Math.Max(maxHost, hw);
+                continue;
+            }
             var sz = TextRenderer.MeasureText(item.Text ?? "", menu.Font, new Size(int.MaxValue, int.MaxValue),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             maxText = Math.Max(maxText, sz.Width);
         }
+        int targetW = Math.Max(120, Math.Max(TextIndent * 2 + maxText, maxHost + 8));
         menu.AutoSize = true;
-        int h = menu.GetPreferredSize(Size.Empty).Height;
+        int h = menu.GetPreferredSize(new Size(targetW, 0)).Height;
         menu.AutoSize = false;
-        menu.Size = new Size(Math.Max(120, TextIndent * 2 + maxText), h);
+        menu.Size = new Size(targetW, h);
     }
 
     private static void ApplyDwm(ContextMenuStrip menu)

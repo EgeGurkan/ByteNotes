@@ -134,6 +134,8 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                     JSONArray fontFamilies = n.optJSONArray("fontFamilies");
                     if (fontFamilies != null) slim.put("fontFamilies", fontFamilies);
                     if (n.has("fontScale")) slim.put("fontScale", n.optDouble("fontScale", 1.0));
+                    JSONArray attachments = n.optJSONArray("attachments");
+                    if (attachments != null && attachments.length() > 0) slim.put("attachments", attachments);
                     ed.putString("n_" + id, slim.toString());
                 }
             }

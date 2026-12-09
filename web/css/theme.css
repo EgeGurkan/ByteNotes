@@ -252,6 +252,27 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
   pointer-events: none;
 }
 
+.canvas-pane[data-bg="color"] {
+  color-scheme: dark;
+  --cursor-ibeam: var(--cursor-ibeam-light);
+  --canvas-bg: var(--custom-bg-color, #1e293b);
+  --canvas-text: #f3f6fb;
+  --canvas-muted: rgba(235, 242, 252, 0.72);
+  --canvas-border: rgba(255, 255, 255, 0.22);
+  --caret-color: #7cc4ff;
+  background: var(--custom-bg-color, #1e293b);
+}
+.canvas-pane[data-bg="color"][data-bg-tone="light"] {
+  color-scheme: light;
+  --cursor-ibeam: var(--cursor-ibeam-dark);
+  --canvas-bg: var(--custom-bg-color, #f8fafc);
+  --canvas-text: #111827;
+  --canvas-muted: rgba(17, 24, 39, 0.68);
+  --canvas-border: rgba(15, 23, 42, 0.18);
+  --caret-color: #1d4ed8;
+  background: var(--custom-bg-color, #f8fafc);
+}
+
 .canvas-pane[data-bg="custom"] {
   color-scheme: dark;
   --cursor-ibeam: var(--cursor-ibeam-light);

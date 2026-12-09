@@ -311,6 +311,17 @@
   function unregisterDefaultEditor(extensions) { return isDesktop ? invokeDesktop('unregisterDefaultEditor', { extensions }) : Promise.resolve({ ok: false }); }
   function openDefaultAppsSettings() { return isDesktop ? invokeDesktop('openDefaultAppsSettings', {}) : Promise.resolve({ ok: false }); }
   function fileExistsAndRead(path) { return isDesktop ? invokeDesktop('fileExistsAndRead', { path }) : Promise.resolve({ exists: false }); }
+  function decodeImageToPng(base64, ext) {
+    if (!base64) return Promise.resolve({ ok: false });
+    if (isDesktop) return invokeDesktop('decodeImageToPng', { base64: String(base64), ext: String(ext || '') }).catch(() => ({ ok: false }));
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.decodeImageToPng === 'function') {
+      try {
+        const out = global.ByteNotesAndroid.decodeImageToPng(String(base64), String(ext || ''));
+        if (out) return Promise.resolve({ ok: true, base64: String(out) });
+      } catch (_) {}
+    }
+    return Promise.resolve({ ok: false });
+  }
   function saveLocalFile(path, content) { return isDesktop ? invokeDesktop('saveLocalFile', { path, content }) : Promise.resolve({ ok: false }); }
   // Desktop: the note of an opened file is saved / closed / deleted -> an archiver (7-Zip …) waiting on it may update the archive
   function localFileDone(path) { return isDesktop ? invokeDesktop('localFileDone', { path }) : Promise.resolve({ ok: false }); }
@@ -586,7 +597,7 @@
     isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
-    openDefaultAppsSettings, fileExistsAndRead, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
+    openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
     openExternalUrl, prepareEmailSend, printCurrentDocument,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetSetNote,
