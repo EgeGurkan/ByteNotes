@@ -1406,7 +1406,10 @@
       listEl.innerHTML = html;
       listEl.querySelectorAll('[data-note-id]').forEach((el) => {
         el.addEventListener('click', () => handleSelectNote(el.getAttribute('data-note-id')));
-        el.addEventListener('contextmenu', (ev) => openNoteContextMenu(ev, el.getAttribute('data-note-id')));
+        el.addEventListener('contextmenu', (ev) => {
+          if (touchDragActive || Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
+          openNoteContextMenu(ev, el.getAttribute('data-note-id'));
+        });
       });
       if ($('btnSidebarNewNote')) $('btnSidebarNewNote').addEventListener('click', () => createAndOpenNewNote());
       updateNoteNavButtons();
@@ -1431,8 +1434,11 @@
         if (searchQuery.trim() && grpNotes.length === 0 && !subHtml) return;
 
         const collapsed = !searchQuery.trim() && !!grp.collapsed;
+        const canDragGrp = !grp.system;
+        const touchPrimary = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
+          !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
         out += `<div class="folder-group ${collapsed ? 'collapsed' : ''}" style="--depth:${depth}" data-group-id="${grp.id}">`;
-        out += `<div class="folder-header${grp.id === selectedGroupId ? ' group-selected' : ''}" draggable="${!grp.system}" data-group-header="${grp.id}"${colorAttr(grp.color)}>`;
+        out += `<div class="folder-header${grp.id === selectedGroupId ? ' group-selected' : ''}" data-can-drag="${canDragGrp ? '1' : '0'}" draggable="${canDragGrp && !touchPrimary}" data-group-header="${grp.id}"${colorAttr(grp.color)}>`;
         out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon || (grp.system ? DEFAULT_GROUP_ICON : ''))}<span>${global.BN_SEARCH.escapeHtml(groupLabel(grp))}</span></div>`;
         out += `<span class="folder-count">${grpNotes.length}</span></div>`;
         out += `<div class="folder-children">`;
@@ -1534,13 +1540,17 @@
       const chips = (nextRem ? `<span class="note-card-chip">🔔 ${escB(formatReminderChip(nextRem))}</span>` : '') +
         (locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '');
       const showHead = hasTitle || !body || !!metaHtml;
-      return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
+      const touchPrimary = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
+        !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
+      return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="${!touchPrimary}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
         (showHead ? `<div class="note-card-head">${(hasTitle || !body) ? `<span class="note-card-title-wrap">${nIcon}<span class="note-card-title">${titleHtml}</span></span>` : ''}${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` : '') +
         (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (richBody ? `<div class="note-card-body rich">${richBody}</div>` : body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
         (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
         `</div>`;
     }
-    return `<div class="note-item ${active ? 'active' : ''}" draggable="true" data-note-id="${note.id}"${colorAttr(note.color)}>` +
+    const touchPrimaryList = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
+      !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
+    return `<div class="note-item ${active ? 'active' : ''}" draggable="${!touchPrimaryList}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
       `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span>${locked ? '<span class="note-lock-mark" aria-hidden="true">🔒</span>' : ''}</span>` +
       `${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` +
       `${snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : ''}</div>`;
@@ -1572,14 +1582,19 @@
     finishSidebarDrop();
   }
 
-  // Touch screens (APK, mobile browsers): press and hold a note or group ~0.4 s, then drag it.
+  // Touch screens (APK, phones, tablets): press and hold a note or group ~0.4 s, then drag it.
   // Releasing without moving opens the usual context menu instead.
   const TOUCH_DRAG_HOLD_MS = 420;
   function bindTouchLongPressDrag(listEl, clearDropMarks) {
     listEl.querySelectorAll('[data-note-id], [data-group-header]').forEach((el) => {
       const isGroup = el.hasAttribute('data-group-header');
-      if (isGroup && el.getAttribute('draggable') !== 'true') return;
+      if (isGroup && el.getAttribute('data-can-drag') !== '1') return;
       const id = isGroup ? el.getAttribute('data-group-header') : el.getAttribute('data-note-id');
+      // On Android tablets, Chromium hijacks HTML5 draggable="true" on touch and fires touchcancel,
+      // killing both touch drag and long-press menu. Enable HTML5 draggable only for mouse pointers.
+      el.addEventListener('pointerdown', (pe) => {
+        el.draggable = (pe.pointerType === 'mouse');
+      }, { passive: true });
       let timer = 0, sx = 0, sy = 0, armed = false, moved = false, ghost = null, gx = 0, gy = 0, lastX = 0, lastY = 0, scrollRaf = 0;
       let target = null, targetPos = '';
       const scroller = () => $('sidebarTree') || listEl;
@@ -1622,6 +1637,10 @@
       };
       el.addEventListener('touchstart', (e) => {
         if (!e.touches || e.touches.length !== 1) return;
+        el.draggable = false;
+        // Suppress native WebView contextmenu BEFORE the hold timer fires so mobile never pops
+        // the context menu simultaneously with dragging.
+        suppressContextMenuUntil = Date.now() + 2500;
         sx = lastX = e.touches[0].clientX; sy = lastY = e.touches[0].clientY; moved = false; armed = false;
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => {
@@ -1629,9 +1648,10 @@
           if (!el.isConnected || el.offsetParent === null) { cleanup(); return; }
           const r = el.getBoundingClientRect();
           if (r.width < 10 || r.height < 10) { cleanup(); return; }
+          closeContextMenu();
           armed = true; touchDragActive = true;
           activeTouchDragCleanup = cleanup;
-          suppressContextMenuUntil = Date.now() + 1500;
+          suppressContextMenuUntil = Date.now() + 2500;
           dragPayload = { kind: isGroup ? 'group' : 'note', id };
           gx = sx - r.left; gy = sy - r.top;
           ghost = el.cloneNode(true);
@@ -1653,6 +1673,8 @@
           return;
         }
         if (e.cancelable) e.preventDefault();
+        suppressContextMenuUntil = Date.now() + 2500;
+        closeContextMenu();
         lastX = x; lastY = y;
         if (Math.hypot(x - sx, y - sy) > 6) moved = true;
         if (ghost) ghost.style.transform = `translate(${Math.round(x - gx)}px, ${Math.round(y - gy)}px)`;
@@ -1668,10 +1690,13 @@
         cleanup();
         if (!wasMoved) {
           dragPayload = null;
+          suppressContextMenuUntil = Date.now() + 600;
           const fakeEv = { clientX: ex, clientY: ey, preventDefault() {}, stopPropagation() {} };
-          if (isGroup) openGroupContextMenu(fakeEv, id); else openNoteContextMenu(fakeEv, id);
+          if (isGroup) openGroupContextMenu(fakeEv, id, true); else openNoteContextMenu(fakeEv, id, true);
           return;
         }
+        suppressContextMenuUntil = Date.now() + 800;
+        closeContextMenu();
         if (!dropTarget) { dragPayload = null; return; }
         if (dropTarget.hasAttribute('data-group-header')) dropOnGroupHeader(dropTarget.getAttribute('data-group-header'), Number(dropPos));
         else dropOnNoteItem(dropTarget.getAttribute('data-note-id'), dropPos);
@@ -1701,7 +1726,7 @@
       }
       hdr.addEventListener('click', () => { selectedGroupId = gid; global.BN_STORAGE.toggleGroupCollapsed(gid); renderSidebar(); });
       hdr.addEventListener('contextmenu', (ev) => {
-        if (Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
+        if (touchDragActive || Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
         openGroupContextMenu(ev, gid);
       });
 
@@ -1734,7 +1759,7 @@
       const nid = item.getAttribute('data-note-id');
       item.addEventListener('click', () => handleSelectNote(nid));
       item.addEventListener('contextmenu', (ev) => {
-        if (Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
+        if (touchDragActive || Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
         openNoteContextMenu(ev, nid);
       });
 
@@ -4122,8 +4147,9 @@
   }
   function closeContextMenu() { const m = $('contextMenu'); if (m) m.classList.remove('open'); }
 
-  function openNoteContextMenu(ev, noteId) {
+  function openNoteContextMenu(ev, noteId, fromTouchHold) {
     ev.preventDefault(); ev.stopPropagation(); closeNoteIoMenu(); closeIconPickerPopover();
+    if (!fromTouchHold && touchDragActive) return;
     const note = global.BN_STORAGE.getNoteById(noteId); if (!note) return;
     const ext = (note.fileExt || '').toLowerCase();
     const isScript = ['.bat', '.cmd', '.ps1'].includes(ext) && !!note.localFilePath;
@@ -4243,8 +4269,9 @@
     positionContextMenu(ev);
   }
 
-  function openGroupContextMenu(ev, groupId) {
+  function openGroupContextMenu(ev, groupId, fromTouchHold) {
     ev.preventDefault(); ev.stopPropagation(); closeNoteIoMenu(); closeIconPickerPopover();
+    if (!fromTouchHold && touchDragActive) return;
     const grp = global.BN_STORAGE.getGroupById(groupId); if (!grp) return;
     const anchorPos = { clientX: ev.clientX, clientY: ev.clientY };
     let html =

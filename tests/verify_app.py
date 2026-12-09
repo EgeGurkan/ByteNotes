@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 60" in gradle_text and 'versionName "3.7.17"' in gradle_text, "android/app/build.gradle must be versionCode 60 / 3.7.17")
+    assert_true("versionCode 61" in gradle_text and 'versionName "3.7.18"' in gradle_text, "android/app/build.gradle must be versionCode 61 / 3.7.18")
     # v3.7.14 regressions & new features
     assert_true("ic_stat_bytenotes" in main_java and (ROOT / "android" / "app" / "src" / "main" / "res" / "drawable" / "ic_stat_bytenotes.xml").exists(), "Android monochrome notification icon missing")
     assert_true("saveDownloadFile" in main_java, "Android saveDownloadFile bridge missing for mobile .diff export")
@@ -372,6 +372,8 @@ def run_tests() -> None:
     main_java_oauth = (ROOT / "android/app/src/main/java/com/bytenotes/app/MainActivity.java").read_text(encoding="utf-8")
     assert_true("postFormWithRetry" in main_java_oauth and "waitForForeground(" in main_java_oauth and "openNetworkConnection(" in main_java_oauth, "Android OAuth foreground-first return and DNS retry")
     assert_true(main_java_oauth.index("writeHttpResponse(callbackClient.getOutputStream()") < main_java_oauth.index("postFormWithRetry(\"https://oauth2.googleapis.com/token\""), "Android OAuth responds to browser before token exchange so app returns to foreground first")
+    assert_true("<meta charset='utf-8'>" in main_java_oauth and "giri&#351; tamamland&#305;" in main_java_oauth, "Android OAuth callback HTML declares UTF-8 and proper Turkish characters")
+    assert_true("el.draggable = (pe.pointerType === 'mouse')" in app_js3 and "data-can-drag=" in app_js3 and "if (!fromTouchHold && touchDragActive) return;" in app_js3, "tablet touch drag disables HTML5 draggable on touch and suppresses contextmenu during drag")
     bg_js = (ROOT / "web" / "js" / "backgrounds.js").read_text(encoding="utf-8")
     assert_true("isSupportedImageFile" in bg_js and "jxl|heic|heif|webp|gif|tiff" in bg_js and "resolveDisplayableImage" in bg_js, "extended image formats (ico,bmp,jpg,jpeg,png,jxl,heic,heif,webp,gif,tiff)")
     assert_true("isColorBg" in bg_js and "'color'" in app_js3 and "bg-colorwheel-icon" in app_js3, "custom colorwheel background option")

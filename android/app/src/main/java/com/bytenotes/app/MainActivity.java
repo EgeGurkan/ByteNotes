@@ -726,16 +726,17 @@ public class MainActivity extends AppCompatActivity {
                 // Respond to the browser FIRST so it immediately hands focus back to Byte Notes via bytenotes://.
                 // On modern Android, backgrounded apps have DNS/network restricted; exchanging the OAuth code
                 // before returning to foreground frequently triggers UnknownHostException for oauth2.googleapis.com.
+                String htmlHead = "<!doctype html><html lang='tr'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Byte Notes</title></head>";
                 String html = failMsg.isEmpty()
-                        ? "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;text-align:center;'>"
-                          + "<h3>Byte Notes</h3><p>Google ile giris tamamlandi / Signed in! Uygulamaya donuluyor...</p>"
-                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;'>Byte Notes'a Don / Return</a></p>"
+                        ? htmlHead + "<body style='font-family:sans-serif;background:#141920;color:#eef2f7;padding:32px;text-align:center;'>"
+                          + "<h3>Byte Notes</h3><p>Google ile giri&#351; tamamland&#305; / Signed in! Uygulamaya d&ouml;n&uuml;l&uuml;yor...</p>"
+                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#3b82f6;color:#fff;text-decoration:none;font-weight:600;'>Byte Notes&#39;a D&ouml;n / Return</a></p>"
                           + "<p><a href='bytenotes://oauth/callback?done=1' style='color:#93c5fd;font-size:13px;'>bytenotes://oauth/callback?done=1</a></p>"
                           + "<script>setTimeout(function(){location.href='bytenotes://oauth/callback?done=1';},80);</script></body></html>"
-                        : "<!doctype html><html><body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;text-align:center;'>"
+                        : htmlHead + "<body style='font-family:sans-serif;background:#141920;color:#fca5a5;padding:32px;text-align:center;'>"
                           + "<h3>Google OAuth</h3><p>" + escapeHtml(failMsg) + "</p>"
                           + "<p style='color:#9aa4b2;font-size:12px;'>redirect_uri: " + escapeHtml(redirectUri) + "</p>"
-                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#374151;color:#fff;text-decoration:none;'>Byte Notes'a Don / Return</a></p>"
+                          + "<p><a href='" + returnIntentUri + "' style='display:inline-block;margin-top:12px;padding:12px 20px;border-radius:10px;background:#374151;color:#fff;text-decoration:none;'>Byte Notes&#39;a D&ouml;n / Return</a></p>"
                           + "</body></html>";
                 try {
                     writeHttpResponse(callbackClient.getOutputStream(), 200, "OK", "text/html; charset=utf-8", html);
