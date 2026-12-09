@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 58" in gradle_text and 'versionName "3.7.15"' in gradle_text, "android/app/build.gradle must be versionCode 58 / 3.7.15")
+    assert_true("versionCode 59" in gradle_text and 'versionName "3.7.16"' in gradle_text, "android/app/build.gradle must be versionCode 59 / 3.7.16")
     # v3.7.14 regressions & new features
     assert_true("ic_stat_bytenotes" in main_java and (ROOT / "android" / "app" / "src" / "main" / "res" / "drawable" / "ic_stat_bytenotes.xml").exists(), "Android monochrome notification icon missing")
     assert_true("saveDownloadFile" in main_java, "Android saveDownloadFile bridge missing for mobile .diff export")
