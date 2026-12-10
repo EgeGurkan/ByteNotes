@@ -325,8 +325,25 @@ body.compact-ui .modal-dialog {
 }
 .note-style-popover.open { display: flex; animation: bnPopIn 150ms var(--ease-spring); }
 .note-bg-picker-popover { width: 288px; gap: 8px; padding: 10px; z-index: 1200; }
-.nsp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.nsp-title { font-size: 13px; font-weight: 650; }
+.nsp-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 28px; }
+.nsp-title { font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nsp-head-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.nsp-reset-hidden { visibility: hidden; pointer-events: none; }
+
+/* Center translucent Zoom HUD (Ctrl + scroll wheel / Ctrl + +/-/0) */
+.bn-zoom-hud {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.96);
+  z-index: 2500; pointer-events: none; user-select: none;
+  padding: 10px 22px; border-radius: 14px;
+  background: rgba(15, 23, 42, 0.72); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+  color: #f8fafc; font-family: var(--font-mono, monospace); font-size: 22px; font-weight: 700;
+  font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+  opacity: 0; transition: opacity 160ms ease, transform 160ms ease;
+}
+.bn-zoom-hud.open { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.bn-zoom-hud.at-100 { border-color: color-mix(in srgb, var(--accent, #3b82f6) 65%, rgba(255, 255, 255, 0.25)); }
 .nsp-section-lbl { font-size: 11px; font-weight: 600; color: var(--modal-muted); margin-bottom: 4px; }
 .nsp-bg-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .nsp-bg-btn {

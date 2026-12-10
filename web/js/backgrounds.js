@@ -78,6 +78,42 @@
     });
   }
 
+  let jxlDecoderPromise = null;
+  function dataUrlToArrayBuffer(dataUrl) {
+    try {
+      const comma = String(dataUrl || '').indexOf(',');
+      if (comma === -1) return null;
+      const bin = atob(dataUrl.slice(comma + 1));
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out.buffer;
+    } catch (_) { return null; }
+  }
+  async function decodeJxlToPngDataUrl(file, dataUrl) {
+    try {
+      const buf = file && typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : dataUrlToArrayBuffer(dataUrl);
+      if (!buf || buf.byteLength < 8) return null;
+      if (!jxlDecoderPromise) {
+        jxlDecoderPromise = import('https://cdn.jsdelivr.net/npm/@jsquash/jxl@1.2.0/decode.js').catch((e) => {
+          jxlDecoderPromise = null;
+          throw e;
+        });
+      }
+      const mod = await jxlDecoderPromise;
+      const fn = mod && (mod.default || mod.decode);
+      if (typeof fn !== 'function') return null;
+      const imgData = await fn(buf);
+      if (!imgData || !imgData.width || !imgData.height) return null;
+      const c = document.createElement('canvas');
+      c.width = imgData.width;
+      c.height = imgData.height;
+      c.getContext('2d').putImageData(imgData, 0, 0);
+      return { dataUrl: c.toDataURL('image/png'), width: imgData.width, height: imgData.height };
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function resolveDisplayableImage(file, rawDataUrl) {
     const mime = inferImageMime(file);
     let dataUrl = rawDataUrl;
@@ -102,6 +138,16 @@
           if (loaded.ok) return { decoded: true, dataUrl: pngUrl, mimeType: 'image/png', width: loaded.width, height: loaded.height, img: loaded.img };
         }
       } catch (_) {}
+    }
+
+    // Try WASM JXL decoder when native WIC / browser codecs are missing (works on Windows, Web & Android)
+    const isJxl = ext === 'jxl' || mime === 'image/jxl' || /^data:image\/jxl/i.test(dataUrl || '');
+    if (isJxl) {
+      const dec = await decodeJxlToPngDataUrl(file, dataUrl);
+      if (dec && dec.dataUrl) {
+        const loaded = await loadHtmlImage(dec.dataUrl);
+        if (loaded.ok) return { decoded: true, dataUrl: dec.dataUrl, mimeType: 'image/png', width: loaded.width, height: loaded.height, img: loaded.img };
+      }
     }
 
     // Try browser createImageBitmap fallback

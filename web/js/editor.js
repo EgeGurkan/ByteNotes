@@ -22,13 +22,21 @@
     { id: 'ps1', trigger: '/ps1', aliases: ['/powershell'], labelKey: 'slashPs1', insert: '/ps1 ', cursorOffset: 0 },
     { id: 'bat', trigger: '/bat', labelKey: 'slashBat', insert: '/bat ', cursorOffset: 0 },
     { id: 'run', trigger: '/run', aliases: ['/calistir'], labelKey: 'slashRun', insert: '/run ', cursorOffset: 0 },
+    { id: 'reg', trigger: '/reg', aliases: ['/registry'], labelKey: 'slashReg', insert: '/reg ', cursorOffset: 0 },
+    { id: 'timeline', trigger: '/timeline', aliases: ['/zamançizelgesi', '/zamancizelgesi'], labelKey: 'slashTimeline', insert: () => {
+      const fmt = (d) => String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear();
+      const now = new Date();
+      const end = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
+      const lbl = (global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr') ? 'İş' : 'Task';
+      return `/timeline ("${lbl}" "${fmt(now)}" "${fmt(end)}")`;
+    }, cursorOffset: 0 },
     // Live chips: "/calc 12*(3+4)" shows "= 42"; "/weather Place @lat,lon" shows the current weather
     { id: 'calc', trigger: '/calc', aliases: ['/hesap'], labelKey: 'slashCalc', insert: '/calc ', cursorOffset: 0 },
     { id: 'weather', trigger: '/weather', aliases: ['/hava'], labelKey: 'slashWeather', action: 'weather' },
     // "/search question" + Enter (or the 🔎 chip): an AI summary of a Google search is written under the line
     { id: 'search', trigger: '/search', aliases: ['/ara'], labelKey: 'slashSearch', insert: '/search ', cursorOffset: 0 }
   ];
-  const CMD_LINE_RE = /^[ \t]*\/(cmd|bat|ps1|run)(?:[ \t]+(.*))?$/i;
+  const CMD_LINE_RE = /^[ \t]*\/(cmd|bat|ps1|run|reg|registry)(?:[ \t]+(.*))?$/i;
   const CALC_LINE_RE = /^[ \t]*\/calc[ \t]+(.+?)[ \t]*$/i;
   const SEARCH_LINE_RE = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/i;
   const WEATHER_LINE_RE = /^[ \t]*\/weather[ \t]+(.+?)[ \t]+@(-?\d{1,3}(?:\.\d+)?),[ \t]*(-?\d{1,3}(?:\.\d+)?)[ \t]*$/i;
@@ -295,7 +303,7 @@
       const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
       const imgs = arr.filter((f) => isImg(f));
       if (imgs.length === arr.length && typeof onMediaAdded === 'function') {
-        e.preventDefault();
+        e.preventDefault(); e.stopPropagation();
         const rect = editorStage.getBoundingClientRect();
         const dropX = Math.max(12, Math.round(e.clientX - rect.left - 110));
         const dropY = Math.max(12, Math.round(e.clientY - rect.top - 70));
@@ -407,7 +415,8 @@
       if (fence) continue;
       const m = CMD_LINE_RE.exec(lines[i]);
       if (!m) continue;
-      const kind = m[1].toLowerCase();
+      const rawKind = m[1].toLowerCase();
+      const kind = rawKind === 'registry' ? 'reg' : rawKind;
       const rest = (m[2] || '').trim();
       let command = rest, multiline = false;
       if (!rest) {
@@ -417,7 +426,7 @@
         multiline = true;
         if (!command.trim()) continue;
       }
-      out.push({ kind, command, multiline, pos: starts[i] + lines[i].length, slash: starts[i] + lines[i].indexOf('/') });
+      out.push({ kind, rawLen: 1 + rawKind.length, command, multiline, pos: starts[i] + lines[i].length, slash: starts[i] + lines[i].indexOf('/') });
     }
     return out;
   }
@@ -449,10 +458,12 @@
       }
       m = WEATHER_LINE_RE.exec(line);
       if (m) {
+        const place = m[1].trim();
         const lat = Number(m[2]), lon = Number(m[3]);
         if (Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
         const w = typeof onWeatherChip === 'function' ? onWeatherChip(lat, lon) : null;
-        out.push({ type: 'weather', pos: end, lat, lon, text: (w && w.text) || '…', loading: !w || !!w.loading, bad: !!(w && w.error), title: (w && w.title) || t('weatherRefreshHint') });
+        const lineStart = (end - line.length) + Math.max(0, line.indexOf('/'));
+        out.push({ type: 'weather', lineStart, pos: end, place, lat, lon, text: (w && w.text) || '…', loading: !w || !!w.loading, bad: !!(w && w.error), title: (w && w.title) || t('weatherRefreshHint') });
       }
     }
     return out;
@@ -469,11 +480,11 @@
     const width = textarea.clientWidth || 0;
     const frag = document.createDocumentFragment();
     const placed = [];
-    if (blocks.length) { cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop()); cmdLayer.style.setProperty('--cmd-ink', getComputedStyle(textarea).color); }
+    if (blocks.length || chips.length) { cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop()); cmdLayer.style.setProperty('--cmd-ink', getComputedStyle(textarea).color); }
     blocks.forEach((b, idx) => {
       // The button covers the "/cmd" prefix itself, so the command text follows it on the same row
       const a = measureCaretCoords(b.slash);
-      const z = measureCaretCoords(b.slash + 1 + b.kind.length);
+      const z = measureCaretCoords(b.slash + (b.rawLen || (1 + b.kind.length)));
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cmd-run-btn on-prefix' + (desktop ? '' : ' unavailable');
@@ -492,6 +503,28 @@
       frag.appendChild(btn);
     });
     chips.forEach((ch) => {
+      if (ch.type === 'weather' && ch.lineStart != null) {
+        const a = measureCaretCoords(ch.lineStart);
+        const c = measureCaretCoords(ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'weather-chip-mask';
+        mask.style.left = Math.max(0, Math.round(a.x - 2)) + 'px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.height = Math.max(22, Math.round(a.lh)) + 'px';
+        const spanW = (Math.abs(c.y - a.y) < 4 && c.x > a.x) ? Math.round(c.x - a.x + 14) : Math.max(160, width - Math.round(a.x));
+        mask.style.minWidth = Math.min(width, Math.max(120, spanW)) + 'px';
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'inline-chip weather-chip on-line' + (ch.bad ? ' bad' : '') + (ch.loading ? ' loading' : '');
+        el.dataset.type = 'weather';
+        el.dataset.lat = ch.lat; el.dataset.lon = ch.lon;
+        el.title = ch.title || '';
+        const shortPlace = ch.place ? ch.place.split(',')[0].trim() : '';
+        el.textContent = shortPlace ? (shortPlace + ' · ' + ch.text) : ch.text;
+        mask.appendChild(el);
+        frag.appendChild(mask);
+        return;
+      }
       const c = measureCaretCoords(ch.pos);
       const el = document.createElement('button');
       el.type = 'button';
@@ -514,15 +547,27 @@
       btn.style.left = Math.round(Math.max(0, Math.min(x + 10, width - w))) + 'px';
     });
   }
-  // First (nearly) opaque background behind the editor, so the ▶ button can hide the "/cmd" text
+  // First (nearly) opaque background behind the editor, so ▶ / /weather masks match the real canvas surface
   function opaqueBackdrop() {
+    const pane = document.getElementById('canvasPane') || (editorStage && editorStage.closest('.canvas-pane'));
+    const bgAttr = pane ? String(pane.getAttribute('data-bg') || '').toLowerCase() : '';
+    if (bgAttr === 'black') return '#000000';
+    if (bgAttr === 'white') return '#ffffff';
+    if (bgAttr === 'paper') return '#f6f0e4';
+    if (bgAttr === 'matrix') return '#050d08';
+    const inkM = textarea ? /rgba?\(([^)]+)\)/.exec(getComputedStyle(textarea).color || '') : null;
+    const inkParts = inkM ? inkM[1].split(/[,\s/]+/).filter(Boolean).map(Number) : null;
+    const inkIsLight = !!(inkParts && inkParts.length >= 3 && (0.299 * inkParts[0] + 0.587 * inkParts[1] + 0.114 * inkParts[2]) > 140);
     for (let el = editorStage; el && el !== document.documentElement; el = el.parentElement) {
       const m = /rgba?\(([^)]+)\)/.exec(getComputedStyle(el).backgroundColor || '');
       if (!m) continue;
       const p = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
-      if (p.length >= 3 && (p.length < 4 || p[3] >= 0.85)) return `rgb(${p[0]}, ${p[1]}, ${p[2]})`;
+      if (p.length >= 3 && (p.length < 4 || p[3] >= 0.85)) {
+        const bgIsLight = (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) > 140;
+        if (bgIsLight !== inkIsLight) return `rgb(${p[0]}, ${p[1]}, ${p[2]})`;
+      }
     }
-    return /light|paper|sepia/.test(document.documentElement.getAttribute('data-theme') || '') ? '#ffffff' : '#1e2430';
+    return inkIsLight ? '#0d1117' : '#ffffff';
   }
   function scheduleCommandButtons() {
     if (cmdRaf) cancelAnimationFrame(cmdRaf);
@@ -1009,7 +1054,8 @@
       const img = document.createElement('img');
       img.src = m.dataUrl || '';
       img.alt = m.name || 'photo';
-      img.onerror = () => {
+      let retryTried = false;
+      const showFallbackCard = () => {
         if (box.querySelector('.media-fallback-card')) return;
         img.style.display = 'none';
         const ext = String((m.name || '').split('.').pop() || 'IMG').toUpperCase().slice(0, 6);
@@ -1018,6 +1064,25 @@
         fb.style.cssText = 'width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:12px;box-sizing:border-box;background:var(--bg-elevated,rgba(30,34,41,0.85));color:var(--text-primary,#e8edf3);text-align:center;font-size:12px;';
         fb.innerHTML = `<span style="padding:3px 8px;border-radius:6px;background:var(--accent-soft,rgba(99,179,255,0.2));color:var(--accent,#63b3ff);font-weight:700;letter-spacing:0.06em;">${escA(ext)}</span><span style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.85;">${escA(m.name || 'image')}</span>`;
         box.insertBefore(fb, box.firstChild);
+      };
+      img.onerror = async () => {
+        if (!retryTried && m.dataUrl && m.dataUrl.indexOf(',') !== -1) {
+          retryTried = true;
+          try {
+            if (global.BN_BACKGROUNDS && typeof global.BN_BACKGROUNDS.resolveDisplayableImage === 'function') {
+              const fakeFile = { name: m.name || 'image.png', type: m.mimeType || '' };
+              const res = await global.BN_BACKGROUNDS.resolveDisplayableImage(fakeFile, m.dataUrl);
+              if (res && res.decoded && res.dataUrl && res.dataUrl !== m.dataUrl) {
+                m.dataUrl = res.dataUrl;
+                m.mimeType = res.mimeType || 'image/png';
+                img.src = res.dataUrl;
+                changed();
+                return;
+              }
+            }
+          } catch (_) {}
+        }
+        showFallbackCard();
       };
       box.appendChild(img);
 

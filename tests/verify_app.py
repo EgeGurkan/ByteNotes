@@ -191,7 +191,12 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 63" in gradle_text and 'versionName "3.7.20"' in gradle_text, "android/app/build.gradle must be versionCode 63 / 3.7.20")
+    assert_true("versionCode 64" in gradle_text and 'versionName "3.7.21"' in gradle_text, "android/app/build.gradle must be versionCode 64 / 3.7.21")
+    # v3.7.21 regressions: widget slash menu non-activating SetWindowPos + short weather place parity
+    nw_cs_21 = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
+    assert_true("SWP_NOACTIVATE | SWP_SHOWWINDOW" in nw_cs_21 and "HideNoActivate()" in nw_cs_21 and "MA_NOACTIVATE" in nw_cs_21, "WidgetSlashMenu must use non-activating SetWindowPos + WM_MOUSEACTIVATE")
+    assert_true('Split(\',\')[0].Trim()' in nw_cs_21, "Widget weather pill must shorten place name before first comma to match desktop")
+    assert_true("Math.Clamp(_slashStart" in nw_cs_21, "Widget slash menu must anchor at _slashStart (not TextLength)")
     # v3.7.20 regressions: widget RichTextBox stability, locked-note formatting, manual font size picker, distinct bg icon, Android image picker
     nw_cs_20 = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
     assert_true("_scanBox.Rtf = _editor.Rtf" in nw_cs_20 and "SizeInPoints / basePt" in nw_cs_20, "Widget ExtractRuns must scan off-screen _scanBox using SizeInPoints")
@@ -456,6 +461,18 @@ def run_tests() -> None:
     assert_true("auth/spreadsheets" not in scopes_block and "SHARE_SCOPE_EXTRA = 'https://www.googleapis.com/auth/spreadsheets'" in gs3, "Sheets scope must only be an opt-in extra for shared notes")
     assert_true("ANDROID_KEYSTORE_BASE64" in wf_yml and "keytool -genkey" not in wf_yml, "APK must be signed with the permanent key from secrets")
     assert_true("bytenotes2026" not in gradle_text, "no hard-coded keystore password in build.gradle")
+    csproj_txt = (ROOT / "desktop" / "ByteNotes.csproj").read_text(encoding="utf-8")
+    assert_true("<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>" in csproj_txt, "desktop/ByteNotes.csproj must embed WebView2Loader.dll in single-file publish")
+    assert_true("nsp-reset-hidden" in app_js3 and "showZoomHud" in app_js3 and "WEATHER_REFRESH_MS = 5 * 60000" in app_js3 and "renderNoteTimelines" in app_js3, "v3.7.21 UI/zoom/weather/timeline features missing")
+    assert_true("reg|registry" in ed_js and "weather-chip-mask" in ed_js and "zamançizelgesi" in ed_js, "v3.7.21 /reg, /weather mask, /timeline missing in editor.js")
+    assert_true("pendingRemoteDriveDeletes" in st_361 and "pendingRemoteDriveDeletes" in gs_grp_361, "Drive cleanup for deleted custom backgrounds missing")
+    assert_true("ExecuteNoteCommand" in main_cs and "ZoomFactorChanged" in main_cs, "desktop ExecuteNoteCommand / ZoomFactorChanged missing")
+    assert_true("RunWidgetCommand" in (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8"), "widget command runner missing")
+    for _exe_name in ("ByteNotes.exe", "ByteNotes-Dotnet.exe"):
+        _exe_path = ROOT / "desktop" / _exe_name
+        if _exe_path.exists():
+            _tail = _exe_path.read_bytes()[-131072:]
+            assert_true(b"\x02\x12WebView2Loader.dll" in _tail, f"desktop/{_exe_name} is missing bundled WebView2Loader.dll (single-file self-extract)")
     print(f"[verify] ALL v3.4.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 

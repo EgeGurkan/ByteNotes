@@ -39,29 +39,31 @@
   function sanitize(html) {
     const doc = new DOMParser().parseFromString('<body>' + String(html || '') + '</body>', 'text/html');
     const out = document.createElement('div');
-    const walk = (src, dst) => {
+    const walk = (src, dst, inh) => {
       src.childNodes.forEach((node) => {
         if (node.nodeType === 3) { dst.appendChild(document.createTextNode(node.nodeValue)); return; }
         if (node.nodeType !== 1) return;
         const tag = node.tagName.toUpperCase();
         if (DROP.has(tag) || tag.includes(':')) {
-          if (tag.includes(':') && !DROP.has(tag)) walk(node, dst); // Word's <o:p> etc.: keep the text
+          if (tag.includes(':') && !DROP.has(tag)) walk(node, dst, inh); // Word's <o:p> etc.: keep the text
           return;
         }
         const st = node.style || {};
         let mapped = TAG_MAP[tag] || (BLOCKISH.has(tag) ? 'div' : (tag === 'TD' || tag === 'TH' ? 'span' : ''));
         // Google Docs wraps everything in <b style="font-weight:normal">
         if (mapped === 'b' && /^(normal|[1-5]00)$/.test(String(st.fontWeight || '').trim())) mapped = 'span';
+        // Avoid redundant nested <b><b>, <i><i>, <u><u>, <s><s> from pasted HTML
+        if ((mapped === 'b' && inh.b) || (mapped === 'i' && inh.i) || (mapped === 'u' && inh.u) || (mapped === 's' && inh.s)) mapped = 'span';
         let el = mapped ? document.createElement(mapped) : null;
         let inner = el || dst;
         if (el) dst.appendChild(el);
         // Inline styles -> semantic wrappers / a minimal span style
         const fw = String(st.fontWeight || '').trim();
-        const wantBold = mapped !== 'b' && (fw === 'bold' || fw === 'bolder' || (/^\d+$/.test(fw) && Number(fw) >= 600));
-        const wantItalic = mapped !== 'i' && /italic|oblique/.test(String(st.fontStyle || ''));
+        const wantBold = !inh.b && mapped !== 'b' && (fw === 'bold' || fw === 'bolder' || (/^\d+$/.test(fw) && Number(fw) >= 600));
+        const wantItalic = !inh.i && mapped !== 'i' && /italic|oblique/.test(String(st.fontStyle || ''));
         const deco = String(st.textDecorationLine || st.textDecoration || '');
-        const wantU = mapped !== 'u' && /underline/.test(deco);
-        const wantS = mapped !== 's' && /line-through/.test(deco);
+        const wantU = !inh.u && mapped !== 'u' && /underline/.test(deco);
+        const wantS = !inh.s && mapped !== 's' && /line-through/.test(deco);
         const wantO = /overline/.test(deco);
         let em = parseFontSizeEm(st.fontSize);
         if (tag === 'FONT' && node.getAttribute('size')) { const fs = FONT_TAG_EM[Number(node.getAttribute('size'))]; if (fs && fs !== 1) em = fs; }
@@ -78,14 +80,70 @@
         [[wantBold, 'b'], [wantItalic, 'i'], [wantU, 'u'], [wantS, 's']].forEach(([on, t]) => {
           if (!on) return; const w = document.createElement(t); inner.appendChild(w); inner = w;
         });
-        if (mapped !== 'br') walk(node, inner);
+        const nextInh = { b: inh.b || mapped === 'b' || wantBold, i: inh.i || mapped === 'i' || wantItalic, u: inh.u || mapped === 'u' || wantU, s: inh.s || mapped === 's' || wantS };
+        if (mapped !== 'br') walk(node, inner, nextInh);
       });
     };
-    walk(doc.body, out);
+    walk(doc.body, out, { b: false, i: false, u: false, s: false });
     // Unwrap style-less spans, drop empty inline wrappers
     out.querySelectorAll('span').forEach((sp) => { if (!sp.getAttribute('style')) sp.replaceWith(...Array.from(sp.childNodes)); });
     out.querySelectorAll('b,i,u,s,span').forEach((x) => { if (!x.textContent && !x.querySelector('br')) x.remove(); });
     return out.innerHTML;
+  }
+
+  function normalizeInlineTags(root) {
+    if (!root) return;
+    // Normalize <strong> -> <b>, <em> -> <i>, <strike>/<del> -> <s> and unwrap nested duplicates (<b><b>)
+    const map = { STRONG: 'b', EM: 'i', STRIKE: 's', DEL: 's' };
+    Object.keys(map).forEach((oldTag) => {
+      root.querySelectorAll(oldTag.toLowerCase()).forEach((el) => {
+        const rep = document.createElement(map[oldTag]);
+        while (el.firstChild) rep.appendChild(el.firstChild);
+        el.replaceWith(rep);
+      });
+    });
+    ['b', 'i', 'u', 's'].forEach((tag) => {
+      let changed = true, guard = 0;
+      while (changed && guard++ < 8) {
+        changed = false;
+        root.querySelectorAll(tag + ' ' + tag).forEach((inner) => {
+          inner.replaceWith(...Array.from(inner.childNodes));
+          changed = true;
+        });
+      }
+    });
+    // Also strip inline font-weight:bold/700 on spans already inside <b>
+    root.querySelectorAll('b span[style*="font-weight"]').forEach((sp) => {
+      sp.style.fontWeight = '';
+      if (!sp.getAttribute('style')) sp.replaceWith(...Array.from(sp.childNodes));
+    });
+  }
+
+  function isSelectionEntirelyInTag(range, tagUpper) {
+    if (!range || range.collapsed || !el) return false;
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let sawText = false;
+    let n;
+    while ((n = w.nextNode())) {
+      if (!range.intersectsNode(n)) continue;
+      let start = 0, end = n.nodeValue.length;
+      if (n === range.startContainer) start = range.startOffset;
+      if (n === range.endContainer) end = range.endOffset;
+      const slice = n.nodeValue.slice(start, end);
+      if (!slice || !slice.trim()) continue;
+      sawText = true;
+      let p = n.parentNode, has = false;
+      while (p && p !== el) {
+        if (p.nodeType === 1) {
+          const tn = p.nodeName.toUpperCase();
+          if (tn === tagUpper || (tagUpper === 'B' && tn === 'STRONG') || (tagUpper === 'I' && tn === 'EM') || (tagUpper === 'S' && (tn === 'STRIKE' || tn === 'DEL'))) { has = true; break; }
+          if (tagUpper === 'B' && p.style && (p.style.fontWeight === 'bold' || p.style.fontWeight === 'bolder' || Number(p.style.fontWeight) >= 600)) { has = true; break; }
+        }
+        p = p.parentNode;
+      }
+      if (!has) return false;
+    }
+    return sawText;
   }
 
   // Pasted text never starts with empty lines: the paste begins with its first written line
@@ -579,7 +637,20 @@
       restoreRange();
     }
     try { document.execCommand('styleWithCSS', false, false); } catch (_) {}
-    if (cmd === 'bold' || cmd === 'italic' || cmd === 'underline' || cmd === 'strikeThrough') document.execCommand(cmd);
+    if (cmd === 'bold' || cmd === 'italic' || cmd === 'underline' || cmd === 'strikeThrough') {
+      const tagMap = { bold: 'B', italic: 'I', underline: 'U', strikeThrough: 'S' };
+      const tagUpper = tagMap[cmd];
+      const preRange = selectionInRich();
+      const wasAllOn = preRange ? isSelectionEntirelyInTag(preRange, tagUpper) : false;
+      document.execCommand(cmd);
+      // If pasted bold/italic/etc. had a leading/trailing non-bold whitespace or wrapper that made the first
+      // execCommand unify it to ON instead of turning it OFF, toggle once more BEFORE DOM normalization.
+      const midRange = selectionInRich();
+      if (wasAllOn && midRange && isSelectionEntirelyInTag(midRange, tagUpper)) {
+        document.execCommand(cmd);
+      }
+      normalizeInlineTags(el);
+    }
     else if (cmd === 'overline') toggleOverline();
     else if (cmd === 'larger') stepSize(1);
     else if (cmd === 'smaller') stepSize(-1);
@@ -612,7 +683,7 @@
     if (!html || !hasFormatting(html)) { insertPlain(); return; }
     choosePasteMode((mode) => {
       if (mode === 'plain') { insertPlain(); return; }
-      restoreRange(); document.execCommand('insertHTML', false, trimLeadHtml(sanitize(html))); emit();
+      restoreRange(); document.execCommand('insertHTML', false, trimLeadHtml(sanitize(html))); normalizeInlineTags(el); emit();
     });
   }
 
@@ -631,6 +702,7 @@
       textarea.focus(); textarea.setSelectionRange(s, en);
       if (m === 'plain') { if (typeof cb.insertPlain === 'function') cb.insertPlain(trimLeadText(text)); return; }
       convertFromTextarea(trimLeadHtml(sanitize(html)));
+      normalizeInlineTags(el);
       emit();
     });
     return true;

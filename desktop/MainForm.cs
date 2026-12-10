@@ -319,6 +319,11 @@ public sealed class MainForm : Form
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
         _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+        _webView.ZoomFactorChanged += (_, _) =>
+        {
+            var pct = (int)Math.Round(_webView.ZoomFactor * 100.0);
+            DispatchToWeb("zoomChanged", new { percent = pct });
+        };
         // Dropped text/links/files must never open a new WebView window or navigate the app away.
         _webView.CoreWebView2.NewWindowRequested += (_, args) =>
         {
@@ -467,10 +472,50 @@ public sealed class MainForm : Form
                 DispatchToWeb("openLocalFile", new { path = full, content = "", isBinary = true, contentBase64 = b64, archiveKey });
                 return;
             }
+            if (!IsSupportedTextLocalFile(full))
+            {
+                DispatchToWeb("unsupportedDrop", new { name = Path.GetFileName(full) });
+                return;
+            }
             var content = ReadTextSmartSync(full);
             DispatchToWeb("openLocalFile", new { path = full, content, isBinary = false, archiveKey });
         }
         catch { }
+    }
+
+    private static readonly HashSet<string> KnownBinaryExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".dll", ".msi", ".com", ".sys", ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz",
+        ".pdf", ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".wma", ".mp4", ".mkv", ".avi", ".mov",
+        ".webm", ".wmv", ".flv", ".iso", ".img", ".bin", ".dat", ".db", ".sqlite", ".sqlite3", ".psd",
+        ".ai", ".fig", ".sketch", ".ttf", ".otf", ".woff", ".woff2", ".apk", ".ipa", ".jar", ".class",
+        ".pyc", ".o", ".obj", ".lib", ".so", ".dylib", ".ico", ".bmp", ".jpg", ".jpeg", ".png", ".jxl",
+        ".heic", ".heif", ".webp", ".gif", ".tif", ".tiff", ".avif", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".epub"
+    };
+
+    private static bool IsSupportedTextLocalFile(string path)
+    {
+        try
+        {
+            var ext = Path.GetExtension(path);
+            if (!string.IsNullOrEmpty(ext) && KnownBinaryExts.Contains(ext)) return false;
+            var fi = new FileInfo(path);
+            if (fi.Length > 5 * 1024 * 1024) return false;
+            int n = (int)Math.Min(4096, fi.Length);
+            if (n == 0) return true;
+            var buf = new byte[n];
+            using (var fs = File.OpenRead(path)) n = fs.Read(buf, 0, n);
+            if (n >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) return true;
+            int bad = 0;
+            for (int i = 0; i < n; i++)
+            {
+                byte b = buf[i];
+                if (b == 0) return false;
+                if (b < 0x09 || (b > 0x0D && b < 0x20)) bad++;
+            }
+            return (double)bad / n < 0.08;
+        }
+        catch { return false; }
     }
 
     private static string LoadEmbeddedHtml()
@@ -695,6 +740,65 @@ public sealed class MainForm : Form
         {
             // Last resort: the shell's own "start" (built-in names such as ms-settings: aliases)
             Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" {line}") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = home });
+        }
+    }
+
+    internal static void ExecuteNoteCommand(string kind, string command, string tempDir)
+    {
+        kind = (kind ?? "").Trim().ToLowerInvariant();
+        command = (command ?? "").Replace("\r\n", "\n").Trim('\n', ' ', '\t');
+        if (string.IsNullOrWhiteSpace(command) || command.Length > 20000)
+            throw new InvalidOperationException("Empty command.");
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (kind == "ps1")
+        {
+            var script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" + command;
+            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoLogo -NoExit -ExecutionPolicy Bypass -EncodedCommand {encoded}") { UseShellExecute = true, WorkingDirectory = home });
+        }
+        else if (kind == "cmd" || kind == "bat")
+        {
+            if (command.Contains('\n') || kind == "bat")
+            {
+                Directory.CreateDirectory(tempDir);
+                var batPath = Path.Combine(tempDir, $"bn_cmd_{DateTime.Now:yyyyMMdd_HHmmss_fff}.cmd");
+                var body = "@chcp 65001 >nul\r\n" + command.Replace("\n", "\r\n") + "\r\n";
+                File.WriteAllText(batPath, body, new System.Text.UTF8Encoding(false));
+                Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{batPath}\"\"") { UseShellExecute = true, WorkingDirectory = home });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo("cmd.exe", $"/k chcp 65001 >nul & {command}") { UseShellExecute = true, WorkingDirectory = home });
+            }
+        }
+        else if (kind == "run")
+        {
+            var line = command.Split('\n')[0].Trim();
+            StartRunLine(line, home);
+        }
+        else if (kind == "reg" || kind == "registry")
+        {
+            if (command.Contains('\n') || command.StartsWith("Windows Registry Editor", StringComparison.OrdinalIgnoreCase) || command.StartsWith("REGEDIT4", StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.CreateDirectory(tempDir);
+                var regPath = Path.Combine(tempDir, $"bn_reg_{DateTime.Now:yyyyMMdd_HHmmss_fff}.reg");
+                var body = command.Replace("\n", "\r\n") + "\r\n";
+                File.WriteAllText(regPath, body, Encoding.Unicode);
+                Process.Start(new ProcessStartInfo("regedit.exe", $"\"{regPath}\"") { UseShellExecute = true, WorkingDirectory = tempDir });
+            }
+            else
+            {
+                var line = command.Split('\n')[0].Trim();
+                if (line.Length >= 2 && line[0] == '"' && line[^1] == '"') line = line.Substring(1, line.Length - 2).Trim();
+                var target = Environment.ExpandEnvironmentVariables(line);
+                if (!File.Exists(target)) throw new FileNotFoundException("Registry file not found: " + target);
+                var wd = Path.GetDirectoryName(Path.GetFullPath(target)) ?? home;
+                Process.Start(new ProcessStartInfo("regedit.exe", $"\"{target}\"") { UseShellExecute = true, WorkingDirectory = wd });
+            }
+        }
+        else
+        {
+            throw new InvalidOperationException("Unknown command type.");
         }
     }
 
@@ -1203,43 +1307,12 @@ public sealed class MainForm : Form
                 }
                 case "runCommand":
                 {
-                    // Note command lines (/cmd, /bat, /ps1, /run). The web side asks the user first.
+                    // Note command lines (/cmd, /bat, /ps1, /run, /reg, /registry). The web side asks the user first.
                     var kind = (payload.TryGetProperty("kind", out var kEl) ? kEl.GetString() : "")?.ToLowerInvariant() ?? "";
                     var command = payload.TryGetProperty("command", out var cEl) ? cEl.GetString() ?? "" : "";
-                    command = command.Replace("\r\n", "\n").Trim('\n', ' ', '\t');
-                    if (string.IsNullOrWhiteSpace(command) || command.Length > 20000) { SendBridgeReply(id, false, null, "Empty command."); break; }
-                    var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                     try
                     {
-                        if (kind == "ps1")
-                        {
-                            var script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n" + command;
-                            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
-                            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoLogo -NoExit -ExecutionPolicy Bypass -EncodedCommand {encoded}") { UseShellExecute = true, WorkingDirectory = home });
-                        }
-                        else if (kind == "cmd" || kind == "bat")
-                        {
-                            if (command.Contains('\n') || kind == "bat")
-                            {
-                                Directory.CreateDirectory(_tempDir);
-                                var batPath = Path.Combine(_tempDir, $"bn_cmd_{DateTime.Now:yyyyMMdd_HHmmss_fff}.cmd");
-                                var body = "@chcp 65001 >nul\r\n" + command.Replace("\n", "\r\n") + "\r\n";
-                                await File.WriteAllTextAsync(batPath, body, new System.Text.UTF8Encoding(false));
-                                Process.Start(new ProcessStartInfo("cmd.exe", $"/k \"\"{batPath}\"\"") { UseShellExecute = true, WorkingDirectory = home });
-                            }
-                            else
-                            {
-                                Process.Start(new ProcessStartInfo("cmd.exe", $"/k chcp 65001 >nul & {command}") { UseShellExecute = true, WorkingDirectory = home });
-                            }
-                        }
-                        else if (kind == "run")
-                        {
-                            // Like Start > Run: a full path to an .exe (spaces and quotes allowed, arguments after it),
-                            // a folder, a document, a program on PATH, a URL or ms-settings:
-                            var line = command.Split('\n')[0].Trim();
-                            StartRunLine(line, home);
-                        }
-                        else { SendBridgeReply(id, false, null, "Unknown command type."); break; }
+                        ExecuteNoteCommand(kind, command, _tempDir);
                         SendBridgeReply(id, true, new { ok = true });
                     }
                     catch (Exception runEx) { SendBridgeReply(id, false, null, runEx.Message); }

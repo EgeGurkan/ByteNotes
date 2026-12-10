@@ -1366,6 +1366,37 @@
     cloudNotes.forEach((n) => { nextStamps[n.id] = n.updatedAt || ''; });
     state.google.syncedNoteStamps = { sheet: spreadsheetId, ids: nextStamps };
 
+    // 4b. Delete orphaned custom backgrounds / cleared-version media & attachments from Google Drive
+    if (Array.isArray(state.pendingRemoteDriveDeletes) && state.pendingRemoteDriveDeletes.length > 0) {
+      const stillUsed = new Set();
+      const mark = (id) => { const s = String(id || '').trim(); if (s) stillUsed.add(s); };
+      state.notes.forEach((n) => {
+        if (!n) return;
+        mark(n.customBgDriveId);
+        if (Array.isArray(n.media)) n.media.forEach((m) => mark(m && m.driveFileId));
+        if (Array.isArray(n.attachments)) n.attachments.forEach((a) => mark(a && a.driveFileId));
+        if (Array.isArray(n.versions)) n.versions.forEach((v) => {
+          if (v && Array.isArray(v.media)) v.media.forEach((m) => mark(m && m.driveFileId));
+          if (v && Array.isArray(v.attachments)) v.attachments.forEach((a) => mark(a && a.driveFileId));
+        });
+      });
+      const gId = state.settings && state.settings.globalStyle && state.settings.globalStyle.customBgDriveId;
+      mark(gId);
+      const remaining = [];
+      for (const fid of state.pendingRemoteDriveDeletes) {
+        const cleanId = String(fid || '').trim();
+        if (!cleanId || stillUsed.has(cleanId)) continue;
+        try {
+          await apiRequest(`${apiHost()}/drive/v3/files/${encodeURIComponent(cleanId)}`, { method: 'DELETE' });
+        } catch (delErr) {
+          const msg = String((delErr && delErr.message) || delErr || '');
+          // 404 means already deleted on Drive; keep only transient errors for retry
+          if (!/\b404\b|not\s*found/i.test(msg)) remaining.push(cleanId);
+        }
+      }
+      state.pendingRemoteDriveDeletes = remaining;
+    }
+
     // 5. Pull/Push Settings tab (skip Settings PUT when unchanged or older)
     let settingsPulled = false;
     try {

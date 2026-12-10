@@ -84,7 +84,10 @@
       color: t('widgetColor'), defaultColor: t('widgetDefaultColor'),
       bgPaper: t('bgPaper'), bgWhite: t('bgWhite'), bgAcrylic: t('bgAcrylic'), bgBlack: t('bgBlack'),
       bgSeasonal: t('bgSeasonal'), bgMatrix: t('bgMatrix'), bgCustom: t('bgCustom'), bgColor: t('bgColor'),
-      lineNumbers: t('showLineNumbersLabel'), lineRuleOff: t('lineRuleOff'), lineRuleLine: t('lineRuleLine'), lineRuleDots: t('lineRuleDots')
+      lineNumbers: t('showLineNumbersLabel'), lineRuleOff: t('lineRuleOff'), lineRuleLine: t('lineRuleLine'), lineRuleDots: t('lineRuleDots'),
+      cmdRunTitle: t('cmdRunTitle'), cmdRunBtn: t('cmdRunBtn'), cancel: t('cancel'),
+      tlDaysLeft: t('tlDaysLeft'), tlLastDay: t('tlLastDay'), tlToday: t('tlToday'), tlOverdue: t('tlOverdue'), tlUpcoming: t('tlUpcoming'),
+      lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
     };
   }
 
@@ -154,6 +157,35 @@
           attachments.push({ name: String(m.name || 'image'), kind: 'media' });
         });
       }
+      // Active reminders (both note-local /remind and calendar reminders linked to this note)
+      const reminders = [];
+      const langCode = (global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr') ? 'tr-TR' : 'en-US';
+      const nowMs = Date.now();
+      const fmtWhen = (iso) => {
+        const d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso || '');
+        try { return new Intl.DateTimeFormat(langCode, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d); }
+        catch (_) { return d.toLocaleString(); }
+      };
+      if (Array.isArray(n.reminders)) {
+        n.reminders.forEach((r) => {
+          if (!r || r.active === false) return;
+          const ms = new Date(r.at).getTime();
+          const urgent = !isNaN(ms) && (ms - nowMs) <= 86400000;
+          reminders.push({ text: String(r.text || ''), when: fmtWhen(r.at), urgent });
+        });
+      }
+      if (global.BN_STORAGE && typeof global.BN_STORAGE.getCalendarItems === 'function') {
+        const calItems = global.BN_STORAGE.getCalendarItems().filter((x) => x && x.noteId === n.id && x.active !== false);
+        calItems.forEach((c) => {
+          const next = (global.BN_CALENDAR && typeof global.BN_CALENDAR.nextOccurrence === 'function') ? global.BN_CALENDAR.nextOccurrence(c) : null;
+          const whenDate = next || (c.date ? new Date(c.date + 'T' + (c.time || '09:00')) : null);
+          const ms = whenDate && !isNaN(whenDate.getTime()) ? whenDate.getTime() : NaN;
+          const urgent = !isNaN(ms) && (ms - nowMs) <= 86400000;
+          const whenStr = whenDate && !isNaN(whenDate.getTime()) ? fmtWhen(whenDate.toISOString()) : String(c.date || '');
+          reminders.push({ text: String(c.title || ''), when: whenStr, urgent });
+        });
+      }
       const noteCustomBgB64 = (n.customBgDataUrl && global.BN_BACKGROUNDS)
         ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(n.customBgDataUrl, () => syncNow(true))
         : '';
@@ -173,7 +205,7 @@
         color: tintHex(n.color),
         fontFamilies: families,
         fontScale: Math.round(fontScale * 1000) / 1000
-      }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {});
+      }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {}, reminders.length ? { reminders } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
   }

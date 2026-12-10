@@ -61,6 +61,7 @@
       notesCollapsed: false,
       compareJobs: [],
       pendingRemoteDeletes: [],
+      pendingRemoteDriveDeletes: [],
       groups: defaultGroups(),
       settings: {
         language: detectDefaultLanguage(),
@@ -218,6 +219,7 @@
       merged.settings.defaultGroupNameV1 = true;
     }
     merged.pendingRemoteDeletes = Array.isArray(loaded.pendingRemoteDeletes) ? loaded.pendingRemoteDeletes : [];
+    merged.pendingRemoteDriveDeletes = Array.isArray(loaded.pendingRemoteDriveDeletes) ? loaded.pendingRemoteDriveDeletes : [];
     merged.compareJobs = Array.isArray(loaded.compareJobs) ? loaded.compareJobs : [];
     if (!merged.compareIcon || typeof merged.compareIcon !== 'string') merged.compareIcon = 'svg:compare';
     if (!merged.notesIcon || typeof merged.notesIcon !== 'string') merged.notesIcon = 'svg:folder';
@@ -1006,12 +1008,75 @@
       persist();
     }
   }
+  function queueRemoteDriveDelete(driveFileId) {
+    const fid = String(driveFileId || '').trim();
+    if (!fid) return;
+    if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
+    if (!state.pendingRemoteDriveDeletes.includes(fid)) {
+      state.pendingRemoteDriveDeletes.push(fid);
+      notifyCloudDirty();
+      persist();
+    }
+  }
+  function countPreviousVersions() {
+    let total = 0;
+    (state.notes || []).forEach((n) => { if (n && Array.isArray(n.versions)) total += n.versions.length; });
+    return total;
+  }
+  function clearAllPreviousVersions() {
+    if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
+    const candidateIds = new Set();
+    let cleared = 0;
+    (state.notes || []).forEach((n) => {
+      if (!n || !Array.isArray(n.versions) || !n.versions.length) return;
+      n.versions.forEach((v) => {
+        cleared++;
+        if (v && Array.isArray(v.media)) v.media.forEach((m) => { if (m && m.driveFileId) candidateIds.add(String(m.driveFileId).trim()); });
+        if (v && Array.isArray(v.attachments)) v.attachments.forEach((a) => { if (a && a.driveFileId) candidateIds.add(String(a.driveFileId).trim()); });
+      });
+      n.versions = [];
+    });
+    const stillUsed = new Set();
+    (state.notes || []).forEach((n) => {
+      if (!n) return;
+      if (n.customBgDriveId) stillUsed.add(String(n.customBgDriveId).trim());
+      if (Array.isArray(n.media)) n.media.forEach((m) => { if (m && m.driveFileId) stillUsed.add(String(m.driveFileId).trim()); });
+      if (Array.isArray(n.attachments)) n.attachments.forEach((a) => { if (a && a.driveFileId) stillUsed.add(String(a.driveFileId).trim()); });
+    });
+    const gId = state.settings && state.settings.globalStyle && state.settings.globalStyle.customBgDriveId;
+    if (gId) stillUsed.add(String(gId).trim());
+    let queuedFiles = 0;
+    candidateIds.forEach((fid) => {
+      if (fid && !stillUsed.has(fid) && !state.pendingRemoteDriveDeletes.includes(fid)) {
+        state.pendingRemoteDriveDeletes.push(fid);
+        queuedFiles++;
+      }
+    });
+    if (cleared > 0 || queuedFiles > 0) {
+      notifyCloudDirty();
+      persist();
+    }
+    return { cleared, queuedFiles };
+  }
+  function queueNoteDriveFilesForDelete(n) {
+    if (!n || n.isLocalOnly || n.isCompare) return;
+    if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
+    const push = (id) => { const s = String(id || '').trim(); if (s && !state.pendingRemoteDriveDeletes.includes(s)) state.pendingRemoteDriveDeletes.push(s); };
+    push(n.customBgDriveId);
+    if (Array.isArray(n.media)) n.media.forEach((m) => push(m && m.driveFileId));
+    if (Array.isArray(n.attachments)) n.attachments.forEach((a) => push(a && a.driveFileId));
+    if (Array.isArray(n.versions)) n.versions.forEach((v) => {
+      if (v && Array.isArray(v.media)) v.media.forEach((m) => push(m && m.driveFileId));
+      if (v && Array.isArray(v.attachments)) v.attachments.forEach((a) => push(a && a.driveFileId));
+    });
+  }
   function deleteNoteForever(id) {
     const n = getNoteById(id);
     if (n && !n.deleted) fileNoteReleased(n, { noSave: true });
     if (n && !n.isLocalOnly && !n.isCompare) {
       if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
       if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+      queueNoteDriveFilesForDelete(n);
       notifyCloudDirty();
     }
     state.notes = state.notes.filter((x) => x.id !== id);
@@ -1019,10 +1084,12 @@
   }
   function emptyTrash() {
     if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
+    if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
     let hadCloud = false;
     state.notes.forEach((n) => {
       if (n && n.deleted && !n.isLocalOnly && !n.isCompare) {
         if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+        queueNoteDriveFilesForDelete(n);
         hadCloud = true;
       }
     });
@@ -1256,7 +1323,7 @@
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
     createNote, updateNote, duplicateNote, VERSION_MAX, addNoteVersion, commitNoteSessions, mergeNoteVersions, getNoteVersions, restoreNoteVersion, snapshotOfNote, cleanVersions,
 moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
-    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, onFileNoteReleased,
+    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, calendarOccurrences,

@@ -486,10 +486,12 @@
           if (customBgTargetScope === 'note') {
             const target = (customBgTargetNoteId && global.BN_STORAGE.getNoteById(customBgTargetNoteId)) || global.BN_STORAGE.getActiveNote();
             if (target) {
+              if (target.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(target.customBgDriveId);
               global.BN_STORAGE.updateNote(target.id, { bgStyle: 'custom', customBgDataUrl: dataUrl, customBgDriveId: '', customBgMime: bgMime }, { forceChange: true });
               scheduleEditSync();
             }
           } else {
+            if (state.settings.globalStyle.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(state.settings.globalStyle.customBgDriveId);
             state.settings.globalStyle.customBgDataUrl = dataUrl;
             state.settings.globalStyle.customBgDriveId = '';
             state.settings.globalStyle.customBgMime = bgMime;
@@ -592,6 +594,8 @@
 
   function bindHostEvents() {
     global.BN_BRIDGE.onHostEvent('trayNewNote', () => createAndOpenNewNote());
+    global.BN_BRIDGE.onHostEvent('unsupportedDrop', (p) => { showUnsupportedDropPopup(p && p.name ? [p.name] : []); });
+    global.BN_BRIDGE.onHostEvent('zoomChanged', (p) => { if (p && typeof p.percent === 'number') showZoomHud(p.percent); });
     global.BN_BRIDGE.onHostEvent('traySyncNow', () => runFullSync(true));
     global.BN_BRIDGE.onHostEvent('trayOpenSettings', () => openSettingsModal('appearance'));
     // Real app exit (Desktop): flush pending unsaved edits to Google Drive before the host deletes the volatile sync cache
@@ -1047,6 +1051,58 @@
     return note;
   }
 
+  const TEXT_NOTE_EXTS = new Set([
+    '.txt', '.md', '.markdown', '.json', '.jsonl', '.xml', '.html', '.htm', '.css', '.scss', '.less',
+    '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.cs', '.java', '.kt', '.go', '.rs', '.c',
+    '.cpp', '.h', '.hpp', '.php', '.rb', '.swift', '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
+    '.reg', '.ini', '.cfg', '.conf', '.yaml', '.yml', '.toml', '.log', '.sql', '.env', '.gitignore',
+    '.editorconfig', '.properties', '.gradle', '.cmake', '.tex', '.srt', '.vtt', '.svg', '.rtf', '.nfo', '.cue'
+  ]);
+  const BINARY_UNSUPPORTED_EXTS = new Set([
+    '.exe', '.dll', '.msi', '.com', '.sys', '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz',
+    '.pdf', '.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aac', '.wma', '.mp4', '.mkv', '.avi', '.mov',
+    '.webm', '.wmv', '.flv', '.iso', '.img', '.bin', '.dat', '.db', '.sqlite', '.sqlite3', '.psd',
+    '.ai', '.fig', '.sketch', '.ttf', '.otf', '.woff', '.woff2', '.apk', '.ipa', '.jar', '.class',
+    '.pyc', '.o', '.obj', '.lib', '.so', '.dylib', '.ico', '.bmp', '.jpg', '.jpeg', '.png', '.jxl',
+    '.heic', '.heif', '.webp', '.gif', '.tif', '.tiff', '.avif', '.pptx', '.ppt', '.odt', '.ods', '.odp', '.epub'
+  ]);
+
+  async function isSupportedNoteFile(file) {
+    if (!file) return false;
+    const ext = getFileExtLower(file.name);
+    if (OFFICE_EXTS.includes(ext)) return true;
+    if (TEXT_NOTE_EXTS.has(ext)) return true;
+    if (ext && BINARY_UNSUPPORTED_EXTS.has(ext)) return false;
+    if (file.size > 5 * 1024 * 1024) return false;
+    try {
+      const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+      if (head.length === 0) return true;
+      // UTF-16 BOM is valid text
+      if ((head[0] === 0xFF && head[1] === 0xFE) || (head[0] === 0xFE && head[1] === 0xFF)) return true;
+      let bad = 0;
+      for (let i = 0; i < head.length; i++) {
+        const b = head[i];
+        if (b === 0) return false; // NUL byte -> binary file
+        if (b < 0x09 || (b > 0x0D && b < 0x20)) bad++;
+      }
+      return (bad / head.length) < 0.08;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function showUnsupportedDropPopup(names) {
+    const esc = global.BN_SEARCH.escapeHtml;
+    const listHtml = Array.isArray(names) && names.length
+      ? `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--bg-elevated,rgba(255,255,255,0.04));border:1px solid var(--border-subtle);font-family:var(--font-mono);font-size:12px;color:var(--text-secondary);word-break:break-all;">${names.map((n) => esc(n)).join('<br>')}</div>`
+      : '';
+    $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3>${esc(t('unsupportedDropTitle'))}</h3><button type="button" class="icon-btn" id="btnCloseUnsupDrop" aria-label="${esc(t('close'))}">✕</button></div><div class="modal-body"><p style="margin:0;line-height:1.5;color:var(--text-primary);">${esc(t('unsupportedDropMsg'))}</p>${listHtml}</div><div class="modal-footer"><button type="button" class="primary-btn" id="btnOkUnsupDrop">${esc(t('close'))}</button></div></div>`;
+    const close = () => closeModal('confirmModal');
+    $('btnCloseUnsupDrop').addEventListener('click', close);
+    $('btnOkUnsupDrop').addEventListener('click', close);
+    openModal('confirmModal');
+  }
+
   async function handleExternalDrop(cap, where) {
     try {
       const BN_CMP = global.BN_COMPARE;
@@ -1066,9 +1122,31 @@
       if (!files.length) return;
       const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
       const images = files.filter((x) => isImg(x.file));
-      if (images.length === files.length && where === 'editor') { handlePhotosAdded(images.map((x) => x.file)); return; }
-      if (files.length === 2) { await handleTwoFilesDropped(files); return; }
-      for (const fi of files) await openDroppedFileAsNote(fi);
+      if (where === 'editor') {
+        const activeNote = global.BN_STORAGE.getActiveNote();
+        if (activeNote && !activeNote.deleted && !global.BN_STORAGE.getActiveCompareJob()) {
+          if (images.length === files.length) {
+            handlePhotosAdded(images.map((x) => x.file));
+            return;
+          }
+          // Non-image (or mixed) files dropped inside a note -> always attach to the active note
+          handleAttachmentsAdded(files.map((x) => x.file));
+          showMiniPopup(t('appName'), t('attachedToNote'), 'info');
+          return;
+        }
+      }
+      // Dropped on sidebar (or outside an active note): check supported note formats first so unsupported/binary files never freeze the app
+      const supported = [], unsupported = [];
+      for (const fi of files) {
+        if (await isSupportedNoteFile(fi.file)) supported.push(fi);
+        else unsupported.push(fi);
+      }
+      if (unsupported.length) {
+        showUnsupportedDropPopup(unsupported.map((x) => (x.file && x.file.name) || 'file'));
+      }
+      if (!supported.length) return;
+      if (supported.length === 2 && !unsupported.length) { await handleTwoFilesDropped(supported); return; }
+      for (const fi of supported) await openDroppedFileAsNote(fi);
     } catch (err) {
       console.warn('Drop failed:', err);
     }
@@ -1113,13 +1191,18 @@
       });
     }
     // Anywhere else: never let the browser / WebView open or navigate to dropped content
-    document.addEventListener('dragover', (ev) => { if (!isEditableTarget(ev.target)) ev.preventDefault(); });
+    document.addEventListener('dragover', (ev) => {
+      if ((ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files')) || !isEditableTarget(ev.target)) ev.preventDefault();
+    });
     document.addEventListener('drop', (ev) => {
+      if (ev.defaultPrevented) return;
       if (isEditableTarget(ev.target) && !(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length)) return;
       ev.preventDefault();
       if (isInternalDrag()) return;
       const cap = global.BN_COMPARE.captureDrop(ev);
-      if (global.BN_COMPARE.hasDroppedFiles(cap)) handleExternalDrop(cap, 'document');
+      if (!global.BN_COMPARE.hasDroppedFiles(cap)) return;
+      const inNoteArea = !!(ev.target && ev.target.closest && ev.target.closest('#canvasPane, .canvas-pane, #editorStage, #noteAttachmentsBar, #noteTitleInput, #richEditor'));
+      handleExternalDrop(cap, inNoteArea ? 'editor' : 'sidebar');
     });
     // Paste while no note text field is focused -> new note
     document.addEventListener('paste', (ev) => {
@@ -2601,7 +2684,7 @@
     try { noAsk = global.localStorage.getItem(CMD_NOASK_KEY) === '1'; } catch (_) {}
     if (noAsk) { go(); return; }
     const esc = global.BN_SEARCH.escapeHtml;
-    const where = t(cmd.kind === 'ps1' ? 'cmdWherePs' : cmd.kind === 'run' ? 'cmdWhereRun' : 'cmdWhereCmd');
+    const where = t(cmd.kind === 'ps1' ? 'cmdWherePs' : cmd.kind === 'run' ? 'cmdWhereRun' : cmd.kind === 'reg' ? 'cmdWhereReg' : 'cmdWhereCmd');
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">▶ ${esc(t('cmdConfirmTitle'))}</h3><button type="button" class="icon-btn" id="btnCmdClose">✕</button></div>` +
       `<div class="modal-body"><p style="margin:0 0 8px;font-size:13px;">${esc(t('cmdConfirmBody', { where }))}</p>` +
       `<pre class="cmd-preview">${esc(cmd.command)}</pre>` +
@@ -2663,8 +2746,37 @@
   }
 
   // ------------------------------------------------------------------------
+  // Center Zoom HUD (Ctrl + scroll wheel / Ctrl + +/-/0)
+  // ------------------------------------------------------------------------
+  let zoomHudTimer = 0;
+  let browserBaseDpr = window.devicePixelRatio || 1;
+  function showZoomHud(percent) {
+    const hud = $('zoomHud');
+    if (!hud) return;
+    const pct = Math.max(25, Math.min(500, Math.round(Number(percent) || 100)));
+    hud.textContent = pct + '%';
+    hud.classList.toggle('at-100', pct === 100);
+    hud.classList.add('open');
+    if (zoomHudTimer) clearTimeout(zoomHudTimer);
+    zoomHudTimer = setTimeout(() => { hud.classList.remove('open'); zoomHudTimer = 0; }, 1150);
+  }
+  if (!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop)) {
+    let lastBrowserPct = 100;
+    const checkBrowserZoom = () => {
+      const ratio = (window.devicePixelRatio || 1) / (browserBaseDpr || 1);
+      const vvScale = (window.visualViewport && window.visualViewport.scale) ? window.visualViewport.scale : 1;
+      const pct = Math.round(ratio * vvScale * 100);
+      if (pct !== lastBrowserPct) { lastBrowserPct = pct; showZoomHud(pct); }
+    };
+    window.addEventListener('wheel', (e) => { if (e.ctrlKey) setTimeout(checkBrowserZoom, 60); }, { passive: true });
+    window.addEventListener('resize', checkBrowserZoom);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', checkBrowserZoom);
+  }
+
+  // ------------------------------------------------------------------------
   // Inline chips: /calc result (click copies) and /weather live conditions (Open-Meteo, no key)
   // ------------------------------------------------------------------------
+  const WEATHER_REFRESH_MS = 5 * 60000;
   const weatherCache = new Map(); // "lat,lon" -> { data, at, loading, error, stale }
   const WX_CODES = [[[0], '☀️', 'wxClear'], [[1], '🌤️', 'wxMainlyClear'], [[2], '⛅', 'wxPartly'], [[3], '☁️', 'wxOvercast'],
     [[45, 48], '🌫️', 'wxFog'], [[51, 53, 55], '🌦️', 'wxDrizzle'], [[56, 57, 66, 67], '🧊', 'wxFreezing'], [[61, 63, 65], '🌧️', 'wxRain'],
@@ -2698,7 +2810,7 @@
   function weatherChip(lat, lon) {
     const key = weatherKey(lat, lon);
     const e = weatherCache.get(key);
-    if (!e || (!e.loading && (e.stale || Date.now() - (e.at || 0) > 30 * 60000))) fetchWeather(key, lat, lon);
+    if (!e || (!e.loading && (e.stale || Date.now() - (e.at || 0) > WEATHER_REFRESH_MS))) fetchWeather(key, lat, lon);
     const cur = weatherCache.get(key);
     if (!cur.data) {
       if (cur.error && !cur.loading) return { text: '⚠ ' + t('weatherError'), error: true, title: t('weatherRefreshHint') };
@@ -2715,6 +2827,129 @@
   }
   // Entering a note refreshes its weather lines (cached values stay visible until the new data arrives)
   function markWeatherStale() { weatherCache.forEach((e) => { if (Date.now() - (e.at || 0) > 60000) e.stale = true; }); }
+  // Auto-refresh /weather chips in the open note every 5 minutes
+  setInterval(() => {
+    const note = global.BN_STORAGE && global.BN_STORAGE.getActiveNote ? global.BN_STORAGE.getActiveNote() : null;
+    if (!note || isNoteLocked(note)) return;
+    const txt = String(note.content || '');
+    const re = /^[ \t]*\/weather[ \t]+.+?[ \t]+@(-?\d{1,3}(?:\.\d+)?),[ \t]*(-?\d{1,3}(?:\.\d+)?)[ \t]*$/gim;
+    let m, hit = false;
+    while ((m = re.exec(txt)) !== null) {
+      const lat = Number(m[1]), lon = Number(m[2]);
+      if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+        fetchWeather(weatherKey(lat, lon), lat, lon);
+        hit = true;
+      }
+    }
+    if (hit && global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }, WEATHER_REFRESH_MS);
+
+  // ------------------------------------------------------------------------
+  // /timeline & /zamançizelgesi: live progress bars with day-by-day dot,
+  // approaching-deadline reddening, and last-1-day gentle tremble
+  // ------------------------------------------------------------------------
+  const TIMELINE_LINE_RE = /^[ \t]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t]+(.+)$/i;
+  const TIMELINE_ITEM_RE = /\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/g;
+  function parseTimelineDate(str) {
+    const s = String(str || '').trim();
+    let m = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(s);
+    if (m) {
+      const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return new Date(y, mo - 1, d);
+    }
+    m = /^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$/.exec(s);
+    if (m) {
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return new Date(y, mo - 1, d);
+    }
+    return null;
+  }
+  function parseTimelines(text) {
+    const lines = String(text || '').replace(/\r/g, '').split('\n');
+    const groups = [];
+    let fence = false;
+    for (let i = 0; i < lines.length && groups.length < 20; i++) {
+      if (/^\s*(```|~~~)/.test(lines[i])) { fence = !fence; continue; }
+      if (fence) continue;
+      const lm = TIMELINE_LINE_RE.exec(lines[i]);
+      if (!lm) continue;
+      const items = [];
+      TIMELINE_ITEM_RE.lastIndex = 0;
+      let im;
+      while ((im = TIMELINE_ITEM_RE.exec(lm[1])) !== null && items.length < 20) {
+        const start = parseTimelineDate(im[2]);
+        const end = parseTimelineDate(im[3]);
+        if (!start || !end) continue;
+        items.push({ label: im[1].trim(), startStr: im[2].trim(), endStr: im[3].trim(), start, end });
+      }
+      if (items.length) groups.push(items);
+    }
+    return groups;
+  }
+  function renderNoteTimelines(textOverride) {
+    const bar = $('noteTimelinesBar');
+    if (!bar) return;
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note) { bar.textContent = ''; return; }
+    let text = textOverride;
+    if (text == null) {
+      if (isNoteLocked(note)) {
+        const pl = NL() && NL().getPlain(note);
+        text = pl ? (pl.c || '') : '';
+      } else {
+        text = note.content || '';
+      }
+    }
+    const groups = parseTimelines(text);
+    if (!groups.length) { bar.textContent = ''; return; }
+    const esc = global.BN_SEARCH.escapeHtml;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const DAY_MS = 86400000;
+    bar.innerHTML = groups.map((items) => {
+      const rows = items.map((it) => {
+        const sMs = it.start.getTime(), eMs = it.end.getTime();
+        const span = Math.max(DAY_MS, eMs - sMs);
+        const pct = Math.max(0, Math.min(100, ((today - sMs) / span) * 100));
+        const daysLeft = Math.ceil((eMs - today) / DAY_MS);
+        const daysUntilStart = Math.ceil((sMs - today) / DAY_MS);
+        let statusText;
+        if (daysUntilStart > 0) statusText = t('tlUpcoming', { n: daysUntilStart });
+        else if (daysLeft < 0) statusText = t('tlOverdue');
+        else if (daysLeft === 0) statusText = t('tlToday');
+        else if (daysLeft === 1) statusText = t('tlLastDay');
+        else statusText = t('tlDaysLeft', { n: daysLeft });
+
+        // Color progression: turns orange/red as deadline approaches; last 1 day trembles gently
+        let color = 'var(--accent, #3b82f6)';
+        let cls = 'bn-tl-row';
+        let redBg = 0;
+        if (daysLeft <= 1 && daysUntilStart <= 0) {
+          color = '#ef4444';
+          cls += ' tl-urgent';
+        } else if (daysLeft <= 3 && daysUntilStart <= 0) {
+          color = '#ef4444';
+          cls += ' tl-warn';
+          redBg = 13;
+        } else if (daysLeft <= 7 && daysUntilStart <= 0) {
+          color = '#f97316';
+          cls += ' tl-warn';
+          redBg = 8;
+        } else if (pct >= 80 && daysLeft <= 14 && daysUntilStart <= 0) {
+          color = '#f59e0b';
+          cls += ' tl-warn';
+          redBg = 5;
+        }
+        return `<div class="${cls}" style="--tl-color:${color};--tl-red-bg:${redBg}%;">` +
+          `<div class="bn-tl-head"><span class="bn-tl-label">${esc(it.label)}</span><span class="bn-tl-status">${esc(statusText)}</span></div>` +
+          `<div class="bn-tl-track-wrap"><div class="bn-tl-track"><div class="bn-tl-fill" style="width:${pct.toFixed(2)}%;"></div><div class="bn-tl-dot" style="left:${pct.toFixed(2)}%;"></div></div></div>` +
+          `<div class="bn-tl-dates"><span>${esc(it.startStr)}</span><span>${esc(it.endStr)}</span></div>` +
+          `</div>`;
+      }).join('');
+      return `<div class="bn-timeline-card">${rows}</div>`;
+    }).join('');
+  }
+  setInterval(() => { if ($('noteTimelinesBar') && $('noteTimelinesBar').childElementCount > 0) renderNoteTimelines(); }, 60000);
   function handleInlineChip(chip) {
     if (!chip) return;
     if (chip.type === 'calc') {
@@ -2932,7 +3167,7 @@
       } else {
         global.BN_EDITOR.loadValue(note && !locked ? (note.content || '') : '', locked ? '' : searchQuery, note);
       }
-      applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); renderAttachmentsBar(); renderRemindersBar(); renderNoteGrid();
+      applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); renderAttachmentsBar(); renderRemindersBar(); renderNoteTimelines(); renderNoteGrid();
       applyNoteProtectionUi(note);
     };
     if (animate && !document.body.classList.contains('anim-off')) {
@@ -3142,10 +3377,12 @@
   // ------------------------------------------------------------------------
   function handleAttachmentsAdded(files) {
     const note = global.BN_STORAGE.getActiveNote(); if (!note || editBlocked(note)) return;
+    const noteId = note.id;
     files.forEach((file) => {
       const reader = new FileReader();
       reader.onload = () => {
-        const cur = Array.isArray(note.attachments) ? note.attachments : [];
+        const fresh = global.BN_STORAGE.getNoteById(noteId) || note;
+        const cur = Array.isArray(fresh.attachments) ? fresh.attachments : [];
         const nextAtts = cur.concat([{
           id: global.BN_STORAGE.uid(),
           name: file.name || 'attachment',
@@ -3154,7 +3391,7 @@
           dataUrl: String(reader.result || ''),
           driveFileId: ''
         }]);
-        global.BN_STORAGE.updateNote(note.id, { attachments: nextAtts });
+        global.BN_STORAGE.updateNote(noteId, { attachments: nextAtts });
         renderAttachmentsBar();
         scheduleEditSync();
       };
@@ -3694,6 +3931,7 @@
       if (next.c === cur.c && next.h === cur.h && next.f === cur.f) return;
       NL().setPlain(note.id, next);
       updateCanvasDates();
+      renderNoteTimelines(newValue);
       scheduleLockedSeal(note.id);
       return;
     }
@@ -3703,6 +3941,7 @@
       patch.richFor = richHtml ? global.BN_RICH.fingerprint(newValue) : '';
     }
     if (newValue === (note.content || '') && (richHtml === undefined || (patch.richHtml === (note.richHtml || null) && patch.richFor === (note.richFor || '')))) return;
+    renderNoteTimelines(newValue);
     global.BN_STORAGE.updateNote(note.id, patch);
     updateCanvasDates();
     saveLocalFileSmart(note, true);
@@ -3772,8 +4011,8 @@
 
     pop.innerHTML =
       `<div class="nsp-head"><span class="nsp-title">🎨 ${t('noteStyleTitle')}</span>` +
-      `<div style="display:flex;align-items:center;gap:4px;">` +
-      (hasOverrides ? `<button type="button" class="bn-btn sm" id="nspResetBtn">${t('resetToGlobal')}</button>` : '') +
+      `<div class="nsp-head-actions">` +
+      `<button type="button" class="bn-btn sm${hasOverrides ? '' : ' nsp-reset-hidden'}" id="nspResetBtn"${hasOverrides ? '' : ' tabindex="-1" aria-hidden="true"'}>${t('resetToGlobal')}</button>` +
       `<button type="button" class="icon-btn" id="nspCloseBtn">✕</button></div></div>` +
       `<div><div class="nsp-section-lbl">${t('bgLabel')}</div>` +
       `<div class="nsp-bg-grid">${BG_STYLES.map((bg) => {
@@ -3808,6 +4047,7 @@
     if ($('nspResetBtn')) {
       $('nspResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (note.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(note.customBgDriveId);
         patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null });
       });
     }
@@ -3933,8 +4173,8 @@
 
     pop.innerHTML =
       `<div class="nsp-head"><span class="nsp-title">🎨 ${t('noteBgPickerTitle')}</span>` +
-      `<div style="display:flex;align-items:center;gap:4px;">` +
-      (hasBgOverride ? `<button type="button" class="bn-btn sm" id="nbpResetBtn">${t('resetToGlobal')}</button>` : '') +
+      `<div class="nsp-head-actions">` +
+      `<button type="button" class="bn-btn sm${hasBgOverride ? '' : ' nsp-reset-hidden'}" id="nbpResetBtn"${hasBgOverride ? '' : ' tabindex="-1" aria-hidden="true"'}>${t('resetToGlobal')}</button>` +
       `<button type="button" class="icon-btn" id="nbpCloseBtn">✕</button></div></div>` +
       `<div class="nsp-bg-grid">${BG_STYLES.map((bg) => {
         const active = bg === 'color' ? curBgIsColor : curBg === bg;
@@ -3969,6 +4209,7 @@
     if ($('nbpResetBtn')) {
       $('nbpResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (note.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(note.customBgDriveId);
         patchNoteBg({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '' });
       });
     }
@@ -4022,6 +4263,7 @@
     if ($('nbpClearCustomImg')) {
       $('nbpClearCustomImg').addEventListener('click', (ev) => {
         ev.stopPropagation();
+        if (note.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(note.customBgDriveId);
         patchNoteBg({ customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', bgStyle: g.customBgDataUrl ? 'custom' : null });
       });
     }
@@ -5679,9 +5921,12 @@
     });
     if ($('btnClearCustomBg')) {
       $('btnClearCustomBg').addEventListener('click', () => {
+        if (g.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(g.customBgDriveId);
         g.customBgDataUrl = '';
+        g.customBgDriveId = '';
+        g.customBgMime = '';
         if (g.bgStyle === 'custom') g.bgStyle = 'acrylic';
-        state.notes.forEach((n) => { if (n.bgStyle === 'custom') n.bgStyle = null; });
+        state.notes.forEach((n) => { if (n.bgStyle === 'custom' && !n.customBgDataUrl) n.bgStyle = null; });
         state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
         global.BN_STORAGE.persist();
         applyCanvasStyle();
@@ -5981,14 +6226,34 @@
 
   function renderSettingsData(body) {
     const trash = global.BN_STORAGE.getTrashNotes();
+    const verCount = global.BN_STORAGE.countPreviousVersions();
     body.innerHTML = `<div class="setting-card"><div class="setting-label">${t('exportTitle')}</div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="bn-btn sm" data-export="json">${t('exportJson')}</button><button type="button" class="bn-btn sm" data-export="md">${t('exportMd')}</button><button type="button" class="bn-btn sm" data-export="csv">${t('exportCsv')}</button><button type="button" class="bn-btn sm" id="btnDataImport">${t('importNowBtn')}</button></div></div>
-      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('trashTitle')} (${trash.length})</div>${trash.length ? `<button type="button" class="bn-btn danger sm" id="btnEmptyTrash">${t('emptyTrash')}</button>` : ''}</div>${trash.length === 0 ? `<div class="setting-desc">${t('trashEmpty')}</div>` : trash.map((tn) => `<div class="setting-row trash-item-row"><span class="trash-item-title">${global.BN_SEARCH.escapeHtml(tn.title || t('untitled'))}</span><div class="trash-item-actions" style="display:flex;gap:6px;"><button type="button" class="bn-btn sm" data-restore-trash="${tn.id}">${t('restoreNote')}</button><button type="button" class="bn-btn danger sm" data-del-trash="${tn.id}">${t('deleteForever')}</button></div></div>`).join('')}</div>
+      <div class="setting-card"><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('trashTitle')} (${trash.length})</div><div style="display:flex;gap:6px;flex-wrap:wrap;">${trash.length ? `<button type="button" class="bn-btn danger sm" id="btnEmptyTrash">${t('emptyTrash')}</button>` : ''}<button type="button" class="bn-btn danger sm" id="btnClearVersions"${verCount ? '' : ' disabled style="opacity:0.5;cursor:default;"'}>${t('clearVersionsBtn')}${verCount ? ` (${verCount})` : ''}</button></div></div>${trash.length === 0 ? `<div class="setting-desc">${t('trashEmpty')}</div>` : trash.map((tn) => `<div class="setting-row trash-item-row"><span class="trash-item-title">${global.BN_SEARCH.escapeHtml(tn.title || t('untitled'))}</span><div class="trash-item-actions" style="display:flex;gap:6px;"><button type="button" class="bn-btn sm" data-restore-trash="${tn.id}">${t('restoreNote')}</button><button type="button" class="bn-btn danger sm" data-del-trash="${tn.id}">${t('deleteForever')}</button></div></div>`).join('')}</div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('resetAppTitle')}</div><div class="setting-desc">${t('resetAppDesc')}</div></div><button type="button" class="bn-btn danger sm" id="btnResetAllData">${t('resetAppBtn')}</button></div></div>`;
     body.querySelectorAll('[data-export]').forEach((b) => b.addEventListener('click', () => { const exp = global.BN_STORAGE.exportAll(b.getAttribute('data-export')); downloadFile(exp.filename, exp.content, exp.mime); }));
     $('btnDataImport').addEventListener('click', () => { pendingImportService = ''; $('importFileInput').accept = '.md,.txt,.json,.html,.htm,.mht,.rtf,.csv,.jex,.enex'; $('importFileInput').click(); });
     body.querySelectorAll('[data-restore-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreNote(b.getAttribute('data-restore-trash')); renderSidebar(); renderSettingsData(body); scheduleEditSync(); }));
     body.querySelectorAll('[data-del-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.deleteNoteForever(b.getAttribute('data-del-trash')); renderSettingsData(body); scheduleEditSync(); }));
     if ($('btnEmptyTrash')) $('btnEmptyTrash').addEventListener('click', () => { global.BN_STORAGE.emptyTrash(); renderSettingsData(body); scheduleEditSync(); });
+    if ($('btnClearVersions') && verCount > 0) {
+      $('btnClearVersions').addEventListener('click', () => {
+        openConfirmDialog({
+          title: t('clearVersionsConfirmTitle'),
+          body: t('clearVersionsConfirmBody', { n: verCount }),
+          buttons: [
+            { label: t('cancel') },
+            {
+              label: t('clearVersionsBtn'), variant: 'danger', onClick: () => {
+                const res = global.BN_STORAGE.clearAllPreviousVersions();
+                renderSettingsData(body);
+                scheduleEditSync();
+                showMiniPopup(t('appName'), t('clearVersionsDone', { n: res.cleared }), 'info');
+              }
+            }
+          ]
+        });
+      });
+    }
     if ($('btnResetAllData')) {
       $('btnResetAllData').addEventListener('click', () => {
         openConfirmDialog({

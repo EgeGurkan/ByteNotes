@@ -16,8 +16,8 @@ internal static class WicImageDecoder
     private static readonly Guid CLSID_WICImagingFactory = new("cacaf262-9370-4615-a13b-9f5539da4c0a");
     private static readonly Guid GUID_WICPixelFormat32bppBGRA = new("6fddc324-4e03-4bfe-b185-3d77768dc90f");
 
-    [DllImport("shlwapi.dll", PreserveSig = false)]
-    private static extern void SHCreateMemStream([In] byte[] pInit, uint cbInit, [MarshalAs(UnmanagedType.Interface)] out IStream ppstm);
+    [DllImport("shlwapi.dll")]
+    private static extern IntPtr SHCreateMemStream([In] byte[] pInit, uint cbInit);
 
     [DllImport("ole32.dll")]
     private static extern int CoCreateInstance(
@@ -30,61 +30,61 @@ internal static class WicImageDecoder
     [ComImport, Guid("ec5ec8a9-c395-4314-9c77-54d7a935ff70"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IWICImagingFactory
     {
-        int CreateDecoderFromFilename([MarshalAs(UnmanagedType.LPWStr)] string wzFilename, IntPtr pguidVendor, uint dwDesiredAccess, uint metadataOptions, out IWICBitmapDecoder ppIDecoder);
-        int CreateDecoderFromStream(IStream pIStream, IntPtr pguidVendor, uint metadataOptions, out IWICBitmapDecoder ppIDecoder);
-        int CreateDecoderFromFileHandle(IntPtr hFile, IntPtr pguidVendor, uint metadataOptions, out IWICBitmapDecoder ppIDecoder);
-        int CreateComponentInfo(ref Guid clsidComponent, out IntPtr ppIInfo);
-        int CreateDecoder(ref Guid guidContainerFormat, IntPtr pguidVendor, out IWICBitmapDecoder ppIDecoder);
-        int CreateEncoder(ref Guid guidContainerFormat, IntPtr pguidVendor, out IntPtr ppIEncoder);
-        int CreatePalette(out IntPtr ppIPalette);
-        int CreateFormatConverter(out IWICFormatConverter ppIFormatConverter);
+        [PreserveSig] int CreateDecoderFromFilename([MarshalAs(UnmanagedType.LPWStr)] string wzFilename, IntPtr pguidVendor, uint dwDesiredAccess, uint metadataOptions, out IWICBitmapDecoder ppIDecoder);
+        [PreserveSig] int CreateDecoderFromStream(IStream pIStream, IntPtr pguidVendor, uint metadataOptions, out IWICBitmapDecoder ppIDecoder);
+        [PreserveSig] int CreateDecoderFromFileHandle(IntPtr hFile, IntPtr pguidVendor, uint metadataOptions, out IWICBitmapDecoder ppIDecoder);
+        [PreserveSig] int CreateComponentInfo(ref Guid clsidComponent, out IntPtr ppIInfo);
+        [PreserveSig] int CreateDecoder(ref Guid guidContainerFormat, IntPtr pguidVendor, out IWICBitmapDecoder ppIDecoder);
+        [PreserveSig] int CreateEncoder(ref Guid guidContainerFormat, IntPtr pguidVendor, out IntPtr ppIEncoder);
+        [PreserveSig] int CreatePalette(out IntPtr ppIPalette);
+        [PreserveSig] int CreateFormatConverter(out IWICFormatConverter ppIFormatConverter);
     }
 
     [ComImport, Guid("9EDDE9E7-8DEE-47ea-99DF-E6FAF2ED44BF"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IWICBitmapDecoder
     {
-        int QueryCapability(IStream pIStream, out uint pdwCapability);
-        int Initialize(IStream pIStream, uint cacheOptions);
-        int GetContainerFormat(out Guid pguidContainerFormat);
-        int GetDecoderInfo(out IntPtr ppIDecoderInfo);
-        int CopyPalette(IntPtr pIPalette);
-        int GetMetadataQueryReader(out IntPtr ppIMetadataQueryReader);
-        int GetPreview(out IntPtr ppIBitmapSource);
-        int GetColorContexts(uint cCount, IntPtr ppIColorContexts, out uint pcActualCount);
-        int GetThumbnail(out IntPtr ppIThumbnail);
-        int GetFrameCount(out uint pCount);
-        int GetFrame(uint index, out IWICBitmapFrameDecode ppIBitmapFrame);
+        [PreserveSig] int QueryCapability(IStream pIStream, out uint pdwCapability);
+        [PreserveSig] int Initialize(IStream pIStream, uint cacheOptions);
+        [PreserveSig] int GetContainerFormat(out Guid pguidContainerFormat);
+        [PreserveSig] int GetDecoderInfo(out IntPtr ppIDecoderInfo);
+        [PreserveSig] int CopyPalette(IntPtr pIPalette);
+        [PreserveSig] int GetMetadataQueryReader(out IntPtr ppIMetadataQueryReader);
+        [PreserveSig] int GetPreview(out IntPtr ppIBitmapSource);
+        [PreserveSig] int GetColorContexts(uint cCount, IntPtr ppIColorContexts, out uint pcActualCount);
+        [PreserveSig] int GetThumbnail(out IntPtr ppIThumbnail);
+        [PreserveSig] int GetFrameCount(out uint pCount);
+        [PreserveSig] int GetFrame(uint index, out IWICBitmapFrameDecode ppIBitmapFrame);
     }
 
     [ComImport, Guid("00000120-a8f2-4877-ba0a-fd2b6645fb94"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IWICBitmapSource
     {
-        int GetSize(out uint puiWidth, out uint puiHeight);
-        int GetPixelFormat(out Guid pPixelFormat);
-        int GetResolution(out double pDpiX, out double pDpiY);
-        int CopyPalette(IntPtr pIPalette);
-        int CopyPixels(IntPtr prc, uint cbStride, uint cbBufferSize, [Out] byte[] pbBuffer);
+        [PreserveSig] int GetSize(out uint puiWidth, out uint puiHeight);
+        [PreserveSig] int GetPixelFormat(out Guid pPixelFormat);
+        [PreserveSig] int GetResolution(out double pDpiX, out double pDpiY);
+        [PreserveSig] int CopyPalette(IntPtr pIPalette);
+        [PreserveSig] int CopyPixels(IntPtr prc, uint cbStride, uint cbBufferSize, IntPtr pbBuffer);
     }
 
     [ComImport, Guid("3B16811B-6A43-4ec9-A813-3D930C13B940"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IWICBitmapFrameDecode : IWICBitmapSource
     {
-        new int GetSize(out uint puiWidth, out uint puiHeight);
-        new int GetPixelFormat(out Guid pPixelFormat);
-        new int GetResolution(out double pDpiX, out double pDpiY);
-        new int CopyPalette(IntPtr pIPalette);
-        new int CopyPixels(IntPtr prc, uint cbStride, uint cbBufferSize, [Out] byte[] pbBuffer);
+        [PreserveSig] new int GetSize(out uint puiWidth, out uint puiHeight);
+        [PreserveSig] new int GetPixelFormat(out Guid pPixelFormat);
+        [PreserveSig] new int GetResolution(out double pDpiX, out double pDpiY);
+        [PreserveSig] new int CopyPalette(IntPtr pIPalette);
+        [PreserveSig] new int CopyPixels(IntPtr prc, uint cbStride, uint cbBufferSize, IntPtr pbBuffer);
     }
 
     [ComImport, Guid("00000301-a8f2-4877-ba0a-fd2b6645fb94"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IWICFormatConverter : IWICBitmapSource
     {
-        new int GetSize(out uint puiWidth, out uint puiHeight);
-        new int GetPixelFormat(out Guid pPixelFormat);
-        new int GetResolution(out double pDpiX, out double pDpiY);
-        new int CopyPalette(IntPtr pIPalette);
-        new int CopyPixels(IntPtr prc, uint cbStride, uint cbBufferSize, [Out] byte[] pbBuffer);
-        int Initialize(IWICBitmapSource pISource, ref Guid dstFormat, uint dither, IntPtr pIPalette, double alphaThresholdPercent, uint paletteTranslate);
+        [PreserveSig] new int GetSize(out uint puiWidth, out uint puiHeight);
+        [PreserveSig] new int GetPixelFormat(out Guid pPixelFormat);
+        [PreserveSig] new int GetResolution(out double pDpiX, out double pDpiY);
+        [PreserveSig] new int CopyPalette(IntPtr pIPalette);
+        [PreserveSig] new int CopyPixels(IntPtr prc, uint cbStride, uint cbBufferSize, IntPtr pbBuffer);
+        [PreserveSig] int Initialize(IWICBitmapSource pISource, ref Guid dstFormat, uint dither, IntPtr pIPalette, double alphaThresholdPercent, uint paletteTranslate);
     }
 
     public static byte[]? DecodeToPng(byte[] rawBytes)
@@ -122,8 +122,10 @@ internal static class WicImageDecoder
         IWICFormatConverter? converter = null;
         try
         {
-            SHCreateMemStream(rawBytes, (uint)rawBytes.Length, out stream);
-            if (stream == null) return null;
+            IntPtr stmPtr = SHCreateMemStream(rawBytes, (uint)rawBytes.Length);
+            if (stmPtr == IntPtr.Zero) return null;
+            stream = (IStream)Marshal.GetObjectForIUnknown(stmPtr);
+            Marshal.Release(stmPtr);
 
             var clsid = CLSID_WICImagingFactory;
             var iid = typeof(IWICImagingFactory).GUID;
@@ -149,23 +151,12 @@ internal static class WicImageDecoder
 
             uint stride = w * 4;
             uint bufSize = stride * h;
-            var pixels = new byte[bufSize];
-            hr = converter.CopyPixels(IntPtr.Zero, stride, bufSize, pixels);
-            if (hr < 0) return null;
-
             using var bmp = new Bitmap((int)w, (int)h, PixelFormat.Format32bppArgb);
             var bd = bmp.LockBits(new Rectangle(0, 0, (int)w, (int)h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
             try
             {
-                if (bd.Stride == stride)
-                {
-                    Marshal.Copy(pixels, 0, bd.Scan0, pixels.Length);
-                }
-                else
-                {
-                    for (int y = 0; y < (int)h; y++)
-                        Marshal.Copy(pixels, y * (int)stride, IntPtr.Add(bd.Scan0, y * bd.Stride), (int)stride);
-                }
+                hr = converter.CopyPixels(IntPtr.Zero, (uint)bd.Stride, (uint)(bd.Stride * (int)h), bd.Scan0);
+                if (hr < 0) return null;
             }
             finally { bmp.UnlockBits(bd); }
 
