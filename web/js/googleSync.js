@@ -252,7 +252,7 @@
     'bg_style', 'font_family', 'font_color', 'font_size',
     'pinned', 'source_provider', 'source_external_id',
     'created_at', 'updated_at', 'deleted',
-    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon', 'rich_json', 'meta_json', 'versions_json'
+    'tags_json', 'media_json', 'archived', 'group_id', 'attachments_json', 'icon', 'rich_json', 'meta_json', 'versions_json', 'custom_bg_json'
   ];
   const VERSIONS_CELL_MAX = 48000; // one Sheets cell; the newest versions that fit are kept in the cloud
   const RICH_CELL_MAX = 48000; // Sheets cell limit is 50k chars; bigger formatting just stays on this device
@@ -594,7 +594,7 @@
     const state = global.BN_STORAGE.getState();
     state.google.accessToken = ''; state.google.tokenExpiry = 0;
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
-    state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.attachmentsFolderId = ''; state.google.spreadsheetId = '';
+    state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.attachmentsFolderId = ''; state.google.customizationFolderId = ''; state.google.spreadsheetId = '';
     state.google.joinPending = true; // the next sign-in joins this device's notes to the account again
     storeExpectedOAuthState('');
     resetRemoteSyncCache();
@@ -639,6 +639,18 @@
       method: 'POST', body: { name: 'Attachments', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
     });
     state.google.attachmentsFolderId = created.id; global.BN_STORAGE.persist(); return state.google.attachmentsFolderId;
+  }
+
+  async function ensureCustomizationFolder(parentFolderId) {
+    const state = global.BN_STORAGE.getState();
+    if (state.google.customizationFolderId) return state.google.customizationFolderId;
+    const q = encodeURIComponent(`name='Customization' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
+    if (list.files && list.files.length > 0) { state.google.customizationFolderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.customizationFolderId; }
+    const created = await apiRequest(`${apiHost()}/drive/v3/files`, {
+      method: 'POST', body: { name: 'Customization', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
+    });
+    state.google.customizationFolderId = created.id; global.BN_STORAGE.persist(); return state.google.customizationFolderId;
   }
 
   async function ensureByteNotesSpreadsheet(folderId) {
@@ -739,6 +751,44 @@
         }
       }
     }
+    if (note.customBgDriveId && !note.customBgDataUrl) {
+      try {
+        const b64 = await apiRequest(
+          `${apiHost()}/drive/v3/files/${encodeURIComponent(note.customBgDriveId)}?alt=media`,
+          { responseType: 'base64' }
+        );
+        if (b64) note.customBgDataUrl = `data:${note.customBgMime || 'image/jpeg'};base64,${b64}`;
+      } catch (err) {
+        console.warn('Custom background download failed for', note.customBgDriveId, err);
+      }
+    }
+  }
+
+  function customBgCell(note, isExternal) {
+    if (isExternal) return '';
+    const hasId = !!(note.customBgDriveId && String(note.customBgDriveId).trim());
+    const hasOp = note.customBgOpacity != null && isFinite(Number(note.customBgOpacity));
+    if (!hasId && !hasOp) return '';
+    const o = { id: note.id || '' };
+    if (hasId) o.driveFileId = String(note.customBgDriveId).trim();
+    if (hasOp) o.opacity = Math.min(1, Math.max(0.05, Number(note.customBgOpacity)));
+    if (note.customBgMime) o.mimeType = String(note.customBgMime);
+    return JSON.stringify(o);
+  }
+
+  function parseCustomBgCell(raw, id) {
+    if (!raw) return { customBgDriveId: '', customBgOpacity: null, customBgMime: '' };
+    try {
+      const o = JSON.parse(raw);
+      if (o && o.id === id) {
+        return {
+          customBgDriveId: typeof o.driveFileId === 'string' ? o.driveFileId : '',
+          customBgOpacity: o.opacity != null && isFinite(Number(o.opacity)) ? Math.min(1, Math.max(0.05, Number(o.opacity))) : null,
+          customBgMime: typeof o.mimeType === 'string' ? o.mimeType : ''
+        };
+      }
+    } catch (_) {}
+    return { customBgDriveId: '', customBgOpacity: null, customBgMime: '' };
   }
 
   // rich_json carries the note id, so a row shifted by an older app version (that only writes A:T)
@@ -862,7 +912,8 @@
       note.icon || '',
       richCell(note, isExternal),
       metaCell(note),
-      versionsCell(note, isExternal)
+      versionsCell(note, isExternal),
+      customBgCell(note, isExternal)
     ];
   }
 
@@ -875,9 +926,11 @@
     // No (matching) meta cell -> color undefined, so the merge keeps this device's color
     // (syncNow turns an empty cell into "no color" when the sheet has the 3.5.5 meta_json header).
     const meta = parseMetaCell(row[21], row[0] || '');
+    const cbg = parseCustomBgCell(row[23], row[0] || '');
     return {
       id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: 'Personal',
-      bgStyle: row[4] || null, fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
+      bgStyle: row[4] || null, customBgDataUrl: null, customBgOpacity: cbg.customBgOpacity, customBgDriveId: cbg.customBgDriveId, customBgMime: cbg.customBgMime,
+      fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
       createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
       icon: row[19] || '',
@@ -972,8 +1025,8 @@
     // Deduplicate local state.notes by id before merge
     state.notes = dedupeNotesById(state.notes);
 
-    // 1. Pull remote rows from Notes!A1:W (deduplicating duplicate sheet rows by id)
-    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:W`);
+    // 1. Pull remote rows from Notes!A1:X (deduplicating duplicate sheet rows by id)
+    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:X`);
     const remoteMap = new Map();
     const metaHeader = !!((remote.values || [])[0] && remote.values[0][21] === 'meta_json');
     (remote.values || []).slice(1).forEach((r) => {
@@ -1137,6 +1190,12 @@
         if (!isExternal) { lNote.content = rNote.content; lNote.richHtml = rNote.richHtml || null; lNote.richFor = rNote.richFor || ''; }
         lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
         lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize;
+        if ((rNote.customBgDriveId || '') !== (lNote.customBgDriveId || '')) {
+          lNote.customBgDriveId = rNote.customBgDriveId || '';
+          lNote.customBgMime = rNote.customBgMime || '';
+          lNote.customBgDataUrl = null;
+        }
+        lNote.customBgOpacity = rNote.customBgOpacity != null ? rNote.customBgOpacity : null;
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
         lNote.icon = rNote.icon || '';
         if (rNote.color !== undefined) lNote.color = rNote.color || '';
@@ -1192,6 +1251,12 @@
               if (la && !la.driveFileId) { la.driveFileId = ra.driveFileId; mediaOrAttAdded = true; }
             }
           }
+          if (rNote.customBgDriveId && (!lNote.customBgDriveId || !lNote.customBgDataUrl)) {
+            lNote.customBgDriveId = rNote.customBgDriveId;
+            if (rNote.customBgMime) lNote.customBgMime = rNote.customBgMime;
+            if (rNote.customBgOpacity != null) lNote.customBgOpacity = rNote.customBgOpacity;
+            mediaOrAttAdded = true;
+          }
           if (mediaOrAttAdded) {
             await downloadMissingMedia(lNote);
             if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id);
@@ -1237,8 +1302,13 @@
       }
     }
 
-    // 3. Upload missing photo binaries (ByteNotes/Media) & attachments (ByteNotes/Attachments)
+    // 3. Upload missing photo binaries (ByteNotes/Media), attachments (ByteNotes/Attachments),
+    //    and custom backgrounds (ByteNotes/Customization)
     const cloudNotes = dedupeNotesById(state.notes.filter((n) => !isLocalNote(n) && !n.isCompare && !pendingDeleteSet.has(n.id)));
+    let customizationFolderId = '';
+    const needCustomFolder = () => customizationFolderId
+      ? Promise.resolve(customizationFolderId)
+      : ensureCustomizationFolder(folderId).then((cid) => { customizationFolderId = cid; return cid; });
     for (const n of cloudNotes) {
       if (!n.sourceProvider && Array.isArray(n.media) && n.media.length) {
         for (const m of n.media) {
@@ -1254,11 +1324,30 @@
           }
         }
       }
+      if (!n.sourceProvider && n.customBgDataUrl && !n.customBgDriveId) {
+        const cid = await needCustomFolder();
+        const mimeM = /^data:([^;]+);base64,/.exec(n.customBgDataUrl);
+        const mime = n.customBgMime || (mimeM ? mimeM[1] : 'image/jpeg');
+        const ext = mime.includes('png') ? 'png' : 'jpg';
+        const item = { id: 'bg_' + n.id, name: `bg_${n.id}.${ext}`, mimeType: mime, dataUrl: n.customBgDataUrl, driveFileId: '' };
+        const fid = await uploadMediaItemToDrive(item, cid);
+        if (fid) { n.customBgDriveId = fid; n.customBgMime = mime; }
+      }
+    }
+    if (state.settings.globalStyle && state.settings.globalStyle.customBgDataUrl && !state.settings.globalStyle.customBgDriveId) {
+      const cid = await needCustomFolder();
+      const g = state.settings.globalStyle;
+      const mimeM = /^data:([^;]+);base64,/.exec(g.customBgDataUrl);
+      const mime = g.customBgMime || (mimeM ? mimeM[1] : 'image/jpeg');
+      const ext = mime.includes('png') ? 'png' : 'jpg';
+      const item = { id: 'bg_global', name: `bg_global.${ext}`, mimeType: mime, dataUrl: g.customBgDataUrl, driveFileId: '' };
+      const fid = await uploadMediaItemToDrive(item, cid);
+      if (fid) { g.customBgDriveId = fid; g.customBgMime = mime; }
     }
 
     fixNoteGroups(state, gres && gres.hint);
 
-    // 4. Conditionally write Notes!A1:W ONLY if rows actually changed or pendingRemoteDeletes exist
+    // 4. Conditionally write Notes!A1:X ONLY if rows actually changed or pendingRemoteDeletes exist
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
     const remoteRawRows = remote.values || [];
     let sheetWritten = false;
@@ -1267,8 +1356,8 @@
       // other devices never read a transiently empty sheet.
       const padded = values.slice();
       while (padded.length < remoteRawRows.length) padded.push(NOTES_HEADERS.map(() => ''));
-      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:W?valueInputOption=RAW`, {
-        method: 'PUT', body: { range: 'Notes!A1:W', majorDimension: 'ROWS', values: padded }
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:X?valueInputOption=RAW`, {
+        method: 'PUT', body: { range: 'Notes!A1:X', majorDimension: 'ROWS', values: padded }
       });
       sheetWritten = true;
     }
@@ -1284,12 +1373,22 @@
         const parsed = JSON.parse(remoteSettingsJson);
         if (parsed && typeof parsed === 'object') {
           const prevCustomBg = state.settings.globalStyle && state.settings.globalStyle.customBgDataUrl;
+          const prevCustomBgDriveId = state.settings.globalStyle && state.settings.globalStyle.customBgDriveId;
           const prevWidget = state.settings.widget ? Object.assign({}, state.settings.widget) : null;
           state.settings = Object.assign({}, state.settings, parsed);
           if (prevWidget) state.settings.widget = prevWidget;
           if (parsed.globalStyle) state.settings.globalStyle = Object.assign({}, state.settings.globalStyle, parsed.globalStyle);
-          if (prevCustomBg && (!state.settings.globalStyle || !state.settings.globalStyle.customBgDataUrl)) {
-            state.settings.globalStyle.customBgDataUrl = prevCustomBg;
+          const nextG = state.settings.globalStyle;
+          if (nextG && nextG.customBgDriveId && (!nextG.customBgDataUrl || nextG.customBgDriveId !== prevCustomBgDriveId)) {
+            try {
+              const b64 = await apiRequest(
+                `${apiHost()}/drive/v3/files/${encodeURIComponent(nextG.customBgDriveId)}?alt=media`,
+                { responseType: 'base64' }
+              );
+              if (b64) nextG.customBgDataUrl = `data:${nextG.customBgMime || 'image/jpeg'};base64,${b64}`;
+            } catch (_) {}
+          } else if (prevCustomBg && nextG && !nextG.customBgDataUrl) {
+            nextG.customBgDataUrl = prevCustomBg;
           }
           state.settings.updatedAt = remoteUpdatedAt;
           settingsPulled = true;
@@ -1461,12 +1560,12 @@
   }
 
   async function writeSharedRow(sheetId, note) {
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:W?valueInputOption=RAW`, {
-      method: 'PUT', body: { range: 'Notes!A1:W', majorDimension: 'ROWS', values: [NOTES_HEADERS, sharedRowFor(note)] }
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:X?valueInputOption=RAW`, {
+      method: 'PUT', body: { range: 'Notes!A1:X', majorDimension: 'ROWS', values: [NOTES_HEADERS, sharedRowFor(note)] }
     });
   }
   async function readSharedRow(sheetId) {
-    const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:W`);
+    const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:X`);
     const rows = (res.values || []).slice(1).filter((r) => r && r[0]);
     return rows.length ? deserializeRowToNote(rows[0]) : null;
   }
@@ -1479,6 +1578,12 @@
     if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
     if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
+    if ((remote.customBgDriveId || '') !== (local.customBgDriveId || '')) {
+      local.customBgDriveId = remote.customBgDriveId || '';
+      local.customBgMime = remote.customBgMime || '';
+      local.customBgDataUrl = null;
+    }
+    local.customBgOpacity = remote.customBgOpacity != null ? remote.customBgOpacity : null;
     local.tags = (remote.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local').concat([SHARED_TAG]);
     local.deleted = !!remote.deleted; local.archived = !!remote.archived;
     local.updatedAt = remote.updatedAt;
@@ -1656,5 +1761,5 @@
     global.BN_STORAGE.persist(true);
     return { updated, errors, needsScope };
   }
-  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, ensureCustomizationFolder, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

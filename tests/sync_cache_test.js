@@ -35,11 +35,11 @@ let sheetRows = null, mod = 0;
 function httpFetch(url, opts) {
   const o = opts || {};
   if (url.includes('fields=modifiedTime')) return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ modifiedTime: 'm' + mod }) });
-  if (url.includes('Notes!A1:W') && o.method === 'PUT') {
+  if (url.includes('Notes!A1:X') && o.method === 'PUT') {
     const rows = JSON.parse(o.body).values; while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
     sheetRows = rows; mod++; return Promise.resolve({ ok: true, status: 200, body: '{}' });
   }
-  if (url.includes('Notes!A1:W')) return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) });
+  if (url.includes('Notes!A1:X')) return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) });
   return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ values: [] }) });
 }
 

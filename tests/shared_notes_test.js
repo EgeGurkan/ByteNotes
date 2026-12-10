@@ -203,7 +203,7 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
 
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });
-  check(desk.G.NOTES_HEADERS[20] === 'rich_json' && row.length === 23 && desk.G.NOTES_HEADERS[21] === 'meta_json' && desk.G.NOTES_HEADERS[22] === 'versions_json', 'row has 23 columns: rich_json, meta_json, versions_json');
+  check(desk.G.NOTES_HEADERS[20] === 'rich_json' && row.length === 24 && desk.G.NOTES_HEADERS[21] === 'meta_json' && desk.G.NOTES_HEADERS[22] === 'versions_json' && desk.G.NOTES_HEADERS[23] === 'custom_bg_json', 'row has 24 columns: rich_json, meta_json, versions_json, custom_bg_json');
   check(desk.G.deserializeRowToNote(row).richHtml === '<b>a</b>', 'rich text round-trips through the sheet');
   const shifted = row.slice(); shifted[0] = 'other';
   check(desk.G.deserializeRowToNote(shifted).richHtml === null, 'formatting is ignored when it belongs to another note id');

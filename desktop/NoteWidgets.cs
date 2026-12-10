@@ -669,9 +669,13 @@ internal sealed class WidgetFormatBar : Form
 
     public event Action<FontStyle>? StyleClicked;
     public event Action<int>? SizeStepClicked;
+    public event Action<float>? ExactSizeSelected;
     public event Action<Color>? ColorClicked;
     public event Action? ColorWheelClicked;
     public event Action? ClearClicked;
+    private float _currentFontPx = 15f;
+    private readonly ContextMenuStrip _sizeMenu = new();
+    private static readonly int[] PresetSizes = { 10, 12, 14, 15, 16, 18, 20, 24, 28, 32, 36, 48 };
 
     public WidgetFormatBar()
     {
@@ -716,6 +720,7 @@ internal sealed class WidgetFormatBar : Form
         Add("underline", "U", 26, FontStyle.Underline);
         Add("strike", "S", 26, FontStyle.Strikeout);
         x += 5;
+        Add("fontsize", "15", 30);
         Add("smaller", "A−", 28);
         Add("larger", "A+", 28);
         x += 5;
@@ -724,14 +729,31 @@ internal sealed class WidgetFormatBar : Form
         x += 5;
         Add("clear", "⌀", 26);
         ClientSize = new Size(x + 4, 36);
+        BuildSizeMenu();
     }
 
-    public void UpdateState(bool dark, FontStyle activeStyle)
+    private void BuildSizeMenu()
+    {
+        _sizeMenu.Items.Clear();
+        foreach (int sz in PresetSizes)
+        {
+            int val = sz;
+            var mi = new ToolStripMenuItem($"{val} px");
+            mi.Click += (_, _) => ExactSizeSelected?.Invoke(val);
+            _sizeMenu.Items.Add(mi);
+        }
+        ModernTrayMenu.Apply(_sizeMenu, _dark);
+    }
+
+    public void UpdateState(bool dark, FontStyle activeStyle, float currentFontPx)
     {
         bool themeChanged = _dark != dark;
         _dark = dark;
+        _currentFontPx = Math.Clamp(currentFontPx, 8f, 72f);
+        string sizeText = ((int)Math.Round(_currentFontPx)).ToString();
         foreach (var b in _btns)
         {
+            if (b.Id == "fontsize") { b.Text = sizeText; b.Active = false; continue; }
             b.Active = b.Id switch
             {
                 "bold" => activeStyle.HasFlag(FontStyle.Bold),
@@ -741,7 +763,11 @@ internal sealed class WidgetFormatBar : Form
                 _ => false
             };
         }
-        if (themeChanged && IsHandleCreated) ApplyDwm();
+        if (themeChanged)
+        {
+            ModernTrayMenu.SetTheme(_sizeMenu, _dark);
+            if (IsHandleCreated) ApplyDwm();
+        }
         Invalidate();
     }
 
@@ -820,6 +846,13 @@ internal sealed class WidgetFormatBar : Form
             case "italic": StyleClicked?.Invoke(FontStyle.Italic); break;
             case "underline": StyleClicked?.Invoke(FontStyle.Underline); break;
             case "strike": StyleClicked?.Invoke(FontStyle.Strikeout); break;
+            case "fontsize":
+                ModernTrayMenu.SetTheme(_sizeMenu, _dark);
+                foreach (ToolStripItem item in _sizeMenu.Items)
+                    if (item is ToolStripMenuItem mi)
+                        mi.Checked = mi.Text == $"{(int)Math.Round(_currentFontPx)} px";
+                _sizeMenu.Show(this, new Point(b.Rect.Left, b.Rect.Bottom + 2));
+                break;
             case "smaller": SizeStepClicked?.Invoke(-2); break;
             case "larger": SizeStepClicked?.Invoke(2); break;
             case "wheel": ColorWheelClicked?.Invoke(); break;
@@ -844,7 +877,7 @@ internal sealed class WidgetFormatBar : Form
 
         // Draw subtle separators between button groups
         using var sepPen = new Pen(sepCol, 1f);
-        foreach (int afterIdx in new[] { 3, 5, 11 })
+        foreach (int afterIdx in new[] { 3, 6, 12 })
         {
             if (afterIdx < _btns.Count)
             {
@@ -915,6 +948,7 @@ internal sealed class NoteWidgetForm : Form
     private Color _bgAvgColor = Color.FromArgb(30, 34, 41);
     private readonly WidgetViewport _view = new();
     private readonly WidgetEditor _editor = new();
+    private readonly RichTextBox _scanBox = new() { Multiline = true, WordWrap = false, DetectUrls = false };
     private readonly TextBox _titleEditor = new() { BorderStyle = BorderStyle.None, Visible = false };
     private readonly System.Windows.Forms.Timer _editTimer = new() { Interval = 700 };
     private readonly ContextMenuStrip _menu = new();
@@ -1004,6 +1038,7 @@ internal sealed class NoteWidgetForm : Form
 
         _formatBar.StyleClicked += st => { ToggleSelectionStyle(st); UpdateFormatBar(); };
         _formatBar.SizeStepClicked += delta => { StepSelectionFontSize(delta); UpdateFormatBar(); };
+        _formatBar.ExactSizeSelected += px => { SetSelectionFontSizePx(px); UpdateFormatBar(); };
         _formatBar.ColorClicked += c => { ApplySelectionColor(c); UpdateFormatBar(); };
         _formatBar.ColorWheelClicked += PickSelectionColorDialog;
         _formatBar.ClearClicked += () => { ClearSelectionFormatting(); UpdateFormatBar(); };
@@ -1190,8 +1225,11 @@ internal sealed class NoteWidgetForm : Form
             int midX = (p0.X + p1.X) / 2;
             var screenTop = _editor.PointToScreen(new Point(midX, Math.Min(p0.Y, p1.Y)));
             var screenBot = _editor.PointToScreen(new Point(midX, Math.Max(p0.Y, p1.Y) + lineH));
-            var curStyle = _editor.SelectionFont?.Style ?? FontStyle.Regular;
-            _formatBar.UpdateState(_theme.Dark, curStyle);
+            var curFont = _editor.SelectionFont ?? _editor.Font;
+            var curStyle = curFont?.Style ?? FontStyle.Regular;
+            float basePt = Math.Max(4f, _editor.Font.SizeInPoints);
+            float curPx = curFont != null ? (_fontPx * (curFont.SizeInPoints / basePt)) : _fontPx;
+            _formatBar.UpdateState(_theme.Dark, curStyle, curPx);
             _formatBar.ShowAtScreenPoint(screenTop, screenBot);
         }
         catch { HideFormatBar(); }
@@ -1201,10 +1239,19 @@ internal sealed class NoteWidgetForm : Form
     {
         if (_readOnly || _missing || _editor.SelectionLength <= 0) return;
         var baseFont = _editor.SelectionFont ?? _editor.Font;
-        float nextPx = Math.Clamp(baseFont.Size + delta, 8f, 48f);
+        float basePt = Math.Max(4f, _editor.Font.SizeInPoints);
+        float curPx = _fontPx * (baseFont.SizeInPoints / basePt);
+        SetSelectionFontSizePx(curPx + delta);
+    }
+
+    private void SetSelectionFontSizePx(float px)
+    {
+        if (_readOnly || _missing || _editor.SelectionLength <= 0) return;
+        var baseFont = _editor.SelectionFont ?? _editor.Font;
+        float nextPx = Math.Clamp(px, 8f, 72f);
         try
         {
-            using var nf = new Font(baseFont.FontFamily, nextPx, baseFont.Style, baseFont.Unit);
+            using var nf = new Font(baseFont.FontFamily, nextPx, baseFont.Style, GraphicsUnit.Pixel);
             _editor.SelectionFont = nf;
         }
         catch { }
@@ -1316,18 +1363,36 @@ internal sealed class NoteWidgetForm : Form
         var styles = new List<object[]>();
         int total = _editor.TextLength;
         if (total <= 0) return (colors, styles);
-        int selStart = _editor.SelectionStart, selLen = _editor.SelectionLength;
-        bool prevSetting = _settingText;
-        _settingText = true;
         try
         {
+            // Scan an off-screen clone loaded from _editor.Rtf so we NEVER touch _editor's live selection,
+            // caret position, scroll position, or active typing format while the user is writing.
+            _scanBox.Font = _editor.Font;
+            _scanBox.ForeColor = _editor.ForeColor;
+            _scanBox.Rtf = _editor.Rtf;
+            int scanLen = _scanBox.TextLength;
+            if (scanLen <= 0) return (colors, styles);
+
             int defArgb = _theme.Fore.ToArgb();
+            float basePt = Math.Max(4f, _editor.Font.SizeInPoints);
+
+            // Fast path: uniform unformatted text (no colors, no styles, default size)
+            _scanBox.SelectAll();
+            var allFont = _scanBox.SelectionFont;
+            if (allFont != null && _scanBox.SelectionColor.ToArgb() == defArgb)
+            {
+                int allFlags = (allFont.Bold ? 1 : 0) | (allFont.Italic ? 2 : 0) | (allFont.Underline ? 4 : 0) | (allFont.Strikeout ? 8 : 0);
+                float allEm = MathF.Round(Math.Clamp(allFont.SizeInPoints / basePt, 0.6f, 3f) * 100f) / 100f;
+                if (allFlags == 0 && MathF.Abs(allEm - 1f) <= 0.05f)
+                    return (colors, styles);
+            }
+
             int curCStart = -1; string curCHex = "";
             int curSStart = -1; int curSFlags = 0; float curSEm = 1f;
-            for (int i = 0; i < total; i++)
+            for (int i = 0; i < scanLen; i++)
             {
-                _editor.Select(i, 1);
-                var c = _editor.SelectionColor;
+                _scanBox.Select(i, 1);
+                var c = _scanBox.SelectionColor;
                 string hex = (c.ToArgb() != defArgb) ? $"#{c.R:x2}{c.G:x2}{c.B:x2}" : "";
                 if (hex != curCHex)
                 {
@@ -1335,9 +1400,11 @@ internal sealed class NoteWidgetForm : Form
                     curCHex = hex;
                     curCStart = string.IsNullOrEmpty(hex) ? -1 : i;
                 }
-                var f = _editor.SelectionFont ?? _editor.Font;
+                var f = _scanBox.SelectionFont ?? _editor.Font;
                 int fl = (f.Bold ? 1 : 0) | (f.Italic ? 2 : 0) | (f.Underline ? 4 : 0) | (f.Strikeout ? 8 : 0);
-                float em = MathF.Round(Math.Clamp(f.Size / Math.Max(6f, _fontPx), 0.6f, 3f) * 100f) / 100f;
+                // Both Pixel and Point fonts convert cleanly to SizeInPoints at the current screen DPI,
+                // preventing the Pixel-vs-Point mismatch that previously shrank text to ~0.75em on every edit.
+                float em = MathF.Round(Math.Clamp(f.SizeInPoints / basePt, 0.6f, 3f) * 100f) / 100f;
                 bool hasStyle = fl != 0 || MathF.Abs(em - 1f) > 0.05f;
                 if (!hasStyle) { fl = 0; em = 1f; }
                 if (fl != curSFlags || MathF.Abs(em - curSEm) > 0.02f)
@@ -1348,16 +1415,11 @@ internal sealed class NoteWidgetForm : Form
                     curSStart = hasStyle ? i : -1;
                 }
             }
-            if (!string.IsNullOrEmpty(curCHex) && curCStart >= 0) colors.Add(new object[] { curCStart, total - curCStart, curCHex });
+            if (!string.IsNullOrEmpty(curCHex) && curCStart >= 0) colors.Add(new object[] { curCStart, scanLen - curCStart, curCHex });
             if ((curSFlags != 0 || MathF.Abs(curSEm - 1f) > 0.05f) && curSStart >= 0)
-                styles.Add(new object[] { curSStart, total - curSStart, curSFlags, Math.Round(curSEm, 2) });
+                styles.Add(new object[] { curSStart, scanLen - curSStart, curSFlags, Math.Round(curSEm, 2) });
         }
         catch { }
-        finally
-        {
-            _editor.Select(Math.Min(selStart, total), Math.Min(selLen, Math.Max(0, total - selStart)));
-            _settingText = prevSetting;
-        }
         return (colors, styles);
     }
 
@@ -1368,7 +1430,7 @@ internal sealed class NoteWidgetForm : Form
     {
         var family = missing || fmt == null ? "Segoe UI" : fmt.ResolveFamily();
         var px = Math.Clamp(theme.FontSize * (missing || fmt == null ? 1f : fmt.Scale), 8f, 72f);
-        bool fontChanged = Math.Abs(px - _fontPx) > 0.01f || family != _fontFamily || theme.ShowTitle != _theme.ShowTitle;
+        bool fontChanged = Math.Abs(px - _fontPx) > 0.01f || !string.Equals(family, _fontFamily, StringComparison.OrdinalIgnoreCase);
         _theme = theme;
         _missing = missing;
         _readOnly = missing || readOnly;
@@ -1391,35 +1453,49 @@ internal sealed class NoteWidgetForm : Form
         _settingText = true; // font/color changes can raise TextChanged on a RichTextBox
         BackColor = theme.Back;
         _view.BackColor = theme.Back;
-        _editor.BackColor = HasCustomBg ? _bgAvgColor : theme.Back;
-        _editor.ForeColor = missing ? theme.Muted : theme.Fore;
+        var targetBack = HasCustomBg ? _bgAvgColor : theme.Back;
+        var targetFore = missing ? theme.Muted : theme.Fore;
+        if (_editor.BackColor.ToArgb() != targetBack.ToArgb()) _editor.BackColor = targetBack;
         _editor.ReadOnly = _readOnly;
         _editor.Cursor = _readOnly ? Cursors.Arrow : Cursors.IBeam;
         _editor.Visible = showEditor;
         _editor.LineRuleStyle = missing ? "none" : (_theme.LineRuleStyle ?? "none");
         int ruleAlpha = Math.Clamp((int)Math.Round(theme.LineRuleOpacity * 255), 24, 180);
         _editor.RuleColor = Color.FromArgb(ruleAlpha, theme.Muted);
-        if (fontChanged || _editor.Font.Size != px || _editor.Font.Name != family)
+        bool editing = IsUserEditing;
+        // Never mutate RichTextBox.ForeColor or RichTextBox.Font while the user is actively typing,
+        // because WinForms RichTextBox sends EM_SETCHARFORMAT(SCF_ALL) which wipes all inline runs
+        // and resets the caret's typing format!
+        if (!editing)
         {
-            _fontFamily = family; _fontPx = px;
-            var old = _ownedFont;
-            var nf = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
-            _editor.Font = nf;
-            // RichTextBox keeps its current font when the new one looks the same: only release a font of ours
-            // that the editor no longer uses (disposing the font in use crashed with "Parameter is not valid")
-            if (ReferenceEquals(_editor.Font, nf)) { _ownedFont = nf; if (old != null && !ReferenceEquals(old, nf)) old.Dispose(); }
-            else nf.Dispose();
-            _runsSig = "~"; // re-apply the formatting on the new font
+            if (_editor.ForeColor.ToArgb() != targetFore.ToArgb())
+            {
+                _editor.ForeColor = targetFore;
+                _runsSig = "~";
+            }
+            bool needFont = fontChanged || Math.Abs(_editor.Font.Size - px) > 0.05f || !string.Equals(_editor.Font.Name, family, StringComparison.OrdinalIgnoreCase);
+            if (needFont)
+            {
+                _fontFamily = family; _fontPx = px;
+                var old = _ownedFont;
+                var nf = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
+                _editor.Font = nf;
+                // RichTextBox keeps its current font when the new one looks the same: only release a font of ours
+                // that the editor no longer uses (disposing the font in use crashed with "Parameter is not valid")
+                if (ReferenceEquals(_editor.Font, nf)) { _ownedFont = nf; if (old != null && !ReferenceEquals(old, nf)) old.Dispose(); }
+                else nf.Dispose();
+                _runsSig = "~"; // re-apply the formatting on the new font
+            }
+            if (_editor.Text != text)
+            {
+                int sel = Math.Min(_editor.SelectionStart, text.Length);
+                _editor.Text = text;
+                _editor.SelectionStart = sel;
+                _editor.SelectionLength = 0;
+            }
+            _syncedText = _editor.Text;
+            ApplyFormatting(missing ? null : fmt, targetFore);
         }
-        if (!IsUserEditing && _editor.Text != text)
-        {
-            int sel = Math.Min(_editor.SelectionStart, text.Length);
-            _editor.Text = text;
-            _editor.SelectionStart = sel;
-            _editor.SelectionLength = 0;
-        }
-        if (!IsUserEditing) _syncedText = _editor.Text;
-        if (!IsUserEditing) ApplyFormatting(missing ? null : fmt, missing ? theme.Muted : theme.Fore);
         _settingText = false;
         LayoutAll();
         _editor.Invalidate();
@@ -1772,6 +1848,7 @@ internal sealed class NoteWidgetForm : Form
         {
             _formatBar.Hide();
             _formatBar.Dispose();
+            _scanBox.Dispose();
             _bgComposite?.Dispose(); _bgComposite = null;
             _bgSrcImage?.Dispose(); _bgSrcImage = null;
         }
@@ -1800,6 +1877,7 @@ internal sealed class NoteWidgetForm : Form
         var text = _editor.Text.Replace("\r\n", "\n");
         var (colors, styles) = ExtractRuns();
         _syncedText = text;
+        _formatted = colors.Count > 0 || styles.Count > 0;
         EditRequested?.Invoke(this, text, colors, styles);
     }
 

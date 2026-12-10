@@ -33,15 +33,15 @@ function makeDevice(name, flags) {
     httpFetch: async (url, opts) => {
       const o = opts || {};
       if (url.includes('fields=modifiedTime')) return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: 'm' + modCounter }) };
-      if (url.includes('Notes!A1:W:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
-      if (url.includes('Notes!A1:W') && o.method === 'PUT') {
+      if (url.includes('Notes!A1:X:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
+      if (url.includes('Notes!A1:X') && o.method === 'PUT') {
         // Like the Sheets API: blank cells are cleared and trailing empty rows are not returned on read
         const rows = JSON.parse(o.body).values;
         while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
         sheetRows = rows; modCounter++; sheetWrites++;
         return { ok: true, status: 200, body: '{}' };
       }
-      if (url.includes('Notes!A1:W')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
+      if (url.includes('Notes!A1:X')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
       if (url.includes('Settings!A5:B5') && o.method === 'PUT') { groupsCell = JSON.parse(o.body).values[0][1]; modCounter++; groupWrites++; return { ok: true, status: 200, body: '{}' }; }
       if (url.includes('Settings!A6:E200') && o.method === 'PUT') {
         const rows = JSON.parse(o.body).values; while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
@@ -337,7 +337,7 @@ function check(cond, msg) {
   check(phone.S.getGroupById(cgid) && phone.S.getGroupById(cgid).color === 'purple' && desk.S.getGroupById(cgid).color === 'purple', 'group color synced');
   check(phone.note(C2).content === env && desk.note(C2).content === env && !phone.note(C2).color, 'locked envelope synced unchanged, no stray color');
   const rowC1 = sheetRows.find((r) => r[0] === C1);
-  check(rowC1.length === 23 && JSON.parse(rowC1[21]).id === C1, 'meta_json cell carries the note id');
+  check(rowC1.length === 24 && JSON.parse(rowC1[21]).id === C1, 'meta_json cell carries the note id');
   // An older app version rewrites A:U in another order (leaves V as it was): ids no longer match V
   const idxC1 = sheetRows.findIndex((r) => r[0] === C1), idxC2 = sheetRows.findIndex((r) => r[0] === C2);
   const a = sheetRows[idxC1].slice(0, 21), b = sheetRows[idxC2].slice(0, 21);
@@ -436,7 +436,7 @@ function check(cond, msg) {
   check(web.note(V).versions.filter((v) => v.content.startsWith('v2')).length === 0, 'intermediate keystrokes are not saved as versions');
   await syncAll([web, phone, desk]);
   const rowV = sheetRows.find((r) => r[0] === V);
-  check(rowV.length === 23 && JSON.parse(rowV[22]).id === V && JSON.parse(rowV[22]).v.some((x) => x.c === 'v1 text'), 'versions_json (column W) carries the note id and the version');
+  check(rowV.length === 24 && JSON.parse(rowV[22]).id === V && JSON.parse(rowV[22]).v.some((x) => x.c === 'v1 text'), 'versions_json (column W) carries the note id and the version');
   check(phone.note(V).versions.some((v) => v.content === 'v1 text') && desk.note(V).versions.some((v) => v.content === 'v1 text'), 'phone and desktop received the version');
   // Conflict: phone and desktop edit offline, desktop later; the phone text is kept as a version everywhere
   phone.edit(V, 'phone text'); await sleep(5); desk.edit(V, 'desk text'); await sleep(3);

@@ -435,11 +435,32 @@ body.anim-subtle .newline-soft-glow { display: none; }
 .rich-format-bar .rfb-swatch, .rich-format-bar .rfb-wheel { display: inline-block; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.7); box-sizing: border-box; vertical-align: middle; }
 .rich-format-bar .rfb-wheel { background: conic-gradient(#ef4444, #f97316, #eab308, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444); }
 .rich-format-bar .rfb-color-input { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
+.rich-format-bar .rfb-size-btn { min-width: 30px; padding: 0 5px; font-variant-numeric: tabular-nums; font-size: 12.5px; background: rgba(255, 255, 255, 0.08); }
+.rich-format-bar .rfb-size-pop {
+  position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%);
+  display: none; flex-direction: column; gap: 6px; padding: 7px; width: 176px;
+  border-radius: 10px; background: rgba(24, 28, 36, 0.98); border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42); z-index: 3510;
+}
+.rich-format-bar .rfb-size-pop.open { display: flex; }
+.rich-format-bar .rfb-size-manual { display: flex; align-items: center; gap: 4px; }
+.rich-format-bar .rfb-size-input {
+  flex: 1; min-width: 0; height: 28px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc; font: 600 13px/1 var(--font-ui, system-ui), sans-serif; outline: none;
+}
+.rich-format-bar .rfb-size-input:focus { border-color: var(--accent, #63b3ff); }
+.rich-format-bar .rfb-size-ok { min-width: 28px; height: 28px; padding: 0 6px; background: var(--accent, #63b3ff); color: #0b1220; border-radius: 6px; font-size: 13px; }
+.rich-format-bar .rfb-size-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.rich-format-bar .rfb-size-grid button { min-width: 0; height: 26px; padding: 0; font-size: 12px; background: rgba(255, 255, 255, 0.06); border-radius: 6px; }
+.rich-format-bar .rfb-size-grid button:hover { background: rgba(255, 255, 255, 0.16); }
+.rich-format-bar .rfb-size-grid button.on { background: var(--accent, #63b3ff); color: #0b1220; }
 body.compact-ui .rich-format-bar button { min-width: 36px; height: 36px; font-size: 15px; }
 /* Phones: one row that fits a 360 px screen. Only the multicolour wheel stays for colours (it opens the full picker),
    so bold … strike-through, size, colour, clear formatting and plain text all fit */
 body.compact-ui .rich-format-bar { gap: 0; padding: 3px; max-width: calc(100vw - 8px); box-sizing: border-box; }
-body.compact-ui .rich-format-bar button { min-width: 30px; height: 34px; padding: 0 3px; font-size: 14.5px; }
+body.compact-ui .rich-format-bar button { min-width: 27px; height: 34px; padding: 0 2px; font-size: 14px; }
+body.compact-ui .rich-format-bar .rfb-size-btn { min-width: 26px; font-size: 12px; }
 body.compact-ui .rich-format-bar .rfb-swatches { display: none; }
 body.compact-ui .rich-format-bar .rfb-sep { margin: 0 1px; height: 18px; }
 body.compact-ui .rich-format-bar .rfb-wheel { width: 18px; height: 18px; }

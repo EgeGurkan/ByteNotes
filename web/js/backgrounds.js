@@ -121,7 +121,7 @@
     return { decoded: false, dataUrl, mimeType: mime, width: 240, height: 180, img: null };
   }
 
-  function compressImageFile(file, maxDim, quality) {
+  function compressImageFile(file, maxDim, quality, forceJpeg) {
     return new Promise((resolve, reject) => {
       if (!file) { reject(new Error('No image file selected.')); return; }
       const reader = new FileReader();
@@ -139,8 +139,8 @@
         c.width = w; c.height = h;
         const cx = c.getContext('2d');
         cx.drawImage(img, 0, 0, w, h);
-        const isPng = (resolved.mimeType || '').toLowerCase() === 'image/png';
-        const outUrl = isPng ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', quality || 0.86);
+        const isPng = !forceJpeg && (resolved.mimeType || '').toLowerCase() === 'image/png';
+        const outUrl = isPng ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', quality || 0.84);
         resolve(outUrl);
       };
       reader.readAsDataURL(file);

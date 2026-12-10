@@ -135,7 +135,7 @@ def run_tests() -> None:
     # Google Drive Media + Attachments + External empty-content rule + pendingRemoteDeletes + userinfo
     gsync_js = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")
     assert_true("isExternal ? '' : (note.content || '')" in gsync_js, "External service empty-content rule missing")
-    assert_true("Notes!A1:W" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments / v3.1 Sync contract missing")
+    assert_true("Notes!A1:X" in gsync_js and "ensureMediaFolder" in gsync_js and "ensureAttachmentsFolder" in gsync_js and "ensureCustomizationFolder" in gsync_js and "pendingRemoteDeletes" in gsync_js, "Google Drive Media/Attachments/Customization / Sync contract missing")
     assert_true("oauth2/v3/userinfo" in gsync_js and "openid" in gsync_js, "Missing Google userinfo/openid profile support")
     assert_true((ROOT / ".github" / "workflows" / "deploy-pages.yml").exists(), "Missing .github/workflows/deploy-pages.yml")
 
@@ -191,7 +191,18 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 62" in gradle_text and 'versionName "3.7.19"' in gradle_text, "android/app/build.gradle must be versionCode 62 / 3.7.19")
+    assert_true("versionCode 63" in gradle_text and 'versionName "3.7.20"' in gradle_text, "android/app/build.gradle must be versionCode 63 / 3.7.20")
+    # v3.7.20 regressions: widget RichTextBox stability, locked-note formatting, manual font size picker, distinct bg icon, Android image picker
+    nw_cs_20 = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
+    assert_true("_scanBox.Rtf = _editor.Rtf" in nw_cs_20 and "SizeInPoints / basePt" in nw_cs_20, "Widget ExtractRuns must scan off-screen _scanBox using SizeInPoints")
+    assert_true("ExactSizeSelected" in nw_cs_20 and "SetSelectionFontSizePx" in nw_cs_20, "WidgetFormatBar must provide clickable manual font size selector")
+    rt_js_20 = (ROOT / "web" / "js" / "richtext.js").read_text(encoding="utf-8")
+    assert_true("['sizepick', '16', 'fmtSize'], ['smaller'" in rt_js_20 and "applyExactSizePx" in rt_js_20, "richtext.js must place manual font size picker to the left of A-/A+")
+    app_js_20 = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    assert_true("const pv = note ? plainView(note) : null;" in app_js_20, "makeActiveNotePlain must support unlocked password-protected notes")
+    tpl_20 = (ROOT / "web" / "index.template.html").read_text(encoding="utf-8")
+    assert_true('id="btnNoteBg"' in tpl_20 and 'cx="13.5" cy="6.5"' in tpl_20, "btnNoteBg must use a palette icon distinct from btnInsertPhoto")
+    assert_true("wantsImage" in main_java and "EXTRA_MIME_TYPES" in main_java, "Android onShowFileChooser must handle image pickers for mobile custom backgrounds")
     # v3.7.14 regressions & new features
     assert_true("ic_stat_bytenotes" in main_java and (ROOT / "android" / "app" / "src" / "main" / "res" / "drawable" / "ic_stat_bytenotes.xml").exists(), "Android monochrome notification icon missing")
     assert_true("saveDownloadFile" in main_java, "Android saveDownloadFile bridge missing for mobile .diff export")
@@ -246,7 +257,7 @@ def run_tests() -> None:
     assert_true(".setting-row.setting-row-stack-mobile" in modals_css and ".setting-row.trash-item-row" in modals_css and ".setting-row:has(> .segmented)" in modals_css, "modals.css missing mobile stacking rules")
     for tok in ["BN_SET_SAFE_INSETS", "initPullToRefresh", "initMobileEdgeSwipe", "initFocusVisibilitySync", "setting-row-stack-mobile", "trash-item-row", "ptrPull", "ptrRelease", "ptrRefreshing"]:
         assert_true(tok in html, f"Missing mobile/sync feature in compiled HTML: {tok}")
-    assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:W:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
+    assert_true("syncedNoteStamps" in gs_js and "removedNoteIds" in gs_js and "Notes!A1:X:clear" not in gs_js and "Notes!A1:W:clear" not in gs_js, "googleSync.js must track synced note stamps and write the sheet atomically")
     assert_true("markLocalDirty" in gs_js and "skippedUnchanged" in gs_js and "sheetRowsEqual" in gs_js and "updatedNoteIds" in gs_js, "googleSync.js missing Drive-safe sync & updatedNoteIds")
     wf_yml = (ROOT / ".github" / "workflows" / "build-apk.yml").read_text(encoding="utf-8")
     assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and 'TAG="v${VERSION}"' in wf_yml and "gh release delete" in wf_yml and "actions/runs" in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to the versioned release and clean up old ones")
@@ -378,6 +389,8 @@ def run_tests() -> None:
     assert_true("customBgDataUrl: (n && n.customBgDataUrl)" in st_366 and "customBgTargetNoteId" in app_js3, "per-note custom background photo stored on note without overwriting global")
     assert_true("DrawSeasonalComposite" in wid_cs and "DrawMatrixComposite" in wid_cs and "SaveLocalWidgetBgImage" in wid_cs and "CustomBgPath" in wid_cs and "WithBgStyle(" in wid_cs, "desktop widget seasonal/matrix/custom local photo rendering and override priority")
     assert_true("delete compareLocal.widget;" in gs_366 and "if (prevWidget) state.settings.widget = prevWidget;" in gs_366, "widget settings remain local and never sync")
+    assert_true('id="btnNoteBg"' in (ROOT / "web" / "index.template.html").read_text(encoding="utf-8") and "toggleNoteBgPickerFromTopbar" in app_js3, "topbar actions menu includes Change Background button")
+    assert_true("ensureCustomizationFolder" in gs_366 and "'custom_bg_json'" in gs_366 and "customBgCell(" in gs_366 and "parseCustomBgCell(" in gs_366, "Google Drive ByteNotes/Customization folder and custom_bg_json column sync")
     bg_js = (ROOT / "web" / "js" / "backgrounds.js").read_text(encoding="utf-8")
     assert_true("isSupportedImageFile" in bg_js and "jxl|heic|heif|webp|gif|tiff" in bg_js and "resolveDisplayableImage" in bg_js, "extended image formats (ico,bmp,jpg,jpeg,png,jxl,heic,heif,webp,gif,tiff)")
     assert_true("isColorBg" in bg_js and "'color'" in app_js3 and "bg-colorwheel-icon" in app_js3, "custom colorwheel background option")
@@ -515,12 +528,12 @@ assert(threw, 'invalid client ID must throw');
     ['n_w2', wTitle, wContent, 'Personal', '', '', '', '', 'false', '', '', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z', 'false', '[]', '[]', 'false', 'grp_personal', '[]', ''],
   ];
   sandbox._mockFetch = async (url, opts) => {
-    if (url.includes('Notes!A1:W:clear')) return { ok: true, status: 200, body: '{}' };
-    if (url.includes('Notes!A1:W') && opts.method === 'PUT') {
+    if (url.includes('Notes!A1:X:clear')) return { ok: true, status: 200, body: '{}' };
+    if (url.includes('Notes!A1:X') && opts.method === 'PUT') {
       sheetRows = JSON.parse(opts.body).values;
       return { ok: true, status: 200, body: '{}' };
     }
-    if (url.includes('Notes!A1:W')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
+    if (url.includes('Notes!A1:X')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows }) };
     if (url.includes('Settings!A1:')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
     return { ok: true, status: 200, body: '{}' };
   };
@@ -604,12 +617,12 @@ assert(threw, 'invalid client ID must throw');
       metaCalls++;
       return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: mockModTime, headRevisionId: 'r1' }) };
     }
-    if (url.includes('Notes!A1:W:clear') || (url.includes('Notes!A1:W') && opts && opts.method === 'PUT')) {
+    if (url.includes('Notes!A1:X:clear') || (url.includes('Notes!A1:X') && opts && opts.method === 'PUT')) {
       clearPutCalls++;
       if (opts && opts.method === 'PUT') remoteRows2 = JSON.parse(opts.body).values;
       return { ok: true, status: 200, body: '{}' };
     }
-    if (url.includes('Notes!A1:W')) {
+    if (url.includes('Notes!A1:X')) {
       sheetsCalls++;
       return { ok: true, status: 200, body: JSON.stringify({ values: remoteRows2 }) };
     }

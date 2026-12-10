@@ -104,9 +104,8 @@
   async function seal(noteId) {
     const s = sessions.get(noteId);
     if (!s) return null;
-    const env = await encryptWith(s.key, s.salt, s.iter, s.plain);
-    s.cipher = env;
-    return env;
+    const snap = { c: s.plain.c, h: s.plain.h, f: s.plain.f };
+    return await encryptWith(s.key, s.salt, s.iter, snap);
   }
   function markSealed(noteId, env) { const s = sessions.get(noteId); if (s) s.cipher = env; }
 

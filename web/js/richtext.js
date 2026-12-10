@@ -244,6 +244,17 @@
         if (k === 'b' || k === 'i' || k === 'u') { e.preventDefault(); apply(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline'); }
       }
     });
+    if (textarea) {
+      textarea.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !active) {
+          const k = e.key.toLowerCase();
+          if ((k === 'b' || k === 'i' || k === 'u') && textarea.selectionStart !== textarea.selectionEnd) {
+            e.preventDefault();
+            apply(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline');
+          }
+        }
+      });
+    }
     buildBar();
     document.addEventListener('selectionchange', onSelectionChange);
     window.addEventListener('resize', () => hideBar());
@@ -446,6 +457,34 @@
     return span;
   }
 
+  function baseEditorPx() {
+    const src = (active && el) ? el : (textarea || el);
+    return (src && parseFloat(getComputedStyle(src).fontSize)) || 16;
+  }
+
+  function currentSelectionPx() {
+    const base = baseEditorPx();
+    if (!active) return Math.round(base);
+    const r = selectionInRich();
+    if (!r) return Math.round(base);
+    return Math.round(computedEm(r.startContainer) * base);
+  }
+
+  function applyExactSizePx(px) {
+    const targetPx = Math.max(8, Math.min(72, Math.round(Number(px) || 0)));
+    if (!targetPx) return;
+    const base = baseEditorPx();
+    const target = clampEm(Math.round((targetPx / base) * 1000) / 1000);
+    const r = selectionInRich(); if (!r) return;
+    wrapSelection((span) => {
+      span.querySelectorAll('span').forEach((x) => { x.style.fontSize = ''; if (!x.getAttribute('style')) x.replaceWith(...Array.from(x.childNodes)); });
+      const parentPx = parseFloat(getComputedStyle(span.parentElement).fontSize) || base;
+      const em = (target * base) / parentPx;
+      if (Math.abs(target - 1) < 0.04 && Math.abs(em - 1) < 0.04) span.style.fontSize = '';
+      else span.style.fontSize = em.toFixed(3) + 'em';
+    });
+  }
+
   function stepSize(dir) {
     const r = selectionInRich(); if (!r) return;
     const cur = computedEm(r.startContainer);
@@ -544,6 +583,7 @@
     else if (cmd === 'overline') toggleOverline();
     else if (cmd === 'larger') stepSize(1);
     else if (cmd === 'smaller') stepSize(-1);
+    else if (cmd === 'fontsize') applyExactSizePx(arg);
     else if (cmd === 'clear') clearFormatting();
     else if (cmd === 'color') applyColor(arg);
     const r = selectionInRich(); if (r) savedRange = r.cloneRange();
@@ -597,6 +637,25 @@
   }
 
   // ---- floating format bar ----
+  const SIZE_PRESETS = [10, 12, 14, 15, 16, 18, 20, 24, 28, 32, 36, 48];
+  let sizePop = null, sizeRange = null;
+
+  function closeSizePop() {
+    if (sizePop) sizePop.classList.remove('open');
+    sizeRange = null;
+  }
+
+  function applySizeFromPop(pxVal) {
+    const n = Math.max(8, Math.min(72, Math.round(Number(pxVal) || 0)));
+    closeSizePop();
+    if (!n) return;
+    if (sizeRange) {
+      savedRange = sizeRange;
+      restoreRange();
+    }
+    apply('fontsize', n);
+  }
+
   function buildBar() {
     bar = document.createElement('div');
     bar.id = 'richFormatBar'; bar.className = 'rich-format-bar'; bar.setAttribute('role', 'toolbar');
@@ -604,25 +663,57 @@
     const btns = [
       ['bold', '<b>B</b>', 'fmtBold'], ['italic', '<i>I</i>', 'fmtItalic'], ['underline', '<u>U</u>', 'fmtUnderline'],
       ['overline', '<span style="text-decoration:overline">O</span>', 'fmtOverline'], ['strikeThrough', '<s>S</s>', 'fmtStrike'],
-      ['sep'], ['smaller', 'A<small>−</small>', 'fmtSizeSmaller'], ['larger', 'A<sup>+</sup>', 'fmtSizeLarger'],
+      ['sep'], ['sizepick', '16', 'fmtSize'], ['smaller', 'A<small>−</small>', 'fmtSizeSmaller'], ['larger', 'A<sup>+</sup>', 'fmtSizeLarger'],
       ['sep'], ['swatches'], ['wheel', '<span class="rfb-wheel"></span>', 'fmtColorPick'],
       ['sep'], ['clear', '⌀', 'fmtClear'], ['plain', '¶', 'fmtPlainConvert']
     ];
     bar.innerHTML = btns.map((b) => b[0] === 'sep' ? '<span class="rfb-sep"></span>'
       : b[0] === 'swatches' ? '<span class="rfb-swatches"></span>'
-      : `<button type="button" data-fmt="${b[0]}" data-i18n-title="${b[2]}" title="${escHtml(T(b[2], b[0]))}" tabindex="-1">${b[1]}</button>`).join('') +
-      '<input type="color" class="rfb-color-input" tabindex="-1" aria-hidden="true" value="#ef4444" />';
+      : `<button type="button" data-fmt="${b[0]}" class="${b[0] === 'sizepick' ? 'rfb-size-btn' : ''}" data-i18n-title="${b[2]}" title="${escHtml(T(b[2], b[0]))}" tabindex="-1">${b[1]}</button>`).join('') +
+      '<input type="color" class="rfb-color-input" tabindex="-1" aria-hidden="true" value="#ef4444" />' +
+      `<div class="rfb-size-pop" role="menu"><div class="rfb-size-manual"><input type="number" class="rfb-size-input" min="8" max="72" step="1" value="16" aria-label="Font size" /><button type="button" class="rfb-size-ok">✓</button></div>` +
+      `<div class="rfb-size-grid">${SIZE_PRESETS.map((sz) => `<button type="button" data-rfb-sz="${sz}">${sz}</button>`).join('')}</div></div>`;
     renderSwatches();
+    sizePop = bar.querySelector('.rfb-size-pop');
+    const sizeInput = bar.querySelector('.rfb-size-input');
+    const sizeOk = bar.querySelector('.rfb-size-ok');
     const picker = bar.querySelector('.rfb-color-input');
     picker.addEventListener('input', () => applyPickedColor(picker.value, false));
     picker.addEventListener('change', () => applyPickedColor(picker.value, true));
-    // Keep the text selection: never let the toolbar take focus
-    bar.addEventListener('mousedown', (e) => e.preventDefault());
-    bar.addEventListener('pointerdown', (e) => { e.preventDefault(); });
+    // Keep the text selection: never let the toolbar take focus (except when typing a manual font size)
+    bar.addEventListener('mousedown', (e) => { if (!e.target.closest('.rfb-size-input')) e.preventDefault(); });
+    bar.addEventListener('pointerdown', (e) => { if (!e.target.closest('.rfb-size-input')) e.preventDefault(); });
+    sizeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); applySizeFromPop(sizeInput.value); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSizePop(); restoreRange(); }
+    });
+    sizeOk.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); applySizeFromPop(sizeInput.value); });
+    sizePop.addEventListener('click', (e) => {
+      const sb = e.target.closest('[data-rfb-sz]');
+      if (!sb) return;
+      e.preventDefault(); e.stopPropagation();
+      applySizeFromPop(sb.getAttribute('data-rfb-sz'));
+    });
     bar.addEventListener('click', (e) => {
+      if (e.target.closest('.rfb-size-pop')) return;
       const b = e.target.closest('[data-fmt]'); if (!b) return;
       e.preventDefault();
       const cmd = b.getAttribute('data-fmt');
+      if (cmd === 'sizepick') {
+        if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
+        if (sizePop.classList.contains('open')) { closeSizePop(); return; }
+        if (!active && textarea && textarea.selectionStart !== textarea.selectionEnd) convertFromTextarea(null);
+        const r = selectionInRich();
+        if (r && !r.collapsed) savedRange = r.cloneRange();
+        sizeRange = (r && !r.collapsed) ? r.cloneRange() : (savedRange ? savedRange.cloneRange() : null);
+        const curPx = currentSelectionPx();
+        sizeInput.value = String(curPx);
+        sizePop.querySelectorAll('[data-rfb-sz]').forEach((x) => x.classList.toggle('on', Number(x.getAttribute('data-rfb-sz')) === curPx));
+        sizePop.classList.add('open');
+        setTimeout(() => { sizeInput.focus(); sizeInput.select(); }, 10);
+        return;
+      }
+      closeSizePop();
       if (cmd === 'plain') { if (typeof cb.onMakePlain === 'function') cb.onMakePlain(); hideBar(true); return; }
       if (cmd === 'color') { apply('color', b.getAttribute('data-color')); return; }
       if (cmd === 'wheel') {
@@ -687,6 +778,8 @@
     ['bold', 'italic', 'underline', 'strikeThrough'].forEach((c) => { const b = bar.querySelector(`[data-fmt="${c}"]`); if (b) b.classList.toggle('on', inRich && q(c)); });
     const ob = bar.querySelector('[data-fmt="overline"]');
     if (ob) { const r = selectionInRich(); ob.classList.toggle('on', !!(inRich && r && hasOverline(r.startContainer))); }
+    const szBtn = bar.querySelector('[data-fmt="sizepick"]');
+    if (szBtn) szBtn.textContent = String(currentSelectionPx());
     const pb = bar.querySelector('[data-fmt="plain"]'); if (pb) pb.style.display = active ? '' : 'none';
     const cl = bar.querySelector('[data-fmt="clear"]'); if (cl) cl.style.display = active ? '' : 'none';
   }
@@ -700,12 +793,14 @@
   function hideBar(now) {
     if (!bar) return;
     if (barHideTimer) clearTimeout(barHideTimer);
-    if (now) { bar.classList.remove('open'); barHideTimer = 0; return; }
-    barHideTimer = setTimeout(() => { bar.classList.remove('open'); barHideTimer = 0; }, 120);
+    if (now) { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; return; }
+    barHideTimer = setTimeout(() => { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; }, 120);
   }
 
   function onSelectionChange() {
     if (!bar) return;
+    // Keep the bar open while typing a manual font size in its numeric input
+    if (sizePop && sizePop.classList.contains('open') && document.activeElement && sizePop.contains(document.activeElement)) return;
     if (typeof cb.canFormat === 'function' && !cb.canFormat()) { hideBar(); return; }
     if (active) {
       const r = selectionInRich();

@@ -160,7 +160,12 @@
       global.BN_RICH.init({
         onChange: (plain, html) => handleContentEdit(plain, html),
         onImages: (files) => handlePhotosAdded(files),
-        canFormat: () => !!global.BN_STORAGE.getActiveNote() && !global.BN_EDITOR.isCodeMode(),
+        canFormat: () => {
+          const n = global.BN_STORAGE.getActiveNote();
+          if (!n || n.protectEdit || global.BN_EDITOR.isCodeMode()) return false;
+          if (isNoteLocked(n) && (!NL() || !NL().getPlain(n))) return false;
+          return true;
+        },
         getPasteMode: () => global.BN_STORAGE.getState().settings.pasteFormatMode || 'ask',
         askPasteMode: askPasteFormatMode,
         insertPlain: (txt) => global.BN_EDITOR.insertTextAtCursor(txt),
@@ -332,6 +337,7 @@
       renderSidebar(); updateCanvasChips(); scheduleEditSync();
     });
     $('btnNoteStyle').addEventListener('click', (ev) => { ev.stopPropagation(); toggleNoteStylePopover(); });
+    if ($('btnNoteBg')) $('btnNoteBg').addEventListener('click', (ev) => { ev.stopPropagation(); toggleNoteBgPickerFromTopbar(); });
     if ($('btnInsertEmoji')) {
       $('btnInsertEmoji').addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -464,19 +470,32 @@
       $('customBgFileInput').addEventListener('change', async (e) => {
         const file = e.target.files && e.target.files[0]; if (!file) return;
         e.target.value = '';
+        const hasExt = /\.[a-z0-9]{1,8}$/i.test(String(file.name || '').trim());
+        const ft = String(file.type || '').toLowerCase();
+        // Android content:// URIs often omit both extension and MIME type; let the decoder inspect them
+        if (hasExt && ft && ft !== 'application/octet-stream' && global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile && !global.BN_BACKGROUNDS.isSupportedImageFile(file)) {
+          showMiniPopup(t('appName'), 'Unsupported image format.', 'error');
+          return;
+        }
         try {
-          const dataUrl = await global.BN_BACKGROUNDS.compressImageFile(file, 1920, 0.86);
+          const maxDim = (global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || document.body.classList.contains('compact-ui') ? 1280 : 1600;
+          const dataUrl = await global.BN_BACKGROUNDS.compressImageFile(file, maxDim, 0.82, true);
+          const mimeM = /^data:([^;]+);base64,/.exec(dataUrl);
+          const bgMime = mimeM ? mimeM[1] : 'image/jpeg';
           const state = global.BN_STORAGE.getState();
           if (customBgTargetScope === 'note') {
             const target = (customBgTargetNoteId && global.BN_STORAGE.getNoteById(customBgTargetNoteId)) || global.BN_STORAGE.getActiveNote();
             if (target) {
-              global.BN_STORAGE.updateNote(target.id, { bgStyle: 'custom', customBgDataUrl: dataUrl });
+              global.BN_STORAGE.updateNote(target.id, { bgStyle: 'custom', customBgDataUrl: dataUrl, customBgDriveId: '', customBgMime: bgMime }, { forceChange: true });
               scheduleEditSync();
             }
           } else {
             state.settings.globalStyle.customBgDataUrl = dataUrl;
+            state.settings.globalStyle.customBgDriveId = '';
+            state.settings.globalStyle.customBgMime = bgMime;
             state.settings.globalStyle.bgStyle = 'custom';
             state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
+            scheduleEditSync();
           }
           global.BN_STORAGE.persist();
           applyCanvasStyle();
@@ -520,7 +539,7 @@
     document.addEventListener('click', (ev) => {
       closeContextMenu(); closeNoteIoMenu();
       if (!ev.target.closest('#noteStylePopover') && !ev.target.closest('#btnNoteStyle')) closeNoteStylePopover();
-      if (!ev.target.closest('#noteBgPickerPopover') && !ev.target.closest('#contextMenu')) closeNoteBgPickerPopover();
+      if (!ev.target.closest('#noteBgPickerPopover') && !ev.target.closest('#btnNoteBg') && !ev.target.closest('#contextMenu')) closeNoteBgPickerPopover();
       if (!ev.target.closest('#iconPickerPopover') && !ev.target.closest('#contextMenu')) closeIconPickerPopover();
       // The click that picked "/emoji" in the slash menu must not close the picker it just opened
       if (!ev.target.closest('#emojiPickerPopover') && !ev.target.closest('#btnInsertEmoji') && Date.now() - emojiOpenedAt > 400) closeEmojiPickerPopover();
@@ -1214,6 +1233,7 @@
     $('zenRevealBtn').title = t('tooltipSidebar');
     $('btnToggleSidebar').title = t('tooltipSidebar');
     $('btnNoteStyle').title = t('tooltipNoteStyle');
+    if ($('btnNoteBg')) $('btnNoteBg').title = t('tooltipNoteBg');
     if ($('btnInsertEmoji')) $('btnInsertEmoji').title = t('tooltipInsertEmoji');
     $('btnInsertPhoto').title = t('tooltipInsertPhoto');
     if ($('btnAttachFile')) $('btnAttachFile').title = t('tooltipAttachFile');
@@ -2477,7 +2497,8 @@
       if (!input.value) { input.focus(); return; }
       btn.disabled = true; err.textContent = t('lockWorking'); err.classList.remove('bad');
       let plain = null;
-      try { plain = await NL().unlock(note, input.value); } catch (_) { plain = null; }
+      const freshNote = global.BN_STORAGE.getNoteById(note.id) || note;
+      try { plain = await NL().unlock(freshNote, input.value); } catch (_) { plain = null; }
       btn.disabled = false;
       if (!plain) {
         err.textContent = t('lockWrong'); err.classList.add('bad');
@@ -3438,13 +3459,22 @@
   }
 
   function makeActiveNotePlain() {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note || !note.richHtml) return;
+    const note = global.BN_STORAGE.getActiveNote();
+    const pv = note ? plainView(note) : null;
+    if (!note || !pv || !pv.richHtml) return;
     openConfirmDialog({
       title: t('fmtPlainConvert'), body: t('fmtPlainConfirm'),
       buttons: [
         { label: t('cancel') || 'Cancel' },
         { label: t('fmtPlainConvert'), variant: 'primary', onClick: () => {
-          global.BN_STORAGE.updateNote(note.id, { richHtml: null, richFor: '' });
+          if (isNoteLocked(note)) {
+            const cur = NL().getPlain(note);
+            if (!cur) return;
+            NL().setPlain(note.id, { c: cur.c, h: null, f: '' });
+            scheduleLockedSeal(note.id);
+          } else {
+            global.BN_STORAGE.updateNote(note.id, { richHtml: null, richFor: '' });
+          }
           if (global.BN_GOOGLE_SYNC && global.BN_GOOGLE_SYNC.markLocalDirty) global.BN_GOOGLE_SYNC.markLocalDirty();
           loadActiveNoteIntoEditor(false); scheduleEditSync();
         } }
@@ -3656,9 +3686,14 @@
       const cur = NL().getPlain(note);
       if (!cur) return; // password not entered: nothing here may reach the stored note
       const next = { c: newValue, h: cur.h, f: cur.f };
-      if (richHtml !== undefined) { next.h = richHtml || null; next.f = richHtml ? global.BN_RICH.fingerprint(newValue) : ''; }
+      if (richHtml !== undefined) {
+        const hasFmt = !!(richHtml && global.BN_RICH && global.BN_RICH.hasFormatting(richHtml));
+        next.h = hasFmt ? richHtml : null;
+        next.f = hasFmt ? global.BN_RICH.fingerprint(newValue) : '';
+      }
       if (next.c === cur.c && next.h === cur.h && next.f === cur.f) return;
       NL().setPlain(note.id, next);
+      updateCanvasDates();
       scheduleLockedSeal(note.id);
       return;
     }
@@ -3773,7 +3808,7 @@
     if ($('nspResetBtn')) {
       $('nspResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, fontFamily: null, fontColor: null, fontSize: null });
+        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null });
       });
     }
     pop.querySelectorAll('[data-nsp-bg]').forEach((b) => {
@@ -3816,9 +3851,10 @@
     if ($('nspCustomOpRange')) {
       $('nspCustomOpRange').addEventListener('input', (ev) => {
         const op = Math.round(Number(ev.target.value) * 100) / 100;
-        global.BN_STORAGE.updateNote(note.id, { customBgOpacity: op }, { silentTimestamp: true });
+        global.BN_STORAGE.updateNote(note.id, { customBgOpacity: op });
         applyCanvasStyle();
         if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
+        scheduleEditSync();
       });
     }
     $('nspFontSelect').addEventListener('change', (ev) => { patchNoteStyle({ fontFamily: ev.target.value }); });
@@ -3840,6 +3876,27 @@
     const pop = $('noteBgPickerPopover');
     if (pop) pop.classList.remove('open');
     noteBgPickerNoteId = null;
+    const tb = $('canvasTopbar');
+    if (tb && tb.classList.contains('style-open') && !($('noteStylePopover') && $('noteStylePopover').classList.contains('open'))) {
+      tb.classList.remove('style-open'); updateTopbarTitleBounds();
+    }
+  }
+
+  function toggleNoteBgPickerFromTopbar() {
+    const pop = $('noteBgPickerPopover');
+    const active = global.BN_STORAGE.getActiveNote();
+    if (!pop || !active) return;
+    if (pop.classList.contains('open') && noteBgPickerNoteId === active.id) {
+      closeNoteBgPickerPopover();
+      return;
+    }
+    const btn = $('btnNoteBg');
+    const r = btn ? btn.getBoundingClientRect() : null;
+    const pw = 288;
+    const anchorPos = r ? { clientX: Math.max(10, r.right - pw), clientY: r.bottom + 2 } : null;
+    openNoteBgPickerPopover(anchorPos, active.id);
+    const tb = $('canvasTopbar');
+    if (tb) { tb.classList.add('style-open'); updateTopbarTitleBounds(); }
   }
 
   function openNoteBgPickerPopover(anchorPos, noteId) {
@@ -3875,7 +3932,7 @@
     const customThumb = noteCustomImg ? `background-image:url('${esc(noteCustomImg)}')` : '';
 
     pop.innerHTML =
-      `<div class="nsp-head"><span class="nsp-title">🖼️ ${t('noteBgPickerTitle')}</span>` +
+      `<div class="nsp-head"><span class="nsp-title">🎨 ${t('noteBgPickerTitle')}</span>` +
       `<div style="display:flex;align-items:center;gap:4px;">` +
       (hasBgOverride ? `<button type="button" class="bn-btn sm" id="nbpResetBtn">${t('resetToGlobal')}</button>` : '') +
       `<button type="button" class="icon-btn" id="nbpCloseBtn">✕</button></div></div>` +
@@ -3912,7 +3969,7 @@
     if ($('nbpResetBtn')) {
       $('nbpResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        patchNoteBg({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null });
+        patchNoteBg({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '' });
       });
     }
     pop.querySelectorAll('[data-nbp-bg]').forEach((b) => {
@@ -3955,16 +4012,17 @@
     if ($('nbpCustomOpRange')) {
       $('nbpCustomOpRange').addEventListener('input', (ev) => {
         const op = Math.round(Number(ev.target.value) * 100) / 100;
-        global.BN_STORAGE.updateNote(note.id, { customBgOpacity: op }, { silentTimestamp: true });
+        global.BN_STORAGE.updateNote(note.id, { customBgOpacity: op });
         const active = global.BN_STORAGE.getActiveNote();
         if (active && active.id === note.id) applyCanvasStyle();
         if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
+        scheduleEditSync();
       });
     }
     if ($('nbpClearCustomImg')) {
       $('nbpClearCustomImg').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        patchNoteBg({ customBgDataUrl: null, customBgOpacity: null, bgStyle: g.customBgDataUrl ? 'custom' : null });
+        patchNoteBg({ customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', bgStyle: g.customBgDataUrl ? 'custom' : null });
       });
     }
   }
@@ -4303,7 +4361,7 @@
       `<button type="button" data-cact="pin">📌 ${note.pinned ? t('tooltipUnpin') : t('tooltipPin')}</button>` +
       `<button type="button" data-cact="ren">✏️ ${t('ctxRenameNote')}</button>` +
       `<button type="button" data-cact="icon">✨ ${note.icon ? t('ctxChangeIcon') : t('ctxSetIcon')}</button>` +
-      `<button type="button" data-cact="bg">🖼️ ${t('ctxChangeBackground')}</button>` +
+      `<button type="button" data-cact="bg">🎨 ${t('ctxChangeBackground')}</button>` +
       `<button type="button" data-cact="cmp">⇄ ${t('ctxCompare')}</button>` +
       `<button type="button" data-cact="dup">📄 ${t('ctxDuplicate')}</button>` +
       `<button type="button" data-cact="ver">🕘 ${t('ctxVersions')}</button>` +

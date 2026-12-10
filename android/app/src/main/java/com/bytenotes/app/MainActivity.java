@@ -211,11 +211,30 @@ public class MainActivity extends AppCompatActivity {
                     filePathCallback.onReceiveValue(null);
                 }
                 filePathCallback = filePathCb;
+                boolean wantsImage = false;
+                boolean allowMultiple = true;
+                if (params != null) {
+                    allowMultiple = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                    String[] accepts = params.getAcceptTypes();
+                    if (accepts != null) {
+                        for (String a : accepts) {
+                            if (a != null && (a.startsWith("image/") || a.contains(".jpg") || a.contains(".png") || a.contains(".heic") || a.contains(".jxl"))) {
+                                wantsImage = true;
+                                break;
+                            }
+                        }
+                    }
+                }
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                filePickerLauncher.launch(Intent.createChooser(intent, "Import Notes"));
+                if (wantsImage) {
+                    intent.setType("image/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/octet-stream"});
+                } else {
+                    intent.setType("*/*");
+                }
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
+                filePickerLauncher.launch(Intent.createChooser(intent, wantsImage ? "Select Image" : "Import Notes"));
                 return true;
             }
         });
