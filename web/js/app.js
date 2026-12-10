@@ -3462,14 +3462,12 @@
               cmdLayer.appendChild(dropLine);
             }
           }
-          host.style.top = Math.max(0, Math.round(startTop + dy)) + 'px';
-          if (lineCoords && lineCoords.length && stage) {
-            const sr = stage.getBoundingClientRect();
-            const relY = mv.clientY - sr.top;
+          const cardTop = Math.max(0, startTop + dy);
+          host.style.top = Math.round(cardTop) + 'px';
+          if (lineCoords && lineCoords.length) {
             let best = lineCoords[0], bestDist = Infinity;
             for (let i = 0; i < lineCoords.length; i++) {
-              const mid = lineCoords[i].y + lineCoords[i].lh / 2;
-              const dist = Math.abs(relY - mid);
+              const dist = Math.abs(cardTop - lineCoords[i].y);
               if (dist < bestDist) { bestDist = dist; best = lineCoords[i]; }
             }
             targetLine = best.lineIdx;

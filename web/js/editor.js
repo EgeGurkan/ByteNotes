@@ -1642,14 +1642,51 @@
     if (!textarea) return [];
     const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
     const richEl = richOn ? global.BN_RICH.element : null;
-    const measureAt = (pos) => (richOn && richEl) ? measureRichOffset(richEl, pos) : measureCaretCoords(pos);
     const raw = String(textarea.value || '').replace(/\r/g, '');
     const lines = raw.split('\n');
     const out = [];
+
+    if (richOn && richEl && editorStage) {
+      const sr = editorStage.getBoundingClientRect();
+      const rr = richEl.getBoundingClientRect();
+      const cs = getComputedStyle(richEl);
+      const baseTop = (rr.top - sr.top) + (parseFloat(cs.paddingTop) || 0);
+      const defaultLh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) || 15) * 1.55;
+      const rhs = typeof global.BN_RICH.lineHeights === 'function' ? global.BN_RICH.lineHeights() : null;
+      if (rhs && rhs.length === lines.length) {
+        let y = baseTop;
+        for (let i = 0; i < lines.length; i++) {
+          const lh = Math.max(12, rhs[i] || defaultLh);
+          out.push({ lineIdx: i, y, lh });
+          y += lh;
+        }
+        return out;
+      }
+      const map = buildRichTextMap(richEl);
+      let off = 0;
+      for (let i = 0; i < lines.length; i++) {
+        let y = i === 0 ? baseTop : (out[i - 1].y + out[i - 1].lh);
+        let lh = defaultLh;
+        if (lines[i].length > 0) {
+          const m = measureRichOffsetFromMap(richEl, map, off);
+          if (m && (i === 0 || m.y > out[i - 1].y + 2)) {
+            y = m.y;
+            lh = m.lh || defaultLh;
+          }
+        }
+        out.push({ lineIdx: i, y, lh });
+        off += lines[i].length + 1;
+      }
+      return out;
+    }
+
     let off = 0;
     for (let i = 0; i < lines.length; i++) {
-      const m = measureAt(off);
-      out.push({ lineIdx: i, y: m.y, lh: m.lh || 22 });
+      const m = measureCaretCoords(off);
+      const lh = (m && m.lh) || 22;
+      let y = m ? m.y : (i === 0 ? 0 : out[i - 1].y + out[i - 1].lh);
+      if (i > 0 && y <= out[i - 1].y + 1) y = out[i - 1].y + out[i - 1].lh;
+      out.push({ lineIdx: i, y, lh });
       off += lines[i].length + 1;
     }
     return out;

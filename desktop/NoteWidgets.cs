@@ -1471,7 +1471,7 @@ internal sealed class WidgetTimelineCard : Control
             if (_dragging)
             {
                 Top = Math.Max(0, _origTop + dy);
-                DragMoved?.Invoke(this, Top + Height / 2);
+                DragMoved?.Invoke(this, Top);
                 Invalidate();
                 return;
             }
@@ -1521,7 +1521,7 @@ internal sealed class WidgetTimelineCard : Control
         }
         if (wasDrag)
         {
-            DragFinished?.Invoke(this, Top + Height / 2);
+            DragFinished?.Invoke(this, Top);
             return;
         }
         if (_canEdit && ClientRectangle.Contains(e.Location))
@@ -3532,22 +3532,25 @@ internal sealed class NoteWidgetForm : Form
         var lines = text.Split('\n');
         int lineH = Math.Max(16, _editor.Font.Height);
         int off = 0;
+        int prevY = _editor.Top - lineH;
         int bestLine = 0;
         int bestY = _editor.Top;
         int bestDist = int.MaxValue;
         for (int i = 0; i < lines.Length; i++)
         {
-            int y = _editor.Top + i * lineH;
+            int y = i == 0 ? _editor.Top : prevY + lineH;
             try
             {
-                if (_editor.TextLength > 0)
+                if (_editor.TextLength > 0 && off < _editor.TextLength)
                 {
-                    int idx = Math.Min(off, Math.Max(0, _editor.TextLength - 1));
-                    y = _editor.Top + _editor.GetPositionFromCharIndex(idx).Y;
+                    int measured = _editor.Top + _editor.GetPositionFromCharIndex(off).Y;
+                    if (i == 0 || measured > prevY + 1) y = measured;
                 }
             }
             catch { }
-            int dist = Math.Abs(viewY - (y + lineH / 2));
+            if (i > 0 && y <= prevY + 1) y = prevY + lineH;
+            prevY = y;
+            int dist = Math.Abs(viewY - y);
             if (dist < bestDist)
             {
                 bestDist = dist;
