@@ -32,7 +32,8 @@
     const palettes = {
       light: { bg: '#F7F8FA', fg: '#1B1F24', muted: '#5B6470', border: '#D9DDE3', accent: '#2563EB' },
       dark: { bg: '#1E2229', fg: '#E8EDF3', muted: '#9AA4B2', border: '#343A44', accent: '#63B3FF' },
-      oled: { bg: '#000000', fg: '#F1F5F9', muted: '#94A3B8', border: '#262A31', accent: '#63B3FF' }
+      oled: { bg: '#000000', fg: '#F1F5F9', muted: '#94A3B8', border: '#262A31', accent: '#63B3FF' },
+      pixels: { bg: '#090B12', fg: '#F1F5FF', muted: '#94A3C8', border: '#272D45', accent: '#818CF8' }
     };
     let p = palettes[mode] || palettes.dark;
     if (global.BN_BACKGROUNDS) {
@@ -83,7 +84,7 @@
       bold: t('widgetBold'), italic: t('widgetItalic'), underline: t('widgetUnderline'), strike: t('widgetStrike'),
       color: t('widgetColor'), defaultColor: t('widgetDefaultColor'),
       bgPaper: t('bgPaper'), bgWhite: t('bgWhite'), bgAcrylic: t('bgAcrylic'), bgBlack: t('bgBlack'),
-      bgSeasonal: t('bgSeasonal'), bgMatrix: t('bgMatrix'), bgCustom: t('bgCustom'), bgColor: t('bgColor'),
+      bgSeasonal: t('bgSeasonal'), bgMatrix: t('bgMatrix'), bgPixels: t('bgPixels'), bgCustom: t('bgCustom'), bgColor: t('bgColor'),
       lineNumbers: t('showLineNumbersLabel'), lineRuleOff: t('lineRuleOff'), lineRuleLine: t('lineRuleLine'), lineRuleDots: t('lineRuleDots'),
       cmdRunTitle: t('cmdRunTitle'), cmdRunBtn: t('cmdRunBtn'), cancel: t('cancel'),
       tlDaysLeft: t('tlDaysLeft'), tlLastDay: t('tlLastDay'), tlToday: t('tlToday'), tlOverdue: t('tlOverdue'), tlUpcoming: t('tlUpcoming'),
@@ -119,25 +120,36 @@
     const notes = ids.map((id) => {
       const n = global.BN_STORAGE.getNoteById(id);
       if (!n || n.deleted) return { id, missing: true, title: '', content: '', useCustomBg: false };
-      // Password-locked notes never reach a widget in plain text during normal sync
+      // Password-locked notes: desktop uses widgetSyncUnlock; Android shows plaintext while unlocked in-app and auto-relocks at unlockExpiresAtMs
+      let unlockedPlain = null;
+      let unlockExpiresAtMs = 0;
       if (global.BN_NOTELOCK && global.BN_NOTELOCK.isLocked(n)) {
-        const noteCustomBgB64 = (n.customBgDataUrl && global.BN_BACKGROUNDS)
-          ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(n.customBgDataUrl, () => syncNow(true))
-          : '';
-        const noteCustomBgOp = n.customBgOpacity != null ? Math.min(1, Math.max(0.05, Number(n.customBgOpacity))) : null;
-        return {
-          id, missing: false, locked: true, readOnly: true,
-          title: '', content: '', updatedAt: n.updatedAt || '',
-          bgStyle: n.bgStyle || '',
-          useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
-          customBgBase64: noteCustomBgB64,
-          customBgOpacity: noteCustomBgOp,
-          color: tintHex(n.color)
-        };
+        const relocking = !!(ctx && typeof ctx.isNoteRelocking === 'function' && ctx.isNoteRelocking(n.id));
+        const androidOpen = isAndroid() && !relocking && global.BN_NOTELOCK.hasSession && global.BN_NOTELOCK.hasSession(n.id);
+        if (androidOpen) {
+          unlockedPlain = global.BN_NOTELOCK.getPlain(n);
+          unlockExpiresAtMs = (ctx && typeof ctx.getLockExpiresAtMs === 'function') ? (Number(ctx.getLockExpiresAtMs(n.id)) || 0) : 0;
+        }
+        if (!unlockedPlain) {
+          const noteCustomBgB64 = (n.customBgDataUrl && global.BN_BACKGROUNDS)
+            ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(n.customBgDataUrl, () => syncNow(true))
+            : '';
+          const noteCustomBgOp = n.customBgOpacity != null ? Math.min(1, Math.max(0.05, Number(n.customBgOpacity))) : null;
+          return {
+            id, missing: false, locked: true, readOnly: true,
+            title: '', content: '', updatedAt: n.updatedAt || '',
+            bgStyle: n.bgStyle || '',
+            useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
+            customBgBase64: noteCustomBgB64,
+            customBgOpacity: noteCustomBgOp,
+            color: tintHex(n.color),
+            unlockExpiresAtMs: 0
+          };
+        }
       }
-      let full = String(n.content || '');
+      let full = unlockedPlain ? String(unlockedPlain.c || '') : String(n.content || '');
       let gridOnly = false;
-      if (!full.trim() && n.grid && global.BN_OFFICE) {
+      if (!full.trim() && !unlockedPlain && n.grid && global.BN_OFFICE) {
         full = global.BN_OFFICE.gridToPlainText(n.grid);
         gridOnly = true;
       }
@@ -146,13 +158,14 @@
       const truncated = full.length > limit;
       // Text colours from the format bar travel as [start, length, '#rrggbb'] runs on the plain text
       let runs = [], styles = [];
-      if (!gridOnly && global.BN_RICH && n.richHtml && global.BN_RICH.isRichValid(n)) {
-        if (/data-bn-c/.test(n.richHtml)) {
-          try { runs = global.BN_RICH.colorRuns(n.richHtml, full).filter((r) => r[0] < limit); } catch (_) { runs = []; }
+      const richSrc = unlockedPlain ? { content: full, richHtml: unlockedPlain.h, richFor: unlockedPlain.f } : n;
+      if (!gridOnly && global.BN_RICH && richSrc.richHtml && global.BN_RICH.isRichValid(richSrc)) {
+        if (/data-bn-c/.test(richSrc.richHtml)) {
+          try { runs = global.BN_RICH.colorRuns(richSrc.richHtml, full).filter((r) => r[0] < limit); } catch (_) { runs = []; }
         }
         // Bold, italic, underline, strike-through and text sizes from the format bar
         if (global.BN_RICH.styleRuns) {
-          try { styles = global.BN_RICH.styleRuns(n.richHtml, full).filter((r) => r[0] < limit); } catch (_) { styles = []; }
+          try { styles = global.BN_RICH.styleRuns(richSrc.richHtml, full).filter((r) => r[0] < limit); } catch (_) { styles = []; }
         }
       }
       // The note's own font (family + size relative to the app's default size)
@@ -174,7 +187,7 @@
           attachments.push({ name: String(m.name || 'image'), kind: 'media' });
         });
       }
-      // Active reminders (both note-local /remind and calendar reminders linked to this note)
+      // Active reminders (both calendar reminders linked to this note and note-local /remind, matching app.js renderRemindersBar)
       const reminders = [];
       const langCode = (global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr') ? 'tr-TR' : 'en-US';
       const nowMs = Date.now();
@@ -184,23 +197,31 @@
         try { return new Intl.DateTimeFormat(langCode, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d); }
         catch (_) { return d.toLocaleString(); }
       };
-      if (Array.isArray(n.reminders)) {
-        n.reminders.forEach((r) => {
-          if (!r || r.active === false) return;
-          const ms = new Date(r.at).getTime();
-          const urgent = !isNaN(ms) && (ms - nowMs) <= 86400000;
-          reminders.push({ text: String(r.text || ''), when: fmtWhen(r.at), urgent });
-        });
-      }
       if (global.BN_STORAGE && typeof global.BN_STORAGE.getCalendarItems === 'function') {
         const calItems = global.BN_STORAGE.getCalendarItems().filter((x) => x && x.noteId === n.id && x.active !== false);
         calItems.forEach((c) => {
-          const next = (global.BN_CALENDAR && typeof global.BN_CALENDAR.nextOccurrence === 'function') ? global.BN_CALENDAR.nextOccurrence(c) : null;
-          const whenDate = next || (c.date ? new Date(c.date + 'T' + (c.time || '09:00')) : null);
-          const ms = whenDate && !isNaN(whenDate.getTime()) ? whenDate.getTime() : NaN;
+          const iso = c.next || (c.date ? (c.date + 'T' + (c.time || '09:00')) : '');
+          const ms = iso ? new Date(iso).getTime() : NaN;
           const urgent = !isNaN(ms) && (ms - nowMs) <= 86400000;
-          const whenStr = whenDate && !isNaN(whenDate.getTime()) ? fmtWhen(whenDate.toISOString()) : String(c.date || '');
-          reminders.push({ text: String(c.title || ''), when: whenStr, urgent });
+          const whenStr = iso ? fmtWhen(iso) : '';
+          const rep = (global.BN_CALENDAR && typeof global.BN_CALENDAR.repeatLabel === 'function') ? global.BN_CALENDAR.repeatLabel(c) : '';
+          const parts = [];
+          if (rep) parts.push(rep);
+          if (c.title) parts.push(String(c.title));
+          reminders.push({ icon: c.alarm ? '⏰' : '📅', text: parts.join(' · '), when: whenStr, urgent });
+        });
+      }
+      if (Array.isArray(n.reminders)) {
+        n.reminders.forEach((r) => {
+          if (!r || r.active === false) return;
+          const iso = r.triggerAt || r.at || '';
+          const ms = iso ? new Date(iso).getTime() : NaN;
+          const urgent = !isNaN(ms) && (ms - nowMs) <= 86400000;
+          const msg = String(r.message || r.text || '');
+          const parts = [];
+          if (r.repeat) parts.push(String(r.repeat));
+          if (msg) parts.push(msg);
+          reminders.push({ icon: r.alarm ? '⏰' : '🔔', text: parts.join(' · '), when: iso ? fmtWhen(iso) : '', urgent });
         });
       }
       const noteCustomBgB64 = (n.customBgDataUrl && global.BN_BACKGROUNDS)
@@ -221,7 +242,10 @@
         customBgOpacity: noteCustomBgOp,
         color: tintHex(n.color),
         fontFamilies: families,
-        fontScale: Math.round(fontScale * 1000) / 1000
+        fontScale: Math.round(fontScale * 1000) / 1000,
+        showLineNumbers: typeof n.showLineNumbers === 'boolean' ? n.showLineNumbers : null,
+        lineRuleStyle: (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots') ? n.lineRuleStyle : '',
+        unlockExpiresAtMs: unlockedPlain ? unlockExpiresAtMs : 0
       }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {}, reminders.length ? { reminders } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };

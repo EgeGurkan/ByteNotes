@@ -206,6 +206,7 @@
       swap(w, 'fontSize', 14, 15);
       s.defaultsV358 = true;
     }
+    if (merged.settings.theme === 'pixels') merged.settings.theme = 'system';
     merged.google = Object.assign({}, base.google, loaded.google || {});
     merged.plugins = Object.assign({}, base.plugins, loaded.plugins || {});
     Object.keys(base.plugins).forEach((k) => {
@@ -1118,11 +1119,17 @@
   function getEffectiveStyle(note) {
     const g = state.settings.globalStyle;
     const n = note || getActiveNote();
+    const globalLineRule = state.settings.showLineRules ? (state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') : 'none';
+    const lineRuleStyle = (n && (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots')) ? n.lineRuleStyle : globalLineRule;
+    const showLineNumbers = (n && typeof n.showLineNumbers === 'boolean') ? n.showLineNumbers : !!state.settings.showLineNumbers;
     return {
       bgStyle: (n && n.bgStyle) || g.bgStyle,
       fontFamily: (n && n.fontFamily) || g.fontFamily,
       fontColor: (n && n.fontColor) || g.fontColor,
       fontSize: (n && n.fontSize) || g.fontSize,
+      lineRuleStyle,
+      showLineRules: lineRuleStyle !== 'none',
+      showLineNumbers,
       lineHeight: g.lineHeight,
       maxWidth: g.maxWidth,
       marginX: g.marginX != null ? g.marginX : 15,

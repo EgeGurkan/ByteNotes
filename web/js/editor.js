@@ -28,7 +28,7 @@
       const now = new Date();
       const end = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
       const lbl = (global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr') ? 'İş' : 'Task';
-      return `/timeline ("${lbl}" "${fmt(now)}" "${fmt(end)}")`;
+      return `/timeline ("${lbl}" "${fmt(now)}" "${fmt(end)}")\n\n\n`;
     }, cursorOffset: 0 },
     // Live chips: "/calc 12*(3+4)" shows "= 42"; "/weather Place @lat,lon" shows the current weather
     { id: 'calc', trigger: '/calc', aliases: ['/hesap'], labelKey: 'slashCalc', insert: '/calc ', cursorOffset: 0 },
@@ -36,11 +36,11 @@
     // "/search question" + Enter (or the 🔎 chip): an AI summary of a Google search is written under the line
     { id: 'search', trigger: '/search', aliases: ['/ara'], labelKey: 'slashSearch', insert: '/search ', cursorOffset: 0 }
   ];
-  const CMD_LINE_RE = /^[ \t]*\/(cmd|bat|ps1|run|reg|registry)(?:[ \t]+(.*))?$/i;
-  const CALC_LINE_RE = /^[ \t]*\/calc[ \t]+(.+?)[ \t]*$/i;
-  const SEARCH_LINE_RE = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/i;
-  const WEATHER_LINE_RE = /^[ \t]*\/weather[ \t]+(.+?)[ \t]+@(-?\d{1,3}(?:\.\d+)?),[ \t]*(-?\d{1,3}(?:\.\d+)?)[ \t]*$/i;
-  const TIMELINE_LINE_RE = /^[ \t]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t]+(.+)$/i;
+  const CMD_LINE_RE = /^[ \t\u00A0]*\/(cmd|bat|ps1|run|reg|registry)(?:[ \t\u00A0]+(.*))?$/i;
+  const CALC_LINE_RE = /^[ \t\u00A0]*\/calc[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i;
+  const SEARCH_LINE_RE = /^[ \t\u00A0]*\/search[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i;
+  const WEATHER_LINE_RE = /^[ \t\u00A0]*\/weather[ \t\u00A0]+(.+?)[ \t\u00A0]+@(-?\d{1,3}(?:\.\d+)?),[ \t\u00A0]*(-?\d{1,3}(?:\.\d+)?)[ \t\u00A0]*$/i;
+  const TIMELINE_LINE_RE = /^[ \t\u00A0]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t\u00A0]+(.+)$/i;
   const TIMELINE_ITEM_RE = /\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/;
 
   // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
@@ -86,10 +86,10 @@
   }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
-  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
-  let slashOpen = false, slashStartPos = -1, slashSelectedIdx = 0, filteredSlash = [];
+  let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
   let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
 
   function detectCodeLang(note, text) {
@@ -188,6 +188,7 @@
     onWeatherChip = callbacks && callbacks.onWeatherChip;
     onChipAction = callbacks && callbacks.onChipAction;
     onSearchState = callbacks && callbacks.onSearchState;
+    onRenderTimelineInline = callbacks && callbacks.onRenderTimelineInline;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -203,9 +204,9 @@
     cmdLayer = document.createElement('div');
     cmdLayer.id = 'cmdRunLayer'; cmdLayer.className = 'cmd-run-layer'; cmdLayer.setAttribute('aria-hidden', 'false');
     editorStage.appendChild(cmdLayer);
-    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn')) e.preventDefault(); });
-    // Slash commands inside formatted (rich) notes: the rich editor is created later, so listen on the stage
-    editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') checkSlashTriggerRich(); });
+    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn, .bn-tl-row')) e.preventDefault(); });
+    // Slash commands & live pills inside formatted (rich) notes: the rich editor is created later, so listen on the stage
+    editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') { checkSlashTriggerRich(); scheduleCommandButtons(); } });
     editorStage.addEventListener('keyup', (e) => { if (e.target && e.target.id === 'richEditor' && /^(Arrow|Home|End)/.test(e.key) && !slashOpen) checkSlashTriggerRich(); });
     // Capture phase: runs before the rich editor's own Enter/Tab handling
     editorStage.addEventListener('keydown', (e) => {
@@ -486,23 +487,246 @@
     return out;
   }
 
+  function buildRichTextMap(richEl) {
+    const segs = [];
+    const parts = [];
+    let cur = 0;
+    let hasOutput = false;
+    const isBlock = (tag) => /^(DIV|P|LI|H[1-6]|BLOCKQUOTE|PRE)$/.test(tag);
+    const isTrailingPlaceholderBr = (br, parent) => {
+      if (!parent || parent === richEl || !isBlock(parent.tagName)) return false;
+      for (let s = br.nextSibling; s; s = s.nextSibling) {
+        if (s.nodeType === 3 && (s.nodeValue || '').length > 0) return false;
+        if (s.nodeType === 1) return false;
+      }
+      return true;
+    };
+    function emitNewline() {
+      parts.push('\n');
+      cur += 1;
+      hasOutput = true;
+    }
+    function walk(node, isRoot) {
+      if (node.nodeType === 3) {
+        const val = node.nodeValue || '';
+        const len = val.length;
+        if (len > 0) {
+          segs.push({ node, start: cur, end: cur + len });
+          parts.push(val.replace(/\u00A0/g, ' '));
+          cur += len;
+          hasOutput = true;
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node.tagName === 'BR') {
+        if (!isTrailingPlaceholderBr(node, node.parentNode)) emitNewline();
+        return;
+      }
+      const children = node.childNodes;
+      for (let i = 0; i < children.length; i++) {
+        const ch = children[i];
+        const chIsBlock = ch.nodeType === 1 && isBlock(ch.tagName);
+        if (chIsBlock && hasOutput) {
+          const lastPart = parts.length ? parts[parts.length - 1] : '';
+          const prevEl = children[i - 1];
+          const prevWasBr = prevEl && prevEl.nodeType === 1 && prevEl.tagName === 'BR';
+          if (!prevWasBr && !(lastPart === '\n' && prevEl && prevEl.nodeType === 1 && prevEl.tagName === 'BR')) {
+            emitNewline();
+          }
+        }
+        const beforeCur = cur;
+        walk(ch, false);
+        if (chIsBlock) {
+          hasOutput = true;
+          // If a block is followed by an inline node (e.g. <div>foo</div>bar), emit a line break after the block
+          const next = children[i + 1];
+          if (next && !(next.nodeType === 1 && isBlock(next.tagName)) && !(next.nodeType === 3 && !(next.nodeValue || ''))) {
+            if (cur > beforeCur || ch.querySelector('br')) emitNewline();
+          }
+        }
+      }
+    }
+    walk(richEl, true);
+    return { segs, flat: parts.join('') };
+  }
+
+  function resolveRichSpan(map, rawText, start, end) {
+    if (!map || !map.flat) return { start, end };
+    const flat = map.flat;
+    const expected = String(rawText || '').slice(start, end).replace(/\u00A0/g, ' ');
+    if (!expected) return { start, end };
+    if (flat.slice(start, end) === expected) return { start, end };
+    // Drift-proof fallback: snap to the closest exact match of the expected command/chip slice
+    const winStart = Math.max(0, start - 48);
+    const fwd = flat.indexOf(expected, winStart);
+    const bwd = flat.lastIndexOf(expected, Math.min(flat.length, start + 48));
+    let best = -1;
+    if (fwd !== -1 && bwd !== -1) best = (Math.abs(fwd - start) <= Math.abs(bwd - start)) ? fwd : bwd;
+    else if (fwd !== -1) best = fwd;
+    else if (bwd !== -1) best = bwd;
+    if (best !== -1) return { start: best, end: best + expected.length };
+    return { start, end };
+  }
+
+  function measureRichOffsetFromMap(rich, map, targetOffset) {
+    if (!rich || !editorStage) return { x: 0, y: 0, lh: 24 };
+    const sr = editorStage.getBoundingClientRect();
+    const cs = getComputedStyle(rich);
+    const lh = parseFloat(cs.lineHeight) || (parseFloat(cs.fontSize) || 15) * 1.55;
+    const segs = (map && map.segs) || [];
+    for (let i = 0; i < segs.length; i++) {
+      const sg = segs[i];
+      if (targetOffset >= sg.start && targetOffset <= sg.end) {
+        const off = targetOffset - sg.start;
+        const len = (sg.node.nodeValue || '').length;
+        try {
+          const r = document.createRange();
+          if (len > 0 && off >= len) {
+            r.setStart(sg.node, len - 1);
+            r.setEnd(sg.node, len);
+            const rect = r.getClientRects()[0] || r.getBoundingClientRect();
+            if (rect && (rect.width || rect.height)) return { x: rect.right - sr.left, y: rect.top - sr.top, lh: rect.height || lh };
+          }
+          r.setStart(sg.node, Math.min(off, len));
+          r.setEnd(sg.node, Math.min(len, off + (len > off ? 1 : 0)));
+          const rect = r.getClientRects()[0] || r.getBoundingClientRect();
+          if (rect && (rect.width || rect.height || rect.top !== 0)) return { x: rect.left - sr.left, y: rect.top - sr.top, lh: rect.height || lh };
+        } catch (_) {}
+      }
+    }
+    const rr = rich.getBoundingClientRect();
+    return { x: rr.left - sr.left, y: rr.top - sr.top, lh };
+  }
+
+  function measureRichOffset(rich, targetOffset) {
+    return measureRichOffsetFromMap(rich, buildRichTextMap(rich), targetOffset);
+  }
+
+  function collectHiddenPillSpans(rawText, blocks, chips) {
+    const spans = [];
+    const len = (rawText || '').length;
+    (blocks || []).forEach((b) => {
+      if (b.slash != null) {
+        const s = Math.max(0, b.slash);
+        const e = Math.min(len, b.slash + (b.rawLen || (1 + b.kind.length)));
+        if (e > s) spans.push({ start: s, end: e });
+      }
+    });
+    (chips || []).forEach((ch) => {
+      if (ch.type === 'weather' && ch.lineStart != null) {
+        const s = Math.max(0, ch.slashStart != null ? ch.slashStart : ch.lineStart);
+        const e = Math.min(len, ch.pos);
+        if (e > s) spans.push({ start: s, end: e });
+      } else if (ch.type === 'timeline' && ch.lineStart != null) {
+        const s = Math.max(0, ch.lineStart);
+        const e = Math.min(len, ch.pos);
+        if (e > s) spans.push({ start: s, end: e });
+      }
+    });
+    if (spans.length <= 1) return spans;
+    spans.sort((a, b) => a.start - b.start || a.end - b.end);
+    const merged = [spans[0]];
+    for (let i = 1; i < spans.length; i++) {
+      const prev = merged[merged.length - 1];
+      if (spans[i].start <= prev.end) prev.end = Math.max(prev.end, spans[i].end);
+      else merged.push(spans[i]);
+    }
+    return merged;
+  }
+
+  function buildMaskedMirrorHtml(text, spans) {
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let html = '', cur = 0;
+    for (let i = 0; i < spans.length; i++) {
+      const sp = spans[i];
+      if (sp.start > cur) html += esc(text.slice(cur, sp.start));
+      html += '<span class="bn-pill-hide">' + esc(text.slice(sp.start, sp.end)) + '</span>';
+      cur = sp.end;
+    }
+    if (cur < text.length) html += esc(text.slice(cur));
+    return html + '\n';
+  }
+
+  function applyRichPillHideHighlight(richEl, map, rawText, spans) {
+    if (typeof CSS === 'undefined' || !CSS.highlights || typeof Highlight !== 'function') return false;
+    if (!richEl || !spans || !spans.length) {
+      try { CSS.highlights.delete('bn-pill-hide'); } catch (_) {}
+      return true;
+    }
+    const richMap = map || buildRichTextMap(richEl);
+    const segs = richMap.segs;
+    const ranges = [];
+    for (let i = 0; i < spans.length; i++) {
+      const sp = resolveRichSpan(richMap, rawText, spans[i].start, spans[i].end);
+      for (let j = 0; j < segs.length; j++) {
+        const sg = segs[j];
+        if (sg.end <= sp.start) continue;
+        if (sg.start >= sp.end) break;
+        const rs = Math.max(0, sp.start - sg.start);
+        const re = Math.min(sg.end - sg.start, sp.end - sg.start);
+        if (re > rs) {
+          try {
+            const r = document.createRange();
+            r.setStart(sg.node, rs);
+            r.setEnd(sg.node, re);
+            ranges.push(r);
+          } catch (_) {}
+        }
+      }
+    }
+    try {
+      if (ranges.length) CSS.highlights.set('bn-pill-hide', new Highlight(...ranges));
+      else CSS.highlights.delete('bn-pill-hide');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function renderCommandButtons() {
     if (!cmdLayer || !textarea) return;
     const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
-    const blocks = (richOn || activeCodeLang) ? [] : parseCommandBlocks(textarea.value);
-    const chips = (richOn || activeCodeLang) ? [] : parseInlineChips(textarea.value);
+    const richEl = richOn ? global.BN_RICH.element : null;
+    const rawText = richOn ? String(textarea.value || '').replace(/\r/g, '') : String(textarea.value || '');
+    const blocks = activeCodeLang ? [] : parseCommandBlocks(rawText);
+    const chips = activeCodeLang ? [] : parseInlineChips(rawText);
+    const hideSpans = collectHiddenPillSpans(rawText, blocks, chips);
+    const richMap = (richOn && richEl) ? buildRichTextMap(richEl) : null;
+    const richHid = (richOn && richEl) ? applyRichPillHideHighlight(richEl, richMap, rawText, hideSpans) : (applyRichPillHideHighlight(null, null, '', []), false);
+    // Keep plain-text mirror mask strictly in sync whenever command pills render (prevents "/" peeking after line edits)
+    if (!richOn && !activeCodeLang && !(currentQuery && currentQuery.trim()) && editorStage && mirror) {
+      if (hideSpans.length) {
+        editorStage.classList.add('pill-mask-active');
+        mirror.innerHTML = buildMaskedMirrorHtml(rawText, hideSpans);
+      } else if (editorStage.classList.contains('pill-mask-active')) {
+        editorStage.classList.remove('pill-mask-active');
+        mirror.innerHTML = '';
+      }
+    }
+    const useFallbackMask = richOn ? !richHid : !!(currentQuery && currentQuery.trim());
     if (!blocks.length && !chips.length) { if (cmdLayer.firstChild) cmdLayer.textContent = ''; return; }
+    const measureSpan = (start, end) => {
+      if (richOn && richEl && richMap) {
+        const sp = resolveRichSpan(richMap, rawText, start, end);
+        return { a: measureRichOffsetFromMap(richEl, richMap, sp.start), z: measureRichOffsetFromMap(richEl, richMap, sp.end) };
+      }
+      return { a: measureCaretCoords(start), z: measureCaretCoords(end) };
+    };
+    const measureAt = (pos) => (richOn && richEl && richMap) ? measureRichOffsetFromMap(richEl, richMap, pos) : measureCaretCoords(pos);
     const t = global.BN_I18N.t;
     const desktop = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
-    const width = textarea.clientWidth || 0;
+    const width = (richOn && richEl ? richEl.clientWidth : textarea.clientWidth) || 0;
     const frag = document.createDocumentFragment();
     const placed = [];
-    if (blocks.length || chips.length) { cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop()); cmdLayer.style.setProperty('--cmd-ink', getComputedStyle(textarea).color); }
+    if (blocks.length || chips.length) {
+      cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop());
+      cmdLayer.style.setProperty('--cmd-ink', getComputedStyle(richOn && richEl ? richEl : textarea).color);
+    }
     const delTitle = t('pillDelete') || 'Delete';
     blocks.forEach((b, idx) => {
       // The button covers the "/cmd" prefix itself, so the command text follows it on the same row
-      const a = measureCaretCoords(b.slash);
-      const z = measureCaretCoords(b.slash + (b.rawLen || (1 + b.kind.length)));
+      const { a, z } = measureSpan(b.slash, b.slash + (b.rawLen || (1 + b.kind.length)));
       const wrap = document.createElement('div');
       wrap.className = 'cmd-pill-wrap';
       const btn = document.createElement('button');
@@ -531,33 +755,38 @@
       del.textContent = '×';
       wrap.appendChild(btn);
       wrap.appendChild(del);
-      placed.push({ btn: wrap, left: Math.max(0, Math.round(a.x - 3)) });
+      placed.push({ btn: wrap, left: Math.max(0, Math.round(a.x - 1)) });
       frag.appendChild(wrap);
     });
     chips.forEach((ch) => {
       if (ch.type === 'timeline' && ch.lineStart != null) {
-        const a = measureCaretCoords(ch.lineStart);
-        const c = measureCaretCoords(ch.pos);
+        const { a, z: c } = measureSpan(ch.lineStart, ch.pos);
         const mask = document.createElement('div');
         mask.className = 'timeline-line-mask';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
         mask.style.left = '0px';
         mask.style.top = Math.round(a.y) + 'px';
-        mask.style.width = Math.max(120, width) + 'px';
-        mask.style.height = Math.max(22, Math.round((c.y - a.y) + c.lh + 2)) + 'px';
+        mask.style.width = Math.max(200, width) + 'px';
+        mask.style.minHeight = Math.max(22, Math.round((c.y - a.y) + c.lh)) + 'px';
+        if (typeof onRenderTimelineInline === 'function') {
+          onRenderTimelineInline(mask, ch.lineIdx, rawText, a.lh);
+        }
         frag.appendChild(mask);
         return;
       }
       if (ch.type === 'weather' && ch.lineStart != null) {
-        const a = measureCaretCoords(ch.slashStart != null ? ch.slashStart : ch.lineStart);
-        const c = measureCaretCoords(ch.pos);
+        const { a, z: c } = measureSpan(ch.slashStart != null ? ch.slashStart : ch.lineStart, ch.pos);
         const mask = document.createElement('div');
         mask.className = 'weather-chip-mask';
-        mask.style.left = Math.max(0, Math.round(a.x - 2)) + 'px';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
+        mask.style.left = Math.max(0, Math.round(a.x)) + 'px';
         mask.style.top = Math.round(a.y) + 'px';
         mask.style.height = Math.max(22, Math.round((c.y - a.y) + c.lh + 2)) + 'px';
         mask.style.alignItems = 'flex-start';
-        const spanW = (Math.abs(c.y - a.y) < 4 && c.x > a.x) ? Math.round(c.x - a.x + 14) : Math.max(160, width - Math.round(a.x));
-        mask.style.minWidth = Math.min(width, Math.max(120, spanW)) + 'px';
+        if (useFallbackMask) {
+          const spanW = (Math.abs(c.y - a.y) < 4 && c.x > a.x) ? Math.round(c.x - a.x + 14) : Math.max(160, width - Math.round(a.x));
+          mask.style.minWidth = Math.min(width, Math.max(120, spanW)) + 'px';
+        }
         const wrap = document.createElement('div');
         wrap.className = 'weather-chip-wrap';
         const el = document.createElement('button');
@@ -582,7 +811,7 @@
         frag.appendChild(mask);
         return;
       }
-      const c = measureCaretCoords(ch.pos);
+      const c = measureAt(ch.pos);
       const el = document.createElement('button');
       el.type = 'button';
       el.className = 'inline-chip ' + ch.type + '-chip' + (ch.bad ? ' bad' : '') + (ch.loading ? ' loading' : '');
@@ -612,6 +841,7 @@
     if (bgAttr === 'white') return '#ffffff';
     if (bgAttr === 'paper') return '#f6f0e4';
     if (bgAttr === 'matrix') return '#050d08';
+    if (bgAttr === 'pixels') return '#090b14';
     const inkM = textarea ? /rgba?\(([^)]+)\)/.exec(getComputedStyle(textarea).color || '') : null;
     const inkParts = inkM ? inkM[1].split(/[,\s/]+/).filter(Boolean).map(Number) : null;
     const inkIsLight = !!(inkParts && inkParts.length >= 3 && (0.299 * inkParts[0] + 0.587 * inkParts[1] + 0.114 * inkParts[2]) > 140);
@@ -644,6 +874,7 @@
   function renderMirror() {
     if (currentQuery && currentQuery.trim()) {
       editorStage.classList.remove('syntax-active');
+      editorStage.classList.remove('pill-mask-active');
       const res = global.BN_SEARCH.buildEditorHighlightHtml(textarea.value, currentQuery, activeMatchIdx);
       mirror.innerHTML = res.html;
       matchCount = res.count;
@@ -656,10 +887,19 @@
       document.getElementById('canvasTopbar').classList.remove('force-visible');
       if (activeCodeLang) {
         editorStage.classList.add('syntax-active');
+        editorStage.classList.remove('pill-mask-active');
         mirror.innerHTML = highlightCodeHtml(textarea.value, activeCodeLang);
       } else {
         editorStage.classList.remove('syntax-active');
-        mirror.innerHTML = '';
+        const val = String(textarea.value || '');
+        const spans = collectHiddenPillSpans(val, parseCommandBlocks(val), parseInlineChips(val));
+        if (spans.length) {
+          editorStage.classList.add('pill-mask-active');
+          mirror.innerHTML = buildMaskedMirrorHtml(val, spans);
+        } else {
+          editorStage.classList.remove('pill-mask-active');
+          mirror.innerHTML = '';
+        }
       }
     }
   }
@@ -892,6 +1132,7 @@
     const match = textarea.value.slice(0, pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöç]*)$/i);
     if (!match) { closeSlashMenu(); return; }
     slashStartPos = pos - match[1].length;
+    slashEndPos = pos;
     slashHost = 'ta'; slashRich = null;
     const c = measureCaretCoords(pos);
     const tr = textarea.getBoundingClientRect(), sr = editorStage.getBoundingClientRect();
@@ -951,7 +1192,7 @@
   function renderSlashMenu() {
     const t = global.BN_I18N.t;
     slashMenu.innerHTML = filteredSlash.map((cmd, idx) => `<button type="button" class="slash-item ${idx === slashSelectedIdx ? 'active' : ''}" data-idx="${idx}"><span>${t(cmd.labelKey)}</span><code>${cmd.trigger}</code></button>`).join('');
-    slashMenu.querySelectorAll('.slash-item').forEach((btn) => btn.addEventListener('mousedown', (ev) => { ev.preventDefault(); applySlashCommand(filteredSlash[Number(btn.getAttribute('data-idx'))]); }));
+    slashMenu.querySelectorAll('.slash-item').forEach((btn) => btn.addEventListener('pointerdown', (ev) => { ev.preventDefault(); ev.stopPropagation(); applySlashCommand(filteredSlash[Number(btn.getAttribute('data-idx'))]); }));
   }
 
   // Formatted note: replace the "/query" in its text node, then run the command
@@ -969,6 +1210,7 @@
     const insertion = cmd.action ? '' : (typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert);
     if (insertion) document.execCommand('insertText', false, insertion);
     else document.execCommand('delete');
+    rich.dispatchEvent(new Event('input', { bubbles: true }));
     const caretRect = (sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect()) || rich.getBoundingClientRect();
     if (cmd.action === 'emoji' && typeof onOpenEmoji === 'function') {
       let saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
@@ -983,21 +1225,45 @@
     else if (cmd.action === 'remind' && typeof onOpenReminder === 'function') onOpenReminder();
     else if (cmd.action === 'grid' && typeof onCreateGrid === 'function') onCreateGrid();
     else if (cmd.action === 'weather' && typeof onOpenWeather === 'function') {
-      const saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      // Drop a DOM anchor at the exact caret so mobile IME/modal focus loss never moves insertion to top of note
+      rich.querySelectorAll('[data-bn-wx-anchor]').forEach((n) => n.remove());
+      const anchor = document.createElement('span');
+      anchor.setAttribute('data-bn-wx-anchor', '1');
+      if (sel.rangeCount) {
+        const curR = sel.getRangeAt(0);
+        curR.collapse(true);
+        curR.insertNode(anchor);
+      } else {
+        rich.appendChild(anchor);
+      }
       onOpenWeather((text) => {
+        const mark = rich.querySelector('[data-bn-wx-anchor]');
         rich.focus();
-        if (saved) { const ss = document.getSelection(); ss.removeAllRanges(); ss.addRange(saved); }
-        document.execCommand('insertText', false, text);
+        if (mark && mark.parentNode) {
+          const tn = document.createTextNode(text);
+          mark.parentNode.replaceChild(tn, mark);
+          const nr = document.createRange();
+          nr.setStart(tn, tn.nodeValue.length);
+          nr.collapse(true);
+          const ss = document.getSelection();
+          ss.removeAllRanges(); ss.addRange(nr);
+        } else {
+          document.execCommand('insertText', false, text);
+        }
+        rich.dispatchEvent(new Event('input', { bubbles: true }));
+        scheduleCommandButtons();
       });
     }
+    scheduleCommandButtons();
   }
 
   function applySlashCommand(cmd) {
     if (!cmd) return;
     if (slashHost === 'rich') { applySlashCommandRich(cmd); return; }
-    const pos = textarea.selectionStart;
+    const start = Math.max(0, Math.min(slashStartPos >= 0 ? slashStartPos : textarea.selectionStart, textarea.value.length));
+    const pos = Math.max(start, Math.min(slashEndPos >= start ? slashEndPos : textarea.selectionStart, textarea.value.length));
     if (cmd.action === 'weather') {
-      const before = textarea.value.slice(0, slashStartPos);
+      const before = textarea.value.slice(0, start);
       textarea.value = before + textarea.value.slice(pos);
       textarea.setSelectionRange(before.length, before.length);
       closeSlashMenu(); handleInput();
@@ -1014,7 +1280,7 @@
       return;
     }
     if (cmd.action === 'emoji') {
-      const before = textarea.value.slice(0, slashStartPos);
+      const before = textarea.value.slice(0, start);
       textarea.value = before + textarea.value.slice(pos);
       textarea.setSelectionRange(before.length, before.length);
       const coords = measureCaretCoords(before.length);
@@ -1035,7 +1301,7 @@
       return;
     }
     if (cmd.action === 'remind') {
-      const before = textarea.value.slice(0, slashStartPos);
+      const before = textarea.value.slice(0, start);
       textarea.value = before + textarea.value.slice(pos);
       textarea.setSelectionRange(before.length, before.length);
       closeSlashMenu(); handleInput();
@@ -1043,7 +1309,7 @@
       return;
     }
     if (cmd.action === 'grid') {
-      const before = textarea.value.slice(0, slashStartPos);
+      const before = textarea.value.slice(0, start);
       textarea.value = before + textarea.value.slice(pos);
       textarea.setSelectionRange(before.length, before.length);
       closeSlashMenu(); handleInput();
@@ -1051,11 +1317,13 @@
       return;
     }
     const insertion = typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert;
-    const before = textarea.value.slice(0, slashStartPos);
+    const before = textarea.value.slice(0, start);
     textarea.value = before + insertion + textarea.value.slice(pos);
     const nextPos = before.length + insertion.length + (cmd.cursorOffset || 0);
+    closeSlashMenu();
+    textarea.focus();
     textarea.setSelectionRange(nextPos, nextPos);
-    closeSlashMenu(); handleInput(); textarea.focus();
+    handleInput();
   }
 
   function closeSlashMenu() { slashOpen = false; slashMenu.classList.remove('visible'); if (slashHost === 'rich') { slashHost = 'ta'; slashRich = null; } }
@@ -1351,15 +1619,62 @@
   // Delete a line/block span cleanly (also consuming one trailing or leading newline)
   function deleteTextSpan(start, end) {
     if (!textarea || textarea.readOnly) return;
-    const v = textarea.value || '';
+    const v = String(textarea.value || '').replace(/\r/g, '');
     let s = Math.max(0, Math.min(v.length, Number(start) || 0));
     let e = Math.max(s, Math.min(v.length, Number(end) || s));
     if (e < v.length && v[e] === '\n') e++;
     else if (s > 0 && v[s - 1] === '\n') s--;
-    textarea.value = v.slice(0, s) + v.slice(e);
-    textarea.setSelectionRange(s, s);
-    handleInput();
+    const next = v.slice(0, s) + v.slice(e);
+    textarea.value = next;
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && global.BN_RICH.element);
+    if (richOn) {
+      global.BN_RICH.show(global.BN_RICH.plainToHtml(next));
+      global.BN_RICH.emit();
+    } else {
+      textarea.setSelectionRange(s, s);
+      handleInput();
+    }
     renderCommandButtons();
+  }
+
+  // Return Y-coordinates of each logical line in the editor (for inline drag-and-drop)
+  function getLineCoords() {
+    if (!textarea) return [];
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
+    const richEl = richOn ? global.BN_RICH.element : null;
+    const measureAt = (pos) => (richOn && richEl) ? measureRichOffset(richEl, pos) : measureCaretCoords(pos);
+    const raw = String(textarea.value || '').replace(/\r/g, '');
+    const lines = raw.split('\n');
+    const out = [];
+    let off = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const m = measureAt(off);
+      out.push({ lineIdx: i, y: m.y, lh: m.lh || 22 });
+      off += lines[i].length + 1;
+    }
+    return out;
+  }
+
+  // Move a logical line (such as a /timeline command) to another line index
+  function moveLineText(fromIdx, toIdx) {
+    if (!textarea || textarea.readOnly) return false;
+    const lines = String(textarea.value || '').replace(/\r/g, '').split('\n');
+    if (fromIdx < 0 || fromIdx >= lines.length) return false;
+    const clampedTo = Math.max(0, Math.min(lines.length - 1, Number(toIdx) || 0));
+    if (clampedTo === fromIdx) return false;
+    const [moved] = lines.splice(fromIdx, 1);
+    lines.splice(clampedTo, 0, moved);
+    const next = lines.join('\n');
+    textarea.value = next;
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && global.BN_RICH.element);
+    if (richOn) {
+      global.BN_RICH.show(global.BN_RICH.plainToHtml(next));
+      global.BN_RICH.emit();
+    } else {
+      handleInput();
+    }
+    renderCommandButtons();
+    return true;
   }
 
   // Replace or remove a logical line (works in plain mode and keeps rich mode in sync via caller)
@@ -1383,5 +1698,5 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

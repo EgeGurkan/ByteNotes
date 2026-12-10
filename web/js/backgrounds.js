@@ -242,8 +242,36 @@
     return true;
   }
 
+  let pixelsNodes = [];
+  let pxPointerX = -9999, pxPointerY = -9999;
+  document.addEventListener('pointermove', (ev) => {
+    if (!canvasEl || !activeConfig || activeConfig.bgStyle !== 'pixels') return;
+    const r = canvasEl.getBoundingClientRect();
+    pxPointerX = ev.clientX - r.left;
+    pxPointerY = ev.clientY - r.top;
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => { pxPointerX = -9999; pxPointerY = -9999; }, { passive: true });
+
   function initParticles(cfg) {
     const subtle = cfg.animIntensity === 'subtle';
+    if (cfg.bgStyle === 'pixels') {
+      const count = subtle ? 42 : 84;
+      pixelsNodes = [];
+      for (let i = 0; i < count; i++) {
+        const warm = i % 5 === 0;
+        pixelsNodes.push({
+          x: Math.random() * width,
+          y: Math.random() * height,
+          vx: (Math.random() - 0.5) * (subtle ? 9 : 18),
+          vy: (Math.random() - 0.5) * (subtle ? 9 : 18),
+          size: (i % 7 === 0) ? 4 : ((i % 3 === 0) ? 3 : 2),
+          phase: Math.random() * Math.PI * 2,
+          warm,
+          alpha: 0.25 + Math.random() * 0.65
+        });
+      }
+      return;
+    }
     if (cfg.bgStyle === 'matrix') {
       const colW = 20;
       const count = Math.max(8, Math.floor(width / colW));
@@ -558,8 +586,85 @@
     }
   }
 
+  function drawPixels(tSec, dt, subtle) {
+    // Deep matte obsidian base with subtle breathing periwinkle & warm amber ambient halos (pixels.mp4)
+    const base = ctx.createRadialGradient(width * 0.5, height * 0.45, 20, width * 0.5, height * 0.5, Math.max(width, height) * 0.78);
+    base.addColorStop(0, '#0d101c');
+    base.addColorStop(0.55, '#080910');
+    base.addColorStop(1, '#040508');
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, width, height);
+
+    const pulse = 0.5 + 0.5 * Math.sin(tSec * 0.55);
+    const coolHalo = ctx.createRadialGradient(width * 0.22, height * 0.76, 8, width * 0.22, height * 0.76, Math.max(width, height) * 0.42);
+    coolHalo.addColorStop(0, `rgba(129, 140, 248, ${(subtle ? 0.08 : 0.14) + pulse * 0.04})`);
+    coolHalo.addColorStop(1, 'rgba(129, 140, 248, 0)');
+    ctx.fillStyle = coolHalo;
+    ctx.fillRect(0, 0, width, height);
+
+    const warmHalo = ctx.createRadialGradient(width * 0.80, height * 0.24, 8, width * 0.80, height * 0.24, Math.max(width, height) * 0.36);
+    warmHalo.addColorStop(0, `rgba(251, 191, 36, ${(subtle ? 0.05 : 0.10) + (1 - pulse) * 0.03})`);
+    warmHalo.addColorStop(1, 'rgba(251, 191, 36, 0)');
+    ctx.fillStyle = warmHalo;
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle square pixel lattice
+    const cell = 16;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.028)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x <= width; x += cell) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, height); }
+    for (let y = 0; y <= height; y += cell) { ctx.moveTo(0, y + 0.5); ctx.lineTo(width, y + 0.5); }
+    ctx.stroke();
+
+    // Pointer luminous pixel glow
+    if (pxPointerX >= 0 && pxPointerY >= 0 && pxPointerX <= width && pxPointerY <= height) {
+      const pg = ctx.createRadialGradient(pxPointerX, pxPointerY, 2, pxPointerX, pxPointerY, 130);
+      pg.addColorStop(0, 'rgba(165, 180, 252, 0.16)');
+      pg.addColorStop(0.55, 'rgba(129, 140, 248, 0.05)');
+      pg.addColorStop(1, 'rgba(129, 140, 248, 0)');
+      ctx.fillStyle = pg;
+      ctx.fillRect(pxPointerX - 130, pxPointerY - 130, 260, 260);
+    }
+
+    // Drifting & pointer-reactive crisp square pixels
+    const speedMul = subtle ? 0.55 : 1;
+    for (let i = 0; i < pixelsNodes.length; i++) {
+      const p = pixelsNodes[i];
+      p.x += p.vx * dt * speedMul;
+      p.y += p.vy * dt * speedMul;
+      if (pxPointerX >= 0 && pxPointerY >= 0) {
+        const dx = p.x - pxPointerX, dy = p.y - pxPointerY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > 1 && d2 < 12000) {
+          const push = (1 - Math.sqrt(d2) / 110) * 58 * dt;
+          const inv = 1 / Math.sqrt(d2);
+          p.x += dx * inv * push;
+          p.y += dy * inv * push;
+        }
+      }
+      if (p.x < -8) p.x = width + 6;
+      if (p.x > width + 8) p.x = -6;
+      if (p.y < -8) p.y = height + 6;
+      if (p.y > height + 8) p.y = -6;
+
+      const tw = 0.45 + 0.55 * Math.sin(tSec * 2.1 + p.phase);
+      const a = Math.min(0.95, p.alpha * tw);
+      const gx = Math.round(p.x / 2) * 2;
+      const gy = Math.round(p.y / 2) * 2;
+      if (p.warm) {
+        ctx.fillStyle = `rgba(251, 191, 36, ${a.toFixed(3)})`;
+      } else if (i % 4 === 0) {
+        ctx.fillStyle = `rgba(241, 245, 255, ${a.toFixed(3)})`;
+      } else {
+        ctx.fillStyle = `rgba(148, 163, 255, ${a.toFixed(3)})`;
+      }
+      ctx.fillRect(gx, gy, p.size, p.size);
+    }
+  }
+
   function stepFrame(ts) {
-    if (!activeConfig || (activeConfig.bgStyle !== 'seasonal' && activeConfig.bgStyle !== 'matrix')) {
+    if (!activeConfig || (activeConfig.bgStyle !== 'seasonal' && activeConfig.bgStyle !== 'matrix' && activeConfig.bgStyle !== 'pixels')) {
       rafId = 0;
       return;
     }
@@ -584,6 +689,8 @@
 
     if (activeConfig.bgStyle === 'matrix') {
       drawMatrix(dt, subtle);
+    } else if (activeConfig.bgStyle === 'pixels') {
+      drawPixels(tSec, dt, subtle);
     } else {
       const season = resolveSeason(activeConfig.seasonalMode);
       particles.forEach((p) => {
@@ -634,10 +741,10 @@
     }
 
     customImgEl.style.backgroundImage = 'none';
-    if (activeConfig.bgStyle === 'seasonal' || activeConfig.bgStyle === 'matrix') {
+    if (activeConfig.bgStyle === 'seasonal' || activeConfig.bgStyle === 'matrix' || activeConfig.bgStyle === 'pixels') {
       if (!resizeObserver && typeof ResizeObserver === 'function' && canvasEl.parentElement) {
         resizeObserver = new ResizeObserver(() => {
-          if (activeConfig && (activeConfig.bgStyle === 'seasonal' || activeConfig.bgStyle === 'matrix')) {
+          if (activeConfig && (activeConfig.bgStyle === 'seasonal' || activeConfig.bgStyle === 'matrix' || activeConfig.bgStyle === 'pixels')) {
             if (resizeCanvas()) {
               initParticles(activeConfig);
               if (activeConfig.animIntensity === 'off') stepFrame(performance.now());
@@ -693,6 +800,9 @@
     }
     if (bgStyle === 'matrix') {
       return { dark: true, bg: '#06100A', fg: '#D8F8E6', muted: '#7BC89C', border: '#1B3B28', accent: '#4ADE80' };
+    }
+    if (bgStyle === 'pixels') {
+      return { dark: true, bg: '#090B12', fg: '#F1F5FF', muted: '#94A3C8', border: '#272D45', accent: '#818CF8' };
     }
     if (bgStyle === 'seasonal') {
       const season = resolveSeason(seasonalMode);

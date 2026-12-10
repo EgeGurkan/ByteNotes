@@ -38,6 +38,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
 
     static final String PREFS = "bn_widgets";
     static final String ACTION_PINNED = "com.bytenotes.app.WIDGET_PINNED";
+    static final String ACTION_RELOCK_EXPIRED = "com.bytenotes.app.WIDGET_RELOCK_EXPIRED";
     static final String EXTRA_OPEN_NOTE = "bn_open_note";
     static final String EXTRA_PICK_WIDGET = "bn_widget_pick";
     private static final long PIN_WINDOW_MS = 3 * 60 * 1000L;
@@ -54,6 +55,10 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                 assignPendingPin(context, id, true);
                 render(context, AppWidgetManager.getInstance(context), id);
             }
+            return;
+        }
+        if (intent != null && ACTION_RELOCK_EXPIRED.equals(intent.getAction())) {
+            updateAll(context);
             return;
         }
         super.onReceive(context, intent);
@@ -115,17 +120,22 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             SharedPreferences.Editor ed = prefs(ctx).edit();
             if (o.has("theme")) ed.putString("theme", o.getJSONObject("theme").toString());
             if (o.has("labels")) ed.putString("labels", o.getJSONObject("labels").toString());
+            long nextExpireAt = 0L;
+            long now = System.currentTimeMillis();
             JSONArray notes = o.optJSONArray("notes");
             if (notes != null) {
                 for (int i = 0; i < notes.length(); i++) {
                     JSONObject n = notes.getJSONObject(i);
                     String id = n.optString("id", "");
                     if (id.isEmpty() || !bound.contains(id)) continue;
+                    long exp = n.optLong("unlockExpiresAtMs", 0L);
+                    if (exp > now && (nextExpireAt == 0L || exp < nextExpireAt)) nextExpireAt = exp;
                     JSONObject slim = new JSONObject();
                     slim.put("title", n.optString("title", ""));
                     slim.put("content", n.optString("content", ""));
                     slim.put("missing", n.optBoolean("missing", false));
                     slim.put("locked", n.optBoolean("locked", false));
+                    slim.put("unlockExpiresAtMs", exp);
                     slim.put("useCustomBg", n.optBoolean("useCustomBg", false));
                     slim.put("color", n.optString("color", ""));
                     JSONArray runs = n.optJSONArray("runs");
@@ -141,6 +151,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                 }
             }
             ed.apply();
+            scheduleRelockAlarm(ctx, nextExpireAt);
         } catch (Exception ignored) {
         }
         pruneNoteCache(ctx);
@@ -151,6 +162,22 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
         int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, NoteWidgetProvider.class));
         for (int id : ids) render(ctx, mgr, id);
+    }
+
+    private static void scheduleRelockAlarm(Context ctx, long triggerAtMs) {
+        try {
+            android.app.AlarmManager am = (android.app.AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            Intent intent = new Intent(ctx, NoteWidgetProvider.class);
+            intent.setAction(ACTION_RELOCK_EXPIRED);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent pi = PendingIntent.getBroadcast(ctx, 7731, intent, flags);
+            am.cancel(pi);
+            if (triggerAtMs > System.currentTimeMillis()) {
+                am.set(android.app.AlarmManager.RTC_WAKEUP, triggerAtMs + 500L, pi);
+            }
+        } catch (Exception ignored) {}
     }
 
     /** Generic family for the note's font list (widgets can only use the system families). */
@@ -261,7 +288,20 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         double customBgOp = Math.max(0.05, Math.min(1.0, theme.optDouble("customBgOpacity", 0.45)));
         boolean noteUsesCustomBg = "custom".equals(theme.optString("bgStyle", "")) || (note != null && note.optBoolean("useCustomBg", false));
 
-        boolean isLockedNote = note != null && !note.optBoolean("missing", false) && note.optBoolean("locked", false);
+        long unlockExp = note != null ? note.optLong("unlockExpiresAtMs", 0L) : 0L;
+        boolean expiredLock = unlockExp > 0L && System.currentTimeMillis() >= unlockExp;
+        if (expiredLock && note != null && !noteId.isEmpty()) {
+            try {
+                note.put("locked", true);
+                note.put("title", "");
+                note.put("content", "");
+                note.remove("runs");
+                note.remove("styles");
+                note.put("unlockExpiresAtMs", 0L);
+                p.edit().putString("n_" + noteId, note.toString()).apply();
+            } catch (Exception ignored) {}
+        }
+        boolean isLockedNote = note != null && !note.optBoolean("missing", false) && (note.optBoolean("locked", false) || expiredLock);
         RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_note);
         Bitmap customBmp = null;
         if (isLockedNote) {

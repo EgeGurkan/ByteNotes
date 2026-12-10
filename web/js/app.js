@@ -28,7 +28,7 @@
     { tag: 'Shared', provider: 'shared' }
   ];
   const COLOR_PRESETS = ['auto', '#1b1f24', '#2a241d', '#e8edf4', '#63b3ff', '#4ade80', '#f59e0b', '#f472b6'];
-  const BG_STYLES = ['paper', 'white', 'acrylic', 'black', 'seasonal', 'matrix', 'custom', 'color'];
+  const BG_STYLES = ['paper', 'white', 'acrylic', 'black', 'seasonal', 'matrix', 'pixels', 'custom', 'color'];
   const isColorBg = (bg) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isColorBg && global.BN_BACKGROUNDS.isColorBg(bg));
   const parseColorBg = (bg, fb) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.parseColorBg) ? global.BN_BACKGROUNDS.parseColorBg(bg, fb) : (fb || '#1e293b');
   const isLightHexColor = (hex) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isLightHexColor && global.BN_BACKGROUNDS.isLightHexColor(hex));
@@ -79,6 +79,7 @@
     document.body.classList.remove('touch-dragging');
     touchDragActive = false;
   }
+
   window.addEventListener('blur', clearAllTouchDragGhosts);
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearAllTouchDragGhosts(); });
 
@@ -110,7 +111,7 @@
       }
       const eff = global.BN_STORAGE.getEffectiveStyle();
       const bg = eff.bgStyle || 'acrylic';
-      const isDark = bg === 'black' || bg === 'matrix' || (bg === 'white' || bg === 'paper' ? false : resolvedTheme !== 'light');
+      const isDark = bg === 'black' || bg === 'matrix' || bg === 'pixels' || (bg === 'white' || bg === 'paper' ? false : resolvedTheme !== 'light');
       global.ByteNotesAndroid.setStatusBarTheme(isDark);
     } catch (_) {}
   }
@@ -154,7 +155,8 @@
       onOpenWeather: (insert) => openWeatherSearch(insert),
       onWeatherChip: (lat, lon) => weatherChip(lat, lon),
       onChipAction: (chip) => handleInlineChip(chip),
-      onSearchState: (q) => ({ loading: aiSearchPending.has(String(q || '').trim().toLowerCase()) })
+      onSearchState: (q) => ({ loading: aiSearchPending.has(String(q || '').trim().toLowerCase()) }),
+      onRenderTimelineInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTimelineCard(host, lineIdx, rawText, lineHeightPx)
     });
     if (global.BN_RICH) {
       global.BN_RICH.init({
@@ -259,6 +261,8 @@
         editNote: applyWidgetEdit,
         renameNote: applyWidgetRename,
         unlockForWidget: unlockNoteForWidget,
+        getLockExpiresAtMs: (nid) => { const r = lockAutoRelockTimers.get(nid); return r ? r.expiresAt : 0; },
+        isNoteRelocking: (nid) => lockRelockingIds.has(nid),
         relockWidget: (wid) => {
           const ws = widgetUnlockSessions.get(String(wid));
           widgetUnlockSessions.delete(String(wid));
@@ -1292,7 +1296,7 @@
   // Appearance, Theme & Locale
   // ------------------------------------------------------------------------
   function clampRuleOpacity(v) { const n = Number(v); return isFinite(n) && n > 0 ? Math.min(1, Math.max(0.05, n)) : 0.15; }
-  function resolveTheme(pref) { return pref === 'system' ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : (pref || 'dark'); }
+  function resolveTheme(pref) { const p = (!pref || pref === 'pixels') ? 'system' : pref; return p === 'system' ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : p; }
   function applyTheme() {
     const resolved = resolveTheme(global.BN_STORAGE.getState().settings.theme);
     document.documentElement.setAttribute('data-theme', resolved);
@@ -1319,10 +1323,10 @@
     root.style.setProperty('--card-gap', Math.max(0, Math.min(24, Number(eff.cardGap != null ? eff.cardGap : 5))) + 'px');
     root.style.setProperty('--acrylic-blur', (eff.acrylicBlur != null ? eff.acrylicBlur : 30) + 'px'); root.style.setProperty('--acrylic-opacity', String(eff.acrylicOpacity != null ? eff.acrylicOpacity : 0.75));
     const isMobileWrap = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || window.innerWidth <= 768;
-    document.body.classList.toggle('show-line-numbers', !!state.settings.showLineNumbers);
+    document.body.classList.toggle('show-line-numbers', !!eff.showLineNumbers);
     document.body.classList.toggle('no-word-wrap', !isMobileWrap && state.settings.wordWrap !== true);
-    document.body.classList.toggle('show-line-rules', !!state.settings.showLineRules);
-    document.body.classList.toggle('rules-dots', state.settings.lineRuleStyle === 'dots');
+    document.body.classList.toggle('show-line-rules', !!eff.showLineRules);
+    document.body.classList.toggle('rules-dots', eff.lineRuleStyle === 'dots');
     root.style.setProperty('--rule-op', String(clampRuleOpacity(state.settings.lineRuleOpacity)));
     // Line metrics changed -> wrapped-line numbers and ruled lines must be re-measured
     requestAnimationFrame(() => { if (global.BN_EDITOR && global.BN_EDITOR.refreshLineMetrics) global.BN_EDITOR.refreshLineMetrics(); });
@@ -2596,7 +2600,7 @@
     return (Date.now() - last) < LOCK_TYPING_IDLE_MS;
   }
   // Memory only: cleared when the window/app/tab is closed or reloaded
-  const lockUnlockCount = new Map(), lockKeepSession = new Set();
+  const lockUnlockCount = new Map(), lockKeepSession = new Set(), lockRelockingIds = new Set();
   function isNoteLocked(note) { return !!(NL() && NL().isLocked(note)); }
   function plainView(note) {
     if (!isNoteLocked(note)) return note;
@@ -2737,7 +2741,12 @@
     };
   }
   function syncUnlockedNoteToWidgets(noteId, minutes) {
-    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.widgetSyncUnlock) return;
+    if (!global.BN_BRIDGE) return;
+    if (global.BN_BRIDGE.isAndroid) {
+      if (global.BN_WIDGETS && global.BN_WIDGETS.syncNow) global.BN_WIDGETS.syncNow(true);
+      return;
+    }
+    if (!global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.widgetSyncUnlock) return;
     const note = global.BN_STORAGE.getNoteById(noteId);
     if (!note || note.deleted || !isNoteLocked(note) || !NL()) return;
     const plain = NL().getPlain(note) || (NL().getSessionPlain ? NL().getSessionPlain(noteId) : null);
@@ -2749,7 +2758,17 @@
     global.BN_BRIDGE.widgetSyncUnlock(payload).catch(() => {});
   }
   function syncRelockNoteToWidgets(noteId) {
-    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.widgetSyncRelock) return;
+    if (!global.BN_BRIDGE) return;
+    if (global.BN_BRIDGE.isAndroid) {
+      lockRelockingIds.add(noteId);
+      if (global.BN_WIDGETS && global.BN_WIDGETS.syncNow) {
+        Promise.resolve(global.BN_WIDGETS.syncNow(true)).finally(() => {
+          if (!NL() || !NL().hasSession(noteId)) lockRelockingIds.delete(noteId);
+        });
+      }
+      return;
+    }
+    if (!global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.widgetSyncRelock) return;
     for (const [wid, s] of widgetUnlockSessions.entries()) {
       if (s && s.noteId === noteId) widgetUnlockSessions.delete(wid);
     }
@@ -2782,6 +2801,7 @@
       document.body.classList.remove('bn-pixel-locking');
     }
     if (NL()) NL().forget(noteId);
+    lockRelockingIds.delete(noteId);
     if (lockShownNoteId === noteId) lockShownNoteId = null;
     renderSidebar();
     const cur = global.BN_STORAGE.getActiveNote();
@@ -2808,6 +2828,7 @@
       if (lockSealTimer && lockSealNoteId === id) { clearTimeout(lockSealTimer); lockSealTimer = null; }
       const finish = () => {
         if (NL()) NL().forget(id);
+        lockRelockingIds.delete(id);
         if (lockShownNoteId === id) lockShownNoteId = null;
         renderSidebar();
         const cur = global.BN_STORAGE.getActiveNote();
@@ -3130,7 +3151,7 @@
   // /timeline & /zamançizelgesi: live progress bars with day-by-day dot,
   // approaching-deadline reddening, and last-1-day gentle tremble
   // ------------------------------------------------------------------------
-  const TIMELINE_LINE_RE = /^[ \t]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t]+(.+)$/i;
+  const TIMELINE_LINE_RE = /^[ \t\u00A0]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t\u00A0]+(.+)$/i;
   const TIMELINE_ITEM_RE = /\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/g;
   function parseTimelineDate(str) {
     const s = String(str || '').trim();
@@ -3307,85 +3328,183 @@
     renderModal();
     openModal('confirmModal');
   }
-  function renderNoteTimelines(textOverride) {
-    const bar = $('noteTimelinesBar');
-    if (!bar) return;
-    const note = global.BN_STORAGE.getActiveNote();
-    if (!note) { bar.textContent = ''; return; }
-    let text = textOverride;
-    if (text == null) {
-      if (isNoteLocked(note)) {
-        const pl = NL() && NL().getPlain(note);
-        text = pl ? (pl.c || '') : '';
-      } else {
-        text = note.content || '';
-      }
-    }
-    const groups = parseTimelines(text);
-    if (!groups.length) { bar.textContent = ''; return; }
+  function renderInlineTimelineCard(host, lineIdx, text, lineHeightPx) {
+    if (!host) return;
+    const groups = parseTimelines(text || '');
+    const g = groups.find((x) => x.lineIdx === lineIdx);
+    if (!g) return;
     const esc = global.BN_SEARCH.escapeHtml;
     const delLabel = esc(t('pillDelete') || 'Delete');
     const editHint = esc(t('tlClickToEdit') || 'Click to edit');
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const DAY_MS = 86400000;
-    bar.innerHTML = groups.map((g) => {
-      const rows = g.items.map((it, idx) => {
-        const sMs = it.start.getTime(), eMs = it.end.getTime();
-        const span = Math.max(DAY_MS, eMs - sMs);
-        const pct = Math.max(0, Math.min(100, ((today - sMs) / span) * 100));
-        const daysLeft = Math.ceil((eMs - today) / DAY_MS);
-        const daysUntilStart = Math.ceil((sMs - today) / DAY_MS);
-        let statusText;
-        if (daysUntilStart > 0) statusText = t('tlUpcoming', { n: daysUntilStart });
-        else if (daysLeft < 0) statusText = t('tlOverdue');
-        else if (daysLeft === 0) statusText = t('tlToday');
-        else if (daysLeft === 1) statusText = t('tlLastDay');
-        else statusText = t('tlDaysLeft', { n: daysLeft });
-
-        // Color progression: turns orange/red as deadline approaches; last 1 day trembles gently
-        let color = 'var(--accent, #3b82f6)';
-        let cls = 'bn-tl-row';
-        let redBg = 0;
-        if (daysLeft <= 1 && daysUntilStart <= 0) {
-          color = '#ef4444';
-          cls += ' tl-urgent';
-        } else if (daysLeft <= 3 && daysUntilStart <= 0) {
-          color = '#ef4444';
-          cls += ' tl-warn';
-          redBg = 13;
-        } else if (daysLeft <= 7 && daysUntilStart <= 0) {
-          color = '#f97316';
-          cls += ' tl-warn';
-          redBg = 8;
-        } else if (pct >= 80 && daysLeft <= 14 && daysUntilStart <= 0) {
-          color = '#f59e0b';
-          cls += ' tl-warn';
-          redBg = 5;
-        }
-        return `<div class="${cls}" data-tl-line="${g.lineIdx}" data-tl-item="${idx}" title="${editHint}" style="--tl-color:${color};--tl-red-bg:${redBg}%;">` +
-          `<button type="button" class="pill-del-btn" data-tl-del-line="${g.lineIdx}" data-tl-del-item="${idx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
-          `<div class="bn-tl-head"><span class="bn-tl-label">${esc(it.label)}</span><span class="bn-tl-status">${esc(statusText)}</span></div>` +
-          `<div class="bn-tl-track-wrap"><div class="bn-tl-track"><div class="bn-tl-fill" style="width:${pct.toFixed(2)}%;"></div><div class="bn-tl-dot" style="left:${pct.toFixed(2)}%;"></div></div></div>` +
-          `<div class="bn-tl-dates"><span>${esc(it.startStr)}</span><span>${esc(it.endStr)}</span></div>` +
-          `</div>`;
-      }).join('');
-      return `<div class="bn-timeline-card" data-tl-card-line="${g.lineIdx}">${rows}</div>`;
+    const rows = g.items.map((it, idx) => {
+      const sMs = it.start.getTime(), eMs = it.end.getTime();
+      const span = Math.max(DAY_MS, eMs - sMs);
+      const pct = Math.max(0, Math.min(100, ((today - sMs) / span) * 100));
+      const daysLeft = Math.ceil((eMs - today) / DAY_MS);
+      const daysUntilStart = Math.ceil((sMs - today) / DAY_MS);
+      let statusText;
+      if (daysUntilStart > 0) statusText = t('tlUpcoming', { n: daysUntilStart });
+      else if (daysLeft < 0) statusText = t('tlOverdue');
+      else if (daysLeft === 0) statusText = t('tlToday');
+      else if (daysLeft === 1) statusText = t('tlLastDay');
+      else statusText = t('tlDaysLeft', { n: daysLeft });
+      let color = 'var(--accent, #3b82f6)';
+      let cls = 'bn-tl-row';
+      let redBg = 0;
+      if (daysLeft <= 1 && daysUntilStart <= 0) { color = '#ef4444'; cls += ' tl-urgent'; }
+      else if (daysLeft <= 3 && daysUntilStart <= 0) { color = '#ef4444'; cls += ' tl-warn'; redBg = 13; }
+      else if (daysLeft <= 7 && daysUntilStart <= 0) { color = '#f97316'; cls += ' tl-warn'; redBg = 8; }
+      else if (pct >= 80 && daysLeft <= 14 && daysUntilStart <= 0) { color = '#f59e0b'; cls += ' tl-warn'; redBg = 5; }
+      return `<div class="${cls}" data-tl-line="${g.lineIdx}" data-tl-item="${idx}" title="${editHint}" style="--tl-color:${color};--tl-red-bg:${redBg}%;">` +
+        `<button type="button" class="pill-del-btn" data-tl-del-line="${g.lineIdx}" data-tl-del-item="${idx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
+        `<div class="bn-tl-head"><span class="bn-tl-label">${esc(it.label)}</span><span class="bn-tl-status">${esc(statusText)}</span></div>` +
+        `<div class="bn-tl-track-wrap"><div class="bn-tl-track"><div class="bn-tl-fill" style="width:${pct.toFixed(2)}%;"></div><div class="bn-tl-dot" style="left:${pct.toFixed(2)}%;"></div></div></div>` +
+        `<div class="bn-tl-dates"><span>${esc(it.startStr)}</span><span>${esc(it.endStr)}</span></div>` +
+        `</div>`;
     }).join('');
-    bar.querySelectorAll('.pill-del-btn[data-tl-del-line]').forEach((btn) => {
+    const sizeKey = g.items.map((x) => x.label).join('|') || ('line_' + g.lineIdx);
+    const activeNote = global.BN_STORAGE.getActiveNote();
+    const savedSz = activeNote && activeNote.timelineSizes && activeNote.timelineSizes[sizeKey];
+    const maxStageW = parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600;
+    if (savedSz && savedSz.w) {
+      host.style.width = Math.max(180, Math.min(maxStageW, Math.round(savedSz.w))) + 'px';
+    }
+    const resizeHint = esc(t('tlResizeHint') || (global.BN_I18N.getLanguage() === 'tr' ? 'Boyutlandır' : 'Resize'));
+    host.innerHTML = `<div class="bn-timeline-card" data-tl-card-line="${g.lineIdx}">${rows}<div class="bn-tl-resize-handle" title="${resizeHint}" aria-label="${resizeHint}"></div></div>`;
+    const card = host.querySelector('.bn-timeline-card');
+    const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    const defaultH = Math.max(44, Math.round(g.items.length * (lh * 2) - 4));
+    if (card) {
+      const targetH = (savedSz && savedSz.h) ? Math.max(44, Math.min(420, Math.round(savedSz.h))) : defaultH;
+      card.style.height = targetH + 'px';
+    }
+    host.querySelectorAll('.pill-del-btn[data-tl-del-line]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
       btn.addEventListener('click', (ev) => {
         ev.preventDefault(); ev.stopPropagation();
         deleteTimelineItem(Number(btn.getAttribute('data-tl-del-line')), Number(btn.getAttribute('data-tl-del-item')));
       });
     });
-    bar.querySelectorAll('.bn-tl-row[data-tl-line]').forEach((row) => {
-      row.addEventListener('click', (ev) => {
-        if (ev.target.closest('.pill-del-btn')) return;
-        openTimelineEditModal(Number(row.getAttribute('data-tl-line')));
+    const resizeHandle = host.querySelector('.bn-tl-resize-handle');
+    if (resizeHandle && card) {
+      resizeHandle.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        const note = global.BN_STORAGE.getActiveNote();
+        if (note && note.protectEdit) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const startX = ev.clientX, startY = ev.clientY;
+        const startW = host.getBoundingClientRect().width || maxStageW;
+        const startH = card.getBoundingClientRect().height || defaultH;
+        const minH = Math.max(44, g.items.length * 42);
+        const stageW = ($('editorStage') && $('editorStage').clientWidth) || maxStageW;
+        let curW = startW, curH = startH;
+        card.classList.add('resizing');
+        const onMove = (mv) => {
+          curW = Math.max(180, Math.min(stageW, Math.round(startW + (mv.clientX - startX))));
+          curH = Math.max(minH, Math.min(420, Math.round(startH + (mv.clientY - startY))));
+          host.style.width = curW + 'px';
+          card.style.height = curH + 'px';
+        };
+        const onEnd = () => {
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onEnd, true);
+          window.removeEventListener('pointercancel', onEnd, true);
+          card.classList.remove('resizing');
+          if (note) {
+            if (!note.timelineSizes) note.timelineSizes = {};
+            note.timelineSizes[sizeKey] = { w: curW, h: curH };
+            global.BN_STORAGE.persist();
+          }
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onEnd, true);
+        window.addEventListener('pointercancel', onEnd, true);
       });
-    });
+    }
+    if (card) {
+      card.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || ev.target.closest('.pill-del-btn, .bn-tl-resize-handle')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const note = global.BN_STORAGE.getActiveNote();
+        const canDrag = !!(note && !note.protectEdit && global.BN_EDITOR && global.BN_EDITOR.getLineCoords && global.BN_EDITOR.moveLineText);
+        const startX = ev.clientX, startY = ev.clientY;
+        const startTop = parseFloat(host.style.top) || 0;
+        let dragging = false;
+        let targetLine = lineIdx;
+        let dropLine = null;
+        let lineCoords = null;
+        const cmdLayer = $('cmdRunLayer');
+        const stage = $('editorStage');
+        const cleanup = () => {
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onUp, true);
+          window.removeEventListener('pointercancel', onCancel, true);
+          host.classList.remove('dragging');
+          if (dropLine && dropLine.parentNode) dropLine.parentNode.removeChild(dropLine);
+          dropLine = null;
+        };
+        const onMove = (mv) => {
+          const dy = mv.clientY - startY;
+          const dx = mv.clientX - startX;
+          if (!dragging) {
+            if (!canDrag || Math.hypot(dx, dy) < 6) return;
+            dragging = true;
+            lineCoords = global.BN_EDITOR.getLineCoords();
+            host.classList.add('dragging');
+            if (cmdLayer) {
+              dropLine = document.createElement('div');
+              dropLine.className = 'bn-tl-drop-line';
+              cmdLayer.appendChild(dropLine);
+            }
+          }
+          host.style.top = Math.max(0, Math.round(startTop + dy)) + 'px';
+          if (lineCoords && lineCoords.length && stage) {
+            const sr = stage.getBoundingClientRect();
+            const relY = mv.clientY - sr.top;
+            let best = lineCoords[0], bestDist = Infinity;
+            for (let i = 0; i < lineCoords.length; i++) {
+              const mid = lineCoords[i].y + lineCoords[i].lh / 2;
+              const dist = Math.abs(relY - mid);
+              if (dist < bestDist) { bestDist = dist; best = lineCoords[i]; }
+            }
+            targetLine = best.lineIdx;
+            if (dropLine) dropLine.style.top = Math.max(0, Math.round(best.y)) + 'px';
+          }
+        };
+        const onUp = () => {
+          const wasDrag = dragging;
+          const dst = targetLine;
+          cleanup();
+          if (!wasDrag) {
+            openTimelineEditModal(lineIdx);
+          } else if (dst !== lineIdx) {
+            global.BN_EDITOR.moveLineText(lineIdx, dst);
+          } else {
+            host.style.top = Math.round(startTop) + 'px';
+          }
+        };
+        const onCancel = () => {
+          cleanup();
+          host.style.top = Math.round(startTop) + 'px';
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+        window.addEventListener('pointercancel', onCancel, true);
+      });
+    }
   }
-  setInterval(() => { if ($('noteTimelinesBar') && $('noteTimelinesBar').childElementCount > 0) renderNoteTimelines(); }, 60000);
+  function renderNoteTimelines() {
+    // Timelines render inline at the exact line where /timeline was written (inside cmdLayer); keep top bar empty
+    const bar = $('noteTimelinesBar');
+    if (bar && (bar.childElementCount || bar.textContent)) bar.textContent = '';
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  setInterval(() => { if ($('cmdRunLayer') && $('cmdRunLayer').querySelector('.bn-timeline-card')) renderNoteTimelines(); }, 60000);
   function handleInlineChip(chip) {
     if (!chip) return;
     if (chip.type === 'calc') {
@@ -3956,6 +4075,44 @@
     openModal('confirmModal');
   }
 
+  function checkTimelineMilestones() {
+    const state = global.BN_STORAGE.getState();
+    const nowMs = Date.now();
+    const DAY_MS = 86400000;
+    let changed = false;
+    (state.notes || []).forEach((note) => {
+      if (note.deleted) return;
+      const text = note.locked ? (unlockedPlain[note.id] || '') : (note.content || '');
+      if (!text || !/\/(?:timeline|zaman[cç]izelgesi)\b/i.test(text)) return;
+      const groups = parseTimelines(text);
+      if (!groups.length) return;
+      if (!note.timelineNotified || typeof note.timelineNotified !== 'object') note.timelineNotified = {};
+      groups.forEach((g) => {
+        g.items.forEach((it) => {
+          const sMs = it.start.getTime();
+          const eMs = it.end.getTime();
+          const span = Math.max(DAY_MS, eMs - sMs);
+          const pct = ((nowMs - sMs) / span) * 100;
+          const q = pct >= 100 ? 100 : pct >= 75 ? 75 : pct >= 50 ? 50 : pct >= 25 ? 25 : 0;
+          if (!q) return;
+          const key = `${it.label}|${it.startStr}|${it.endStr}`;
+          const prev = Number(note.timelineNotified[key] || 0);
+          if (q > prev) {
+            note.timelineNotified[key] = q;
+            changed = true;
+            const title = '📊 ' + (note.title || t('appName'));
+            const msg = t('tlMilestone' + q, { label: it.label });
+            global.BN_BRIDGE.showNotification(title, msg);
+            showMiniPopup(title, msg, 'info');
+          }
+        });
+      });
+    });
+    if (changed) global.BN_STORAGE.persist(true);
+    return changed;
+  }
+  global.BN_CHECK_TIMELINE_MILESTONES = checkTimelineMilestones;
+
   function startReminderScheduler() {
     setInterval(() => {
       const state = global.BN_STORAGE.getState();
@@ -3982,7 +4139,9 @@
         });
       });
       if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); if (isCardsView()) renderSidebar(); }
+      checkTimelineMilestones();
     }, 15000);
+    setTimeout(checkTimelineMilestones, 3000);
     setInterval(nudgeUpcomingReminderNotes, 30000);
     setTimeout(nudgeUpcomingReminderNotes, 2500);
   }
@@ -4498,7 +4657,10 @@
     const curFont = note.fontFamily || g.fontFamily;
     const curColor = note.fontColor || g.fontColor || 'auto';
     const curSize = note.fontSize || g.fontSize || 16;
-    const hasOverrides = !!(note.bgStyle || note.customBgDataUrl || note.customBgOpacity != null || note.fontFamily || note.fontColor || note.fontSize);
+    const globalLineRule = state.settings.showLineRules ? (state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') : 'none';
+    const curLineRule = (note.lineRuleStyle === 'none' || note.lineRuleStyle === 'line' || note.lineRuleStyle === 'dots') ? note.lineRuleStyle : globalLineRule;
+    const curLineNums = (typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers;
+    const hasOverrides = !!(note.bgStyle || note.customBgDataUrl || note.customBgOpacity != null || note.fontFamily || note.fontColor || note.fontSize || note.lineRuleStyle != null || typeof note.showLineNumbers === 'boolean');
     const esc = global.BN_SEARCH.escapeHtml;
     const noteCustomImg = note.customBgDataUrl || g.customBgDataUrl || '';
     const noteCustomOp = note.customBgOpacity != null ? note.customBgOpacity : (g.customBgOpacity != null ? g.customBgOpacity : 0.5);
@@ -4528,7 +4690,15 @@
       `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('fontSizeLabel')}</span>` +
       `<div class="nsp-size-stepper"><button type="button" class="bn-btn sm" id="nspSizeDown">−</button><span class="nsp-size-val" id="nspSizeVal">${curSize}px</span><button type="button" class="bn-btn sm" id="nspSizeUp">+</button></div></div>` +
       `<div><div class="nsp-section-lbl">${t('fontColorLabel')}</div>` +
-      `<div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-nsp-color="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="nspColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:26px;height:24px;border:none;background:transparent;cursor:pointer;" /></div></div>`;
+      `<div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-nsp-color="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="nspColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:26px;height:24px;border:none;background:transparent;cursor:pointer;" /></div></div>` +
+      `<div><div class="nsp-section-lbl">${t('showLineRulesLabel')}</div>` +
+      `<div class="nsp-seg">` +
+      `<button type="button" class="nsp-seg-btn ${curLineRule === 'none' ? 'active' : ''}" data-nsp-rule="none">${t('lineRuleOff')}</button>` +
+      `<button type="button" class="nsp-seg-btn ${curLineRule === 'line' ? 'active' : ''}" data-nsp-rule="line">─ ${t('lineRuleLine')}</button>` +
+      `<button type="button" class="nsp-seg-btn ${curLineRule === 'dots' ? 'active' : ''}" data-nsp-rule="dots">··· ${t('lineRuleDots')}</button>` +
+      `</div></div>` +
+      `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('showLineNumbersLabel')}</span>` +
+      `<label class="switch"><input id="nspLineNumbers" type="checkbox" ${curLineNums ? 'checked' : ''} /><span class="slider"></span></label></div>`;
 
     const patchNoteStyle = (patch, rerender) => {
       global.BN_STORAGE.updateNote(note.id, patch);
@@ -4543,7 +4713,7 @@
       $('nspResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (note.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(note.customBgDriveId);
-        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null });
+        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null });
       });
     }
     pop.querySelectorAll('[data-nsp-bg]').forEach((b) => {
@@ -4602,6 +4772,18 @@
       pop.querySelectorAll('[data-nsp-color]').forEach((d) => d.classList.remove('active'));
       patchNoteStyle({ fontColor: ev.target.value }, false);
     });
+    pop.querySelectorAll('[data-nsp-rule]').forEach((b) => {
+      b.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        patchNoteStyle({ lineRuleStyle: b.getAttribute('data-nsp-rule') });
+      });
+    });
+    if ($('nspLineNumbers')) {
+      $('nspLineNumbers').addEventListener('change', (ev) => {
+        ev.stopPropagation();
+        patchNoteStyle({ showLineNumbers: !!ev.target.checked });
+      });
+    }
   }
 
   // ------------------------------------------------------------------------

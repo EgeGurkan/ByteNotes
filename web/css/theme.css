@@ -344,6 +344,26 @@ body.native-acrylic[data-theme="light"] .canvas-pane[data-bg="acrylic"] {
   background: radial-gradient(ellipse 72% 72% at 50% 48%, rgba(4, 12, 8, 0.44), rgba(2, 8, 5, 0.22));
 }
 
+.canvas-pane[data-bg="pixels"] {
+  color-scheme: dark;
+  --cursor-ibeam: var(--cursor-ibeam-light);
+  --canvas-bg: #07080d;
+  --canvas-text: #f1f5ff;
+  --canvas-muted: rgba(180, 194, 228, 0.62);
+  --canvas-border: rgba(148, 163, 255, 0.22);
+  --caret-color: #a5b4fc;
+  background: #07080d;
+}
+.canvas-pane[data-bg="pixels"] .canvas-anim-bg { display: block; }
+.canvas-pane[data-bg="pixels"] .canvas-bg-scrim {
+  background: radial-gradient(ellipse 78% 78% at 50% 48%, rgba(8, 10, 18, 0.30), rgba(5, 6, 11, 0.18));
+}
+.canvas-pane[data-bg="pixels"] .canvas-chip-btn {
+  border-color: rgba(165, 180, 252, 0.32);
+  background: rgba(14, 16, 26, 0.76);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 4px 14px -4px rgba(129, 140, 248, 0.38);
+}
+
 /* Animation Intensity Modes */
 body.anim-subtle {
   --dur-fast: 110ms;
