@@ -1339,9 +1339,8 @@
     root.style.setProperty('--canvas-margin-x', (eff.marginX != null ? eff.marginX : 15) + 'px');
     root.style.setProperty('--card-gap', Math.max(0, Math.min(24, Number(eff.cardGap != null ? eff.cardGap : 5))) + 'px');
     root.style.setProperty('--acrylic-blur', (eff.acrylicBlur != null ? eff.acrylicBlur : 30) + 'px'); root.style.setProperty('--acrylic-opacity', String(eff.acrylicOpacity != null ? eff.acrylicOpacity : 0.75));
-    const isMobileWrap = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || window.innerWidth <= 768;
     document.body.classList.toggle('show-line-numbers', !!eff.showLineNumbers);
-    document.body.classList.toggle('no-word-wrap', !isMobileWrap && state.settings.wordWrap !== true);
+    document.body.classList.toggle('no-word-wrap', eff.wordWrap === false);
     document.body.classList.toggle('show-line-rules', !!eff.showLineRules);
     document.body.classList.toggle('rules-dots', eff.lineRuleStyle === 'dots');
     root.style.setProperty('--rule-op', String(clampRuleOpacity(state.settings.lineRuleOpacity)));
@@ -4722,7 +4721,8 @@
     const globalLineRule = state.settings.showLineRules ? (state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') : 'none';
     const curLineRule = (note.lineRuleStyle === 'none' || note.lineRuleStyle === 'line' || note.lineRuleStyle === 'dots') ? note.lineRuleStyle : globalLineRule;
     const curLineNums = (typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers;
-    const hasOverrides = !!(note.bgStyle || note.customBgDataUrl || note.customBgOpacity != null || note.fontFamily || note.fontColor || note.fontSize || note.lineRuleStyle != null || typeof note.showLineNumbers === 'boolean');
+    const curWordWrap = (typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false);
+    const hasOverrides = !!(note.bgStyle || note.customBgDataUrl || note.customBgOpacity != null || note.fontFamily || note.fontColor || note.fontSize || note.lineRuleStyle != null || typeof note.showLineNumbers === 'boolean' || typeof note.wordWrap === 'boolean');
     const esc = global.BN_SEARCH.escapeHtml;
     const noteCustomImg = note.customBgDataUrl || g.customBgDataUrl || '';
     const noteCustomOp = note.customBgOpacity != null ? note.customBgOpacity : (g.customBgOpacity != null ? g.customBgOpacity : 0.5);
@@ -4760,7 +4760,9 @@
       `<button type="button" class="nsp-seg-btn ${curLineRule === 'dots' ? 'active' : ''}" data-nsp-rule="dots">··· ${t('lineRuleDots')}</button>` +
       `</div></div>` +
       `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('showLineNumbersLabel')}</span>` +
-      `<label class="toggle"><input id="nspLineNumbers" type="checkbox" ${curLineNums ? 'checked' : ''} /><span class="toggle-track"></span></label></div>`;
+      `<label class="toggle"><input id="nspLineNumbers" type="checkbox" ${curLineNums ? 'checked' : ''} /><span class="toggle-track"></span></label></div>` +
+      `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('wordWrapLabel')}</span>` +
+      `<label class="toggle"><input id="nspWordWrap" type="checkbox" ${curWordWrap ? 'checked' : ''} /><span class="toggle-track"></span></label></div>`;
 
     const patchNoteStyle = (patch, rerender) => {
       if (realNote) {
@@ -4780,7 +4782,7 @@
       $('nspResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (realNote && realNote.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(realNote.customBgDriveId);
-        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null });
+        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null, wordWrap: null });
       });
     }
     pop.querySelectorAll('[data-nsp-bg]').forEach((b) => {
@@ -4854,6 +4856,12 @@
       $('nspLineNumbers').addEventListener('change', (ev) => {
         ev.stopPropagation();
         patchNoteStyle({ showLineNumbers: !!ev.target.checked });
+      });
+    }
+    if ($('nspWordWrap')) {
+      $('nspWordWrap').addEventListener('change', (ev) => {
+        ev.stopPropagation();
+        patchNoteStyle({ wordWrap: !!ev.target.checked });
       });
     }
   }
@@ -6667,12 +6675,12 @@
       ${customBgCardHtml}
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="1" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.01" value="${g.acrylicOpacity}" /></div></div>
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${state.settings.showLineNumbers ? 'checked' : ''} /><span class="toggle-track"></span></label></div>${(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) || window.innerWidth <= 768 ? '' : `<div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${state.settings.wordWrap === true ? 'checked' : ''} /><span class="toggle-track"></span></label></div>`}<div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${(isNote ? ((typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers) : !!state.settings.showLineNumbers) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${(isNote ? ((typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false)) : (state.settings.wordWrap === true)) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
     $('scopeNoteBtn').addEventListener('click', () => { styleScope = 'note'; renderSettingsAppearance(body); });
     if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => {
-      if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null }); updateCanvasDates(); scheduleEditSync(); }
+      if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null, wordWrap: null }); updateCanvasDates(); scheduleEditSync(); }
       else { global.BN_STORAGE.resetBlankDraftStyle(); }
       applyCanvasStyle(); renderSettingsAppearance(body);
     });
@@ -6748,8 +6756,14 @@
     $('maxWidthRange').addEventListener('input', (e) => { g.maxWidth = Number(e.target.value); $('maxWidthVal').textContent = g.maxWidth + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('chkLineNumbers').addEventListener('change', (e) => { state.settings.showLineNumbers = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    if ($('chkWordWrap')) $('chkWordWrap').addEventListener('change', (e) => { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('chkLineNumbers').addEventListener('change', (e) => {
+      if (isNote) updateTargetStyle('showLineNumbers', !!e.target.checked);
+      else { state.settings.showLineNumbers = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); }
+    });
+    if ($('chkWordWrap')) $('chkWordWrap').addEventListener('change', (e) => {
+      if (isNote) updateTargetStyle('wordWrap', !!e.target.checked);
+      else { state.settings.wordWrap = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); }
+    });
     $('chkLineRules').addEventListener('change', (e) => { state.settings.showLineRules = e.target.checked; $('lineRuleRow').classList.toggle('is-off', !e.target.checked); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     body.querySelectorAll('[data-rule-style]').forEach((b) => b.addEventListener('click', () => {
       state.settings.lineRuleStyle = b.getAttribute('data-rule-style');

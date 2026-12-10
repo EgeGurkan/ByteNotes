@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 71" in gradle_text and 'versionName "3.7.28"' in gradle_text, "android/app/build.gradle must be versionCode 71 / 3.7.28")
+    assert_true("versionCode 72" in gradle_text and 'versionName "3.7.29"' in gradle_text, "android/app/build.gradle must be versionCode 72 / 3.7.29")
     # v3.7.22 regressions: single eye icon, locked-note formatting reliability, hidden /timeline + edit popup, pill × delete, locked widget timed unlock + pixel-blur
     ed_css_22 = (ROOT / "web" / "css" / "editor.css").read_text(encoding="utf-8")
     assert_true("::-ms-reveal" in ed_css_22 and ".pill-del-btn" in ed_css_22 and ".timeline-line-mask" in ed_css_22 and ".bn-pixel-lock-overlay" in ed_css_22, "editor.css must hide ::-ms-reveal and style pill-del-btn, timeline mask, and pixel-lock overlay")

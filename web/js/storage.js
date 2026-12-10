@@ -631,7 +631,7 @@
   // Empty canvas (app start): no note is open until the user picks or creates one.
   // Local-only draft customizations live in localStorage until content/media starts a real note.
   const BLANK_DRAFT_KEY = 'bytenotes_blank_draft_style_v1';
-  const BLANK_DRAFT_KEYS = ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize', 'lineRuleStyle', 'showLineNumbers', 'pinned'];
+  const BLANK_DRAFT_KEYS = ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize', 'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'pinned'];
   let blankDraftStyle = {};
   (function loadBlankDraftStyle() {
     try {
@@ -662,7 +662,7 @@
     return BLANK_DRAFT_KEYS.some((k) => {
       const v = blankDraftStyle[k];
       if (k === 'pinned') return v === true;
-      if (k === 'showLineNumbers') return typeof v === 'boolean';
+      if (k === 'showLineNumbers' || k === 'wordWrap') return typeof v === 'boolean';
       return v !== undefined && v !== null && v !== '';
     });
   }
@@ -823,6 +823,7 @@
       bgStyle: o.bgStyle || null, customBgDataUrl: o.customBgDataUrl || null, customBgOpacity: o.customBgOpacity != null ? Number(o.customBgOpacity) : null, customBgDriveId: o.customBgDriveId || '', customBgMime: o.customBgMime || '', fontFamily: o.fontFamily || null, fontColor: o.fontColor || null, fontSize: o.fontSize || null,
       lineRuleStyle: (o.lineRuleStyle === 'none' || o.lineRuleStyle === 'line' || o.lineRuleStyle === 'dots') ? o.lineRuleStyle : null,
       showLineNumbers: typeof o.showLineNumbers === 'boolean' ? o.showLineNumbers : null,
+      wordWrap: typeof o.wordWrap === 'boolean' ? o.wordWrap : null,
       pinned: !!o.pinned,
       archived: !!o.archived,
       deleted: false,
@@ -1181,6 +1182,7 @@
     const globalLineRule = state.settings.showLineRules ? (state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') : 'none';
     const lineRuleStyle = (n && (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots')) ? n.lineRuleStyle : globalLineRule;
     const showLineNumbers = (n && typeof n.showLineNumbers === 'boolean') ? n.showLineNumbers : !!state.settings.showLineNumbers;
+    const wordWrap = (n && typeof n.wordWrap === 'boolean') ? n.wordWrap : (state.settings.wordWrap !== false);
     return {
       bgStyle: (n && n.bgStyle) || g.bgStyle,
       fontFamily: (n && n.fontFamily) || g.fontFamily,
@@ -1189,6 +1191,7 @@
       lineRuleStyle,
       showLineRules: lineRuleStyle !== 'none',
       showLineNumbers,
+      wordWrap,
       lineHeight: g.lineHeight,
       maxWidth: g.maxWidth,
       marginX: g.marginX != null ? g.marginX : 15,

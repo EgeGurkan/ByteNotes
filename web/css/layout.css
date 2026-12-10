@@ -351,7 +351,9 @@ body.touch-dragging, body.touch-dragging * { user-select: none !important; -webk
    Right Canvas Pane + High-Contrast Action Buttons
    ========================================================================== */
 .canvas-wrap { flex: 1; min-width: 0; height: 100%; padding: 8px 8px calc(8px + var(--safe-bottom)) 0; display: flex; transition: padding var(--dur-med) var(--ease-spring); }
-body.is-android .app-shell.sidebar-collapsed .canvas-wrap { padding-bottom: var(--safe-bottom); }
+/* Inner .canvas-dates, .canvas-telemetry and .editor-scroll already apply --safe-bottom;
+   keep .canvas-wrap padding-bottom at 0 on Android so 3-button nav bars never get double bottom inset. */
+body.is-android .app-shell.sidebar-collapsed .canvas-wrap { padding-bottom: 0; }
 .canvas-pane {
   position: relative; flex: 1; min-width: 0; height: 100%;
   border-radius: 14px; border: 1px solid var(--canvas-border);

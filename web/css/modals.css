@@ -725,10 +725,7 @@ body.is-android .sync-popup {
   width: min(256px, calc(100vw - 20px)); max-width: calc(100vw - 20px);
 }
 
-body.is-android .setting-row-word-wrap { display: none !important; }
-@media (max-width: 768px) {
-  .setting-row-word-wrap { display: none !important; }
-}
+/* Word Wrap is available across desktop, mobile, and browser (global & per-note) */
 
 @media (max-width: 680px) {
   .modal-dialog.settings-fixed {

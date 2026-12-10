@@ -154,7 +154,8 @@ body.show-line-rules.rules-dots.show-line-numbers .line-number-gutter {
   white-space: pre-wrap; word-wrap: break-word; overflow-wrap: break-word; tab-size: 4;
 }
 body.no-word-wrap .editor-mirror,
-body.no-word-wrap .editor-textarea {
+body.no-word-wrap .editor-textarea,
+body.no-word-wrap .rich-editor {
   white-space: pre; word-wrap: normal; overflow-wrap: normal; overflow-x: auto;
 }
 .editor-mirror { position: absolute; inset: 0; pointer-events: none; color: transparent; z-index: 1; overflow: hidden; }
@@ -166,6 +167,7 @@ body.no-word-wrap .editor-textarea {
 .editor-stage.pill-mask-active .editor-mirror { color: var(--note-text-color, var(--canvas-text)); }
 .editor-stage.syntax-active .editor-textarea,
 .editor-stage.pill-mask-active .editor-textarea { color: transparent; caret-color: var(--caret-color); }
+.editor-stage.pill-mask-active .editor-textarea::selection { color: transparent; }
 .editor-stage.pill-mask-active .editor-mirror .bn-pill-hide { color: transparent; }
 ::highlight(bn-pill-hide) { color: transparent; }
 /* Color only: the textarea is transparent over this mirror, so bold/italic would shift glyphs away from the caret */
@@ -512,7 +514,7 @@ body.note-edit-protected .bn-caret { display: none !important; }
 }
 .cmd-pill-wrap .cmd-run-btn { position: relative !important; left: 0 !important; top: 0 !important; }
 .weather-chip-wrap {
-  position: relative; display: inline-flex; align-items: center; pointer-events: auto;
+  position: relative; display: inline-flex; align-items: center; pointer-events: auto; max-width: 100%;
 }
 .pill-del-btn {
   position: absolute; top: -6px; right: -6px; z-index: 12;
@@ -584,7 +586,7 @@ body.note-edit-protected .bn-caret { display: none !important; }
 .inline-chip.bad { border-color: color-mix(in srgb, var(--danger) 55%, transparent); background: color-mix(in srgb, var(--danger) 16%, var(--cmd-cover, var(--canvas-bg, #161b26))); }
 .inline-chip.loading { opacity: 0.72; }
 .weather-chip-mask {
-  position: absolute; display: inline-flex; align-items: center;
+  position: absolute; display: inline-flex; align-items: center; max-width: 100%;
   background: transparent;
   pointer-events: none;
 }
@@ -595,6 +597,7 @@ body.note-edit-protected .bn-caret { display: none !important; }
   border-color: color-mix(in srgb, #38bdf8 60%, transparent);
   background: color-mix(in srgb, #38bdf8 20%, var(--cmd-cover, var(--canvas-bg, #0f172a)));
   color: var(--cmd-ink, var(--canvas-text, #f8fafc));
+  max-width: calc(100% - 8px); overflow: hidden; text-overflow: ellipsis;
 }
 .weather-chip:hover {
   background: color-mix(in srgb, #38bdf8 30%, var(--cmd-cover, var(--canvas-bg, #0f172a)));
