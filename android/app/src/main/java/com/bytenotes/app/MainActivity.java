@@ -146,21 +146,52 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
+        final Runnable[] recomputeBottomInset = new Runnable[1];
+        final int[] lastRawSysBottomPx = new int[]{0};
+        final int[] lastImeBottomPx = new int[]{0};
+        recomputeBottomInset[0] = () -> {
+            float density = Math.max(1f, getResources().getDisplayMetrics().density);
+            int bottomCss = 0;
+            if (lastImeBottomPx[0] == 0 && lastRawSysBottomPx[0] > 0) {
+                int effectiveBottomPx = lastRawSysBottomPx[0];
+                int decorH = getWindow().getDecorView().getHeight();
+                int rootH = root.getHeight();
+                if (decorH > 0 && rootH > 0) {
+                    int[] loc = new int[2];
+                    root.getLocationOnScreen(loc);
+                    int[] decorLoc = new int[2];
+                    getWindow().getDecorView().getLocationOnScreen(decorLoc);
+                    int alreadyClearedBottom = Math.max(0, (decorLoc[1] + decorH) - (loc[1] + rootH));
+                    effectiveBottomPx = Math.max(0, lastRawSysBottomPx[0] - alreadyClearedBottom);
+                }
+                bottomCss = Math.round(effectiveBottomPx / density);
+            }
+            if (bottomCss != safeInsetBottomCss) {
+                safeInsetBottomCss = bottomCss;
+                pushSafeInsetsToWeb();
+            }
+        };
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((b - t) != (ob - ot)) recomputeBottomInset[0].run();
+        });
+
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
             Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             v.setPadding(0, 0, 0, ime.bottom);
 
+            lastRawSysBottomPx[0] = sys.bottom;
+            lastImeBottomPx[0] = ime.bottom;
             float density = Math.max(1f, getResources().getDisplayMetrics().density);
             int topCss = Math.round(sys.top / density);
-            int bottomCss = ime.bottom > 0 ? 0 : Math.round(sys.bottom / density);
             int leftCss = Math.round(sys.left / density);
             int rightCss = Math.round(sys.right / density);
-            if (topCss != safeInsetTopCss || bottomCss != safeInsetBottomCss || leftCss != safeInsetLeftCss || rightCss != safeInsetRightCss) {
-                safeInsetTopCss = topCss;
-                safeInsetBottomCss = bottomCss;
-                safeInsetLeftCss = leftCss;
-                safeInsetRightCss = rightCss;
+            boolean changed = (topCss != safeInsetTopCss || leftCss != safeInsetLeftCss || rightCss != safeInsetRightCss);
+            safeInsetTopCss = topCss;
+            safeInsetLeftCss = leftCss;
+            safeInsetRightCss = rightCss;
+            recomputeBottomInset[0].run();
+            if (changed) {
                 pushSafeInsetsToWeb();
             }
             return insets;

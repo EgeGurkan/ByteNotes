@@ -305,7 +305,7 @@ body.anim-subtle .newline-soft-glow { display: none; }
   border-radius: 10px; background: var(--modal-bg); border: 1px solid var(--modal-border);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34); backdrop-filter: blur(18px);
   display: none; flex-direction: column; gap: 2px; animation: bnPopIn 180ms var(--ease-spring);
-  overflow-y: auto; overscroll-behavior: contain; max-height: 340px;
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; max-height: 340px;
 }
 .slash-menu.visible { display: flex; }
 .slash-item { flex-shrink: 0; }

@@ -90,6 +90,7 @@
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
+  let slashInteracting = false, slashTouchX = 0, slashTouchY = 0, slashTouchScrollTop = 0, slashMoved = false, slashInteractTimer = 0;
   let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
 
   function detectCodeLang(note, text) {
@@ -196,6 +197,30 @@
     fxLayer = document.getElementById('newlineFxLayer');
     telemetryEl = document.getElementById('canvasTelemetry');
     slashMenu = document.getElementById('slashMenu');
+    if (slashMenu) {
+      slashMenu.addEventListener('mousedown', (e) => { e.preventDefault(); });
+      slashMenu.addEventListener('touchstart', (e) => {
+        if (slashInteractTimer) { clearTimeout(slashInteractTimer); slashInteractTimer = 0; }
+        slashInteracting = true;
+        slashMoved = false;
+        const t = e.touches && e.touches[0];
+        if (t) { slashTouchX = t.clientX; slashTouchY = t.clientY; }
+        slashTouchScrollTop = slashMenu.scrollTop;
+      }, { passive: true });
+      slashMenu.addEventListener('touchmove', (e) => {
+        const t = e.touches && e.touches[0];
+        if (!t) return;
+        if (Math.abs(t.clientY - slashTouchY) > 6 || Math.abs(t.clientX - slashTouchX) > 6 || Math.abs(slashMenu.scrollTop - slashTouchScrollTop) > 2) {
+          slashMoved = true;
+        }
+      }, { passive: true });
+      const endSlashTouch = () => {
+        if (slashInteractTimer) clearTimeout(slashInteractTimer);
+        slashInteractTimer = setTimeout(() => { slashInteracting = false; slashInteractTimer = 0; }, 220);
+      };
+      slashMenu.addEventListener('touchend', endSlashTouch, { passive: true });
+      slashMenu.addEventListener('touchcancel', endSlashTouch, { passive: true });
+    }
     searchBar = document.getElementById('editorSearchBar');
     searchCountEl = document.getElementById('editorSearchCount');
     mediaLayer = document.getElementById('noteMediaLayer');
@@ -213,7 +238,7 @@
       if (!(e.target && e.target.id === 'richEditor' && slashOpen && slashHost === 'rich')) return;
       if (/^(ArrowDown|ArrowUp|Enter|Tab|Escape)$/.test(e.key)) { handleKeyDown(e); e.stopPropagation(); }
     }, true);
-    editorStage.addEventListener('focusout', (e) => { if (e.target && e.target.id === 'richEditor') setTimeout(closeSlashMenu, 140); });
+    editorStage.addEventListener('focusout', (e) => { if (e.target && e.target.id === 'richEditor') setTimeout(() => { if (!slashInteracting) closeSlashMenu(); }, 160); });
     cmdLayer.addEventListener('click', (e) => {
       const del = e.target.closest('.pill-del-btn');
       if (del) {
@@ -264,7 +289,7 @@
     textarea.addEventListener('blur', () => {
       textarea.classList.remove('custom-caret-active');
       caretEl.classList.remove('visible');
-      setTimeout(closeSlashMenu, 140);
+      setTimeout(() => { if (!slashInteracting) closeSlashMenu(); }, 160);
     });
 
     // Paste images directly onto canvas
@@ -721,7 +746,15 @@
     const placed = [];
     if (blocks.length || chips.length) {
       cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop());
-      cmdLayer.style.setProperty('--cmd-ink', getComputedStyle(richOn && richEl ? richEl : textarea).color);
+      // Under .pill-mask-active the plain textarea has color:transparent; read ink from richEl or mirror instead
+      const inkSrc = (richOn && richEl) ? richEl : (mirror || textarea);
+      let inkCol = getComputedStyle(inkSrc).color;
+      if (!inkCol || inkCol === 'transparent' || inkCol === 'rgba(0, 0, 0, 0)') {
+        const pane = document.getElementById('canvasPane');
+        inkCol = (pane && getComputedStyle(pane).getPropertyValue('--note-text-color').trim()) ||
+                 (pane && getComputedStyle(pane).getPropertyValue('--canvas-text').trim()) || '#1b1f24';
+      }
+      cmdLayer.style.setProperty('--cmd-ink', inkCol);
     }
     const delTitle = t('pillDelete') || 'Delete';
     blocks.forEach((b, idx) => {
@@ -1192,7 +1225,15 @@
   function renderSlashMenu() {
     const t = global.BN_I18N.t;
     slashMenu.innerHTML = filteredSlash.map((cmd, idx) => `<button type="button" class="slash-item ${idx === slashSelectedIdx ? 'active' : ''}" data-idx="${idx}"><span>${t(cmd.labelKey)}</span><code>${cmd.trigger}</code></button>`).join('');
-    slashMenu.querySelectorAll('.slash-item').forEach((btn) => btn.addEventListener('pointerdown', (ev) => { ev.preventDefault(); ev.stopPropagation(); applySlashCommand(filteredSlash[Number(btn.getAttribute('data-idx'))]); }));
+    slashMenu.querySelectorAll('.slash-item').forEach((btn) => {
+      btn.addEventListener('mousedown', (ev) => { if (ev.button === 0) { ev.preventDefault(); ev.stopPropagation(); } });
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (slashMoved) { slashMoved = false; return; }
+        slashInteracting = false;
+        applySlashCommand(filteredSlash[Number(btn.getAttribute('data-idx'))]);
+      });
+    });
   }
 
   // Formatted note: replace the "/query" in its text node, then run the command

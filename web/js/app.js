@@ -4626,6 +4626,7 @@
     if (!note) {
       if (!newValue) return;
       note = materializeBlankNote({ title: '', content: newValue });
+      renderNoteTimelines(newValue);
       saveLocalFileSmart(note, true);
       scheduleEditSync();
       return;
@@ -5990,7 +5991,7 @@
     let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
     let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0, lastSwipeDoneAt = 0, lastRejectedAt = 0;
     let pendStartX = 0, pendY = 0, scrollEl = null, scrollTop0 = 0;
-    const SWIPE_EXCLUDE = '.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu';
+    const SWIPE_EXCLUDE = '.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
     const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
     const overlayMode = () => window.innerWidth <= 768;
     const hiddenX = () => -(sbW + 20);

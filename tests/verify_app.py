@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 70" in gradle_text and 'versionName "3.7.27"' in gradle_text, "android/app/build.gradle must be versionCode 70 / 3.7.27")
+    assert_true("versionCode 71" in gradle_text and 'versionName "3.7.28"' in gradle_text, "android/app/build.gradle must be versionCode 71 / 3.7.28")
     # v3.7.22 regressions: single eye icon, locked-note formatting reliability, hidden /timeline + edit popup, pill × delete, locked widget timed unlock + pixel-blur
     ed_css_22 = (ROOT / "web" / "css" / "editor.css").read_text(encoding="utf-8")
     assert_true("::-ms-reveal" in ed_css_22 and ".pill-del-btn" in ed_css_22 and ".timeline-line-mask" in ed_css_22 and ".bn-pixel-lock-overlay" in ed_css_22, "editor.css must hide ::-ms-reveal and style pill-del-btn, timeline mask, and pixel-lock overlay")
@@ -275,7 +275,7 @@ def run_tests() -> None:
     assert_true("release_win/ByteNotes.exe" in wf_yml and "release_win/ByteNotes-Dotnet.exe" in wf_yml and 'TAG="v${VERSION}"' in wf_yml and "gh release delete" in wf_yml and "actions/runs" in wf_yml, "build-apk.yml must publish ByteNotes.exe, ByteNotes-Dotnet.exe, ByteNotes.apk to the versioned release and clean up old ones")
 
     # Final audit fixes: FrameLayout IME root, (429) word-boundary backoff regex + 401 pause, permanent trash pendingRemoteDeletes + notifyCloudDirty
-    assert_true("FrameLayout root = new FrameLayout(this)" in main_java and "v.setPadding(0, 0, 0, ime.bottom)" in main_java and "ime.bottom > 0 ? 0 : Math.round(sys.bottom / density)" in main_java, "MainActivity.java missing FrameLayout IME container resizing")
+    assert_true("FrameLayout root = new FrameLayout(this)" in main_java and "v.setPadding(0, 0, 0, ime.bottom)" in main_java and "alreadyClearedBottom" in main_java and "effectiveBottomPx" in main_java, "MainActivity.java missing FrameLayout IME container resizing")
     assert_true(r"/\b(429|500|502|503|504)\b|rateLimitExceeded|userRateLimitExceeded|quota/i" in app_js, "app.js backoff regex must use literal \\b word boundaries to match 'Google API (429): ...'")
     assert_true("\x08" not in app_js, "app.js must not contain raw backspace control char (\\x08)")
     assert_true("bgSyncAuthPaused = true" in app_js and "bgSyncAuthPaused = false" in app_js, "app.js missing 401 background sync pause flag")
