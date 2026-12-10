@@ -10,8 +10,8 @@ android {
         applicationId "com.bytenotes.app"
         minSdk 24
         targetSdk 35
-        versionCode 68
-        versionName "3.7.25"
+        versionCode 69
+        versionName "3.7.26"
     }
 
     signingConfigs {
