@@ -356,7 +356,14 @@
     // Canvas Topbar Note Actions
     $('btnNoteFolder').addEventListener('click', openGroupPickerDialog);
     $('btnNotePin').addEventListener('click', () => {
-      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      const n = global.BN_STORAGE.getActiveNote();
+      if (!n) {
+        if (!global.BN_STORAGE.isBlankCanvas()) return;
+        const draft = global.BN_STORAGE.getBlankDraftStyle();
+        global.BN_STORAGE.updateBlankDraftStyle({ pinned: !draft.pinned });
+        updateCanvasChips();
+        return;
+      }
       global.BN_STORAGE.updateNote(n.id, { pinned: !n.pinned });
       renderSidebar(); updateCanvasChips(); scheduleEditSync();
     });
@@ -380,7 +387,11 @@
     });
     $('btnNoteIo').addEventListener('click', (ev) => { ev.stopPropagation(); toggleNoteIoMenu(); });
     $('btnNoteDelete').addEventListener('click', () => {
-      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      const n = global.BN_STORAGE.getActiveNote();
+      if (!n) {
+        if (global.BN_STORAGE.isBlankCanvas()) resetBlankCanvasDraft();
+        return;
+      }
       trashNoteByUser(n);
     });
     // A tap/click in the empty space below the note text puts the caret at the end of the note
@@ -431,8 +442,8 @@
       let n = editorTargetNote(null);
       if (!n) {
         if (!e.target.value) return;
-        n = global.BN_STORAGE.createNote({ title: e.target.value, content: '', groupId: newNoteTargetGroup(), select: true });
-        renderSidebar(); updateCanvasChips(); updateCanvasDates(); scheduleEditSync();
+        n = materializeBlankNote({ title: e.target.value, content: '' });
+        scheduleEditSync();
         return;
       }
       if (e.target.value === (n.title || '')) return;
@@ -549,11 +560,13 @@
           const bgMime = mimeM ? mimeM[1] : 'image/jpeg';
           const state = global.BN_STORAGE.getState();
           if (customBgTargetScope === 'note') {
-            const target = (customBgTargetNoteId && global.BN_STORAGE.getNoteById(customBgTargetNoteId)) || global.BN_STORAGE.getActiveNote();
+            const target = (customBgTargetNoteId && customBgTargetNoteId !== '__blank__' && global.BN_STORAGE.getNoteById(customBgTargetNoteId)) || global.BN_STORAGE.getActiveNote();
             if (target) {
               if (target.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(target.customBgDriveId);
               global.BN_STORAGE.updateNote(target.id, { bgStyle: 'custom', customBgDataUrl: dataUrl, customBgDriveId: '', customBgMime: bgMime }, { forceChange: true });
               scheduleEditSync();
+            } else if (global.BN_STORAGE.isBlankCanvas()) {
+              global.BN_STORAGE.updateBlankDraftStyle({ bgStyle: 'custom', customBgDataUrl: dataUrl, customBgMime: bgMime });
             }
           } else {
             if (state.settings.globalStyle.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(state.settings.globalStyle.customBgDriveId);
@@ -1011,7 +1024,11 @@
     if (action === 'nextNote') { goToAdjacentNote(1); return; }
     if (action === 'prevNote') { goToAdjacentNote(-1); return; }
     if (action === 'deleteNote') {
-      const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
+      const n = global.BN_STORAGE.getActiveNote();
+      if (!n) {
+        if (global.BN_STORAGE.isBlankCanvas()) resetBlankCanvasDraft();
+        return;
+      }
       if (n.protectDelete) { showMiniPopup(t('appName'), t('noteDeleteProtected'), 'info'); return; }
       const seq = sidebarNoteSequence(), i = seq.indexOf(n.id);
       const nextId = seq[i + 1] || seq[i - 1] || null;
@@ -2387,8 +2404,35 @@
     }
   }
 
+  function materializeBlankNote(opts) {
+    const draft = global.BN_STORAGE.consumeBlankDraftStyle ? global.BN_STORAGE.consumeBlankDraftStyle() : {};
+    const note = global.BN_STORAGE.createNote(Object.assign({}, draft, opts || {}, {
+      groupId: (opts && opts.groupId) || newNoteTargetGroup(),
+      select: true
+    }));
+    editorNoteId = note.id;
+    renderSidebar(); updateCanvasChips(); updateCanvasDates();
+    return note;
+  }
+
+  function resetBlankCanvasDraft() {
+    const hadCustom = !!(global.BN_STORAGE.hasBlankDraftCustomizations && global.BN_STORAGE.hasBlankDraftCustomizations());
+    if (global.BN_STORAGE.resetBlankDraftStyle) global.BN_STORAGE.resetBlankDraftStyle();
+    closeNoteStylePopover();
+    closeNoteBgPickerPopover();
+    applyCanvasStyle();
+    updateCanvasChips();
+    if ($('noteStylePopover') && $('noteStylePopover').classList.contains('open')) renderNoteStylePopover();
+    if (hadCustom) showMiniPopup(t('appName'), t('blankDraftResetToast'), 'info');
+  }
+
   function createOrFocusGrid() {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note || !global.BN_OFFICE) return;
+    if (!global.BN_OFFICE) return;
+    let note = global.BN_STORAGE.getActiveNote();
+    if (!note) {
+      if (!global.BN_STORAGE.isBlankCanvas()) return;
+      note = materializeBlankNote({ title: '', content: '' });
+    }
     if (!note.grid && editBlocked(note)) return;
     if (!note.grid) {
       global.BN_STORAGE.updateNote(note.id, { grid: global.BN_OFFICE.createDefaultGrid(t('gridSheetDefault') + '1') });
@@ -3775,7 +3819,15 @@
 
   function updateCanvasChips() {
     const note = global.BN_STORAGE.getActiveNote();
-    if (!note) { if ($('btnNoteFolder')) { $('btnNoteFolder').textContent = ''; $('btnNoteFolder').title = ''; } return; } // empty canvas
+    if (!note) {
+      if ($('btnNoteFolder')) { $('btnNoteFolder').textContent = ''; $('btnNoteFolder').title = ''; }
+      const draft = global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas() ? global.BN_STORAGE.getBlankDraftStyle() : {};
+      const pinBtn = $('btnNotePin');
+      if (pinBtn) { pinBtn.classList.toggle('active', !!draft.pinned); pinBtn.title = draft.pinned ? t('tooltipUnpin') : t('tooltipPin'); }
+      const archBtn = $('btnNoteArchive');
+      if (archBtn) { archBtn.classList.remove('active'); archBtn.title = t('tooltipArchive'); }
+      return;
+    } // empty canvas
     const activeTitle = (note.title && note.title.trim()) || t('untitled');
     $('btnNoteFolder').textContent = activeTitle;
     $('btnNoteFolder').title = groupLabel(global.BN_STORAGE.getGroupById(note.groupId)) + ' — ' + t('folderModalTitle');
@@ -3936,7 +3988,12 @@
   // General File Attachments (#29) & Reminders (#35) & Multi-File Drop (#11)
   // ------------------------------------------------------------------------
   function handleAttachmentsAdded(files) {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note || editBlocked(note)) return;
+    let note = global.BN_STORAGE.getActiveNote();
+    if (!note) {
+      if (!global.BN_STORAGE.isBlankCanvas()) return;
+      note = materializeBlankNote({ title: '', content: '' });
+    }
+    if (editBlocked(note)) return;
     const noteId = note.id;
     files.forEach((file) => {
       const reader = new FileReader();
@@ -4176,7 +4233,12 @@
   // Free-Positioned Photos (Add / Update)
   // ------------------------------------------------------------------------
   function handlePhotosAdded(files, dropX, dropY) {
-    const note = global.BN_STORAGE.getActiveNote(); if (!note || editBlocked(note)) return;
+    let note = global.BN_STORAGE.getActiveNote();
+    if (!note) {
+      if (!global.BN_STORAGE.isBlankCanvas()) return;
+      note = materializeBlankNote({ title: '', content: '' });
+    }
+    if (editBlocked(note)) return;
     const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
     let idx = 0;
     files.forEach((file) => {
@@ -4563,8 +4625,7 @@
     let note = editorTargetNote(newValue);
     if (!note) {
       if (!newValue) return;
-      note = global.BN_STORAGE.createNote({ title: '', content: newValue, groupId: newNoteTargetGroup(), select: true });
-      renderSidebar(); updateCanvasChips(); updateCanvasDates();
+      note = materializeBlankNote({ title: '', content: newValue });
       saveLocalFileSmart(note, true);
       scheduleEditSync();
       return;
@@ -4646,7 +4707,9 @@
   }
 
   function renderNoteStylePopover() {
-    const pop = $('noteStylePopover'), note = global.BN_STORAGE.getActiveNote();
+    const pop = $('noteStylePopover'), realNote = global.BN_STORAGE.getActiveNote();
+    const isBlank = !realNote && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas();
+    const note = realNote || (isBlank ? global.BN_STORAGE.getBlankDraftStyle() : null);
     if (!pop || !note) return;
     const state = global.BN_STORAGE.getState(), g = state.settings.globalStyle;
     const curBg = note.bgStyle || g.bgStyle;
@@ -4699,10 +4762,15 @@
       `<label class="toggle"><input id="nspLineNumbers" type="checkbox" ${curLineNums ? 'checked' : ''} /><span class="toggle-track"></span></label></div>`;
 
     const patchNoteStyle = (patch, rerender) => {
-      global.BN_STORAGE.updateNote(note.id, patch);
-      applyCanvasStyle();
-      updateCanvasDates();
-      scheduleEditSync();
+      if (realNote) {
+        global.BN_STORAGE.updateNote(realNote.id, patch);
+        applyCanvasStyle();
+        updateCanvasDates();
+        scheduleEditSync();
+      } else {
+        global.BN_STORAGE.updateBlankDraftStyle(patch);
+        applyCanvasStyle();
+      }
       if (rerender !== false) renderNoteStylePopover();
     };
 
@@ -4710,7 +4778,7 @@
     if ($('nspResetBtn')) {
       $('nspResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        if (note.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(note.customBgDriveId);
+        if (realNote && realNote.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(realNote.customBgDriveId);
         patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null });
       });
     }
@@ -4725,7 +4793,7 @@
         }
         if (bg === 'custom' && !noteCustomImg) {
           customBgTargetScope = 'note';
-          customBgTargetNoteId = note.id;
+          customBgTargetNoteId = realNote ? realNote.id : '__blank__';
           $('customBgFileInput').click();
           return;
         }
@@ -4747,17 +4815,22 @@
       $('nspPickCustomImg').addEventListener('click', (ev) => {
         ev.stopPropagation();
         customBgTargetScope = 'note';
-        customBgTargetNoteId = note.id;
+        customBgTargetNoteId = realNote ? realNote.id : '__blank__';
         $('customBgFileInput').click();
       });
     }
     if ($('nspCustomOpRange')) {
       $('nspCustomOpRange').addEventListener('input', (ev) => {
         const op = Math.round(Number(ev.target.value) * 100) / 100;
-        global.BN_STORAGE.updateNote(note.id, { customBgOpacity: op });
-        applyCanvasStyle();
-        if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
-        scheduleEditSync();
+        if (realNote) {
+          global.BN_STORAGE.updateNote(realNote.id, { customBgOpacity: op });
+          applyCanvasStyle();
+          if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
+          scheduleEditSync();
+        } else {
+          global.BN_STORAGE.updateBlankDraftStyle({ customBgOpacity: op });
+          applyCanvasStyle();
+        }
       });
     }
     $('nspFontSelect').addEventListener('change', (ev) => { patchNoteStyle({ fontFamily: ev.target.value }); });
@@ -4800,8 +4873,10 @@
   function toggleNoteBgPickerFromTopbar() {
     const pop = $('noteBgPickerPopover');
     const active = global.BN_STORAGE.getActiveNote();
-    if (!pop || !active) return;
-    if (pop.classList.contains('open') && noteBgPickerNoteId === active.id) {
+    const isBlank = !active && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas();
+    if (!pop || (!active && !isBlank)) return;
+    const targetId = active ? active.id : '__blank__';
+    if (pop.classList.contains('open') && noteBgPickerNoteId === targetId) {
       closeNoteBgPickerPopover();
       return;
     }
@@ -4809,17 +4884,18 @@
     const r = btn ? btn.getBoundingClientRect() : null;
     const pw = 288;
     const anchorPos = r ? { clientX: Math.max(10, r.right - pw), clientY: r.bottom + 2 } : null;
-    openNoteBgPickerPopover(anchorPos, active.id);
+    openNoteBgPickerPopover(anchorPos, targetId);
     const tb = $('canvasTopbar');
     if (tb) { tb.classList.add('style-open'); updateTopbarTitleBounds(); }
   }
 
   function openNoteBgPickerPopover(anchorPos, noteId) {
     const pop = $('noteBgPickerPopover');
-    const note = global.BN_STORAGE.getNoteById(noteId);
+    const isBlank = noteId === '__blank__' && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas();
+    const note = isBlank ? global.BN_STORAGE.getBlankDraftStyle() : global.BN_STORAGE.getNoteById(noteId);
     if (!pop || !note) return;
     closeNoteStylePopover(); closeNoteIoMenu(); closeIconPickerPopover();
-    noteBgPickerNoteId = note.id;
+    noteBgPickerNoteId = isBlank ? '__blank__' : note.id;
     renderNoteBgPickerPopover();
     pop.classList.add('open');
     const pw = pop.offsetWidth || 288;
@@ -4834,7 +4910,9 @@
 
   function renderNoteBgPickerPopover() {
     const pop = $('noteBgPickerPopover');
-    const note = noteBgPickerNoteId ? global.BN_STORAGE.getNoteById(noteBgPickerNoteId) : null;
+    const isBlank = noteBgPickerNoteId === '__blank__' && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas();
+    const realNote = !isBlank && noteBgPickerNoteId ? global.BN_STORAGE.getNoteById(noteBgPickerNoteId) : null;
+    const note = realNote || (isBlank ? global.BN_STORAGE.getBlankDraftStyle() : null);
     if (!pop || !note) { closeNoteBgPickerPopover(); return; }
     const state = global.BN_STORAGE.getState(), g = state.settings.globalStyle;
     const curBg = note.bgStyle || g.bgStyle;
@@ -4869,14 +4947,19 @@
         : '');
 
     const patchNoteBg = (patch, rerender) => {
-      global.BN_STORAGE.updateNote(note.id, patch);
-      const active = global.BN_STORAGE.getActiveNote();
-      if (active && active.id === note.id) {
+      if (realNote) {
+        global.BN_STORAGE.updateNote(realNote.id, patch);
+        const active = global.BN_STORAGE.getActiveNote();
+        if (active && active.id === realNote.id) {
+          applyCanvasStyle();
+          updateCanvasDates();
+        }
+        if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
+        scheduleEditSync();
+      } else {
+        global.BN_STORAGE.updateBlankDraftStyle(patch);
         applyCanvasStyle();
-        updateCanvasDates();
       }
-      if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
-      scheduleEditSync();
       if (rerender !== false) renderNoteBgPickerPopover();
     };
 
@@ -4884,7 +4967,7 @@
     if ($('nbpResetBtn')) {
       $('nbpResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        if (note.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(note.customBgDriveId);
+        if (realNote && realNote.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(realNote.customBgDriveId);
         patchNoteBg({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '' });
       });
     }
@@ -4899,7 +4982,7 @@
         }
         if (bg === 'custom' && !note.customBgDataUrl) {
           customBgTargetScope = 'note';
-          customBgTargetNoteId = note.id;
+          customBgTargetNoteId = realNote ? realNote.id : '__blank__';
           $('customBgFileInput').click();
           return;
         }
@@ -4921,24 +5004,29 @@
       $('nbpPickCustomImg').addEventListener('click', (ev) => {
         ev.stopPropagation();
         customBgTargetScope = 'note';
-        customBgTargetNoteId = note.id;
+        customBgTargetNoteId = realNote ? realNote.id : '__blank__';
         $('customBgFileInput').click();
       });
     }
     if ($('nbpCustomOpRange')) {
       $('nbpCustomOpRange').addEventListener('input', (ev) => {
         const op = Math.round(Number(ev.target.value) * 100) / 100;
-        global.BN_STORAGE.updateNote(note.id, { customBgOpacity: op });
-        const active = global.BN_STORAGE.getActiveNote();
-        if (active && active.id === note.id) applyCanvasStyle();
-        if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
-        scheduleEditSync();
+        if (realNote) {
+          global.BN_STORAGE.updateNote(realNote.id, { customBgOpacity: op });
+          const active = global.BN_STORAGE.getActiveNote();
+          if (active && active.id === realNote.id) applyCanvasStyle();
+          if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false);
+          scheduleEditSync();
+        } else {
+          global.BN_STORAGE.updateBlankDraftStyle({ customBgOpacity: op });
+          applyCanvasStyle();
+        }
       });
     }
     if ($('nbpClearCustomImg')) {
       $('nbpClearCustomImg').addEventListener('click', (ev) => {
         ev.stopPropagation();
-        if (note.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(note.customBgDriveId);
+        if (realNote && realNote.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(realNote.customBgDriveId);
         patchNoteBg({ customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', bgStyle: g.customBgDataUrl ? 'custom' : null });
       });
     }
@@ -6533,7 +6621,10 @@
   }
 
   function renderSettingsAppearance(body) {
-    const state = global.BN_STORAGE.getState(), note = global.BN_STORAGE.getActiveNote(), isNote = styleScope === 'note' && !!note, g = state.settings.globalStyle;
+    const state = global.BN_STORAGE.getState(), realNote = global.BN_STORAGE.getActiveNote();
+    const isBlank = !realNote && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas();
+    const note = realNote || (isBlank ? global.BN_STORAGE.getBlankDraftStyle() : null);
+    const isNote = styleScope === 'note' && !!note, g = state.settings.globalStyle;
     const curBg = isNote ? (note.bgStyle || g.bgStyle) : g.bgStyle, curFont = isNote ? (note.fontFamily || g.fontFamily) : g.fontFamily;
     const curBgIsColor = isColorBg(curBg);
     const curBgHex = curBgIsColor ? parseColorBg(curBg) : (isColorBg(g.bgStyle) ? parseColorBg(g.bgStyle) : '#1e293b');
@@ -6547,8 +6638,10 @@
     const customThumb = g.customBgDataUrl ? `background-image:url('${esc(g.customBgDataUrl)}')` : '';
 
     const updateTargetStyle = (key, val, rerender) => {
-      if (isNote) { global.BN_STORAGE.updateNote(note.id, { [key]: val }); updateCanvasDates(); scheduleEditSync(); }
-      else { state.settings.globalStyle[key] = val; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); }
+      if (isNote) {
+        if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { [key]: val }); updateCanvasDates(); scheduleEditSync(); }
+        else { global.BN_STORAGE.updateBlankDraftStyle({ [key]: val }); }
+      } else { state.settings.globalStyle[key] = val; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); }
       applyCanvasStyle(); if (rerender !== false) renderSettingsAppearance(body);
     };
 
@@ -6577,7 +6670,11 @@
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
     $('scopeNoteBtn').addEventListener('click', () => { styleScope = 'note'; renderSettingsAppearance(body); });
-    if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => { global.BN_STORAGE.updateNote(note.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null }); applyCanvasStyle(); updateCanvasDates(); scheduleEditSync(); renderSettingsAppearance(body); });
+    if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => {
+      if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null }); updateCanvasDates(); scheduleEditSync(); }
+      else { global.BN_STORAGE.resetBlankDraftStyle(); }
+      applyCanvasStyle(); renderSettingsAppearance(body);
+    });
     body.querySelectorAll('[data-bg-pick]').forEach((b) => b.addEventListener('click', () => {
       const bg = b.getAttribute('data-bg-pick');
       if (bg === 'color') {

@@ -711,63 +711,95 @@ body.is-desktop .desktop-resize-grip { display: block; }
     width: 276px !important; min-width: 276px !important;
     background: var(--shell-bg-solid) !important;
     box-shadow: 12px 0 40px rgba(0, 0, 0, 0.52);
+    transform: translate3d(0, 0, 0);
+    opacity: 1; visibility: visible !important; pointer-events: auto;
     backface-visibility: hidden;
     -webkit-backface-visibility: hidden;
+    transition: transform 200ms cubic-bezier(0.2, 0.9, 0.25, 1), opacity 160ms ease;
   }
   .app-shell.sidebar-collapsed .sidebar,
   .app-shell.sidebar-collapsed.sidebar-peek .sidebar {
     top: 0; left: 0; bottom: 0; z-index: 300 !important;
     width: 276px !important; min-width: 276px !important;
     border-radius: 0 14px 14px 0;
+    /* Keep visibility:visible and move purely via GPU transform so Android WebView never evicts/flashes sibling canvas layers */
+    visibility: visible !important;
+    transform: translate3d(calc(-100% - 24px), 0, 0);
+    opacity: 0; pointer-events: none;
+    transition: transform 200ms cubic-bezier(0.2, 0.9, 0.25, 1), opacity 160ms ease;
   }
-  /* Keep scrim mounted and fade opacity cleanly without backdrop-filter to prevent Android WebView black flicker */
+  /* Keep scrim permanently mounted & visible (opacity-only) to prevent Android WebView black/white flicker */
   .mobile-sidebar-scrim {
     display: block; position: fixed; inset: 0; z-index: 290;
     background: rgba(0, 0, 0, 0.44);
     backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
-    opacity: 0; visibility: hidden; pointer-events: none;
+    opacity: 0; visibility: visible !important; pointer-events: none;
     touch-action: none;
-    transition: opacity 200ms ease, visibility 0s linear 200ms;
+    transform: translateZ(0);
+    backface-visibility: hidden; -webkit-backface-visibility: hidden;
+    transition: opacity 200ms ease;
   }
   .app-shell:not(.sidebar-collapsed) .mobile-sidebar-scrim {
-    opacity: 1; visibility: visible; pointer-events: auto;
-    transition: opacity 200ms ease, visibility 0s linear 0s;
+    opacity: 1; visibility: visible !important; pointer-events: auto;
+    transition: opacity 200ms ease;
   }
   /* Snappy open / close (button and swipe): short, decelerating, no overshoot */
   .sidebar { --dur-med: 200ms; --ease-spring: cubic-bezier(0.2, 0.9, 0.25, 1); touch-action: pan-y; will-change: transform; }
   /* While a swipe drags the sidebar it follows the finger; the scrim darkens with it */
   body.sidebar-swiping .mobile-sidebar-scrim {
-    opacity: 1; visibility: visible; pointer-events: none;
+    opacity: 1; visibility: visible !important; pointer-events: none;
     transition: none;
   }
   body.sidebar-swiping .sidebar { pointer-events: none; z-index: 300 !important; }
   .sidebar-resizer { display: none; }
-  .canvas-wrap { padding: 0; }
-  .canvas-pane { border-radius: 0; border: none; }
+  .canvas-wrap { padding: 0; transform: translateZ(0); }
+  .canvas-pane {
+    border-radius: 0; border: none; box-shadow: none !important;
+    contain: layout paint;
+    transform: translateZ(0);
+    backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  }
+  .canvas-bg-layer,
+  .canvas-anim-bg {
+    transform: translateZ(0);
+    backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  }
   #btnToggleSidebar { display: none !important; }
   #btnSidebarCloseMobile.sidebar-non-desktop-toggle { display: inline-flex; }
   /* Opened phone sidebar: the toggle stays on the exact spot of the floating button, not next to the other icons */
   .app-shell:not(.sidebar-collapsed) #btnSidebarCloseMobile.sidebar-non-desktop-toggle { position: relative; left: -2px; top: -3px; }
   .canvas-topbar { height: calc(46px + var(--safe-top)); padding: var(--safe-top) 12px 0 12px; }
   .canvas-topbar-left { min-width: 30px; } /* room for the floating sidebar toggle */
-  .zen-reveal-btn { top: calc(9.5px + var(--safe-top)); left: calc(12px + var(--safe-left)); opacity: 0.85; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .zen-reveal-btn {
+    display: flex !important;
+    top: calc(9.5px + var(--safe-top)); left: calc(12px + var(--safe-left));
+    opacity: 0; pointer-events: none;
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  .app-shell.sidebar-collapsed .zen-reveal-btn {
+    opacity: 0.85; pointer-events: auto;
+  }
   .modal-backdrop { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 }
 
-/* Android WebView (especially with visible 3-button navigation bar): disable nested GPU backdrop-filter passes
-   that drop readback textures to black during sidebar, modal, popover, or inset transitions. */
-body.is-android .app-shell,
-body.is-android .mobile-sidebar-scrim,
-body.is-android .modal-backdrop,
-body.is-android .context-menu,
-body.is-android .editor-search-bar,
-body.is-android .zen-reveal-btn,
-body.is-android .ptr-indicator,
-body.is-android .note-style-popover,
-body.is-android .rich-format-bar,
-body.is-android .bn-alarm-toast {
+/* Android WebView (especially with visible 3-button navigation bar): disable ALL GPU backdrop-filter passes
+   and keep canvas/overlay compositor layers stable so sidebar, modal, or popover transitions never flash black or white. */
+body.is-android *,
+body.is-android *::before,
+body.is-android *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+body.is-android .canvas-pane {
+  border-radius: 0; border: none; box-shadow: none !important;
+  contain: layout paint;
+  transform: translateZ(0);
+  backface-visibility: hidden; -webkit-backface-visibility: hidden;
+}
+body.is-android .canvas-bg-layer,
+body.is-android .canvas-anim-bg {
+  transform: translateZ(0);
+  backface-visibility: hidden; -webkit-backface-visibility: hidden;
 }
 
 /* Keep collapsed topbar actions accessible only on touch-only screens without hover */

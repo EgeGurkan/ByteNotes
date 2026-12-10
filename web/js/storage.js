@@ -628,8 +628,65 @@
   function getTrashNotes() { return state.notes.filter((n) => n.deleted && !isCalendarNote(n)); }
   function getNoteById(id) { return state.notes.find((n) => n.id === id) || null; }
 
-  // Empty canvas (app start): no note is open until the user picks or creates one
+  // Empty canvas (app start): no note is open until the user picks or creates one.
+  // Local-only draft customizations live in localStorage until content/media starts a real note.
+  const BLANK_DRAFT_KEY = 'bytenotes_blank_draft_style_v1';
+  const BLANK_DRAFT_KEYS = ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize', 'lineRuleStyle', 'showLineNumbers', 'pinned'];
+  let blankDraftStyle = {};
+  (function loadBlankDraftStyle() {
+    try {
+      const raw = global.localStorage && global.localStorage.getItem(BLANK_DRAFT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          BLANK_DRAFT_KEYS.forEach((k) => {
+            if (parsed[k] !== undefined && parsed[k] !== null && parsed[k] !== '') blankDraftStyle[k] = parsed[k];
+          });
+        }
+      }
+    } catch (_) { blankDraftStyle = {}; }
+  })();
+
+  function saveBlankDraftStyle() {
+    try {
+      if (!global.localStorage) return;
+      if (Object.keys(blankDraftStyle).length) global.localStorage.setItem(BLANK_DRAFT_KEY, JSON.stringify(blankDraftStyle));
+      else global.localStorage.removeItem(BLANK_DRAFT_KEY);
+    } catch (_) {}
+  }
+
   let blankCanvas = false;
+  function isBlankCanvas() { return !!(blankCanvas && !state.activeNoteId); }
+  function getBlankDraftStyle() { return Object.assign({}, blankDraftStyle); }
+  function hasBlankDraftCustomizations() {
+    return BLANK_DRAFT_KEYS.some((k) => {
+      const v = blankDraftStyle[k];
+      if (k === 'pinned') return v === true;
+      if (k === 'showLineNumbers') return typeof v === 'boolean';
+      return v !== undefined && v !== null && v !== '';
+    });
+  }
+  function updateBlankDraftStyle(patch) {
+    if (!patch || typeof patch !== 'object') return getBlankDraftStyle();
+    BLANK_DRAFT_KEYS.forEach((k) => {
+      if (!Object.prototype.hasOwnProperty.call(patch, k)) return;
+      const v = patch[k];
+      if (v === null || v === undefined || v === '' || (k === 'pinned' && !v)) delete blankDraftStyle[k];
+      else blankDraftStyle[k] = v;
+    });
+    saveBlankDraftStyle();
+    return getBlankDraftStyle();
+  }
+  function resetBlankDraftStyle() {
+    blankDraftStyle = {};
+    saveBlankDraftStyle();
+  }
+  function consumeBlankDraftStyle() {
+    const copy = getBlankDraftStyle();
+    resetBlankDraftStyle();
+    return copy;
+  }
+
   function clearSelection() {
     commitNoteSessions(null);
     blankCanvas = true;
@@ -764,6 +821,8 @@
       folder: getGroupName(groupId),
       order: typeof o.order === 'number' ? o.order : minOrder,
       bgStyle: o.bgStyle || null, customBgDataUrl: o.customBgDataUrl || null, customBgOpacity: o.customBgOpacity != null ? Number(o.customBgOpacity) : null, customBgDriveId: o.customBgDriveId || '', customBgMime: o.customBgMime || '', fontFamily: o.fontFamily || null, fontColor: o.fontColor || null, fontSize: o.fontSize || null,
+      lineRuleStyle: (o.lineRuleStyle === 'none' || o.lineRuleStyle === 'line' || o.lineRuleStyle === 'dots') ? o.lineRuleStyle : null,
+      showLineNumbers: typeof o.showLineNumbers === 'boolean' ? o.showLineNumbers : null,
       pinned: !!o.pinned,
       archived: !!o.archived,
       deleted: false,
@@ -1118,7 +1177,7 @@
 
   function getEffectiveStyle(note) {
     const g = state.settings.globalStyle;
-    const n = note || getActiveNote();
+    const n = note || getActiveNote() || (isBlankCanvas() ? blankDraftStyle : null);
     const globalLineRule = state.settings.showLineRules ? (state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') : 'none';
     const lineRuleStyle = (n && (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots')) ? n.lineRuleStyle : globalLineRule;
     const showLineNumbers = (n && typeof n.showLineNumbers === 'boolean') ? n.showLineNumbers : !!state.settings.showLineNumbers;
@@ -1324,7 +1383,7 @@
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, isBlankCanvas, getBlankDraftStyle, hasBlankDraftCustomizations, updateBlankDraftStyle, resetBlankDraftStyle, consumeBlankDraftStyle, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,

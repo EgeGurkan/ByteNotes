@@ -663,26 +663,8 @@
     }
   }
 
-  function stepFrame(ts) {
-    if (!activeConfig || (activeConfig.bgStyle !== 'seasonal' && activeConfig.bgStyle !== 'matrix' && activeConfig.bgStyle !== 'pixels')) {
-      rafId = 0;
-      return;
-    }
-    if (document.hidden) {
-      rafId = requestAnimationFrame(stepFrame);
-      return;
-    }
-    // Cap to ~30fps so background stays silky and light on battery/CPU
-    if (lastFrameTs && ts - lastFrameTs < 32) {
-      rafId = requestAnimationFrame(stepFrame);
-      return;
-    }
-    const dt = lastFrameTs ? Math.min(0.08, (ts - lastFrameTs) / 1000) : 0.033;
-    lastFrameTs = ts;
-
-    if (resizeCanvas()) initParticles(activeConfig);
-    if (!ctx) { rafId = requestAnimationFrame(stepFrame); return; }
-
+  function drawCurrentFrame(ts, dt) {
+    if (!ctx || !activeConfig) return;
     const tSec = ts / 1000;
     const subtle = activeConfig.animIntensity === 'subtle';
     const speedMul = subtle ? 0.55 : 1;
@@ -693,21 +675,46 @@
       drawPixels(tSec, dt, subtle);
     } else {
       const season = resolveSeason(activeConfig.seasonalMode);
-      particles.forEach((p) => {
-        p.x += (p.vx + Math.sin(tSec * 0.6 + p.phase) * 6) * dt * speedMul;
-        p.y += p.vy * dt * speedMul;
-        p.rot += p.vrot * dt * speedMul;
-        if (p.y > height + 16) { p.y = -14; p.x = Math.random() * width; }
-        if (p.y < -18) { p.y = height + 12; p.x = Math.random() * width; }
-        if (p.x > width + 18) p.x = -14;
-        if (p.x < -18) p.x = width + 14;
-      });
+      if (dt > 0) {
+        particles.forEach((p) => {
+          p.x += (p.vx + Math.sin(tSec * 0.6 + p.phase) * 6) * dt * speedMul;
+          p.y += p.vy * dt * speedMul;
+          p.rot += p.vrot * dt * speedMul;
+          if (p.y > height + 16) { p.y = -14; p.x = Math.random() * width; }
+          if (p.y < -18) { p.y = height + 12; p.x = Math.random() * width; }
+          if (p.x > width + 18) p.x = -14;
+          if (p.x < -18) p.x = width + 14;
+        });
+      }
       const isLight = activeConfig.theme === 'light';
       if (season === 'spring') drawSpring(tSec, isLight);
       else if (season === 'summer') drawSummer(tSec, isLight);
       else if (season === 'autumn') drawAutumn(tSec, isLight);
       else drawWinter(tSec, isLight);
     }
+  }
+
+  function stepFrame(ts) {
+    if (!activeConfig || (activeConfig.bgStyle !== 'seasonal' && activeConfig.bgStyle !== 'matrix' && activeConfig.bgStyle !== 'pixels')) {
+      rafId = 0;
+      return;
+    }
+    if (document.hidden) {
+      rafId = requestAnimationFrame(stepFrame);
+      return;
+    }
+    const resized = resizeCanvas();
+    if (resized) initParticles(activeConfig);
+    // Cap to ~30fps so background stays silky and light on battery/CPU (never skip right after resize)
+    if (!resized && lastFrameTs && ts - lastFrameTs < 32) {
+      rafId = requestAnimationFrame(stepFrame);
+      return;
+    }
+    const dt = lastFrameTs ? Math.min(0.08, (ts - lastFrameTs) / 1000) : 0.033;
+    lastFrameTs = ts;
+
+    if (!ctx) { rafId = requestAnimationFrame(stepFrame); return; }
+    drawCurrentFrame(ts, dt);
 
     if (activeConfig.animIntensity !== 'off') {
       rafId = requestAnimationFrame(stepFrame);
@@ -726,6 +733,7 @@
     customImgEl = customImgEl || document.getElementById('canvasCustomBgImg');
     if (!canvasEl || !customImgEl) return;
 
+    const prev = activeConfig;
     activeConfig = Object.assign({ bgStyle: 'acrylic', theme: 'dark', customBgDataUrl: '', customBgOpacity: 0.45, seasonalMode: 'auto', animIntensity: 'full' }, cfg || {});
 
     if (activeConfig.bgStyle === 'custom') {
@@ -747,16 +755,31 @@
           if (activeConfig && (activeConfig.bgStyle === 'seasonal' || activeConfig.bgStyle === 'matrix' || activeConfig.bgStyle === 'pixels')) {
             if (resizeCanvas()) {
               initParticles(activeConfig);
-              if (activeConfig.animIntensity === 'off') stepFrame(performance.now());
+              drawCurrentFrame(performance.now(), 0);
             }
           }
         });
         resizeObserver.observe(canvasEl.parentElement);
       }
+      const sameAnim = prev &&
+        prev.bgStyle === activeConfig.bgStyle &&
+        prev.theme === activeConfig.theme &&
+        prev.seasonalMode === activeConfig.seasonalMode &&
+        prev.animIntensity === activeConfig.animIntensity;
+      if (sameAnim && (rafId || activeConfig.animIntensity === 'off')) {
+        if (resizeCanvas()) {
+          initParticles(activeConfig);
+          drawCurrentFrame(performance.now(), 0);
+        }
+        return;
+      }
       resizeCanvas();
       initParticles(activeConfig);
       stopAnim();
-      rafId = requestAnimationFrame(stepFrame);
+      drawCurrentFrame(performance.now(), 0);
+      if (activeConfig.animIntensity !== 'off') {
+        rafId = requestAnimationFrame(stepFrame);
+      }
       return;
     }
 
