@@ -191,7 +191,14 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 64" in gradle_text and 'versionName "3.7.21"' in gradle_text, "android/app/build.gradle must be versionCode 64 / 3.7.21")
+    assert_true("versionCode 65" in gradle_text and 'versionName "3.7.22"' in gradle_text, "android/app/build.gradle must be versionCode 65 / 3.7.22")
+    # v3.7.22 regressions: single eye icon, locked-note formatting reliability, hidden /timeline + edit popup, pill × delete, locked widget timed unlock + pixel-blur
+    ed_css_22 = (ROOT / "web" / "css" / "editor.css").read_text(encoding="utf-8")
+    assert_true("::-ms-reveal" in ed_css_22 and ".pill-del-btn" in ed_css_22 and ".timeline-line-mask" in ed_css_22 and ".bn-pixel-lock-overlay" in ed_css_22, "editor.css must hide ::-ms-reveal and style pill-del-btn, timeline mask, and pixel-lock overlay")
+    nw_cs_22 = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
+    assert_true("WidgetTimelineEditDialog" in nw_cs_22 and "WidgetUnlockDialog" in nw_cs_22 and "BeginPixelBlurRelock" in nw_cs_22 and "DrawCenteredBigLock" in nw_cs_22, "NoteWidgets.cs must include timeline edit dialog, timed unlock dialog, big centered lock, and pixel-blur relock")
+    nw_java_22 = (ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "NoteWidgetProvider.java").read_text(encoding="utf-8")
+    assert_true("buildLockedBlurBgBitmap" in nw_java_22 and "buildBigLockBitmap" in nw_java_22, "Android NoteWidgetProvider must render locked widgets with blurred bg and centered big lock")
     # v3.7.21 regressions: widget slash menu non-activating SetWindowPos + short weather place parity
     nw_cs_21 = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
     assert_true("SWP_NOACTIVATE | SWP_SHOWWINDOW" in nw_cs_21 and "HideNoActivate()" in nw_cs_21 and "MA_NOACTIVATE" in nw_cs_21, "WidgetSlashMenu must use non-activating SetWindowPos + WM_MOUSEACTIVATE")

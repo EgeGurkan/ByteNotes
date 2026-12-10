@@ -48,6 +48,10 @@ internal sealed class WidgetTheme
         LBgSeasonal = "Seasons", LBgMatrix = "Matrix", LBgCustom = "Custom", LBgColor = "Color",
         LCmdRunTitle = "Run {kind}", LCmdRunBtn = "Run", LCancel = "Cancel",
         LTlDaysLeft = "{n}d left", LTlLastDay = "Last day!", LTlToday = "Ends today!", LTlOverdue = "Ended", LTlUpcoming = "Starts in {n}d",
+        LTlEditTitle = "Edit Timeline", LTlItemLabel = "Task name", LTlStartDate = "Start date", LTlEndDate = "End date",
+        LTlAddRow = "+ Add item", LTlDeleteAll = "Delete timeline", LPillDelete = "Delete", LSave = "Save",
+        LWidgetUnlockTitle = "Unlock Encrypted Note", LWidgetUnlockDesc = "Enter password and choose how long to show it:",
+        LLockPw = "Password", LLockOpenBtn = "Unlock", LLockWrong = "Wrong password.", LLockDurationLabel = "Auto-Lock Duration", LLockDurUnlimited = "Until Closed", LLockRelockNow = "Lock now",
         Lang = "en";
 
     private static Color Hex(JsonElement o, string key, Color fallback)
@@ -202,6 +206,15 @@ internal sealed class WidgetTheme
             t.LCmdRunTitle = L("cmdRunTitle", t.LCmdRunTitle); t.LCmdRunBtn = L("cmdRunBtn", t.LCmdRunBtn); t.LCancel = L("cancel", t.LCancel);
             t.LTlDaysLeft = L("tlDaysLeft", t.LTlDaysLeft); t.LTlLastDay = L("tlLastDay", t.LTlLastDay); t.LTlToday = L("tlToday", t.LTlToday);
             t.LTlOverdue = L("tlOverdue", t.LTlOverdue); t.LTlUpcoming = L("tlUpcoming", t.LTlUpcoming);
+            t.LTlEditTitle = L("tlEditTitle", t.LTlEditTitle); t.LTlItemLabel = L("tlItemLabel", t.LTlItemLabel);
+            t.LTlStartDate = L("tlStartDate", t.LTlStartDate); t.LTlEndDate = L("tlEndDate", t.LTlEndDate);
+            t.LTlAddRow = L("tlAddRow", t.LTlAddRow); t.LTlDeleteAll = L("tlDeleteAll", t.LTlDeleteAll);
+            t.LPillDelete = L("pillDelete", t.LPillDelete); t.LSave = L("save", t.LSave);
+            t.LWidgetUnlockTitle = L("widgetUnlockTitle", t.LWidgetUnlockTitle); t.LWidgetUnlockDesc = L("widgetUnlockDesc", t.LWidgetUnlockDesc);
+            t.LLockPw = L("lockPw", t.LLockPw); t.LLockOpenBtn = L("lockOpenBtn", t.LLockOpenBtn);
+            t.LLockWrong = L("lockWrong", t.LLockWrong); t.LLockDurationLabel = L("lockDurationLabel", t.LLockDurationLabel);
+            t.LLockDurUnlimited = L("lockDurUnlimited", t.LLockDurUnlimited);
+            t.LLockRelockNow = L("lockRelockNow", t.LLockRelockNow);
             t.Lang = L("lang", t.Lang);
         }
         return t;
@@ -642,6 +655,7 @@ internal sealed class WidgetBgPickerPanel : Control
 /// (matches the desktop app's rich-format-bar: B, I, U, S, A-, A+, color swatches, colorwheel, clear).</summary>
 internal sealed class WidgetFormatBar : Form
 {
+    private const int WS_EX_TOPMOST = 0x00000008;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int WM_MOUSEACTIVATE = 0x0021;
@@ -696,7 +710,6 @@ internal sealed class WidgetFormatBar : Form
     {
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
-        TopMost = true;
         StartPosition = FormStartPosition.Manual;
         DoubleBuffered = true;
         SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
@@ -710,7 +723,7 @@ internal sealed class WidgetFormatBar : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            cp.ExStyle |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
             return cp;
         }
     }
@@ -935,9 +948,14 @@ internal sealed class WidgetFormatBar : Form
 
 internal sealed class WidgetTimelineItem
 {
+    public int LineIdx;
+    public int ItemIdx;
+    public string CmdPrefix = "/timeline";
     public string Label = "";
     public string StartStr = "";
     public string EndStr = "";
+    public DateTime StartDate;
+    public DateTime EndDate;
     public double Pct;
     public int DaysLeft;
     public int DaysUntilStart;
@@ -1058,32 +1076,70 @@ internal static class WidgetDrawUtil
     }
 }
 
-/// <summary>Modern rounded pill button matching the desktop app's .cmd-run-btn.on-prefix style.</summary>
+/// <summary>Modern rounded pill button matching the desktop app's .cmd-run-btn.on-prefix style, with hover top-right × delete badge.</summary>
 internal sealed class WidgetCmdPill : Control
 {
+    public const int PadTop = 5;
+    public const int PadRight = 6;
     private readonly string _label;
     private readonly Color _cover;
     private readonly Color _accent;
     private readonly Color _ink;
+    private readonly bool _canDelete;
     private bool _hover;
+    private bool _hoverDel;
     private bool _pressed;
 
-    public WidgetCmdPill(string label, Color cover, Color accent, Color ink)
+    public event Action? RunRequested;
+    public event Action? DeleteRequested;
+
+    public WidgetCmdPill(string label, Color cover, Color accent, Color ink, bool canDelete = true)
     {
         _label = label;
         _cover = cover;
         _accent = accent;
         _ink = ink;
+        _canDelete = canDelete;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Cursor = Cursors.Hand;
         TabStop = false;
         BackColor = cover;
     }
 
+    private RectangleF PillRect => new(0.5f, PadTop + 0.5f, Math.Max(16, Width - PadRight - 1.5f), Math.Max(14, Height - PadTop - 1.5f));
+    private RectangleF DelRect => new(Math.Max(0, Width - 13.5f), 0.5f, 13f, 13f);
+
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
-    protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _hoverDel = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool hd = _canDelete && _hover && DelRect.Contains(e.Location);
+        if (hd != _hoverDel) { _hoverDel = hd; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (_canDelete && DelRect.Contains(e.Location))
+            {
+                DeleteRequested?.Invoke();
+                return;
+            }
+            _pressed = true;
+            Invalidate();
+        }
+        base.OnMouseDown(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        bool wasPressed = _pressed;
+        _pressed = false;
+        Invalidate();
+        if (wasPressed && e.Button == MouseButtons.Left && ClientRectangle.Contains(e.Location))
+            RunRequested?.Invoke();
+        base.OnMouseUp(e);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1091,7 +1147,7 @@ internal sealed class WidgetCmdPill : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(_cover);
 
-        var rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+        var rect = PillRect;
         float radius = rect.Height / 2f;
         var fill = WidgetDrawUtil.Mix(_cover, _accent, _pressed ? 0.42 : (_hover ? 0.34 : 0.22));
         var border = WidgetDrawUtil.Mix(_cover, _accent, _hover ? 0.72 : 0.55);
@@ -1106,12 +1162,12 @@ internal sealed class WidgetCmdPill : Control
         }
 
         // Crisp vector play triangle + label
-        using var f = new Font("Consolas", Width < 42 ? 8.5f : 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var f = new Font("Consolas", rect.Width < 42 ? 8.5f : 9.5f, FontStyle.Bold, GraphicsUnit.Pixel);
         var textSz = TextRenderer.MeasureText(_label, f, Size.Empty, TextFormatFlags.NoPadding);
         float triW = 6f, triH = 7f, gap = 3f;
         float totalW = triW + gap + textSz.Width;
-        float startX = Math.Max(4f, (Width - totalW) / 2f);
-        float cy = Height / 2f;
+        float startX = rect.X + Math.Max(4f, (rect.Width - totalW) / 2f);
+        float cy = rect.Y + rect.Height / 2f;
 
         var tri = new[]
         {
@@ -1122,12 +1178,30 @@ internal sealed class WidgetCmdPill : Control
         using (var tbr = new SolidBrush(fg)) g.FillPolygon(tbr, tri);
 
         int tx = (int)Math.Round(startX + triW + gap);
-        TextRenderer.DrawText(g, _label, f, new Rectangle(tx, 0, Math.Max(4, Width - tx - 2), Height), fg,
+        TextRenderer.DrawText(g, _label, f, new Rectangle(tx, (int)rect.Y, Math.Max(4, (int)rect.Right - tx - 2), (int)rect.Height), fg,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+
+        if (_hover && _canDelete)
+            DrawDeleteBadge(g, DelRect, _cover, _hoverDel);
+    }
+
+    internal static void DrawDeleteBadge(Graphics g, RectangleF r, Color bgBase, bool hot)
+    {
+        var danger = Color.FromArgb(239, 68, 68);
+        using (var br = new SolidBrush(hot ? danger : WidgetDrawUtil.Mix(bgBase, danger, 0.16)))
+        using (var pen = new Pen(danger, 1f))
+        {
+            g.FillEllipse(br, r);
+            g.DrawEllipse(pen, r);
+        }
+        float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f, d = 2.6f;
+        using var xp = new Pen(hot ? Color.White : danger, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.DrawLine(xp, cx - d, cy - d, cx + d, cy + d);
+        g.DrawLine(xp, cx + d, cy - d, cx - d, cy + d);
     }
 }
 
-/// <summary>Opaque line cover + rounded weather pill replacing raw "/weather Place @lat,lon" coordinates.</summary>
+/// <summary>Opaque line cover + rounded weather pill replacing raw "/weather Place @lat,lon" coordinates, with hover top-right × delete badge.</summary>
 internal sealed class WidgetWeatherPill : Control
 {
     private readonly Color _cover;
@@ -1135,10 +1209,17 @@ internal sealed class WidgetWeatherPill : Control
     private readonly bool _dark;
     private readonly bool _bad;
     private readonly int _firstLineH;
+    private readonly bool _canDelete;
     private string _text;
     private bool _hover;
+    private bool _hoverDel;
+    private RectangleF _pillRect;
+    private RectangleF _delRect;
 
-    public WidgetWeatherPill(string text, Color cover, Color ink, bool dark, bool bad, int firstLineH = 22)
+    public event Action? RefreshRequested;
+    public event Action? DeleteRequested;
+
+    public WidgetWeatherPill(string text, Color cover, Color ink, bool dark, bool bad, int firstLineH = 22, bool canDelete = true)
     {
         _text = text;
         _cover = cover;
@@ -1146,6 +1227,7 @@ internal sealed class WidgetWeatherPill : Control
         _dark = dark;
         _bad = bad;
         _firstLineH = Math.Max(20, firstLineH);
+        _canDelete = canDelete;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Cursor = Cursors.Hand;
         TabStop = false;
@@ -1155,7 +1237,30 @@ internal sealed class WidgetWeatherPill : Control
     public void UpdateText(string text) { if (_text != text) { _text = text; Invalidate(); } }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _hoverDel = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool hd = _canDelete && _hover && _delRect.Width > 0 && _delRect.Contains(e.Location);
+        if (hd != _hoverDel) { _hoverDel = hd; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (_canDelete && _delRect.Width > 0 && _delRect.Contains(e.Location))
+            {
+                DeleteRequested?.Invoke();
+                return;
+            }
+            if (_pillRect.Width <= 0 || _pillRect.Contains(e.Location))
+            {
+                RefreshRequested?.Invoke();
+                return;
+            }
+        }
+        base.OnMouseDown(e);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1167,9 +1272,11 @@ internal sealed class WidgetWeatherPill : Control
         using var f = new Font("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         int pillH = 22;
         int textW = TextRenderer.MeasureText(g, _text, f, new Size(int.MaxValue, pillH), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
-        int pillW = Math.Min(Width - 4, textW + 24);
-        int py = Math.Max(0, (_firstLineH - pillH) / 2);
+        int pillW = Math.Min(Width - 10, textW + 24);
+        int py = Math.Max(4, (_firstLineH - pillH) / 2 + 2);
         var rect = new RectangleF(0.5f, py + 0.5f, Math.Max(20, pillW - 1), pillH - 1);
+        _pillRect = rect;
+        _delRect = new RectangleF(Math.Min(Width - 14.5f, rect.Right - 7f), Math.Max(0.5f, rect.Y - 4.5f), 13.5f, 13.5f);
 
         var accent = _bad ? Color.FromArgb(239, 68, 68) : Color.FromArgb(56, 189, 248);
         var fill = WidgetDrawUtil.Mix(_cover, accent, _hover ? 0.30 : 0.20);
@@ -1186,16 +1293,38 @@ internal sealed class WidgetWeatherPill : Control
 
         TextRenderer.DrawText(g, _text, f, new Rectangle(10, py, Math.Max(8, pillW - 20), pillH), fg,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+        if (_hover && _canDelete)
+            WidgetCmdPill.DrawDeleteBadge(g, _delRect, _cover, _hoverDel);
     }
+}
+
+/// <summary>Opaque mask hiding raw "/timeline (...)" syntax in the widget editor so only the graphic remains.</summary>
+internal sealed class WidgetLineMask : Control
+{
+    public WidgetLineMask(Color cover)
+    {
+        BackColor = cover;
+        TabStop = false;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+    protected override void OnPaint(PaintEventArgs e) => e.Graphics.Clear(BackColor);
 }
 
 /// <summary>Theme-matched rounded modal button for WidgetConfirmDialog.</summary>
 internal sealed class WidgetDialogButton : Control
 {
-    private readonly bool _primary;
+    private bool _primary;
     private readonly WidgetTheme _theme;
     private bool _hover;
     private bool _pressed;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool Primary
+    {
+        get => _primary;
+        set { if (_primary != value) { _primary = value; Invalidate(); } }
+    }
 
     public WidgetDialogButton(string text, bool primary, WidgetTheme theme)
     {
@@ -1384,6 +1513,813 @@ internal sealed class WidgetConfirmDialog : Form
     {
         using var dlg = new WidgetConfirmDialog(theme, "⚠", "Byte Notes", message, true);
         dlg.ShowDialog(owner);
+    }
+}
+
+/// <summary>ByteNotes-themed timeline editor popup for desktop widgets.</summary>
+internal sealed class WidgetTimelineEditDialog : Form
+{
+    private readonly WidgetTheme _theme;
+    private readonly FlowLayoutPanel _listPanel = new();
+    private readonly List<(TextBox label, DateTimePicker start, DateTimePicker end, Panel row)> _rows = new();
+    private Point _dragStart;
+    private bool _dragging;
+
+    public List<(string label, DateTime start, DateTime end)> ResultItems { get; } = new();
+    public bool DeletedAll { get; private set; }
+
+    public WidgetTimelineEditDialog(WidgetTheme theme, List<(string label, DateTime start, DateTime end)> items)
+    {
+        _theme = theme;
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = false;
+        TopMost = true;
+        DoubleBuffered = true;
+        KeyPreview = true;
+        BackColor = theme.Back;
+        ForeColor = theme.Fore;
+        ClientSize = new Size(410, 348);
+
+        var closeBtn = new WidgetDialogButton("✕", false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40, 10) };
+        closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        Controls.Add(closeBtn);
+
+        _listPanel.Location = new Point(16, 54);
+        _listPanel.Size = new Size(ClientSize.Width - 32, ClientSize.Height - 144);
+        _listPanel.FlowDirection = FlowDirection.TopDown;
+        _listPanel.WrapContents = false;
+        _listPanel.AutoScroll = true;
+        _listPanel.BackColor = theme.Back;
+        Controls.Add(_listPanel);
+
+        foreach (var it in items) AddRow(it.label, it.start, it.end);
+
+        var addBtn = new WidgetDialogButton(theme.LTlAddRow, false, theme) { Size = new Size(116, 28), Location = new Point(16, ClientSize.Height - 82) };
+        addBtn.Click += (_, _) => AddRow(theme.Lang == "tr" ? "Yeni iş" : "New task", DateTime.Today, DateTime.Today.AddMonths(1));
+        Controls.Add(addBtn);
+
+        int btnY = ClientSize.Height - 44;
+        var delBtn = new WidgetDialogButton(theme.LTlDeleteAll, false, theme) { Size = new Size(124, 32), Location = new Point(16, btnY) };
+        delBtn.Click += (_, _) => { DeletedAll = true; DialogResult = DialogResult.OK; Close(); };
+        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(88, 32), Location = new Point(ClientSize.Width - 196, btnY) };
+        cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(88, 32), Location = new Point(ClientSize.Width - 102, btnY) };
+        saveBtn.Click += (_, _) => SaveAndClose();
+        Controls.AddRange(new Control[] { delBtn, cancelBtn, saveBtn });
+
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            else if (e.KeyCode == Keys.Enter && e.Control) SaveAndClose();
+        };
+        MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Y < 44) { _dragging = true; _dragStart = e.Location; } };
+        MouseMove += (_, e) => { if (_dragging) Location = new Point(Left + e.X - _dragStart.X, Top + e.Y - _dragStart.Y); };
+        MouseUp += (_, _) => _dragging = false;
+    }
+
+    private void AddRow(string label, DateTime start, DateTime end)
+    {
+        var rowBg = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, Color.White, 0.06) : WidgetDrawUtil.Mix(_theme.Back, Color.Black, 0.04);
+        var inputBg = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, Color.Black, 0.22) : Color.White;
+        var row = new Panel { Size = new Size(358, 72), BackColor = rowBg, Margin = new Padding(0, 0, 0, 8) };
+        var tb = new TextBox
+        {
+            Text = label, Location = new Point(8, 8), Size = new Size(306, 24),
+            BackColor = inputBg, ForeColor = _theme.Fore, BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 9.5f)
+        };
+        var rmBtn = new Button
+        {
+            Text = "×", Location = new Point(322, 8), Size = new Size(26, 24),
+            FlatStyle = FlatStyle.Flat, BackColor = rowBg, ForeColor = Color.FromArgb(239, 68, 68),
+            Cursor = Cursors.Hand, TabStop = false
+        };
+        rmBtn.FlatAppearance.BorderColor = _theme.Border;
+        var dp1 = new DateTimePicker
+        {
+            Format = DateTimePickerFormat.Custom, CustomFormat = "dd.MM.yyyy",
+            Value = start < new DateTime(1900, 1, 1) ? DateTime.Today : start,
+            Location = new Point(8, 39), Size = new Size(164, 24), Font = new Font("Segoe UI", 9f)
+        };
+        var dp2 = new DateTimePicker
+        {
+            Format = DateTimePickerFormat.Custom, CustomFormat = "dd.MM.yyyy",
+            Value = end < new DateTime(1900, 1, 1) ? DateTime.Today.AddMonths(1) : end,
+            Location = new Point(182, 39), Size = new Size(166, 24), Font = new Font("Segoe UI", 9f)
+        };
+        row.Controls.AddRange(new Control[] { tb, rmBtn, dp1, dp2 });
+        var entry = (tb, dp1, dp2, row);
+        _rows.Add(entry);
+        rmBtn.Click += (_, _) =>
+        {
+            _rows.Remove(entry);
+            _listPanel.Controls.Remove(row);
+            row.Dispose();
+        };
+        _listPanel.Controls.Add(row);
+    }
+
+    private void SaveAndClose()
+    {
+        ResultItems.Clear();
+        foreach (var r in _rows)
+        {
+            var lbl = (r.label.Text ?? "").Trim().Replace("\"", "'");
+            if (string.IsNullOrEmpty(lbl)) continue;
+            ResultItems.Add((lbl, r.start.Value.Date, r.end.Value.Date));
+        }
+        if (ResultItems.Count == 0) DeletedAll = true;
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int round = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            int dark = _theme.Dark ? 1 : 0;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(_theme.Back);
+        using (var bp = new Pen(_theme.Border, 1f)) g.DrawRectangle(bp, 0, 0, Width - 1, Height - 1);
+        using (var hp = new Pen(_theme.Border, 1f)) g.DrawLine(hp, 1, 44, Width - 2, 44);
+        using var hf = new Font("Segoe UI Semibold", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        TextRenderer.DrawText(g, "📅  " + _theme.LTlEditTitle, hf, new Rectangle(16, 10, Width - 64, 26), _theme.Fore,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}
+
+/// <summary>Vector eye toggle matching the main app's SVG password-visibility icon (eye-off / eye-on).</summary>
+internal sealed class WidgetEyeButton : Control
+{
+    private readonly WidgetTheme _theme;
+    private readonly Color _bg;
+    private bool _hover;
+    private bool _revealed;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool Revealed
+    {
+        get => _revealed;
+        set { if (_revealed == value) return; _revealed = value; Invalidate(); }
+    }
+
+    public WidgetEyeButton(WidgetTheme theme, Color bg)
+    {
+        _theme = theme;
+        _bg = bg;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        Cursor = Cursors.Hand;
+        TabStop = false;
+        MouseEnter += (_, _) => { _hover = true; Invalidate(); };
+        MouseLeave += (_, _) => { _hover = false; Invalidate(); };
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.Clear(_bg);
+        if (_hover)
+        {
+            using var hPath = WidgetDrawUtil.RoundedRect(new RectangleF(2f, 2f, Width - 4f, Height - 4f), 6f);
+            using var hBr = new SolidBrush(WidgetDrawUtil.Mix(_bg, _theme.Fore, 0.08));
+            g.FillPath(hBr, hPath);
+        }
+
+        // Draw 24x24 app SVG coordinate space centered inside the button (16x16 logical size)
+        float size = Math.Min(Width, Height) * 0.56f;
+        float ox = (Width - size) / 2f;
+        float oy = (Height - size) / 2f;
+        float s = size / 24f;
+        PointF P(float x, float y) => new(ox + x * s, oy + y * s);
+
+        var col = _revealed ? _theme.Accent : (_hover ? _theme.Fore : _theme.Muted);
+        using var pen = new Pen(col, Math.Max(1.4f, 1.9f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+
+        // Eye contour (two smooth arcs from (1,12) to (23,12))
+        using (var eye = new GraphicsPath())
+        {
+            eye.AddBezier(P(1f, 12f), P(5f, 4.5f), P(19f, 4.5f), P(23f, 12f));
+            eye.AddBezier(P(23f, 12f), P(19f, 19.5f), P(5f, 19.5f), P(1f, 12f));
+            g.DrawPath(pen, eye);
+        }
+        // Pupil circle (cx=12, cy=12, r=3)
+        float pr = 3f * s;
+        g.DrawEllipse(pen, ox + 12f * s - pr, oy + 12f * s - pr, pr * 2f, pr * 2f);
+
+        // Diagonal slash when password is hidden (matches PW_EYE_OFF_SVG)
+        if (!_revealed)
+        {
+            using var maskPen = new Pen(_hover ? WidgetDrawUtil.Mix(_bg, _theme.Fore, 0.08) : _bg, Math.Max(2.6f, 3.6f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(maskPen, P(2.5f, 2.5f), P(21.5f, 21.5f));
+            g.DrawLine(pen, P(2.2f, 2.2f), P(21.8f, 21.8f));
+        }
+    }
+}
+
+/// <summary>Themed rounded dropdown selector matching the desktop .bn-select control.</summary>
+internal sealed class WidgetSelectBox : Control
+{
+    private readonly WidgetTheme _theme;
+    private readonly Color _bg;
+    private readonly List<(int value, string label)> _items;
+    private int _selectedIndex;
+    private bool _hover;
+    private bool _menuOpen;
+
+    public int SelectedValue => _items[_selectedIndex].value;
+    public string SelectedLabel => _items[_selectedIndex].label;
+
+    public WidgetSelectBox(WidgetTheme theme, Color bg, List<(int value, string label)> items)
+    {
+        _theme = theme;
+        _bg = bg;
+        _items = items;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
+        Cursor = Cursors.Hand;
+        TabStop = true;
+        MouseEnter += (_, _) => { _hover = true; Invalidate(); };
+        MouseLeave += (_, _) => { _hover = false; Invalidate(); };
+        GotFocus += (_, _) => Invalidate();
+        LostFocus += (_, _) => Invalidate();
+        Click += (_, _) => ShowDropdown();
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode is Keys.Down or Keys.Space) { e.SuppressKeyPress = true; ShowDropdown(); }
+            else if (e.KeyCode == Keys.Up && _selectedIndex > 0) { e.SuppressKeyPress = true; _selectedIndex--; Invalidate(); }
+        };
+    }
+
+    public void SelectByValue(int value)
+    {
+        int idx = _items.FindIndex(x => x.value == value);
+        if (idx >= 0) { _selectedIndex = idx; Invalidate(); }
+    }
+
+    private void ShowDropdown()
+    {
+        if (_menuOpen) return;
+        _menuOpen = true;
+        Invalidate();
+        var menu = new ContextMenuStrip
+        {
+            ShowImageMargin = false,
+            ShowCheckMargin = false,
+            BackColor = _bg,
+            ForeColor = _theme.Fore,
+            Font = new Font("Segoe UI", 9.5f),
+            Renderer = new WidgetSelectMenuRenderer(_theme, _bg)
+        };
+        for (int i = 0; i < _items.Count; i++)
+        {
+            int idx = i;
+            var item = new ToolStripMenuItem(_items[i].label)
+            {
+                AutoSize = false,
+                Size = new Size(Math.Max(Width - 4, 136), 28),
+                Tag = idx == _selectedIndex
+            };
+            item.Click += (_, _) => { _selectedIndex = idx; Invalidate(); };
+            menu.Items.Add(item);
+        }
+        menu.Closed += (_, _) =>
+        {
+            _menuOpen = false;
+            Invalidate();
+            try { BeginInvoke(() => { try { menu.Dispose(); } catch { } }); } catch { }
+        };
+        menu.Show(this, new Point(0, Height + 3));
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent?.BackColor ?? _theme.Back);
+        using var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f), 9f);
+        using (var br = new SolidBrush(_bg)) g.FillPath(br, path);
+        bool active = _menuOpen || Focused;
+        var borderCol = active ? _theme.Accent : (_hover ? WidgetDrawUtil.Mix(_theme.Border, _theme.Fore, 0.25) : _theme.Border);
+        using (var pen = new Pen(borderCol, active ? 1.5f : 1f)) g.DrawPath(pen, path);
+
+        using var f = new Font("Segoe UI", 9.5f);
+        TextRenderer.DrawText(g, SelectedLabel, f, new Rectangle(11, 0, Width - 30, Height), _theme.Fore,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+        // Downward chevron matching native desktop select
+        float cx = Width - 15f, cy = Height / 2f;
+        using var chevPen = new Pen(_theme.Fore, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        g.DrawLines(chevPen, new[] { new PointF(cx - 4f, cy - 2f), new PointF(cx, cy + 2.2f), new PointF(cx + 4f, cy - 2f) });
+    }
+
+    private sealed class WidgetSelectMenuRenderer : ToolStripProfessionalRenderer
+    {
+        private readonly WidgetTheme _t;
+        private readonly Color _bg;
+        public WidgetSelectMenuRenderer(WidgetTheme t, Color bg) { _t = t; _bg = bg; RoundedEdges = false; }
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using var br = new SolidBrush(_bg);
+            e.Graphics.FillRectangle(br, e.AffectedBounds);
+        }
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            using var p = new Pen(_t.Border, 1f);
+            e.Graphics.DrawRectangle(p, 0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+        }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            bool sel = e.Item.Selected;
+            bool cur = e.Item.Tag is true;
+            var r = new Rectangle(1, 0, e.Item.Width - 2, e.Item.Height);
+            Color fill = sel ? _t.Accent : (cur ? WidgetDrawUtil.Mix(_bg, _t.Fore, 0.14) : _bg);
+            using var br = new SolidBrush(fill);
+            e.Graphics.FillRectangle(br, r);
+        }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            bool sel = e.Item.Selected;
+            e.TextColor = sel ? Color.White : _t.Fore;
+            e.TextRectangle = new Rectangle(10, 0, e.Item.Width - 16, e.Item.Height);
+            e.TextFormat = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
+            base.OnRenderItemText(e);
+        }
+    }
+}
+
+/// <summary>ByteNotes-themed password + timed unlock duration dialog matching the desktop lock screen card.</summary>
+internal sealed class WidgetUnlockDialog : Form
+{
+    private readonly WidgetTheme _theme;
+    private readonly Panel _pwWrap = new();
+    private readonly TextBox _pwBox = new();
+    private readonly WidgetEyeButton _eyeBtn;
+    private readonly WidgetDialogButton _unlockBtn;
+    private readonly WidgetSelectBox _durSelect;
+    private readonly Label _errLbl = new();
+    private bool _pwFocused;
+    private Point _dragStart;
+    private bool _dragging;
+    private bool _showPw;
+
+    public event Action<string, int>? SubmitRequested;
+
+    public WidgetUnlockDialog(WidgetTheme theme)
+    {
+        _theme = theme;
+        bool tr = theme.Lang == "tr";
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = false;
+        TopMost = true;
+        DoubleBuffered = true;
+        KeyPreview = true;
+        BackColor = theme.Back;
+        ForeColor = theme.Fore;
+        ClientSize = new Size(376, 198);
+
+        var closeBtn = new WidgetDialogButton("✕", false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40, 9) };
+        closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        Controls.Add(closeBtn);
+
+        var inputBg = theme.Dark ? WidgetDrawUtil.Mix(theme.Back, Color.Black, 0.24) : Color.White;
+
+        // Rounded password input box with eye icon INSIDE on the right, matching desktop lock screen
+        _pwWrap.Location = new Point(18, 80);
+        _pwWrap.Size = new Size(274, 38);
+        _pwWrap.BackColor = Color.Transparent;
+        _pwWrap.Paint += (_, e) =>
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 0.5f, _pwWrap.Width - 1f, _pwWrap.Height - 1f), 10f);
+            using var bgBr = new SolidBrush(inputBg);
+            using var bdPen = new Pen(_pwFocused ? _theme.Accent : _theme.Border, _pwFocused ? 1.5f : 1f);
+            g.FillPath(bgBr, path);
+            g.DrawPath(bdPen, path);
+        };
+        _pwBox.Location = new Point(12, 9);
+        _pwBox.Size = new Size(222, 22);
+        _pwBox.UseSystemPasswordChar = true;
+        _pwBox.BackColor = inputBg;
+        _pwBox.ForeColor = theme.Fore;
+        _pwBox.BorderStyle = BorderStyle.None;
+        _pwBox.Font = new Font("Segoe UI", 10.5f);
+        _pwBox.PlaceholderText = theme.LLockPw;
+        _pwBox.GotFocus += (_, _) => { _pwFocused = true; _pwWrap.Invalidate(); };
+        _pwBox.LostFocus += (_, _) => { _pwFocused = false; _pwWrap.Invalidate(); };
+        _pwWrap.Controls.Add(_pwBox);
+
+        _eyeBtn = new WidgetEyeButton(theme, inputBg)
+        {
+            Location = new Point(_pwWrap.Width - 34, 4),
+            Size = new Size(30, 30)
+        };
+        _eyeBtn.Click += (_, _) =>
+        {
+            _showPw = !_showPw;
+            _pwBox.UseSystemPasswordChar = !_showPw;
+            _eyeBtn.Revealed = _showPw;
+            _pwBox.Focus();
+        };
+        _pwWrap.Controls.Add(_eyeBtn);
+        Controls.Add(_pwWrap);
+
+        // Primary Unlock button right next to the password field (matching desktop)
+        _unlockBtn = new WidgetDialogButton(theme.LLockOpenBtn, true, theme) { Size = new Size(58, 38), Location = new Point(300, 80) };
+        _unlockBtn.Click += (_, _) => TriggerSubmit();
+        Controls.Add(_unlockBtn);
+
+        // Auto-lock duration dropdown matching desktop (Until Closed + 1/5/15/30/60 min)
+        string unit = tr ? "dk" : "min";
+        var durItems = new List<(int, string)>
+        {
+            (0, tr ? "Kapatana Kadar" : "Until Closed"),
+            (1, $"1 {unit}"),
+            (5, $"5 {unit}"),
+            (15, $"15 {unit}"),
+            (30, $"30 {unit}"),
+            (60, $"60 {unit}")
+        };
+        _durSelect = new WidgetSelectBox(theme, inputBg, durItems)
+        {
+            Location = new Point(ClientSize.Width - 18 - 146, 132),
+            Size = new Size(146, 34)
+        };
+        Controls.Add(_durSelect);
+
+        _errLbl.Location = new Point(18, 172);
+        _errLbl.Size = new Size(ClientSize.Width - 36, 18);
+        _errLbl.ForeColor = Color.FromArgb(239, 68, 68);
+        _errLbl.Font = new Font("Segoe UI", 9f);
+        _errLbl.Text = "";
+        Controls.Add(_errLbl);
+
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            else if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; TriggerSubmit(); }
+        };
+        MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Y < 48) { _dragging = true; _dragStart = e.Location; } };
+        MouseMove += (_, e) => { if (_dragging) Location = new Point(Left + e.X - _dragStart.X, Top + e.Y - _dragStart.Y); };
+        MouseUp += (_, _) => _dragging = false;
+        Shown += (_, _) => _pwBox.Focus();
+    }
+
+    private void SetMinutes(int m) => _durSelect.SelectByValue(m <= 0 ? 0 : m);
+
+    private void TriggerSubmit()
+    {
+        var pw = _pwBox.Text ?? "";
+        if (string.IsNullOrEmpty(pw)) { _pwBox.Focus(); return; }
+        _errLbl.ForeColor = _theme.Muted;
+        _errLbl.Text = _theme.Lang == "tr" ? "Kontrol ediliyor…" : "Checking…";
+        _unlockBtn.Enabled = false;
+        SubmitRequested?.Invoke(pw, _durSelect.SelectedValue);
+    }
+
+    public void ShowWrongPassword()
+    {
+        if (IsDisposed) return;
+        _unlockBtn.Enabled = true;
+        _errLbl.ForeColor = Color.FromArgb(239, 68, 68);
+        _errLbl.Text = _theme.LLockWrong;
+        _pwBox.SelectAll();
+        _pwBox.Focus();
+    }
+
+    public void CompleteUnlock()
+    {
+        if (IsDisposed) return;
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int round = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            int dark = _theme.Dark ? 1 : 0;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(_theme.Back);
+        using (var bp = new Pen(_theme.Border, 1f)) g.DrawRectangle(bp, 0, 0, Width - 1, Height - 1);
+        using (var hp = new Pen(_theme.Border, 1f)) g.DrawLine(hp, 1, 44, Width - 2, 44);
+        using var hf = new Font("Segoe UI Semibold", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var df = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        bool tr = _theme.Lang == "tr";
+        TextRenderer.DrawText(g, "🔒  " + _theme.LWidgetUnlockTitle, hf, new Rectangle(18, 10, Width - 64, 24), _theme.Fore,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, tr ? "Açmak için parolayı girin." : "Enter password to unlock.", df, new Rectangle(18, 52, Width - 36, 20), _theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, _theme.LLockDurationLabel, df, new Rectangle(18, 132, Width - 186, 34), _theme.Muted,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}
+
+/// <summary>ByteNotes-themed weather location search dialog matching the desktop openWeatherSearch modal.</summary>
+internal sealed class WidgetWeatherLocationDialog : Form
+{
+    private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(8) };
+    private readonly WidgetTheme _theme;
+    private readonly Panel _searchWrap = new();
+    private readonly TextBox _searchBox = new();
+    private readonly ListBox _listBox = new();
+    private readonly Label _emptyLbl = new();
+    private readonly Label _sourceLbl = new();
+    private readonly System.Windows.Forms.Timer _debounce = new() { Interval = 260 };
+    private readonly List<(string name, string sub, double lat, double lon)> _results = new();
+    private int _reqSeq;
+    private int _hoverIdx = -1;
+    private bool _searchFocused;
+    private Point _dragStart;
+    private bool _dragging;
+
+    public string SelectedPlace { get; private set; } = "";
+    public double SelectedLat { get; private set; }
+    public double SelectedLon { get; private set; }
+
+    public WidgetWeatherLocationDialog(WidgetTheme theme)
+    {
+        _theme = theme;
+        bool tr = theme.Lang == "tr";
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = false;
+        TopMost = true;
+        DoubleBuffered = true;
+        KeyPreview = true;
+        BackColor = theme.Back;
+        ForeColor = theme.Fore;
+        ClientSize = new Size(368, 316);
+
+        var closeBtn = new WidgetDialogButton("✕", false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40, 10) };
+        closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        Controls.Add(closeBtn);
+
+        var inputBg = theme.Dark ? WidgetDrawUtil.Mix(theme.Back, Color.Black, 0.24) : Color.White;
+        _searchWrap.Location = new Point(16, 56);
+        _searchWrap.Size = new Size(ClientSize.Width - 32, 34);
+        _searchWrap.BackColor = Color.Transparent;
+        _searchWrap.Paint += (_, e) =>
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 0.5f, _searchWrap.Width - 1f, _searchWrap.Height - 1f), 9f);
+            using var bgBr = new SolidBrush(inputBg);
+            using var bdPen = new Pen(_searchFocused ? _theme.Accent : _theme.Border, _searchFocused ? 1.5f : 1f);
+            g.FillPath(bgBr, path);
+            g.DrawPath(bdPen, path);
+        };
+        _searchBox.Location = new Point(10, 7);
+        _searchBox.Size = new Size(_searchWrap.Width - 20, 20);
+        _searchBox.BackColor = inputBg;
+        _searchBox.ForeColor = theme.Fore;
+        _searchBox.BorderStyle = BorderStyle.None;
+        _searchBox.Font = new Font("Segoe UI", 10f);
+        _searchBox.PlaceholderText = tr ? "Şehir veya ilçe (örn. Kadıköy, İstanbul)" : "City or district (e.g. London, Paris)";
+        _searchBox.GotFocus += (_, _) => { _searchFocused = true; _searchWrap.Invalidate(); };
+        _searchBox.LostFocus += (_, _) => { _searchFocused = false; _searchWrap.Invalidate(); };
+        _searchBox.TextChanged += (_, _) => { _debounce.Stop(); _debounce.Start(); };
+        _searchBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Down && _listBox.Items.Count > 0)
+            {
+                e.SuppressKeyPress = true;
+                _listBox.SelectedIndex = Math.Min(_listBox.Items.Count - 1, _listBox.SelectedIndex + 1);
+            }
+            else if (e.KeyCode == Keys.Up && _listBox.Items.Count > 0)
+            {
+                e.SuppressKeyPress = true;
+                _listBox.SelectedIndex = Math.Max(0, _listBox.SelectedIndex - 1);
+            }
+            else if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                if (_results.Count > 0 && _listBox.SelectedIndex >= 0) AcceptCurrent();
+                else _ = SearchAsync(_searchBox.Text.Trim());
+            }
+        };
+        _searchWrap.Controls.Add(_searchBox);
+        Controls.Add(_searchWrap);
+
+        _listBox.Location = new Point(16, 98);
+        _listBox.Size = new Size(ClientSize.Width - 32, 180);
+        _listBox.BackColor = theme.Back;
+        _listBox.ForeColor = theme.Fore;
+        _listBox.BorderStyle = BorderStyle.None;
+        _listBox.DrawMode = DrawMode.OwnerDrawFixed;
+        _listBox.ItemHeight = 36;
+        _listBox.IntegralHeight = false;
+        _listBox.Cursor = Cursors.Hand;
+        _listBox.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0 || e.Index >= _results.Count) return;
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var bg = new SolidBrush(_theme.Back)) g.FillRectangle(bg, e.Bounds);
+            bool active = (e.State & DrawItemState.Selected) != 0 || e.Index == _hoverIdx;
+            var rowRect = new Rectangle(e.Bounds.X, e.Bounds.Y + 2, e.Bounds.Width - 2, e.Bounds.Height - 4);
+            if (active)
+            {
+                using var path = WidgetDrawUtil.RoundedRect(new RectangleF(rowRect.X + 0.5f, rowRect.Y + 0.5f, rowRect.Width - 1f, rowRect.Height - 1f), 8f);
+                using var fill = new SolidBrush(WidgetDrawUtil.Mix(_theme.Back, _theme.Accent, _theme.Dark ? 0.24 : 0.14));
+                using var border = new Pen(WidgetDrawUtil.Mix(_theme.Back, _theme.Accent, 0.48), 1f);
+                g.FillPath(fill, path);
+                g.DrawPath(border, path);
+            }
+            var item = _results[e.Index];
+            using var nameFont = new Font("Segoe UI Semibold", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var subFont = new Font("Segoe UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+            int nameW = Math.Min(rowRect.Width / 2 + 20, TextRenderer.MeasureText(item.name, nameFont, Size.Empty, TextFormatFlags.NoPadding).Width + 8);
+            var nameRect = new Rectangle(rowRect.X + 10, rowRect.Y, nameW, rowRect.Height);
+            var subRect = new Rectangle(nameRect.Right + 6, rowRect.Y, Math.Max(20, rowRect.Right - nameRect.Right - 14), rowRect.Height);
+            TextRenderer.DrawText(g, item.name, nameFont, nameRect, _theme.Fore,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            if (!string.IsNullOrEmpty(item.sub))
+                TextRenderer.DrawText(g, item.sub, subFont, subRect, _theme.Muted,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        };
+        _listBox.MouseMove += (_, e) =>
+        {
+            int idx = _listBox.IndexFromPoint(e.Location);
+            if (idx != _hoverIdx) { _hoverIdx = idx; _listBox.Invalidate(); }
+        };
+        _listBox.MouseLeave += (_, _) => { if (_hoverIdx != -1) { _hoverIdx = -1; _listBox.Invalidate(); } };
+        _listBox.MouseClick += (_, e) =>
+        {
+            int idx = _listBox.IndexFromPoint(e.Location);
+            if (idx >= 0 && idx < _results.Count) { _listBox.SelectedIndex = idx; AcceptCurrent(); }
+        };
+        _listBox.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; AcceptCurrent(); } };
+        Controls.Add(_listBox);
+
+        _emptyLbl.Location = new Point(16, 108);
+        _emptyLbl.Size = new Size(ClientSize.Width - 32, 36);
+        _emptyLbl.ForeColor = theme.Muted;
+        _emptyLbl.BackColor = theme.Back;
+        _emptyLbl.Font = new Font("Segoe UI", 9.5f);
+        _emptyLbl.TextAlign = ContentAlignment.MiddleCenter;
+        _emptyLbl.Text = tr ? "En az 2 harf yazın." : "Type at least 2 letters.";
+        Controls.Add(_emptyLbl);
+        _emptyLbl.BringToFront();
+
+        _sourceLbl.Location = new Point(16, ClientSize.Height - 28);
+        _sourceLbl.Size = new Size(ClientSize.Width - 32, 18);
+        _sourceLbl.ForeColor = theme.Muted;
+        _sourceLbl.Font = new Font("Segoe UI", 8.5f);
+        _sourceLbl.Text = tr ? "Open-Meteo · 15 dk aralıkla güncellenir" : "Open-Meteo · updates every 15 min";
+        Controls.Add(_sourceLbl);
+
+        _debounce.Tick += (_, _) => { _debounce.Stop(); _ = SearchAsync(_searchBox.Text.Trim()); };
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } };
+        MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Y < 44) { _dragging = true; _dragStart = e.Location; } };
+        MouseMove += (_, e) => { if (_dragging) Location = new Point(Left + e.X - _dragStart.X, Top + e.Y - _dragStart.Y); };
+        MouseUp += (_, _) => _dragging = false;
+        Shown += (_, _) => _searchBox.Focus();
+    }
+
+    private async Task SearchAsync(string q)
+    {
+        bool tr = _theme.Lang == "tr";
+        int seq = ++_reqSeq;
+        if (q.Length < 2)
+        {
+            _results.Clear();
+            _listBox.Items.Clear();
+            _emptyLbl.Text = tr ? "En az 2 harf yazın." : "Type at least 2 letters.";
+            _emptyLbl.Visible = true;
+            return;
+        }
+        _emptyLbl.Text = tr ? "Aranıyor…" : "Searching…";
+        _emptyLbl.Visible = true;
+        try
+        {
+            string lang = tr ? "tr" : "en";
+            var parts = q.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
+            string nameQ = parts.Length > 0 ? parts[0] : q;
+            var filters = parts.Skip(1).Select(s => s.ToLowerInvariant()).ToArray();
+            int count = filters.Length > 0 ? 30 : 10;
+            string url = $"https://geocoding-api.open-meteo.com/v1/search?name={Uri.EscapeDataString(nameQ)}&count={count}&language={lang}&format=json";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("ByteNotes/3.7");
+            using var resp = await _http.SendAsync(req);
+            resp.EnsureSuccessStatusCode();
+            var json = await resp.Content.ReadAsStringAsync();
+            var found = new List<(string name, string sub, double lat, double lon)>();
+            using (var doc = JsonDocument.Parse(json))
+            {
+                if (doc.RootElement.TryGetProperty("results", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var it in arr.EnumerateArray())
+                    {
+                        string name = it.TryGetProperty("name", out var np) ? np.GetString() ?? "" : "";
+                        string admin2 = it.TryGetProperty("admin2", out var a2) ? a2.GetString() ?? "" : "";
+                        string admin1 = it.TryGetProperty("admin1", out var ap) ? ap.GetString() ?? "" : "";
+                        string country = it.TryGetProperty("country", out var cp) ? cp.GetString() ?? "" : "";
+                        if (!it.TryGetProperty("latitude", out var latP) || !it.TryGetProperty("longitude", out var lonP)) continue;
+                        double lat = latP.GetDouble(), lon = lonP.GetDouble();
+                        if (filters.Length > 0)
+                        {
+                            string hay = $"{admin1} {admin2} {country}".ToLowerInvariant();
+                            if (!filters.All(f => hay.Contains(f))) continue;
+                        }
+                        var subParts = new[] { admin2, admin1, country }.Where(s => !string.IsNullOrWhiteSpace(s) && !string.Equals(s, name, StringComparison.OrdinalIgnoreCase)).Distinct().ToArray();
+                        string sub = string.Join(", ", subParts);
+                        if (!string.IsNullOrWhiteSpace(name)) found.Add((name, sub, lat, lon));
+                        if (found.Count >= 10) break;
+                    }
+                }
+            }
+            if (IsDisposed || seq != _reqSeq) return;
+            _results.Clear();
+            _listBox.Items.Clear();
+            _hoverIdx = -1;
+            foreach (var r in found) { _results.Add(r); _listBox.Items.Add(r.name); }
+            if (_listBox.Items.Count > 0)
+            {
+                _emptyLbl.Visible = false;
+                _listBox.SelectedIndex = 0;
+            }
+            else
+            {
+                _emptyLbl.Text = tr ? "Sonuç bulunamadı." : "No results found.";
+                _emptyLbl.Visible = true;
+            }
+        }
+        catch
+        {
+            if (IsDisposed || seq != _reqSeq) return;
+            _emptyLbl.Text = tr ? "Konum araması başarısız." : "Location search failed.";
+            _emptyLbl.Visible = true;
+        }
+    }
+
+    private void AcceptCurrent()
+    {
+        int idx = _listBox.SelectedIndex;
+        if (idx < 0 || idx >= _results.Count) return;
+        var pick = _results[idx];
+        SelectedPlace = pick.name;
+        SelectedLat = pick.lat;
+        SelectedLon = pick.lon;
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int round = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            int dark = _theme.Dark ? 1 : 0;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(_theme.Back);
+        using (var bp = new Pen(_theme.Border, 1f)) g.DrawRectangle(bp, 0, 0, Width - 1, Height - 1);
+        using (var hp = new Pen(_theme.Border, 1f)) g.DrawLine(hp, 1, 44, Width - 2, 44);
+        using var hf = new Font("Segoe UI Semibold", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        string title = _theme.Lang == "tr" ? "🌤️  Hava Durumu — Şehir Ara" : "🌤️  Weather — Search City";
+        TextRenderer.DrawText(g, title, hf, new Rectangle(16, 10, Width - 64, 26), _theme.Fore,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _debounce.Stop(); _debounce.Dispose(); }
+        base.Dispose(disposing);
     }
 }
 
@@ -1605,7 +2541,24 @@ internal sealed class NoteWidgetForm : Form
     private readonly string _appDataRoot;
     private WidgetTheme _theme = new();
     private string _title = "";
-    private bool _missing, _readOnly, _settingText, _useCustomBg, _editingCustomBg, _pickingColor;
+    private bool _missing, _readOnly, _isLocked, _tempUnlocked, _unlockUnlimited, _lockAnimActive, _settingText, _useCustomBg, _editingCustomBg, _pickingColor;
+    private bool _lockedPressActive, _lockedDragged;
+    private Point _lockedPressScreen;
+    private DateTime _unlockExpiresAt = DateTime.MinValue;
+    private DateTime _lastTypingUtc = DateTime.MinValue;
+    private bool _unlockWaitingTyping;
+    private double _lockAnimProgress;
+    private Bitmap? _lockAnimSrc;
+    private Bitmap? _lockedBgCache;
+    private string _lockedBgCacheKey = "";
+    private bool _hoverLocked;
+    private int _hoverTlIdx = -1;
+    private bool _hoverTlDel;
+    private Rectangle _countdownRect;
+    private readonly System.Windows.Forms.Timer _relockTimer = new() { Interval = 1000 };
+    private readonly System.Windows.Forms.Timer _lockAnimTimer = new() { Interval = 30 };
+    private WidgetUnlockDialog? _activeUnlockDlg;
+    private bool IsShowingLockedView => _isLocked && !_tempUnlocked && !_lockAnimActive;
     private int _scroll, _titleH, _attH, _remH, _tlH, _contentH, _gutterW;
     private List<(string name, string kind)> _attachments = new();
     private readonly List<Rectangle> _attRects = new();
@@ -1656,9 +2609,10 @@ internal sealed class NoteWidgetForm : Form
     private bool WantsVisualComposite => EffectiveBgStyle == "seasonal" || EffectiveBgStyle == "matrix" || EffectiveBgStyle == "custom";
     private bool HasCustomBg => _bgComposite != null && WantsVisualComposite;
 
-    public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser, CustomizationChanged;
+    public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser, CustomizationChanged, Relocked;
     public event Action<NoteWidgetForm, string, List<object[]>, List<object[]>>? EditRequested;
     public event Action<NoteWidgetForm, string>? RenameRequested;
+    public event Action<NoteWidgetForm, string, int>? UnlockRequested;
 
     public NoteWidgetForm(WidgetRecord rec, string appDataRoot)
     {
@@ -1712,8 +2666,44 @@ internal sealed class NoteWidgetForm : Form
         };
         _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
         _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
-        _tlPulseTimer.Tick += (_, _) => { if (!_tlUrgent || !Visible) { _tlPulseTimer.Stop(); return; } _tlPhase = (_tlPhase + 1) % 36; _view.Invalidate(new Rectangle(0, Math.Max(0, _titleH + _attH + _remH - _scroll), _view.ClientSize.Width, _tlH + 4)); };
-        _weatherTimer.Tick += (_, _) => { if (Visible) RefreshCommandButtons(forceWeather: true); };
+        _tlPulseTimer.Tick += (_, _) => { if (!_tlUrgent || !Visible || IsShowingLockedView || _lockAnimActive) { _tlPulseTimer.Stop(); return; } _tlPhase = (_tlPhase + 1) % 36; _view.Invalidate(new Rectangle(0, Math.Max(0, _titleH + _attH + _remH - _scroll), _view.ClientSize.Width, _tlH + 4)); };
+        _weatherTimer.Tick += (_, _) => { if (Visible && !IsShowingLockedView && !_lockAnimActive) RefreshCommandButtons(forceWeather: true); };
+        _relockTimer.Tick += (_, _) =>
+        {
+            if (!_isLocked || !_tempUnlocked) { _relockTimer.Stop(); _unlockWaitingTyping = false; return; }
+            if (!_unlockUnlimited && DateTime.UtcNow >= _unlockExpiresAt)
+            {
+                if ((DateTime.UtcNow - _lastTypingUtc).TotalSeconds < 4.0)
+                {
+                    _unlockWaitingTyping = true;
+                    if (_countdownRect.Width > 0) _view.Invalidate(Rectangle.Inflate(_countdownRect, 6, 4));
+                    return;
+                }
+                _unlockWaitingTyping = false;
+                _relockTimer.Stop();
+                BeginPixelBlurRelock();
+                return;
+            }
+            _unlockWaitingTyping = false;
+            if (_countdownRect.Width > 0) _view.Invalidate(Rectangle.Inflate(_countdownRect, 6, 4));
+            else _view.Invalidate(new Rectangle(0, 0, _view.ClientSize.Width, Math.Max(32, _titleH)));
+        };
+        _lockAnimTimer.Tick += (_, _) =>
+        {
+            _lockAnimProgress += 0.024; // ~1.25s smooth slow pixel-blur locking effect
+            if (_lockAnimProgress >= 1.0)
+            {
+                _lockAnimTimer.Stop();
+                _lockAnimActive = false;
+                _tempUnlocked = false;
+                _lockAnimSrc?.Dispose();
+                _lockAnimSrc = null;
+                EnsureLockedBgCache();
+                LayoutAll();
+            }
+            _view.Invalidate();
+            Invalidate();
+        };
         Shown += (_, _) => { LayoutAll(); };
         _menu.Items.AddRange(new ToolStripItem[] {
             _miRunCmd,
@@ -1747,7 +2737,16 @@ internal sealed class NoteWidgetForm : Form
         _view.ContextMenuStrip = _menu;
         _view.PaintTitle = PaintTitle;
         _view.MouseDown += OnViewportMouseDown;
-        _view.MouseWheel += (_, e) => ScrollBy(-e.Delta);
+        _view.MouseMove += OnViewportMouseMove;
+        _view.MouseUp += OnViewportMouseUp;
+        _view.MouseLeave += (_, _) =>
+        {
+            bool changed = _hoverLocked || _hoverTlIdx != -1 || _hoverTlDel;
+            _hoverLocked = false; _hoverTlIdx = -1; _hoverTlDel = false;
+            _view.Cursor = Cursors.Default;
+            if (changed) _view.Invalidate();
+        };
+        _view.MouseWheel += (_, e) => { if (!IsShowingLockedView && !_lockAnimActive) ScrollBy(-e.Delta); };
         _editor.ContextMenuStrip = _menu;
         _editor.FormatShortcutPressed += st => { ToggleSelectionStyle(st); UpdateFormatBar(); };
         _editor.MouseWheel += (_, e) => { ScrollBy(-e.Delta); HideFormatBar(); _slashMenu.HideNoActivate(); };
@@ -1758,6 +2757,7 @@ internal sealed class NoteWidgetForm : Form
             if (_settingText) return;
             EnsureCaretVisible();
             if (_editor.SelectionLength <= 0) HideFormatBar();
+            else if ((Control.MouseButtons & MouseButtons.Left) == 0 && IsHandleCreated) BeginInvoke(new Action(UpdateFormatBar));
             CheckSlashTrigger();
         };
         _editor.MouseUp += (_, _) => { if (!_settingText && IsHandleCreated) BeginInvoke(new Action(UpdateFormatBar)); };
@@ -1765,6 +2765,7 @@ internal sealed class NoteWidgetForm : Form
         _slashMenu.ItemPicked += ApplySlashItem;
         _editor.KeyDown += (_, e) =>
         {
+            if (_isLocked && _tempUnlocked && !e.Control && !e.Alt) _lastTypingUtc = DateTime.UtcNow;
             if (_slashMenu.IsShown && !_missing)
             {
                 if (e.KeyCode == Keys.Down) { e.Handled = true; e.SuppressKeyPress = true; _slashMenu.MoveSelection(1); return; }
@@ -1783,7 +2784,7 @@ internal sealed class NoteWidgetForm : Form
                 }
             }
         };
-        _editor.TextChanged += (_, _) => { _slashDismissedAt = -1; OnEditorTextChanged(); RefreshCommandButtons(); CheckSlashTrigger(); };
+        _editor.TextChanged += (_, _) => { if (!_settingText && _isLocked && _tempUnlocked) _lastTypingUtc = DateTime.UtcNow; _slashDismissedAt = -1; OnEditorTextChanged(); RefreshCommandButtons(); CheckSlashTrigger(); };
         _editor.LostFocus += (_, _) =>
         {
             if (!_pickingColor) HideFormatBar();
@@ -1921,6 +2922,23 @@ internal sealed class NoteWidgetForm : Form
         if (_readOnly || _missing) return;
         int caret = _editor.SelectionStart;
         int start = (_slashStart >= 0 && _slashStart <= caret) ? _slashStart : caret;
+        if (string.Equals(item.Trigger, "/weather", StringComparison.OrdinalIgnoreCase))
+        {
+            _slashStart = -1;
+            using var dlg = new WidgetWeatherLocationDialog(_theme);
+            if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPlace))
+            {
+                string insWeather = string.Format(CultureInfo.InvariantCulture, "/weather {0} @{1:F4},{2:F4}", dlg.SelectedPlace, dlg.SelectedLat, dlg.SelectedLon);
+                int safeStart = Math.Clamp(start, 0, _editor.TextLength);
+                int safeLen = Math.Clamp(caret - safeStart, 0, Math.Max(0, _editor.TextLength - safeStart));
+                _editor.Select(safeStart, safeLen);
+                _editor.SelectedText = insWeather;
+                FlushEdit();
+                RefreshCommandButtons(forceWeather: true);
+            }
+            _editor.Focus();
+            return;
+        }
         string ins = item.BuildInsert(_theme.Lang == "tr");
         _editor.Select(start, Math.Max(0, caret - start));
         _editor.SelectedText = ins;
@@ -1936,9 +2954,9 @@ internal sealed class NoteWidgetForm : Form
     private static readonly System.Text.RegularExpressions.Regex CmdLineRx =
         new(@"^[ \t]*/(cmd|bat|ps1|run|reg|registry)(?:[ \t]+(.*))?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
-    private List<(string kind, string command, int slashOffset, int prefixLen)> ParseWidgetCommands()
+    private List<(string kind, string command, int slashOffset, int prefixLen, int lineStart, int blockEnd)> ParseWidgetCommands()
     {
-        var list = new List<(string, string, int, int)>();
+        var list = new List<(string, string, int, int, int, int)>();
         var text = (_editor.Text ?? "").Replace("\r\n", "\n");
         var lines = text.Split('\n');
         var starts = new int[lines.Length];
@@ -1956,15 +2974,17 @@ internal sealed class NoteWidgetForm : Form
             var kind = rawKind == "registry" ? "reg" : rawKind;
             var rest = (m.Groups[2].Value ?? "").Trim();
             string cmd = rest;
+            int blockEnd = starts[i] + lines[i].Length;
             if (string.IsNullOrEmpty(rest))
             {
                 int j = i + 1;
                 while (j < lines.Length && !string.IsNullOrWhiteSpace(lines[j]) && !CmdLineRx.IsMatch(lines[j])) j++;
                 cmd = string.Join("\n", lines.Skip(i + 1).Take(j - i - 1)).Trim();
                 if (string.IsNullOrEmpty(cmd)) continue;
+                blockEnd = starts[j - 1] + lines[j - 1].Length;
             }
             int slashIdx = starts[i] + lines[i].IndexOf('/');
-            list.Add((kind, cmd, slashIdx, 1 + rawKind.Length));
+            list.Add((kind, cmd, slashIdx, 1 + rawKind.Length, starts[i], blockEnd));
         }
         return list;
     }
@@ -2025,6 +3045,9 @@ internal sealed class NoteWidgetForm : Form
             if (fence) continue;
             var lm = TimelineLineRx.Match(lines[i]);
             if (!lm.Success) continue;
+            var cmdM = Regex.Match(lines[i], @"^[ \t]*(/(?:timeline|zamançizelgesi|zamancizelgesi))", RegexOptions.IgnoreCase);
+            var cmdPrefix = cmdM.Success ? cmdM.Groups[1].Value : "/timeline";
+            int itemIdx = 0;
             foreach (Match im in TimelineItemRx.Matches(lm.Groups[1].Value))
             {
                 if (outList.Count >= 16) break;
@@ -2051,9 +3074,14 @@ internal sealed class NoteWidgetForm : Form
 
                 outList.Add(new WidgetTimelineItem
                 {
+                    LineIdx = i,
+                    ItemIdx = itemIdx++,
+                    CmdPrefix = cmdPrefix,
                     Label = im.Groups[1].Value.Trim(),
                     StartStr = im.Groups[2].Value.Trim(),
                     EndStr = im.Groups[3].Value.Trim(),
+                    StartDate = start.Value,
+                    EndDate = end.Value,
                     Pct = pct,
                     DaysLeft = daysLeft,
                     DaysUntilStart = daysUntilStart,
@@ -2095,6 +3123,90 @@ internal sealed class NoteWidgetForm : Form
         return list;
     }
 
+    private List<(int lineStart, int lineLen)> ParseWidgetTimelineLines()
+    {
+        var list = new List<(int, int)>();
+        var text = (_editor.Text ?? "").Replace("\r\n", "\n");
+        var lines = text.Split('\n');
+        int off = 0;
+        bool fence = false;
+        for (int i = 0; i < lines.Length && list.Count < 16; i++)
+        {
+            var line = lines[i];
+            var trimmed = line.TrimStart();
+            if (trimmed.StartsWith("```") || trimmed.StartsWith("~~~")) { fence = !fence; off += line.Length + 1; continue; }
+            if (!fence)
+            {
+                var lm = TimelineLineRx.Match(line);
+                if (lm.Success && TimelineItemRx.IsMatch(lm.Groups[1].Value))
+                    list.Add((off, line.Length));
+            }
+            off += line.Length + 1;
+        }
+        return list;
+    }
+
+    private void DeleteEditorSpan(int start, int end)
+    {
+        if (_readOnly || _missing) return;
+        var text = (_editor.Text ?? "").Replace("\r\n", "\n");
+        int s = Math.Clamp(start, 0, text.Length);
+        int e = Math.Clamp(end, s, text.Length);
+        if (e < text.Length && text[e] == '\n') e++;
+        else if (s > 0 && text[s - 1] == '\n') s--;
+        _editor.Select(s, Math.Max(0, e - s));
+        _editor.SelectedText = "";
+        FlushEdit();
+        LayoutAll();
+    }
+
+    private void UpdateTimelineLine(int lineIdx, string? replacement)
+    {
+        if (_readOnly || _missing) return;
+        var text = (_editor.Text ?? "").Replace("\r\n", "\n");
+        var lines = text.Split('\n').ToList();
+        if (lineIdx < 0 || lineIdx >= lines.Count) return;
+        if (replacement == null) lines.RemoveAt(lineIdx);
+        else lines[lineIdx] = replacement;
+        var next = string.Join("\n", lines);
+        _editor.Text = next;
+        _dirty = true;
+        _lastLocalEdit = DateTime.UtcNow;
+        FlushEdit();
+        LayoutAll();
+    }
+
+    private void DeleteTimelineItem(WidgetTimelineItem target)
+    {
+        if (_readOnly || _missing) return;
+        var remaining = _timelines.Where(x => x.LineIdx == target.LineIdx && x.ItemIdx != target.ItemIdx).ToList();
+        if (remaining.Count == 0)
+        {
+            UpdateTimelineLine(target.LineIdx, null);
+            return;
+        }
+        var line = target.CmdPrefix + " " + string.Join(" ", remaining.Select(x => $"(\"{x.Label.Replace("\"", "'")}\" \"{x.StartStr}\" \"{x.EndStr}\")"));
+        UpdateTimelineLine(target.LineIdx, line);
+    }
+
+    private void OpenTimelineEditDialog(int lineIdx)
+    {
+        if (_readOnly || _missing) return;
+        var group = _timelines.Where(x => x.LineIdx == lineIdx).ToList();
+        if (group.Count == 0) return;
+        var cmdPrefix = group[0].CmdPrefix;
+        var seed = group.Select(x => (x.Label, x.StartDate, x.EndDate)).ToList();
+        using var dlg = new WidgetTimelineEditDialog(_theme, seed);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (dlg.DeletedAll || dlg.ResultItems.Count == 0)
+        {
+            UpdateTimelineLine(lineIdx, null);
+            return;
+        }
+        var line = cmdPrefix + " " + string.Join(" ", dlg.ResultItems.Select(x => $"(\"{x.label}\" \"{x.start:dd.MM.yyyy}\" \"{x.end:dd.MM.yyyy}\")"));
+        UpdateTimelineLine(lineIdx, line);
+    }
+
     private void RunWidgetCommand(string kind, string command)
     {
         try
@@ -2114,10 +3226,11 @@ internal sealed class NoteWidgetForm : Form
     {
         foreach (var b in _cmdButtons) { _view.Controls.Remove(b); b.Dispose(); }
         _cmdButtons.Clear();
-        if (_missing || (HasCustomBg && !_editingCustomBg)) { _weatherTimer.Stop(); return; }
+        if (_missing || IsShowingLockedView || _lockAnimActive || (HasCustomBg && !_editingCustomBg)) { _weatherTimer.Stop(); return; }
         var cover = HasCustomBg ? _bgAvgColor : _theme.Back;
+        bool canDel = !_readOnly && !_missing;
 
-        // 1. Modern rounded command pills matching desktop .cmd-run-btn.on-prefix
+        // 1. Modern rounded command pills matching desktop .cmd-run-btn.on-prefix (with hover top-right × delete)
         var cmds = ParseWidgetCommands();
         foreach (var c in cmds)
         {
@@ -2125,18 +3238,20 @@ internal sealed class NoteWidgetForm : Form
             {
                 var p1 = _editor.GetPositionFromCharIndex(Math.Min(c.slashOffset, Math.Max(0, _editor.TextLength - 1)));
                 var p2 = _editor.GetPositionFromCharIndex(Math.Min(c.slashOffset + c.prefixLen, _editor.TextLength));
-                int w = Math.Max(40, (p2.X > p1.X ? p2.X - p1.X + 6 : 46));
-                int h = Math.Max(18, Math.Min(21, (int)Math.Round(_fontPx * 1.25f)));
+                int w = Math.Max(40, (p2.X > p1.X ? p2.X - p1.X + 6 : 46)) + WidgetCmdPill.PadRight;
+                int h = Math.Max(18, Math.Min(21, (int)Math.Round(_fontPx * 1.25f))) + WidgetCmdPill.PadTop;
                 int x = _editor.Left + p1.X - 2;
-                int y = _editor.Top + p1.Y + Math.Max(0, (_editor.Font.Height - h) / 2);
+                int y = _editor.Top + p1.Y + Math.Max(0, (_editor.Font.Height - (h - WidgetCmdPill.PadTop)) / 2) - WidgetCmdPill.PadTop;
                 if (y + h < 0 || y > _view.Height) continue;
-                var pill = new WidgetCmdPill(c.kind, cover, _theme.Accent, _theme.Fore)
+                var pill = new WidgetCmdPill(c.kind, cover, _theme.Accent, _theme.Fore, canDel)
                 {
-                    Bounds = new Rectangle(Math.Max(2, x), y, w, h)
+                    Bounds = new Rectangle(Math.Max(2, x), Math.Max(0, y), w, h)
                 };
                 var capturedKind = c.kind;
                 var capturedCmd = c.command;
-                pill.Click += (_, _) => RunWidgetCommand(capturedKind, capturedCmd);
+                int capStart = c.lineStart, capEnd = c.blockEnd;
+                pill.RunRequested += () => RunWidgetCommand(capturedKind, capturedCmd);
+                pill.DeleteRequested += () => DeleteEditorSpan(capStart, capEnd);
                 _view.Controls.Add(pill);
                 pill.BringToFront();
                 _cmdButtons.Add(pill);
@@ -2144,7 +3259,30 @@ internal sealed class NoteWidgetForm : Form
             catch { }
         }
 
-        // 2. /weather pills hiding raw coordinates and auto-refreshing every 5 minutes
+        // 2. Hide raw "/timeline (...)" / "/zamançizelgesi (...)" syntax lines so only the graphic stays visible
+        var tlLines = ParseWidgetTimelineLines();
+        foreach (var tl in tlLines)
+        {
+            try
+            {
+                var p1 = _editor.GetPositionFromCharIndex(Math.Min(tl.lineStart, Math.Max(0, _editor.TextLength - 1)));
+                int endIdx = Math.Min(tl.lineStart + Math.Max(0, tl.lineLen - 1), Math.Max(0, _editor.TextLength - 1));
+                var pEnd = _editor.GetPositionFromCharIndex(endIdx);
+                int lineH = Math.Max(20, _editor.Font.Height + 2);
+                int coverH = Math.Max(lineH, (pEnd.Y - p1.Y) + lineH + 2);
+                int x = _editor.Left + Math.Max(0, p1.X - 2);
+                int y = _editor.Top + p1.Y;
+                int availW = Math.Max(60, _view.ClientSize.Width - x);
+                if (y + coverH < 0 || y > _view.Height) continue;
+                var mask = new WidgetLineMask(cover) { Bounds = new Rectangle(x, y, availW, coverH) };
+                _view.Controls.Add(mask);
+                mask.BringToFront();
+                _cmdButtons.Add(mask);
+            }
+            catch { }
+        }
+
+        // 3. /weather pills hiding raw coordinates (with hover top-right × delete) and auto-refreshing every 5 minutes
         var weathers = ParseWidgetWeathers();
         if (weathers.Count > 0)
         {
@@ -2158,9 +3296,9 @@ internal sealed class NoteWidgetForm : Form
                     int endIdx = Math.Min(w.lineStart + Math.Max(0, w.lineLen - 1), Math.Max(0, _editor.TextLength - 1));
                     var pEnd = _editor.GetPositionFromCharIndex(endIdx);
                     int lineH = Math.Max(22, _editor.Font.Height + 2);
-                    int coverH = Math.Max(lineH, (pEnd.Y - p1.Y) + lineH + 4);
+                    int coverH = Math.Max(lineH + 6, (pEnd.Y - p1.Y) + lineH + 6);
                     int x = _editor.Left + Math.Max(0, p1.X - 2);
-                    int y = _editor.Top + p1.Y;
+                    int y = Math.Max(0, _editor.Top + p1.Y - 3);
                     int availW = Math.Max(60, _view.ClientSize.Width - x);
                     if (y + coverH < 0 || y > _view.Height) continue;
                     var cached = WidgetWeatherCache.TryGet(w.lat, w.lon, lang);
@@ -2168,17 +3306,19 @@ internal sealed class NoteWidgetForm : Form
                     string text = !string.IsNullOrEmpty(shortPlace)
                         ? (cached.found ? $"{shortPlace} · {cached.text}" : $"{shortPlace} · …")
                         : (cached.found ? cached.text : "…");
-                    var wp = new WidgetWeatherPill(text, cover, _theme.Fore, _theme.Dark, cached.found && cached.bad, lineH)
+                    var wp = new WidgetWeatherPill(text, cover, _theme.Fore, _theme.Dark, cached.found && cached.bad, lineH, canDel)
                     {
                         Bounds = new Rectangle(x, y, availW, coverH)
                     };
                     var cLat = w.lat; var cLon = w.lon;
+                    int capStart = w.lineStart, capEnd = w.lineStart + w.lineLen;
                     Action refreshUi = () =>
                     {
                         if (!IsDisposed && IsHandleCreated)
                             try { BeginInvoke(new Action(() => RefreshCommandButtons(false))); } catch { }
                     };
-                    wp.Click += (_, _) => WidgetWeatherCache.FetchAsync(cLat, cLon, lang, true, refreshUi);
+                    wp.RefreshRequested += () => WidgetWeatherCache.FetchAsync(cLat, cLon, lang, true, refreshUi);
+                    wp.DeleteRequested += () => DeleteEditorSpan(capStart, capEnd);
                     if (!cached.found || cached.stale || forceWeather)
                         WidgetWeatherCache.FetchAsync(cLat, cLon, lang, forceWeather, refreshUi);
                     _view.Controls.Add(wp);
@@ -2498,32 +3638,66 @@ internal sealed class NoteWidgetForm : Form
     /// <summary>True while the user is typing here, so incoming refreshes must not overwrite the text.</summary>
     private bool IsUserEditing => _dirty || _slashMenu.IsShown || (_editor.Focused && (DateTime.UtcNow - _lastLocalEdit).TotalSeconds < 3);
 
-    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly, bool useCustomBg = false, WidgetNoteFormat? fmt = null)
+    public void SetData(WidgetTheme theme, string? title, string? content, bool missing, bool readOnly, bool useCustomBg = false, WidgetNoteFormat? fmt = null, bool isLocked = false)
     {
+        bool wasLocked = _isLocked;
+        _isLocked = !missing && isLocked;
+        if (!_isLocked)
+        {
+            _tempUnlocked = false;
+            _unlockUnlimited = false;
+            _lockAnimActive = false;
+            _relockTimer.Stop();
+            _lockAnimTimer.Stop();
+        }
+        else if (_tempUnlocked && (_unlockUnlimited || DateTime.UtcNow < _unlockExpiresAt))
+        {
+            // Keep showing the temporarily unlocked plaintext until its timer expires; only refresh theme/background
+            _theme = theme;
+            _useCustomBg = useCustomBg;
+            Opacity = theme.Opacity;
+            ModernTrayMenu.SetTheme(_menu, theme.Dark);
+            UpdateMenuTexts();
+            ApplyDwm();
+            EnsureCustomBgComposite();
+            EnsureLockedBgCache();
+            BackColor = theme.Back;
+            _view.BackColor = theme.Back;
+            LayoutAll();
+            _view.Invalidate();
+            Invalidate();
+            return;
+        }
+        else if (!wasLocked && _isLocked)
+        {
+            _tempUnlocked = false;
+        }
+
         var family = missing || fmt == null ? "Segoe UI" : fmt.ResolveFamily();
         var px = Math.Clamp(theme.FontSize * (missing || fmt == null ? 1f : fmt.Scale), 8f, 72f);
         bool fontChanged = Math.Abs(px - _fontPx) > 0.01f || !string.Equals(family, _fontFamily, StringComparison.OrdinalIgnoreCase);
         _theme = theme;
         _missing = missing;
-        _readOnly = missing || readOnly;
+        _readOnly = missing || readOnly || IsShowingLockedView;
         _useCustomBg = useCustomBg;
-        _attachments = (!missing && fmt != null && fmt.Attachments != null)
+        _attachments = (!missing && !IsShowingLockedView && fmt != null && fmt.Attachments != null)
             ? new List<(string name, string kind)>(fmt.Attachments)
             : new List<(string name, string kind)>();
-        _reminders = (!missing && fmt != null && fmt.Reminders != null)
+        _reminders = (!missing && !IsShowingLockedView && fmt != null && fmt.Reminders != null)
             ? new List<(string text, string when, bool urgent)>(fmt.Reminders)
             : new List<(string text, string when, bool urgent)>();
-        _rawTitle = title ?? "";
-        _title = string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!;
-        var text = (missing ? theme.LMissing : (content ?? "")).Replace("\r\n", "\n");
+        _rawTitle = IsShowingLockedView ? "" : (title ?? "");
+        _title = IsShowingLockedView ? "" : (string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!);
+        var text = (missing ? theme.LMissing : (IsShowingLockedView ? "" : (content ?? ""))).Replace("\r\n", "\n");
         Opacity = theme.Opacity;
         ModernTrayMenu.SetTheme(_menu, theme.Dark);
         UpdateMenuTexts();
         ApplyDwm();
         EnsureCustomBgComposite();
+        if (_isLocked) EnsureLockedBgCache();
 
         if (!HasCustomBg) _editingCustomBg = false;
-        bool showEditor = !HasCustomBg || _editingCustomBg;
+        bool showEditor = !IsShowingLockedView && !_lockAnimActive && (!HasCustomBg || _editingCustomBg);
 
         _settingText = true; // font/color changes can raise TextChanged on a RichTextBox
         BackColor = theme.Back;
@@ -2923,6 +4097,11 @@ internal sealed class NoteWidgetForm : Form
         {
             _tlPulseTimer.Stop(); _tlPulseTimer.Dispose();
             _weatherTimer.Stop(); _weatherTimer.Dispose();
+            _relockTimer.Stop(); _relockTimer.Dispose();
+            _lockAnimTimer.Stop(); _lockAnimTimer.Dispose();
+            _activeUnlockDlg?.Dispose(); _activeUnlockDlg = null;
+            _lockAnimSrc?.Dispose(); _lockAnimSrc = null;
+            _lockedBgCache?.Dispose(); _lockedBgCache = null;
             _slashMenu.HideNoActivate(); _slashMenu.Dispose();
             _formatBar.Hide();
             _formatBar.Dispose();
@@ -3080,9 +4259,262 @@ internal sealed class NoteWidgetForm : Form
         return y + 4;
     }
 
+    public void OpenUnlockDialog()
+    {
+        if (!_isLocked || _tempUnlocked || _lockAnimActive) return;
+        if (_activeUnlockDlg != null && !_activeUnlockDlg.IsDisposed) { _activeUnlockDlg.Activate(); return; }
+        var dlg = new WidgetUnlockDialog(_theme);
+        _activeUnlockDlg = dlg;
+        dlg.StartPosition = FormStartPosition.Manual;
+        var wa = Screen.FromControl(this).WorkingArea;
+        int x = Math.Clamp(Left + (Width - dlg.Width) / 2, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - dlg.Width - 8));
+        int y = Math.Clamp(Top + (Height - dlg.Height) / 2, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - dlg.Height - 8));
+        dlg.Location = new Point(x, y);
+        dlg.SubmitRequested += (pw, mins) => UnlockRequested?.Invoke(this, pw, mins);
+        dlg.FormClosed += (_, _) => { if (ReferenceEquals(_activeUnlockDlg, dlg)) _activeUnlockDlg = null; BeginInvoke(() => { try { dlg.Dispose(); } catch { } }); };
+        dlg.Show();
+        dlg.Activate();
+    }
+
+    public void HandleUnlockResult(bool ok, string? title, string? content, bool readOnly, int minutes, WidgetNoteFormat? fmt, bool unlimited = false, long expiresAtMs = 0)
+    {
+        if (!ok)
+        {
+            _activeUnlockDlg?.ShowWrongPassword();
+            return;
+        }
+        _activeUnlockDlg?.CompleteUnlock();
+        ApplyUnlockedPlaintext(title, content, readOnly, minutes, fmt, unlimited, expiresAtMs, keepCaret: false);
+    }
+
+    public void HandleAppUnlockSync(string? title, string? content, bool readOnly, int minutes, WidgetNoteFormat? fmt, bool unlimited, long expiresAtMs)
+    {
+        if (!_isLocked) return;
+        bool alreadyOpen = _tempUnlocked && !_lockAnimActive;
+        if (alreadyOpen && IsUserEditing) return;
+        _activeUnlockDlg?.CompleteUnlock();
+        ApplyUnlockedPlaintext(title, content, readOnly, minutes, fmt, unlimited, expiresAtMs, keepCaret: alreadyOpen);
+    }
+
+    private void ApplyUnlockedPlaintext(string? title, string? content, bool readOnly, int minutes, WidgetNoteFormat? fmt, bool unlimited, long expiresAtMs, bool keepCaret)
+    {
+        _tempUnlocked = true;
+        _unlockUnlimited = unlimited || minutes <= 0;
+        _unlockWaitingTyping = false;
+        _lockAnimActive = false;
+        if (_unlockUnlimited)
+        {
+            _unlockExpiresAt = DateTime.MaxValue;
+            _relockTimer.Stop();
+        }
+        else if (expiresAtMs > 0)
+        {
+            _unlockExpiresAt = DateTimeOffset.FromUnixTimeMilliseconds(expiresAtMs).UtcDateTime;
+            _relockTimer.Start();
+        }
+        else
+        {
+            _unlockExpiresAt = DateTime.UtcNow.AddMinutes(Math.Clamp(minutes, 1, 240));
+            _relockTimer.Start();
+        }
+        _readOnly = readOnly;
+        _rawTitle = title ?? "";
+        _title = string.IsNullOrWhiteSpace(title) ? _theme.LUntitled : title!;
+        var text = (content ?? "").Replace("\r\n", "\n");
+        var family = fmt == null ? "Segoe UI" : fmt.ResolveFamily();
+        var px = Math.Clamp(_theme.FontSize * (fmt == null ? 1f : fmt.Scale), 8f, 72f);
+        int prevSelStart = keepCaret ? _editor.SelectionStart : 0;
+        int prevSelLen = keepCaret ? _editor.SelectionLength : 0;
+        _settingText = true;
+        _editor.ReadOnly = _readOnly;
+        _editor.Cursor = _readOnly ? Cursors.Arrow : Cursors.IBeam;
+        _editor.Visible = !HasCustomBg || _editingCustomBg;
+        if (Math.Abs(_editor.Font.Size - px) > 0.05f || !string.Equals(_editor.Font.Name, family, StringComparison.OrdinalIgnoreCase))
+        {
+            _fontFamily = family; _fontPx = px;
+            var old = _ownedFont;
+            var nf = new Font(family, px, FontStyle.Regular, GraphicsUnit.Pixel);
+            _editor.Font = nf;
+            if (ReferenceEquals(_editor.Font, nf)) { _ownedFont = nf; if (old != null && !ReferenceEquals(old, nf)) old.Dispose(); }
+            else nf.Dispose();
+        }
+        if (!keepCaret || _editor.Text.Replace("\r\n", "\n") != text)
+            _editor.Text = text;
+        int maxLen = _editor.TextLength;
+        _editor.SelectionStart = Math.Clamp(prevSelStart, 0, maxLen);
+        _editor.SelectionLength = Math.Clamp(prevSelLen, 0, Math.Max(0, maxLen - _editor.SelectionStart));
+        _syncedText = _editor.Text;
+        _runsSig = "~";
+        ApplyFormatting(fmt, _theme.Fore);
+        _settingText = false;
+        LayoutAll();
+        _editor.Invalidate();
+        _view.Invalidate();
+        Invalidate();
+    }
+
+    public void BeginPixelBlurRelock(bool notifyApp = true)
+    {
+        if (!_isLocked || _lockAnimActive) return;
+        _relockTimer.Stop();
+        HideFormatBar();
+        _slashMenu.HideNoActivate();
+        FlushEdit();
+        if (notifyApp) Relocked?.Invoke(this);
+
+        // Snapshot current visible widget before clearing plaintext
+        try
+        {
+            _lockAnimSrc?.Dispose();
+            int w = Math.Max(16, _view.ClientSize.Width);
+            int h = Math.Max(16, _view.ClientSize.Height);
+            var snap = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            _view.DrawToBitmap(snap, new Rectangle(0, 0, w, h));
+            _lockAnimSrc = snap;
+        }
+        catch { _lockAnimSrc = null; }
+
+        // Immediately wipe sensitive plaintext from controls
+        _settingText = true;
+        _editor.Text = "";
+        _editor.Visible = false;
+        _syncedText = "";
+        _title = "";
+        _rawTitle = "";
+        _attachments.Clear();
+        _reminders.Clear();
+        _timelines.Clear();
+        _settingText = false;
+        foreach (var b in _cmdButtons) { _view.Controls.Remove(b); b.Dispose(); }
+        _cmdButtons.Clear();
+
+        EnsureLockedBgCache();
+        _lockAnimActive = true;
+        _lockAnimProgress = 0.0;
+        _lockAnimTimer.Start();
+        _view.Invalidate();
+        Invalidate();
+    }
+
+    private void EnsureLockedBgCache()
+    {
+        int w = Math.Max(16, ClientSize.Width);
+        int h = Math.Max(16, ClientSize.Height);
+        string key = $"{w}x{h}|{_theme.Back.ToArgb()}|{_theme.Accent.ToArgb()}|{_theme.Dark}|{_bgCachedKey}";
+        if (_lockedBgCache != null && _lockedBgCacheKey == key) return;
+        _lockedBgCache?.Dispose();
+
+        // Build soft blurred frosted surface from custom bg or themed gradient + faint mosaic texture
+        using var src = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(src))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (HasCustomBg && _bgComposite != null)
+            {
+                g.DrawImage(_bgComposite, 0, 0, w, h);
+            }
+            else
+            {
+                var c1 = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, _theme.Accent, 0.16) : WidgetDrawUtil.Mix(_theme.Back, _theme.Accent, 0.12);
+                var c2 = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, Color.Black, 0.25) : WidgetDrawUtil.Mix(_theme.Back, Color.White, 0.25);
+                using var lg = new LinearGradientBrush(new Rectangle(0, 0, w, h), c1, c2, 135f);
+                g.FillRectangle(lg, 0, 0, w, h);
+                // Soft ambient blobs behind frosted blur
+                using var b1 = new SolidBrush(Color.FromArgb(_theme.Dark ? 55 : 42, _theme.Accent));
+                g.FillEllipse(b1, -w / 5, -h / 5, w * 3 / 4, h * 3 / 4);
+                using var b2 = new SolidBrush(Color.FromArgb(_theme.Dark ? 42 : 30, _theme.Fore));
+                g.FillEllipse(b2, w / 3, h / 3, w * 4 / 5, h * 4 / 5);
+            }
+        }
+        // Two-stage downsample/upsample Gaussian-like blur
+        int sw = Math.Max(6, w / 14), sh = Math.Max(6, h / 14);
+        using var tiny = new Bitmap(sw, sh, PixelFormat.Format32bppPArgb);
+        using (var gt = Graphics.FromImage(tiny))
+        {
+            gt.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            gt.DrawImage(src, new Rectangle(0, 0, sw, sh));
+        }
+        var blurred = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var gb = Graphics.FromImage(blurred))
+        {
+            gb.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            gb.DrawImage(tiny, new Rectangle(0, 0, w, h));
+            using var veil = new SolidBrush(Color.FromArgb(_theme.Dark ? 95 : 115, _theme.Back));
+            gb.FillRectangle(veil, 0, 0, w, h);
+        }
+        _lockedBgCache = blurred;
+        _lockedBgCacheKey = key;
+    }
+
+    /// <summary>Draws a crisp 5x-sized centered padlock icon (no title, no divider).</summary>
+    private void DrawCenteredBigLock(Graphics g, Rectangle area, double opacity = 1.0, double scale = 1.0)
+    {
+        if (opacity <= 0.01) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int alpha = Math.Clamp((int)Math.Round(opacity * 255), 0, 255);
+        float minDim = Math.Min(area.Width, area.Height);
+        // Compact centered padlock icon (halved from previous 5x size)
+        float iconH = (float)(Math.Clamp(minDim * 0.24f, 22f, 41f) * scale);
+        float cx = area.X + area.Width / 2f;
+        float cy = area.Y + area.Height / 2f;
+
+        // Soft circular halo behind the centered padlock
+        float haloR = iconH * 0.72f;
+        int haloAlpha = Math.Clamp((int)Math.Round(opacity * (_hoverLocked ? 64 : 42)), 0, 255);
+        using (var hbr = new SolidBrush(Color.FromArgb(haloAlpha, _theme.Accent)))
+            g.FillEllipse(hbr, cx - haloR, cy - haloR, haloR * 2f, haloR * 2f);
+
+        float bodyW = iconH * 0.74f;
+        float bodyH = iconH * 0.52f;
+        float shackleR = bodyW * 0.30f;
+        float shackleH = shackleR * 1.65f;
+        float totalH = shackleH + bodyH;
+        float topY = cy - totalH / 2f;
+        float bodyX = cx - bodyW / 2f;
+        float bodyY = topY + shackleH;
+        float strokeW = Math.Max(2.0f, iconH * 0.092f);
+
+        var lockCol = Color.FromArgb(alpha, _hoverLocked ? _theme.Accent : WidgetDrawUtil.Mix(_theme.Fore, _theme.Accent, 0.45));
+        // Shackle arch
+        using (var sp = new Pen(lockCol, strokeW) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            float sx = cx - shackleR;
+            float sy = topY;
+            g.DrawArc(sp, sx, sy, shackleR * 2f, shackleR * 2f, 180, 180);
+            g.DrawLine(sp, sx, sy + shackleR, sx, bodyY + 1.5f);
+            g.DrawLine(sp, sx + shackleR * 2f, sy + shackleR, sx + shackleR * 2f, bodyY + 1.5f);
+        }
+        // Rounded body
+        var bodyRect = new RectangleF(bodyX, bodyY, bodyW, bodyH);
+        using (var bpath = WidgetDrawUtil.RoundedRect(bodyRect, bodyH * 0.24f))
+        using (var bfill = new SolidBrush(Color.FromArgb(Math.Clamp((int)Math.Round(opacity * 54), 0, 255), _theme.Accent)))
+        using (var bpen = new Pen(lockCol, strokeW))
+        {
+            g.FillPath(bfill, bpath);
+            g.DrawPath(bpen, bpath);
+        }
+        // Keyhole dot + stem
+        float khR = Math.Max(3f, iconH * 0.075f);
+        float khY = bodyY + bodyH * 0.42f;
+        using (var kbr = new SolidBrush(lockCol))
+            g.FillEllipse(kbr, cx - khR, khY - khR, khR * 2f, khR * 2f);
+        using (var kp = new Pen(lockCol, Math.Max(2.2f, strokeW * 0.65f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawLine(kp, cx, khY + khR * 0.4f, cx, bodyY + bodyH * 0.74f);
+    }
+
     private void LayoutAll()
     {
         _view.Bounds = new Rectangle(GRIP, 6, Math.Max(20, ClientSize.Width - GRIP * 2), Math.Max(20, ClientSize.Height - 6 - GRIP));
+        if (IsShowingLockedView || _lockAnimActive)
+        {
+            _titleH = 0; _attH = 0; _remH = 0; _tlH = 0;
+            _editor.Visible = false;
+            EnsureLockedBgCache();
+            RefreshCommandButtons();
+            _view.Invalidate();
+            Invalidate();
+            return;
+        }
         if (_theme.ShowTitle && !_editingTitle)
         {
             using var tf = TitleFont();
@@ -3163,9 +4595,102 @@ internal sealed class NoteWidgetForm : Form
 
     private void PaintTitle(Graphics g)
     {
+        if (_lockAnimActive)
+        {
+            double t = Math.Clamp(_lockAnimProgress, 0.0, 1.0);
+            double ease = t * t * (3.0 - 2.0 * t); // smoothstep
+            int vw = Math.Max(1, _view.ClientSize.Width), vh = Math.Max(1, _view.ClientSize.Height);
+            if (_lockAnimSrc != null)
+            {
+                // Progressive pixelation mosaic (block size 1 -> 26 px) + soft blur crossfade
+                int block = Math.Max(1, (int)Math.Round(1 + ease * 25));
+                int pw = Math.Max(4, vw / block), ph = Math.Max(4, vh / block);
+                using var pix = new Bitmap(pw, ph, PixelFormat.Format32bppPArgb);
+                using (var gp = Graphics.FromImage(pix))
+                {
+                    gp.InterpolationMode = InterpolationMode.Bilinear;
+                    gp.DrawImage(_lockAnimSrc, new Rectangle(0, 0, pw, ph));
+                }
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(pix, new Rectangle(0, 0, vw, vh));
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            }
+            if (_lockedBgCache != null)
+            {
+                using var ia = new ImageAttributes();
+                ia.SetColorMatrix(new ColorMatrix { Matrix33 = (float)Math.Clamp(ease * 0.96, 0.0, 0.96) });
+                g.DrawImage(_lockedBgCache, new Rectangle(0, 0, vw, vh), _view.Left, _view.Top, vw, vh, GraphicsUnit.Pixel, ia);
+            }
+            double lockOp = Math.Clamp((ease - 0.18) / 0.82, 0.0, 1.0);
+            DrawCenteredBigLock(g, _view.ClientRectangle, lockOp, 0.78 + 0.22 * lockOp);
+            return;
+        }
+        if (IsShowingLockedView)
+        {
+            EnsureLockedBgCache();
+            if (_lockedBgCache != null)
+                g.DrawImageUnscaled(_lockedBgCache, -_view.Left, -_view.Top);
+            else
+                g.Clear(_theme.Back);
+            DrawCenteredBigLock(g, _view.ClientRectangle, 1.0, 1.0);
+            return;
+        }
         if (HasCustomBg && _bgComposite != null)
         {
             g.DrawImageUnscaled(_bgComposite, -_view.Left, -_view.Top);
+        }
+        _countdownRect = Rectangle.Empty;
+        if (_isLocked && _tempUnlocked)
+        {
+            using var iconFont = new Font("Segoe UI Emoji", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var timeFont = new Font("Consolas", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+            string timeTxt = "";
+            int cw;
+            if (_unlockUnlimited)
+            {
+                cw = 30;
+            }
+            else
+            {
+                var rem = _unlockExpiresAt - DateTime.UtcNow;
+                if (rem < TimeSpan.Zero) rem = TimeSpan.Zero;
+                int totalMins = (int)rem.TotalMinutes;
+                timeTxt = $"{totalMins}:{rem.Seconds:D2}";
+                // Fixed width measured from monospace template so the pill and icon never shift or clip every second
+                string tpl = totalMins >= 100 ? "888:88" : "88:88";
+                int timeW = TextRenderer.MeasureText(tpl, timeFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                cw = Math.Max(70, 24 + timeW + 10);
+            }
+            int ch = 22;
+            int cx = Math.Max(PAD_X, _view.ClientSize.Width - PAD_X - cw);
+            int cy = Math.Max(2, 4 - _scroll);
+            _countdownRect = new Rectangle(cx, cy, cw, ch);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var baseBg = HasCustomBg ? _bgAvgColor : _theme.Back;
+            bool expiredRed = !_unlockUnlimited && (_unlockWaitingTyping || DateTime.UtcNow >= _unlockExpiresAt);
+            var pillAccent = expiredRed ? Color.FromArgb(239, 68, 68) : _theme.Accent;
+            using (var cpath = WidgetDrawUtil.RoundedRect(new RectangleF(cx + 0.5f, cy + 0.5f, cw - 1f, ch - 1f), (ch - 1f) / 2f))
+            using (var cbr = new SolidBrush(WidgetDrawUtil.Mix(baseBg, pillAccent, 0.22)))
+            using (var cpen = new Pen(WidgetDrawUtil.Mix(baseBg, pillAccent, 0.55), 1f))
+            {
+                g.FillPath(cbr, cpath);
+                g.DrawPath(cpen, cpath);
+            }
+            if (_unlockUnlimited)
+            {
+                TextRenderer.DrawText(g, "🔓", iconFont, _countdownRect, pillAccent,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            }
+            else
+            {
+                var iconRect = new Rectangle(cx + 6, cy, 16, ch);
+                var timeRect = new Rectangle(cx + 22, cy, cw - 28, ch);
+                TextRenderer.DrawText(g, "🔓", iconFont, iconRect, pillAccent,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, timeTxt, timeFont, timeRect, pillAccent,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            }
         }
         if (_theme.ShowTitle && !_editingTitle)
         {
@@ -3174,7 +4699,8 @@ internal sealed class NoteWidgetForm : Form
             {
                 using var tf = TitleFont();
                 int th = TextRenderer.MeasureText("Ag", tf).Height;
-                TextRenderer.DrawText(g, _title, tf, new Rectangle(PAD_X, y, _view.ClientSize.Width - PAD_X * 2, th), _theme.Fore,
+                int titleMaxW = Math.Max(20, _view.ClientSize.Width - PAD_X * 2 - (_countdownRect.Width > 0 ? _countdownRect.Width + 6 : 0));
+                TextRenderer.DrawText(g, _title, tf, new Rectangle(PAD_X, y, titleMaxW, th), _theme.Fore,
                     TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                 using var pen = new Pen(_theme.Border);
                 int ly = y + th + 6;
@@ -3300,6 +4826,13 @@ internal sealed class NoteWidgetForm : Form
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                     TextRenderer.DrawText(g, tl.EndStr, df, new Rectangle(dr.X + dr.Width / 2, dr.Y + 30, dr.Width / 2 - 8, 12), _theme.Muted,
                         TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+                    // Top-right hover × delete badge on timeline cards
+                    if (i == _hoverTlIdx && !_readOnly)
+                    {
+                        var delR = new RectangleF(dr.Right - 14.5f, dr.Y + 1.5f, 13f, 13f);
+                        WidgetCmdPill.DrawDeleteBadge(g, delR, baseBg, _hoverTlDel);
+                    }
                 }
             }
         }
@@ -3394,6 +4927,13 @@ internal sealed class NoteWidgetForm : Form
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
+        if (IsShowingLockedView || _lockAnimActive)
+        {
+            EnsureLockedBgCache();
+            if (_lockedBgCache != null) g.DrawImageUnscaled(_lockedBgCache, 0, 0);
+            else g.Clear(_theme.Back);
+            return;
+        }
         if (HasCustomBg && _bgComposite != null) g.DrawImageUnscaled(_bgComposite, 0, 0);
         else g.Clear(_theme.Back);
         int max = MaxScroll;
@@ -3414,8 +4954,95 @@ internal sealed class NoteWidgetForm : Form
         ScrollBy(-e.Delta);
     }
 
+    private void OnViewportMouseMove(object? sender, MouseEventArgs e)
+    {
+        if (IsShowingLockedView)
+        {
+            if (_lockedPressActive && (Control.MouseButtons & MouseButtons.Left) != 0)
+            {
+                var cur = Cursor.Position;
+                if (Math.Abs(cur.X - _lockedPressScreen.X) > 5 || Math.Abs(cur.Y - _lockedPressScreen.Y) > 5)
+                {
+                    _lockedDragged = true;
+                    _lockedPressActive = false;
+                    NativeMethods.ReleaseCapture();
+                    NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)NativeMethods.HTCAPTION, IntPtr.Zero);
+                    return;
+                }
+            }
+            bool h = _view.ClientRectangle.Contains(e.Location);
+            _view.Cursor = Cursors.Hand;
+            if (h != _hoverLocked) { _hoverLocked = h; _view.Invalidate(); }
+            return;
+        }
+        if (_countdownRect.Width > 0 && _countdownRect.Contains(e.Location))
+        {
+            _view.Cursor = Cursors.Hand;
+            return;
+        }
+        int nextTl = -1;
+        bool nextDel = false;
+        if (!_missing && _timelines.Count > 0 && _tlRects.Count == _timelines.Count)
+        {
+            int tlBaseY = _titleH + _attH + _remH - _scroll;
+            for (int i = 0; i < _tlRects.Count; i++)
+            {
+                var r = _tlRects[i];
+                var dr = new Rectangle(r.X, tlBaseY + r.Y, r.Width, r.Height);
+                if (dr.Contains(e.Location))
+                {
+                    nextTl = i;
+                    var delR = new RectangleF(dr.Right - 16f, dr.Y, 16f, 16f);
+                    nextDel = !_readOnly && delR.Contains(e.Location);
+                    break;
+                }
+            }
+        }
+        _view.Cursor = nextTl >= 0 ? Cursors.Hand : Cursors.Default;
+        if (nextTl != _hoverTlIdx || nextDel != _hoverTlDel)
+        {
+            _hoverTlIdx = nextTl;
+            _hoverTlDel = nextDel;
+            _view.Invalidate();
+        }
+    }
+
     private void OnViewportMouseDown(object? sender, MouseEventArgs e)
     {
+        if (IsShowingLockedView)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                _lockedPressActive = true;
+                _lockedDragged = false;
+                _lockedPressScreen = Cursor.Position;
+            }
+            return;
+        }
+        if (_lockAnimActive) return;
+        if (e.Button == MouseButtons.Left && _countdownRect.Width > 0 && _countdownRect.Contains(e.Location))
+        {
+            BeginPixelBlurRelock();
+            return;
+        }
+        if (e.Button == MouseButtons.Left && !_missing && _timelines.Count > 0 && _tlRects.Count == _timelines.Count)
+        {
+            int tlBaseY = _titleH + _attH + _remH - _scroll;
+            for (int i = 0; i < _tlRects.Count; i++)
+            {
+                var r = _tlRects[i];
+                var dr = new Rectangle(r.X, tlBaseY + r.Y, r.Width, r.Height);
+                if (dr.Contains(e.Location))
+                {
+                    var delR = new RectangleF(dr.Right - 16f, dr.Y, 16f, 16f);
+                    if (!_readOnly && delR.Contains(e.Location))
+                        DeleteTimelineItem(_timelines[i]);
+                    else if (!_readOnly)
+                        OpenTimelineEditDialog(_timelines[i].LineIdx);
+                    return;
+                }
+            }
+        }
         if (e.Button == MouseButtons.Left && !_missing && _attRects.Count > 0)
         {
             int attBaseY = _titleH - _scroll;
@@ -3451,6 +5078,17 @@ internal sealed class NoteWidgetForm : Form
             return;
         }
         BeginDragOrOpen(e);
+    }
+
+    private void OnViewportMouseUp(object? sender, MouseEventArgs e)
+    {
+        if (IsShowingLockedView && e.Button == MouseButtons.Left)
+        {
+            bool shouldOpen = _lockedPressActive && !_lockedDragged;
+            _lockedPressActive = false;
+            _lockedDragged = false;
+            if (shouldOpen) OpenUnlockDialog();
+        }
     }
 
     private void BeginDragOrOpen(MouseEventArgs e)
@@ -3494,7 +5132,7 @@ internal sealed class NoteWidgetManager
     private readonly string _file;
     private readonly List<WidgetRecord> _records = new();
     private readonly Dictionary<string, NoteWidgetForm> _forms = new();
-    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg, string color, string bgStyle, string customBgB64, double? customBgOp)> _notes = new();
+    private readonly Dictionary<string, (string title, string content, bool missing, bool locked, bool readOnly, bool useCustomBg, string color, string bgStyle, string customBgB64, double? customBgOp)> _notes = new();
     private readonly Dictionary<string, WidgetNoteFormat> _runs = new();
     private WidgetTheme _theme = new();
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
@@ -3503,8 +5141,10 @@ internal sealed class NoteWidgetManager
     public event Action<string>? PickNote;          // widgetId
     public event Action<string>? NewNoteFor;        // widgetId: create a note and show it in this widget
     public event Action? NeedSync;
-    public event Action<string, string, List<object[]>, List<object[]>>? EditNote;  // noteId, content, runs, styles
+    public event Action<string, string, string, List<object[]>, List<object[]>>? EditNote;  // widgetId, noteId, content, runs, styles
     public event Action<string, string>? RenameNote; // noteId, new title
+    public event Action<string, string, string, int>? UnlockRequested; // widgetId, noteId, password, minutes
+    public event Action<string>? WidgetRelocked; // widgetId
 
     public NoteWidgetManager(string appDataRoot)
     {
@@ -3556,23 +5196,31 @@ internal sealed class NoteWidgetManager
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
-            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color, cur.bgStyle, cur.customBgB64, cur.customBgOp);
-            var nextFmt = new WidgetNoteFormat();
-            if (_runs.TryGetValue(nid, out var fm)) { nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale; nextFmt.Attachments = new List<(string, string)>(fm.Attachments); }
-            foreach (var r in colors) nextFmt.Colors.Add(((int)r[0], (int)r[1], (string)r[2]));
-            foreach (var r in styles) nextFmt.Styles.Add(((int)r[0], (int)r[1], (int)r[2], Convert.ToSingle(r[3])));
-            _runs[nid] = nextFmt;
-            foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
-            EditNote?.Invoke(nid, text, colors, styles);
+            if (_notes.TryGetValue(nid, out var cur) && !cur.locked)
+            {
+                _notes[nid] = (cur.title, text, cur.missing, cur.locked, cur.readOnly, cur.useCustomBg, cur.color, cur.bgStyle, cur.customBgB64, cur.customBgOp);
+                var nextFmt = new WidgetNoteFormat();
+                if (_runs.TryGetValue(nid, out var fm)) { nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale; nextFmt.Attachments = new List<(string, string)>(fm.Attachments); }
+                foreach (var r in colors) nextFmt.Colors.Add(((int)r[0], (int)r[1], (string)r[2]));
+                foreach (var r in styles) nextFmt.Styles.Add(((int)r[0], (int)r[1], (int)r[2], Convert.ToSingle(r[3])));
+                _runs[nid] = nextFmt;
+                foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
+            }
+            EditNote?.Invoke(w.Record.Id, nid, text, colors, styles);
         };
         f.RenameRequested += (w, title) =>
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
-            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (title, cur.content, cur.missing, cur.readOnly, cur.useCustomBg, cur.color, cur.bgStyle, cur.customBgB64, cur.customBgOp);
+            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (title, cur.content, cur.missing, cur.locked, cur.readOnly, cur.useCustomBg, cur.color, cur.bgStyle, cur.customBgB64, cur.customBgOp);
             foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             RenameNote?.Invoke(nid, title);
         };
+        f.UnlockRequested += (w, pw, mins) =>
+        {
+            if (!string.IsNullOrEmpty(w.Record.NoteId)) UnlockRequested?.Invoke(w.Record.Id, w.Record.NoteId, pw, mins);
+        };
+        f.Relocked += w => WidgetRelocked?.Invoke(w.Record.Id);
         f.CustomizationChanged += w => { Save(); Apply(w); };
         f.LayoutChangedByUser += _ => { _saveTimer.Stop(); _saveTimer.Start(); };
         _forms[rec.Id] = f;
@@ -3603,7 +5251,7 @@ internal sealed class NoteWidgetManager
                     th = _theme.WithOverrides(f.Record);
                     if (!n.missing) th = th.WithTint(n.color);
                 }
-                f.SetData(th, n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
+                f.SetData(th, n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null, n.locked);
             }
             else
             {
@@ -3665,6 +5313,7 @@ internal sealed class NoteWidgetManager
                 var id = n.TryGetProperty("id", out var i) ? i.GetString() ?? "" : "";
                 if (string.IsNullOrEmpty(id)) continue;
                 bool missing = n.TryGetProperty("missing", out var m) && m.ValueKind == JsonValueKind.True;
+                bool locked = n.TryGetProperty("locked", out var lk) && lk.ValueKind == JsonValueKind.True;
                 bool readOnly = n.TryGetProperty("readOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
                 bool useCustomBg = n.TryGetProperty("useCustomBg", out var ucb) && ucb.ValueKind == JsonValueKind.True;
                 string color = n.TryGetProperty("color", out var col) && col.ValueKind == JsonValueKind.String ? col.GetString() ?? "" : "";
@@ -3672,7 +5321,7 @@ internal sealed class NoteWidgetManager
                 string customBgB64 = n.TryGetProperty("customBgBase64", out var ncb) && ncb.ValueKind == JsonValueKind.String ? ncb.GetString() ?? "" : "";
                 double? customBgOp = (n.TryGetProperty("customBgOpacity", out var nco) && nco.ValueKind == JsonValueKind.Number && nco.TryGetDouble(out var ncop)) ? ncop : null;
                 _notes[id] = (n.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
-                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg, color, bgStyle, customBgB64, customBgOp);
+                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, locked, readOnly, useCustomBg, color, bgStyle, customBgB64, customBgOp);
                 var fmt = new WidgetNoteFormat();
                 if (n.TryGetProperty("runs", out var ra) && ra.ValueKind == JsonValueKind.Array)
                 {
@@ -3718,6 +5367,91 @@ internal sealed class NoteWidgetManager
             }
         }
         foreach (var f in _forms.Values) Apply(f);
+    }
+
+    private static WidgetNoteFormat ParseUnlockFormat(JsonElement payload)
+    {
+        var fmt = new WidgetNoteFormat();
+        if (payload.TryGetProperty("runs", out var ra) && ra.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var r in ra.EnumerateArray())
+            {
+                if (r.ValueKind != JsonValueKind.Array || r.GetArrayLength() < 3) continue;
+                try { fmt.Colors.Add((r[0].GetInt32(), r[1].GetInt32(), r[2].GetString() ?? "")); } catch { }
+            }
+        }
+        if (payload.TryGetProperty("styles", out var sa) && sa.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var r in sa.EnumerateArray())
+            {
+                if (r.ValueKind != JsonValueKind.Array || r.GetArrayLength() < 4) continue;
+                try { fmt.Styles.Add((r[0].GetInt32(), r[1].GetInt32(), r[2].GetInt32(), (float)r[3].GetDouble())); } catch { }
+            }
+        }
+        if (payload.TryGetProperty("fontFamilies", out var fa) && fa.ValueKind == JsonValueKind.Array)
+            fmt.Families = fa.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString() ?? "").Where(s => s.Length > 0).ToArray();
+        if (payload.TryGetProperty("fontScale", out var fsc) && fsc.TryGetDouble(out var sc)) fmt.Scale = (float)Math.Clamp(sc, 0.5, 3.0);
+        return fmt;
+    }
+
+    public void ApplyUnlockResult(JsonElement payload)
+    {
+        try
+        {
+            var wid = payload.TryGetProperty("widgetId", out var wi) ? wi.GetString() ?? "" : "";
+            if (string.IsNullOrEmpty(wid) || !_forms.TryGetValue(wid, out var form)) return;
+            bool ok = payload.TryGetProperty("ok", out var okp) && okp.ValueKind == JsonValueKind.True;
+            if (!ok)
+            {
+                form.HandleUnlockResult(false, null, null, true, 0, null);
+                return;
+            }
+            var title = payload.TryGetProperty("title", out var tp) ? tp.GetString() ?? "" : "";
+            var content = payload.TryGetProperty("content", out var cp) ? cp.GetString() ?? "" : "";
+            bool readOnly = payload.TryGetProperty("readOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
+            int mins = payload.TryGetProperty("minutes", out var mp) && mp.TryGetInt32(out var mv) ? mv : 5;
+            bool unlimited = (payload.TryGetProperty("unlimited", out var up) && up.ValueKind == JsonValueKind.True) || mins <= 0;
+            long expMs = payload.TryGetProperty("expiresAtMs", out var ep) && ep.TryGetInt64(out var ev) ? ev : 0;
+            form.HandleUnlockResult(true, title, content, readOnly, mins, ParseUnlockFormat(payload), unlimited, expMs);
+        }
+        catch { }
+    }
+
+    public void ApplyAppUnlockSync(JsonElement payload)
+    {
+        try
+        {
+            var nid = payload.TryGetProperty("noteId", out var np) ? np.GetString() ?? "" : "";
+            if (string.IsNullOrEmpty(nid)) return;
+            var title = payload.TryGetProperty("title", out var tp) ? tp.GetString() ?? "" : "";
+            var content = payload.TryGetProperty("content", out var cp) ? cp.GetString() ?? "" : "";
+            bool readOnly = payload.TryGetProperty("readOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
+            int mins = payload.TryGetProperty("minutes", out var mp) && mp.TryGetInt32(out var mv) ? mv : 0;
+            bool unlimited = (payload.TryGetProperty("unlimited", out var up) && up.ValueKind == JsonValueKind.True) || mins <= 0;
+            long expMs = payload.TryGetProperty("expiresAtMs", out var ep) && ep.TryGetInt64(out var ev) ? ev : 0;
+            var fmt = ParseUnlockFormat(payload);
+            foreach (var form in _forms.Values)
+            {
+                if (string.Equals(form.Record.NoteId, nid, StringComparison.Ordinal))
+                    form.HandleAppUnlockSync(title, content, readOnly, mins, fmt, unlimited, expMs);
+            }
+        }
+        catch { }
+    }
+
+    public void ApplyAppRelockSync(JsonElement payload)
+    {
+        try
+        {
+            var nid = payload.TryGetProperty("noteId", out var np) ? np.GetString() ?? "" : "";
+            if (string.IsNullOrEmpty(nid)) return;
+            foreach (var form in _forms.Values)
+            {
+                if (string.Equals(form.Record.NoteId, nid, StringComparison.Ordinal))
+                    form.BeginPixelBlurRelock(notifyApp: false);
+            }
+        }
+        catch { }
     }
 
     public void CloseAll()

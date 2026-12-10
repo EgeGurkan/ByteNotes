@@ -64,4 +64,13 @@
             android:text="@string/widget_tap_to_pick"
             android:visibility="gone" />
     </LinearLayout>
+
+    <ImageView
+        android:id="@+id/widget_lock_icon"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center"
+        android:contentDescription="@null"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
 </FrameLayout>

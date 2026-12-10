@@ -228,34 +228,56 @@
 
   async function parseFiles(files, serviceHint) {
     const imported = [];
+    const pushTagged = (items, fallbackTag) => {
+      for (const it of items || []) {
+        if (!it) continue;
+        const tag = it.tag || it.folder || fallbackTag || 'Imported';
+        it.tag = tag;
+        if (!Array.isArray(it.tags) || !it.tags.length) it.tags = [tag];
+        imported.push(it);
+      }
+    };
     for (const file of Array.from(files || [])) {
       const name = file.name || 'note.txt';
       const lower = name.toLowerCase();
       try {
         if (lower.endsWith('.jex')) {
           const buf = await file.arrayBuffer();
-          imported.push(...parseJoplinJexBuffer(buf));
+          pushTagged(parseJoplinJexBuffer(buf), 'Joplin');
           continue;
         }
         const text = await file.text();
-        if (serviceHint === 'google_keep' || (lower.endsWith('.json') && text.includes('textContent'))) {
-          imported.push(...parseGoogleKeep(name, text));
+        if (serviceHint === 'google_keep' || (lower.endsWith('.json') && (text.includes('textContent') || text.includes('listContent')))) {
+          pushTagged(parseGoogleKeep(name, text), 'Google Keep');
         } else if (serviceHint === 'evernote' || lower.endsWith('.enex')) {
-          imported.push(...parseEvernoteEnex(name, text));
+          pushTagged(parseEvernoteEnex(name, text), 'Evernote');
         } else if (serviceHint === 'onenote' || lower.endsWith('.mht')) {
-          imported.push(...parseOneNote(name, text));
+          pushTagged(parseOneNote(name, text), 'OneNote');
         } else if (serviceHint === 'notion' || lower.endsWith('.csv') || /\s+[0-9a-fA-F]{32}\.[^.]+$/.test(name)) {
-          imported.push(...parseNotion(name, text));
-        } else if (serviceHint === 'obsidian') {
-          imported.push(...parseObsidian(name, text));
-        } else if (serviceHint === 'joplin') {
-          imported.push(parseJoplinMd(name, text));
+          pushTagged(parseNotion(name, text), 'Notion');
+        } else if (serviceHint === 'joplin' || (lower.endsWith('.md') && /^id:\s*[0-9a-f]{32}$/im.test(text))) {
+          pushTagged([parseJoplinMd(name, text)], 'Joplin');
+        } else if (serviceHint === 'obsidian' || lower.endsWith('.md')) {
+          pushTagged(parseObsidian(name, text), 'Obsidian');
         } else if (serviceHint === 'apple_notes' || lower.endsWith('.rtf')) {
-          imported.push(...parseAppleNotes(name, text));
+          pushTagged(parseAppleNotes(name, text), 'Apple Notes');
         } else if (lower.endsWith('.html') || lower.endsWith('.htm')) {
-          imported.push(...parseAppleNotes(name, text));
+          if (/onenote|urn:schemas-microsoft-com:office:office/i.test(text)) {
+            pushTagged(parseOneNote(name, text), 'OneNote');
+          } else if (/keep\.google\.com|class=["'][^"']*\bnote\b[^"']*["'][\s\S]*?class=["'][^"']*\bcontent\b/i.test(text)) {
+            pushTagged(parseGoogleKeep(name, text), 'Google Keep');
+          } else if (/class=["'][^"']*\bpage-title\b/i.test(text)) {
+            pushTagged(parseNotion(name, text), 'Notion');
+          } else {
+            pushTagged(parseAppleNotes(name, text), 'Apple Notes');
+          }
+        } else if (lower.endsWith('.json')) {
+          pushTagged([{ title: baseTitle(name), content: text.trim(), folder: 'JSON', tag: 'JSON' }], 'JSON');
+        } else if (lower.endsWith('.txt')) {
+          pushTagged([{ title: baseTitle(name), content: text.trim(), folder: 'Text', tag: 'Text' }], 'Text');
         } else {
-          imported.push(...parseObsidian(name, text));
+          const extTag = (lower.match(/\.([a-z0-9]+)$/) ? lower.match(/\.([a-z0-9]+)$/)[1].toUpperCase() : 'Imported');
+          pushTagged([{ title: baseTitle(name), content: text.trim(), folder: extTag, tag: extTag }], extTag);
         }
       } catch (err) {
         console.warn('Import parse error for ' + name + ':', err);

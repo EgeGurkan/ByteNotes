@@ -48,7 +48,7 @@
   const WEB_COOKIE_DISMISSED_KEY = 'bytenotes_web_cookie_dismissed';
 
   let searchQuery = '', editSyncTimer = null, localFileSaveTimer = null, periodicSyncTimer = null, popupTimer = null;
-  let settingsTab = 'appearance', styleScope = 'global', customBgTargetScope = 'global', customBgTargetNoteId = null, noteBgPickerNoteId = null, pendingImportService = '', isSyncing = false, recordingHotkey = false;
+  let settingsTab = 'appearance', styleScope = 'global', customBgTargetScope = 'global', customBgTargetNoteId = null, noteBgPickerNoteId = null, pendingImportService = '', pendingOnboardingLocalImport = false, isSyncing = false, recordingHotkey = false;
   let dragPayload = null; // { kind: 'note'|'group', id: string }
   let touchDragActive = false; // long-press drag of a sidebar note/group on touch screens
   let suppressContextMenuUntil = 0;
@@ -163,7 +163,10 @@
         canFormat: () => {
           const n = global.BN_STORAGE.getActiveNote();
           if (!n || n.protectEdit || global.BN_EDITOR.isCodeMode()) return false;
-          if (isNoteLocked(n) && (!NL() || !NL().getPlain(n))) return false;
+          if (isNoteLocked(n)) {
+            if ($('noteLockGate')) return false;
+            if (!NL() || (!NL().getPlain(n) && !NL().hasSession(n.id))) return false;
+          }
           return true;
         },
         getPasteMode: () => global.BN_STORAGE.getState().settings.pasteFormatMode || 'ask',
@@ -255,6 +258,23 @@
         openPicker: openWidgetNotePicker,
         editNote: applyWidgetEdit,
         renameNote: applyWidgetRename,
+        unlockForWidget: unlockNoteForWidget,
+        relockWidget: (wid) => {
+          const ws = widgetUnlockSessions.get(String(wid));
+          widgetUnlockSessions.delete(String(wid));
+          if (ws && ws.noteId && NL() && NL().hasSession(ws.noteId)) {
+            playPixelBlurRelockAnimation(ws.noteId);
+          }
+        },
+        onWidgetsSynced: (ids) => {
+          if (!Array.isArray(ids) || !NL()) return;
+          ids.forEach((id) => {
+            const n = global.BN_STORAGE.getNoteById(id);
+            if (n && !n.deleted && isNoteLocked(n) && NL().hasSession(id)) {
+              syncUnlockedNoteToWidgets(id);
+            }
+          });
+        },
         // Widget menu "New Note": a new empty note, opened in the app and shown by that widget
         newNote: () => {
           createAndOpenNewNote();
@@ -387,14 +407,22 @@
       hintEditProtected();
     }, true));
     document.addEventListener('keydown', (e) => {
-      if (!inProtectedEditor(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       const tg = e.target;
+      if (tg && (tg.id === 'noteContentInput' || tg.id === 'noteTitleInput' || (tg.closest && tg.closest('#richEditor')))) {
+        const actN = global.BN_STORAGE.getActiveNote();
+        if (actN && isNoteLocked(actN) && NL() && NL().hasSession(actN.id) && (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) {
+          markLockNoteTyping(actN.id);
+        }
+      }
+      if (!inProtectedEditor(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (!(tg.id === 'noteContentInput' || tg.id === 'noteTitleInput' || (tg.closest && tg.closest('#richEditor')))) return;
       if (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete') hintEditProtected();
     }, true);
 
     $('noteTitleInput').addEventListener('input', (e) => {
       lastUserTypeAt = Date.now();
+      const actLock = global.BN_STORAGE.getActiveNote();
+      if (actLock && isNoteLocked(actLock)) markLockNoteTyping(actLock.id);
       if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
       let n = editorTargetNote(null);
       if (!n) {
@@ -422,17 +450,50 @@
     });
 
     // Multi-file service importer
+    const finishOnboardingLocal = () => {
+      const st = global.BN_STORAGE.getState();
+      st.mode = 'local';
+      st.onboarded = true;
+      global.BN_STORAGE.persist(true);
+      updateSyncStatusUI();
+      closeModal('onboardingModal');
+    };
     $('importFileInput').addEventListener('change', async (e) => {
-      const files = e.target.files; if (!files || !files.length) return;
+      const files = e.target.files;
+      const fromObLocal = pendingOnboardingLocalImport;
+      pendingOnboardingLocalImport = false;
+      if (!files || !files.length) {
+        if (fromObLocal) finishOnboardingLocal();
+        return;
+      }
       const parsed = await global.BN_PARSERS.parseFiles(files, pendingImportService);
       let count = 0;
       parsed.forEach((item) => {
-        global.BN_STORAGE.createNote({ title: item.title, content: item.content, folder: item.folder || 'Imported', createdAt: item.createdAt, updatedAt: item.updatedAt, select: count === 0 });
+        const tagList = Array.isArray(item.tags) && item.tags.length
+          ? item.tags.slice()
+          : [item.tag || item.folder || 'Imported'];
+        global.BN_STORAGE.createNote({
+          title: item.title,
+          content: item.content,
+          folder: item.folder || 'Imported',
+          tags: tagList,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+          select: count === 0
+        });
         count++;
       });
-      e.target.value = ''; renderSidebar(); loadActiveNoteIntoEditor(true);
+      e.target.value = '';
+      if (fromObLocal) finishOnboardingLocal();
+      renderSidebar();
+      loadActiveNoteIntoEditor(true);
       showMiniPopup(t('appName'), t('obImportedCount', { count }), 'info');
       const statusEl = document.getElementById('obImportStatus'); if (statusEl) statusEl.textContent = t('obImportedCount', { count });
+    });
+    $('importFileInput').addEventListener('cancel', () => {
+      if (!pendingOnboardingLocalImport) return;
+      pendingOnboardingLocalImport = false;
+      finishOnboardingLocal();
     });
 
     // Single-note file import (supports plain text, scripts, Word & Excel)
@@ -598,12 +659,16 @@
     global.BN_BRIDGE.onHostEvent('zoomChanged', (p) => { if (p && typeof p.percent === 'number') showZoomHud(p.percent); });
     global.BN_BRIDGE.onHostEvent('traySyncNow', () => runFullSync(true));
     global.BN_BRIDGE.onHostEvent('trayOpenSettings', () => openSettingsModal('appearance'));
+    global.BN_BRIDGE.onHostEvent('appMinimized', () => relockUntilClosedNotes());
     // Real app exit (Desktop): flush pending unsaved edits to Google Drive before the host deletes the volatile sync cache
     global.BN_BRIDGE.onHostEvent('appExitFlush', async () => {
       try {
         const st = global.BN_STORAGE.getState();
         const hadPending = !!editSyncTimer;
         if (editSyncTimer) { clearTimeout(editSyncTimer); editSyncTimer = null; }
+        if (lockShownNoteId && NL() && NL().hasSession(lockShownNoteId)) {
+          try { await sealLockedNow(lockShownNoteId); } catch (_) {}
+        }
         try { flushLocalFileSave(); } catch (_) {}
         global.BN_STORAGE.persist(true);
         if (hadPending && st.mode === 'sync' && st.google && st.google.accessToken) {
@@ -1656,8 +1721,12 @@
     }
     const touchPrimaryList = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
       !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
+    const unlockedNow = !!(locked && NL() && NL().hasSession(note.id));
+    const lockMarkHtml = !locked ? '' : (unlockedNow
+      ? `<button type="button" class="note-lock-mark unlocked" data-relock-note="${note.id}" title="${escB(t('lockRelockNow'))}" aria-label="${escB(t('lockRelockNow'))}">🔓</button>`
+      : '<span class="note-lock-mark" aria-hidden="true">🔒</span>');
     return `<div class="note-item ${active ? 'active' : ''}" draggable="${!touchPrimaryList}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
-      `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span>${locked ? '<span class="note-lock-mark" aria-hidden="true">🔒</span>' : ''}</span>` +
+      `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span>${lockMarkHtml}</span>` +
       `${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` +
       `${snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : ''}</div>`;
   }
@@ -1863,7 +1932,14 @@
     // Note items: select, context menu, drag & drop reordering
     listEl.querySelectorAll('[data-note-id]').forEach((item) => {
       const nid = item.getAttribute('data-note-id');
-      item.addEventListener('click', () => handleSelectNote(nid));
+      item.addEventListener('click', (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('[data-relock-note]')) {
+          ev.stopPropagation();
+          playPixelBlurRelockAnimation(nid);
+          return;
+        }
+        handleSelectNote(nid);
+      });
       item.addEventListener('contextmenu', (ev) => {
         if (touchDragActive || Date.now() < suppressContextMenuUntil) { ev.preventDefault(); return; }
         openNoteContextMenu(ev, nid);
@@ -2482,6 +2558,9 @@
   // Ctrl+S: notes save by themselves; on an opened file it writes the file now and ends the editing session
   async function handleSaveShortcut() {
     const note = global.BN_STORAGE.getActiveNote();
+    if (note && isNoteLocked(note) && NL() && NL().hasSession(note.id)) {
+      try { await sealLockedNow(note.id); } catch (_) {}
+    }
     global.BN_STORAGE.persist(true);
     if (note && note.archiveReleased && global.BN_BRIDGE.isDesktop) {
       showMiniPopup(t('appName'), t('archiveReopenHint'), 'info');
@@ -2501,13 +2580,28 @@
   // ------------------------------------------------------------------------
   const NL = () => global.BN_NOTELOCK;
   let lockShownNoteId = null, lockSealTimer = null, lockSealNoteId = null;
+  const lockSealInFlight = new Set(), lockSealAgain = new Set(), recentSelfSealed = new Map();
+  const lockAutoRelockTimers = new Map(); // noteId -> { expiresAt, timerId, tickId, waitingTyping }
+  const lockNoteLastTypeAt = new Map(); // noteId -> timestamp of last active typing
+  const widgetUnlockSessions = new Map(); // widgetId -> { noteId, creds, plain, expiresAt }
+  const LOCK_TYPING_IDLE_MS = 4000;
+  function markLockNoteTyping(noteId) {
+    if (!noteId) return;
+    lockNoteLastTypeAt.set(noteId, Date.now());
+  }
+  function isActivelyTypingLockedNote(noteId) {
+    const active = global.BN_STORAGE.getActiveNote();
+    if (!active || active.id !== noteId || $('noteLockGate')) return false;
+    const last = lockNoteLastTypeAt.get(noteId) || 0;
+    return (Date.now() - last) < LOCK_TYPING_IDLE_MS;
+  }
   // Memory only: cleared when the window/app/tab is closed or reloaded
   const lockUnlockCount = new Map(), lockKeepSession = new Set();
   function isNoteLocked(note) { return !!(NL() && NL().isLocked(note)); }
   function plainView(note) {
     if (!isNoteLocked(note)) return note;
     const p = NL().getPlain(note);
-    return p ? Object.assign({}, note, { content: p.c, richHtml: p.h, richFor: p.f }) : null;
+    return p ? Object.assign({}, note, { content: p.c, richHtml: p.h, richFor: p.f || (p.h && global.BN_RICH ? global.BN_RICH.fingerprint(p.c) : '') }) : null;
   }
   function requirePlain(note) {
     const p = plainView(note);
@@ -2521,13 +2615,27 @@
   async function sealLockedNow(noteId) {
     if (lockSealTimer && lockSealNoteId === noteId) { clearTimeout(lockSealTimer); lockSealTimer = null; }
     if (!NL() || !NL().hasSession(noteId)) return;
-    const env = await NL().seal(noteId);
-    const note = global.BN_STORAGE.getNoteById(noteId);
-    // The password may have been removed meanwhile: never turn a plain note back into ciphertext
-    if (!env || !note || !isNoteLocked(note)) return;
-    global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' }, { ignoreProtect: true });
-    NL().markSealed(noteId, env);
-    scheduleEditSync();
+    if (lockSealInFlight.has(noteId)) { lockSealAgain.add(noteId); return; }
+    lockSealInFlight.add(noteId);
+    try {
+      while (NL() && NL().hasSession(noteId)) {
+        lockSealAgain.delete(noteId);
+        const startGen = NL().getGen ? NL().getGen(noteId) : 0;
+        const env = await NL().seal(noteId);
+        const note = global.BN_STORAGE.getNoteById(noteId);
+        // The password may have been removed meanwhile: never turn a plain note back into ciphertext
+        if (!env || !note || !isNoteLocked(note)) break;
+        const curGen = NL().getGen ? NL().getGen(noteId) : 0;
+        if (curGen !== startGen) { lockSealAgain.add(noteId); continue; }
+        NL().markSealed(noteId, env);
+        recentSelfSealed.set(noteId, Date.now());
+        global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' }, { ignoreProtect: true });
+        scheduleEditSync();
+        if (!lockSealAgain.has(noteId)) break;
+      }
+    } finally {
+      lockSealInFlight.delete(noteId);
+    }
   }
   function scheduleLockedSeal(noteId) {
     if (lockSealTimer && lockSealNoteId !== noteId) { const prev = lockSealNoteId; clearTimeout(lockSealTimer); lockSealTimer = null; sealLockedNow(prev); }
@@ -2535,14 +2643,179 @@
     if (lockSealTimer) clearTimeout(lockSealTimer);
     lockSealTimer = setTimeout(() => { lockSealTimer = null; sealLockedNow(noteId); }, 400);
   }
-  // Leaving an unlocked note: write pending text, then forget its key (it asks again next time)
+  function clearAutoRelockTimer(noteId) {
+    const rec = lockAutoRelockTimers.get(noteId);
+    if (rec) {
+      if (rec.timerId) clearTimeout(rec.timerId);
+      if (rec.tickId) clearInterval(rec.tickId);
+      lockAutoRelockTimers.delete(noteId);
+    }
+    const pill = $('lockTimerPill');
+    if (pill) pill.remove();
+  }
+  function renderLockCountdownPill(noteId) {
+    const old = $('lockTimerPill');
+    if (old) old.remove();
+    const active = global.BN_STORAGE.getActiveNote();
+    if (!active || active.id !== noteId || !isNoteLocked(active) || !NL() || !NL().hasSession(noteId)) return;
+    const rec = lockAutoRelockTimers.get(noteId);
+    if (!rec) return;
+    const tagBar = $('noteTagBar');
+    if (!tagBar) return;
+    const pill = document.createElement('button');
+    pill.id = 'lockTimerPill';
+    pill.type = 'button';
+    pill.className = 'lock-timer-pill';
+    pill.title = t('lockRelockNow');
+    const remSec = Math.max(0, Math.ceil((rec.expiresAt - Date.now()) / 1000));
+    const m = Math.floor(remSec / 60), s = remSec % 60;
+    pill.textContent = `🔓 ${m}:${String(s).padStart(2, '0')}`;
+    if (remSec === 0 || rec.waitingTyping) pill.classList.add('expired');
+    pill.addEventListener('click', () => playPixelBlurRelockAnimation(noteId));
+    tagBar.appendChild(pill);
+  }
+  function startAutoRelockTimer(noteId, minutes, customExpiresAtMs) {
+    clearAutoRelockTimer(noteId);
+    const mins = Math.max(0, Number(minutes) || 0);
+    if (!mins && !(customExpiresAtMs > Date.now())) return;
+    const expiresAt = (customExpiresAtMs && customExpiresAtMs > Date.now()) ? customExpiresAtMs : (Date.now() + mins * 60000);
+    const checkExpiry = () => {
+      const rec = lockAutoRelockTimers.get(noteId);
+      if (!rec) return;
+      const now = Date.now();
+      const pill = $('lockTimerPill');
+      const active = global.BN_STORAGE.getActiveNote();
+      const isShowing = !!(active && active.id === noteId && pill);
+      if (now < rec.expiresAt) {
+        if (isShowing) {
+          const remSec = Math.max(0, Math.ceil((rec.expiresAt - now) / 1000));
+          pill.textContent = `🔓 ${Math.floor(remSec / 60)}:${String(remSec % 60).padStart(2, '0')}`;
+          pill.classList.remove('expired');
+        }
+        return;
+      }
+      if (isActivelyTypingLockedNote(noteId)) {
+        rec.waitingTyping = true;
+        if (isShowing) {
+          pill.textContent = '🔓 0:00';
+          pill.classList.add('expired');
+        }
+        return;
+      }
+      playPixelBlurRelockAnimation(noteId);
+    };
+    const delayMs = Math.max(250, expiresAt - Date.now());
+    const timerId = setTimeout(checkExpiry, delayMs);
+    const tickId = setInterval(checkExpiry, 1000);
+    lockAutoRelockTimers.set(noteId, { expiresAt, timerId, tickId, waitingTyping: false });
+  }
+  function buildWidgetPlainUnlockPayload(note, plain, minutes, expiresAtMs) {
+    const full = String((plain && plain.c) || '');
+    let runs = [], styles = [];
+    if (global.BN_RICH && plain && plain.h) {
+      try { runs = global.BN_RICH.colorRuns(plain.h, full); } catch (_) { runs = []; }
+      try { styles = global.BN_RICH.styleRuns ? global.BN_RICH.styleRuns(plain.h, full) : []; } catch (_) { styles = []; }
+    }
+    const g = (global.BN_STORAGE.getState().settings || {}).globalStyle || {};
+    const eff = global.BN_STORAGE.getEffectiveStyle ? global.BN_STORAGE.getEffectiveStyle(note) : {};
+    const families = String(eff.fontFamily || '').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+    const baseSize = Number(g.fontSize) || 15;
+    const fontScale = note.fontSize ? Math.min(3, Math.max(0.5, Number(note.fontSize) / baseSize)) : 1;
+    const mins = Math.max(0, Math.min(240, Math.round(Number(minutes) || 0)));
+    return {
+      noteId: note.id,
+      minutes: mins,
+      unlimited: mins === 0,
+      expiresAtMs: mins > 0 ? (expiresAtMs || (Date.now() + mins * 60000)) : 0,
+      title: note.title || '',
+      content: full,
+      readOnly: !!note.protectEdit,
+      runs,
+      styles,
+      fontFamilies: families,
+      fontScale: Math.round(fontScale * 1000) / 1000
+    };
+  }
+  function syncUnlockedNoteToWidgets(noteId, minutes) {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.widgetSyncUnlock) return;
+    const note = global.BN_STORAGE.getNoteById(noteId);
+    if (!note || note.deleted || !isNoteLocked(note) || !NL()) return;
+    const plain = NL().getPlain(note) || (NL().getSessionPlain ? NL().getSessionPlain(noteId) : null);
+    if (!plain) return;
+    const rec = lockAutoRelockTimers.get(noteId);
+    const mins = minutes !== undefined ? Math.max(0, Number(minutes) || 0) : (rec ? Math.max(1, Math.ceil((rec.expiresAt - Date.now()) / 60000)) : 0);
+    const expiresAtMs = mins > 0 ? (rec ? rec.expiresAt : (Date.now() + mins * 60000)) : 0;
+    const payload = buildWidgetPlainUnlockPayload(note, plain, mins, expiresAtMs);
+    global.BN_BRIDGE.widgetSyncUnlock(payload).catch(() => {});
+  }
+  function syncRelockNoteToWidgets(noteId) {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isDesktop || !global.BN_BRIDGE.widgetSyncRelock) return;
+    for (const [wid, s] of widgetUnlockSessions.entries()) {
+      if (s && s.noteId === noteId) widgetUnlockSessions.delete(wid);
+    }
+    global.BN_BRIDGE.widgetSyncRelock(noteId).catch(() => {});
+  }
+  async function playPixelBlurRelockAnimation(noteId) {
+    clearAutoRelockTimer(noteId);
+    lockKeepSession.delete(noteId);
+    syncRelockNoteToWidgets(noteId);
+    const active = global.BN_STORAGE.getActiveNote();
+    const isVisible = !!(active && active.id === noteId && !$('noteLockGate'));
+    if (lockSealTimer && lockSealNoteId === noteId) { clearTimeout(lockSealTimer); lockSealTimer = null; }
+    try { await sealLockedNow(noteId); } catch (_) {}
+    if (!isVisible) {
+      if (NL()) NL().forget(noteId);
+      if (lockShownNoteId === noteId) lockShownNoteId = null;
+      renderSidebar();
+      return;
+    }
+    const pane = $('canvasPane');
+    if (pane && !document.body.classList.contains('anim-off')) {
+      const ov = document.createElement('div');
+      ov.className = 'bn-pixel-lock-overlay';
+      ov.innerHTML = '<div class="bn-big-lock"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path><circle cx="12" cy="15.5" r="1.3" fill="currentColor"></circle></svg></div>';
+      pane.appendChild(ov);
+      document.body.classList.add('bn-pixel-locking');
+      requestAnimationFrame(() => ov.classList.add('locking'));
+      await new Promise((r) => setTimeout(r, 1300));
+      ov.remove();
+      document.body.classList.remove('bn-pixel-locking');
+    }
+    if (NL()) NL().forget(noteId);
+    if (lockShownNoteId === noteId) lockShownNoteId = null;
+    renderSidebar();
+    const cur = global.BN_STORAGE.getActiveNote();
+    if (cur && cur.id === noteId) loadActiveNoteIntoEditor(false);
+  }
+  // Leaving an unlocked note: keep timed & "Until Closed" notes unlocked; only seal pending edits
   function relockNote(noteId) {
     if (!noteId || !NL() || !NL().hasSession(noteId)) return;
-    if (lockKeepSession.has(noteId)) { sealLockedNow(noteId); return; } // "don't ask again this session"
+    if (lockKeepSession.has(noteId) || lockAutoRelockTimers.has(noteId)) { sealLockedNow(noteId); return; }
+    clearAutoRelockTimer(noteId);
+    syncRelockNoteToWidgets(noteId);
     if (lockSealTimer && lockSealNoteId === noteId) {
       clearTimeout(lockSealTimer); lockSealTimer = null;
       sealLockedNow(noteId).finally(() => NL().forget(noteId));
     } else NL().forget(noteId);
+  }
+  // App minimized or hidden: relock all "Until Closed" (lockKeepSession) notes in both app and desktop widgets
+  function relockUntilClosedNotes() {
+    if (!NL() || !lockKeepSession.size) return;
+    const ids = Array.from(lockKeepSession);
+    ids.forEach((id) => {
+      lockKeepSession.delete(id);
+      syncRelockNoteToWidgets(id);
+      if (lockSealTimer && lockSealNoteId === id) { clearTimeout(lockSealTimer); lockSealTimer = null; }
+      const finish = () => {
+        if (NL()) NL().forget(id);
+        if (lockShownNoteId === id) lockShownNoteId = null;
+        renderSidebar();
+        const cur = global.BN_STORAGE.getActiveNote();
+        if (cur && cur.id === id) loadActiveNoteIntoEditor(false);
+      };
+      if (NL().hasSession(id)) sealLockedNow(id).finally(finish);
+      else finish();
+    });
   }
   const PW_EYE_OFF_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"></path><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
   const PW_EYE_ON_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
@@ -2561,7 +2834,7 @@
       `<div class="lock-gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path><circle cx="12" cy="15.5" r="1.2" fill="currentColor"></circle></svg></div>` +
       `<div class="lock-gate-title">${esc(t('lockedTitle'))}</div><div class="lock-gate-desc">${esc(t('lockedDesc'))}</div>` +
       `<div class="lock-gate-row"><div class="pw-input-wrap"><input id="lockGateInput" class="bn-input" type="password" autocomplete="current-password" placeholder="${esc(t('lockPw'))}" /><button type="button" class="pw-eye-btn" id="lockGateEye" aria-label="Show password" aria-pressed="false">${PW_EYE_OFF_SVG}</button></div><button type="submit" class="bn-btn primary" id="lockGateBtn">${esc(t('lockOpenBtn'))}</button></div>` +
-      ((lockUnlockCount.get(note.id) || 0) >= 1 ? `<label class="bn-check-row lock-gate-keep"><input type="checkbox" id="lockGateKeep" /> <span>${esc(t('lockKeepSession'))}</span></label>` : '') +
+      `<div class="lock-gate-dur-row"><label for="lockGateDuration">${esc(t('lockDurationLabel'))}</label><select id="lockGateDuration" class="bn-select"><option value="0">${esc(t('lockDurUnlimited'))}</option><option value="1">${esc(t('lockDurMin', { n: 1 }))}</option><option value="5">${esc(t('lockDurMin', { n: 5 }))}</option><option value="15">${esc(t('lockDurMin', { n: 15 }))}</option><option value="30">${esc(t('lockDurMin', { n: 30 }))}</option><option value="60">${esc(t('lockDurMin', { n: 60 }))}</option></select></div>` +
       `<div id="lockGateErr" class="lock-gate-err" aria-live="polite"></div></form>`;
     const anchor = $('editorBodyWrap');
     anchor.parentNode.insertBefore(gate, anchor);
@@ -2591,10 +2864,19 @@
       }
       input.value = '';
       lockUnlockCount.set(note.id, (lockUnlockCount.get(note.id) || 0) + 1);
-      const keep = gate.querySelector('#lockGateKeep');
-      if (keep && keep.checked) lockKeepSession.add(note.id);
+      const durSel = gate.querySelector('#lockGateDuration');
+      const durMin = durSel ? Number(durSel.value) || 0 : 0;
+      if (durMin === 0) {
+        lockKeepSession.add(note.id);
+        clearAutoRelockTimer(note.id);
+      } else {
+        lockKeepSession.delete(note.id);
+        startAutoRelockTimer(note.id, durMin);
+      }
+      renderSidebar();
       const cur = global.BN_STORAGE.getActiveNote();
       if (cur && cur.id === note.id) loadActiveNoteIntoEditor(false);
+      syncUnlockedNoteToWidgets(note.id, durMin);
     });
     setTimeout(() => { if (document.activeElement !== $('noteTitleInput')) input.focus(); }, 60);
   }
@@ -2873,6 +3155,8 @@
       if (fence) continue;
       const lm = TIMELINE_LINE_RE.exec(lines[i]);
       if (!lm) continue;
+      const cmdMatch = /^[ \t]*(\/(?:timeline|zamançizelgesi|zamancizelgesi))/i.exec(lines[i]);
+      const cmd = cmdMatch ? cmdMatch[1] : '/timeline';
       const items = [];
       TIMELINE_ITEM_RE.lastIndex = 0;
       let im;
@@ -2882,9 +3166,146 @@
         if (!start || !end) continue;
         items.push({ label: im[1].trim(), startStr: im[2].trim(), endStr: im[3].trim(), start, end });
       }
-      if (items.length) groups.push(items);
+      if (items.length) groups.push({ lineIdx: i, cmd, items });
     }
     return groups;
+  }
+  function formatTimelineLine(cmd, items) {
+    const prefix = cmd || '/timeline';
+    return prefix + ' ' + items.map((it) => `("${String(it.label || '').replace(/"/g, "'")}" "${it.startStr}" "${it.endStr}")`).join(' ');
+  }
+  function dateToIso(d) {
+    if (!d) return '';
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function isoToDotDate(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+    return m ? `${m[3]}.${m[2]}.${m[1]}` : String(iso || '').trim();
+  }
+  function updateTimelineLineInActiveNote(lineIdx, nextLineOrNull) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note || note.protectEdit) return;
+    const isRich = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
+    if (!isRich && global.BN_EDITOR && typeof global.BN_EDITOR.replaceLineText === 'function') {
+      global.BN_EDITOR.replaceLineText(lineIdx, nextLineOrNull);
+      return;
+    }
+    const pv = plainView(note);
+    if (!pv) return;
+    const lines = String(pv.content || '').replace(/\r/g, '').split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return;
+    if (nextLineOrNull == null) lines.splice(lineIdx, 1);
+    else lines[lineIdx] = nextLineOrNull;
+    const nextContent = lines.join('\n');
+    let nextRichHtml = undefined;
+    if (isRich && global.BN_RICH && global.BN_RICH.element) {
+      // Rebuild rich HTML cleanly when a timeline line changes in rich mode
+      const tmp = document.createElement('div');
+      tmp.innerHTML = global.BN_RICH.sanitize(global.BN_RICH.element.innerHTML);
+      const oldLine = String(pv.content || '').replace(/\r/g, '').split('\n')[lineIdx] || '';
+      if (oldLine) {
+        const w = document.createTreeWalker(tmp, NodeFilter.SHOW_TEXT);
+        let n;
+        while ((n = w.nextNode())) {
+          if (n.nodeValue && n.nodeValue.indexOf(oldLine) >= 0) {
+            n.nodeValue = n.nodeValue.replace(oldLine, nextLineOrNull == null ? '' : nextLineOrNull);
+            break;
+          }
+        }
+      }
+      nextRichHtml = global.BN_RICH.sanitize(tmp.innerHTML);
+      global.BN_RICH.show(nextRichHtml);
+      const ta = $('noteContentInput');
+      if (ta) ta.value = nextContent;
+    }
+    handleContentEdit(nextContent, nextRichHtml);
+  }
+  function deleteTimelineItem(lineIdx, itemIdx) {
+    const note = global.BN_STORAGE.getActiveNote();
+    const pv = note ? plainView(note) : null;
+    if (!pv) return;
+    const groups = parseTimelines(pv.content || '');
+    const g = groups.find((x) => x.lineIdx === lineIdx);
+    if (!g) return;
+    const remaining = g.items.filter((_, idx) => idx !== itemIdx);
+    updateTimelineLineInActiveNote(lineIdx, remaining.length ? formatTimelineLine(g.cmd, remaining) : null);
+  }
+  function openTimelineEditModal(lineIdx) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note || note.protectEdit) return;
+    const pv = plainView(note);
+    if (!pv) return;
+    const groups = parseTimelines(pv.content || '');
+    const g = groups.find((x) => x.lineIdx === lineIdx);
+    if (!g) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    let draft = g.items.map((it) => ({
+      label: it.label,
+      startIso: dateToIso(it.start),
+      endIso: dateToIso(it.end)
+    }));
+    const todayIso = dateToIso(new Date());
+    const nextMonth = new Date(); nextMonth.setMonth(nextMonth.getMonth() + 1);
+    const nextMonthIso = dateToIso(nextMonth);
+
+    const renderModal = () => {
+      const rowsHtml = draft.map((it, idx) =>
+        `<div class="bn-tl-edit-item" data-row="${idx}">` +
+        `<div class="bn-tl-edit-field"><label>${esc(t('tlItemLabel'))}</label><input type="text" class="bn-input tl-ed-label" value="${esc(it.label)}" /></div>` +
+        `<button type="button" class="bn-tl-edit-remove" data-rm="${idx}" title="${esc(t('pillDelete'))}">×</button>` +
+        `<div class="bn-tl-edit-dates">` +
+        `<div class="bn-tl-edit-field"><label>${esc(t('tlStartDate'))}</label><input type="date" class="bn-input tl-ed-start" value="${esc(it.startIso)}" /></div>` +
+        `<div class="bn-tl-edit-field"><label>${esc(t('tlEndDate'))}</label><input type="date" class="bn-input tl-ed-end" value="${esc(it.endIso)}" /></div>` +
+        `</div></div>`
+      ).join('');
+      $('confirmModal').innerHTML =
+        `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t('tlEditTitle'))}</h3><button type="button" class="icon-btn" id="btnTlClose">✕</button></div>` +
+        `<div class="modal-body"><div class="bn-tl-edit-list" id="tlEditList">${rowsHtml}</div>` +
+        `<div style="margin-top:10px;"><button type="button" class="bn-btn sm" id="btnTlAddRow">${esc(t('tlAddRow'))}</button></div></div>` +
+        `<div class="modal-footer" style="justify-content:space-between;"><button type="button" class="bn-btn danger" id="btnTlDeleteAll">${esc(t('tlDeleteAll'))}</button>` +
+        `<div style="display:flex;gap:8px;"><button type="button" class="bn-btn" id="btnTlCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnTlSave">${esc(t('save'))}</button></div></div></div>`;
+
+      const syncFromDom = () => {
+        draft = Array.from(document.querySelectorAll('#tlEditList .bn-tl-edit-item')).map((row) => ({
+          label: (row.querySelector('.tl-ed-label').value || '').trim(),
+          startIso: row.querySelector('.tl-ed-start').value || todayIso,
+          endIso: row.querySelector('.tl-ed-end').value || nextMonthIso
+        }));
+      };
+      $('btnTlClose').addEventListener('click', () => closeModal('confirmModal'));
+      $('btnTlCancel').addEventListener('click', () => closeModal('confirmModal'));
+      $('btnTlDeleteAll').addEventListener('click', () => {
+        closeModal('confirmModal');
+        updateTimelineLineInActiveNote(lineIdx, null);
+      });
+      $('btnTlAddRow').addEventListener('click', () => {
+        syncFromDom();
+        draft.push({ label: (global.BN_I18N.getLanguage() === 'tr') ? 'Yeni iş' : 'New task', startIso: todayIso, endIso: nextMonthIso });
+        renderModal();
+      });
+      document.querySelectorAll('#tlEditList [data-rm]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          syncFromDom();
+          draft.splice(Number(btn.getAttribute('data-rm')), 1);
+          if (!draft.length) {
+            closeModal('confirmModal');
+            updateTimelineLineInActiveNote(lineIdx, null);
+          } else renderModal();
+        });
+      });
+      $('btnTlSave').addEventListener('click', () => {
+        syncFromDom();
+        const valid = draft.filter((x) => x.label && x.startIso && x.endIso).map((x) => ({
+          label: x.label,
+          startStr: isoToDotDate(x.startIso),
+          endStr: isoToDotDate(x.endIso)
+        }));
+        closeModal('confirmModal');
+        updateTimelineLineInActiveNote(lineIdx, valid.length ? formatTimelineLine(g.cmd, valid) : null);
+      });
+    };
+    renderModal();
+    openModal('confirmModal');
   }
   function renderNoteTimelines(textOverride) {
     const bar = $('noteTimelinesBar');
@@ -2903,11 +3324,13 @@
     const groups = parseTimelines(text);
     if (!groups.length) { bar.textContent = ''; return; }
     const esc = global.BN_SEARCH.escapeHtml;
+    const delLabel = esc(t('pillDelete') || 'Delete');
+    const editHint = esc(t('tlClickToEdit') || 'Click to edit');
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const DAY_MS = 86400000;
-    bar.innerHTML = groups.map((items) => {
-      const rows = items.map((it) => {
+    bar.innerHTML = groups.map((g) => {
+      const rows = g.items.map((it, idx) => {
         const sMs = it.start.getTime(), eMs = it.end.getTime();
         const span = Math.max(DAY_MS, eMs - sMs);
         const pct = Math.max(0, Math.min(100, ((today - sMs) / span) * 100));
@@ -2940,14 +3363,27 @@
           cls += ' tl-warn';
           redBg = 5;
         }
-        return `<div class="${cls}" style="--tl-color:${color};--tl-red-bg:${redBg}%;">` +
+        return `<div class="${cls}" data-tl-line="${g.lineIdx}" data-tl-item="${idx}" title="${editHint}" style="--tl-color:${color};--tl-red-bg:${redBg}%;">` +
+          `<button type="button" class="pill-del-btn" data-tl-del-line="${g.lineIdx}" data-tl-del-item="${idx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
           `<div class="bn-tl-head"><span class="bn-tl-label">${esc(it.label)}</span><span class="bn-tl-status">${esc(statusText)}</span></div>` +
           `<div class="bn-tl-track-wrap"><div class="bn-tl-track"><div class="bn-tl-fill" style="width:${pct.toFixed(2)}%;"></div><div class="bn-tl-dot" style="left:${pct.toFixed(2)}%;"></div></div></div>` +
           `<div class="bn-tl-dates"><span>${esc(it.startStr)}</span><span>${esc(it.endStr)}</span></div>` +
           `</div>`;
       }).join('');
-      return `<div class="bn-timeline-card">${rows}</div>`;
+      return `<div class="bn-timeline-card" data-tl-card-line="${g.lineIdx}">${rows}</div>`;
     }).join('');
+    bar.querySelectorAll('.pill-del-btn[data-tl-del-line]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        deleteTimelineItem(Number(btn.getAttribute('data-tl-del-line')), Number(btn.getAttribute('data-tl-del-item')));
+      });
+    });
+    bar.querySelectorAll('.bn-tl-row[data-tl-line]').forEach((row) => {
+      row.addEventListener('click', (ev) => {
+        if (ev.target.closest('.pill-del-btn')) return;
+        openTimelineEditModal(Number(row.getAttribute('data-tl-line')));
+      });
+    });
   }
   setInterval(() => { if ($('noteTimelinesBar') && $('noteTimelinesBar').childElementCount > 0) renderNoteTimelines(); }, 60000);
   function handleInlineChip(chip) {
@@ -3163,11 +3599,12 @@
       setLockGate(locked && !plain ? note : null);
       if (locked && plain) {
         lockShownNoteId = note.id;
-        global.BN_EDITOR.loadValue(plain.c, searchQuery, note, { content: plain.c, richHtml: plain.h, richFor: plain.f });
+        const rf = plain.f || (plain.h && global.BN_RICH ? global.BN_RICH.fingerprint(plain.c) : '');
+        global.BN_EDITOR.loadValue(plain.c, searchQuery, note, { content: plain.c, richHtml: plain.h, richFor: rf });
       } else {
         global.BN_EDITOR.loadValue(note && !locked ? (note.content || '') : '', locked ? '' : searchQuery, note);
       }
-      applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); renderAttachmentsBar(); renderRemindersBar(); renderNoteTimelines(); renderNoteGrid();
+      applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); if (locked && plain) renderLockCountdownPill(note.id); renderAttachmentsBar(); renderRemindersBar(); renderNoteTimelines(); renderNoteGrid();
       applyNoteProtectionUi(note);
     };
     if (animate && !document.body.classList.contains('anim-off')) {
@@ -3304,9 +3741,15 @@
         // Desktop: #Local is the fallback and cannot be removed (swap it by adding #GoogleDrive etc.), so no ×
         (svcTag && !(svcTag.provider === 'local' && global.BN_BRIDGE.isDesktop) ? `<button type="button" data-rm-tag="${esc(svcRaw)}" aria-label="Remove">×</button>` : '') + `</span>` +
       (note.fileExt ? `<span class="note-tag-pill origin-pill">${global.BN_SEARCH.escapeHtml(note.fileExt)}</span>` : '') +
+      (note.protectEdit ? `<button type="button" class="note-tag-pill protect-pill" id="protectEditPill" title="${esc(t('noteProtectEditOn'))}">🔏 ${esc(t('badgeProtectEdit'))}</button>` : '') +
+      (note.protectDelete ? `<button type="button" class="note-tag-pill protect-pill protect-delete-pill" id="protectDeletePill" title="${esc(t('noteProtectDeleteOn'))}">🛡️ ${esc(t('badgeProtectDelete'))}</button>` : '') +
       tags.map((tg) => `<span class="note-tag-pill">#${global.BN_SEARCH.escapeHtml(tg)}<button type="button" data-rm-tag="${global.BN_SEARCH.escapeHtml(tg)}" aria-label="Remove">×</button></span>`).join('') +
       `<span class="note-tag-add-wrap"><input id="inlineTagAddInput" class="note-tag-add-input" type="text" placeholder="${global.BN_SEARCH.escapeHtml(t('tagPlaceholder'))}" autocomplete="off" /><div id="tagSuggestMenu" class="tag-suggest-menu"></div></span>`;
 
+    const protPill = bar.querySelector('#protectEditPill');
+    if (protPill) protPill.addEventListener('click', () => showMiniPopup(t('appName'), t('noteProtectEditOn'), 'info'));
+    const protDelPill = bar.querySelector('#protectDeletePill');
+    if (protDelPill) protDelPill.addEventListener('click', () => showMiniPopup(t('appName'), t('noteProtectDeleteOn'), 'info'));
     bar.querySelectorAll('[data-rm-tag]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const rm = btn.getAttribute('data-rm-tag');
@@ -3624,10 +4067,37 @@
     scheduleEditSync();
   }
 
-  // Desktop widget edit -> note content (same save path as typing in the editor)
-  function applyWidgetEdit(noteId, content, runs, styles) {
+  async function unlockNoteForWidget(widgetId, noteId, password, minutes) {
     const note = global.BN_STORAGE.getNoteById(noteId);
-    if (!note || note.deleted || isNoteLocked(note)) return false;
+    if (!note || note.deleted || !isNoteLocked(note) || !NL()) return { ok: false };
+    const res = await NL().verifyAndDecrypt(note, password);
+    if (!res || !res.plain) return { ok: false };
+    const mins = minutes === 0 ? 0 : Math.max(1, Math.min(240, Math.round(Number(minutes) || 5)));
+    const expiresAt = mins > 0 ? (Date.now() + mins * 60000) : 0;
+    widgetUnlockSessions.set(String(widgetId), { noteId, creds: res, plain: res.plain, expiresAt });
+    // Mirror the unlock & exact same duration into the main app (and any sibling widgets)
+    try {
+      await NL().unlock(note, password);
+      lockUnlockCount.set(noteId, (lockUnlockCount.get(noteId) || 0) + 1);
+      if (mins === 0) {
+        lockKeepSession.add(noteId);
+        clearAutoRelockTimer(noteId);
+      } else {
+        lockKeepSession.delete(noteId);
+        startAutoRelockTimer(noteId, mins, expiresAt);
+      }
+      renderSidebar();
+      const cur = global.BN_STORAGE.getActiveNote();
+      if (cur && cur.id === noteId) loadActiveNoteIntoEditor(false);
+      syncUnlockedNoteToWidgets(noteId, mins);
+    } catch (_) {}
+    return Object.assign({ ok: true, widgetId: String(widgetId) }, buildWidgetPlainUnlockPayload(note, res.plain, mins, expiresAt));
+  }
+
+  // Desktop widget edit -> note content (same save path as typing in the editor)
+  function applyWidgetEdit(noteId, content, runs, styles, widgetId) {
+    const note = global.BN_STORAGE.getNoteById(noteId);
+    if (!note || note.deleted) return false;
     // Edit-protected: the widget is read-only; a stray edit puts the note's text back on the widget
     if (note.protectEdit) { if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(true); return false; }
     const hasRuns = (Array.isArray(runs) && runs.length > 0) || (Array.isArray(styles) && styles.length > 0);
@@ -3639,6 +4109,30 @@
       } else {
         nextRichHtml = null;
       }
+    }
+    if (isNoteLocked(note)) {
+      const wSess = widgetId ? widgetUnlockSessions.get(String(widgetId)) : null;
+      const appUnlocked = !!(NL() && NL().hasSession(noteId));
+      if (!appUnlocked && (!wSess || wSess.noteId !== noteId || (wSess.expiresAt > 0 && Date.now() > wSess.expiresAt + 15000))) return false;
+      const nextPlain = { c: content, h: nextRichHtml, f: nextRichFor };
+      if (wSess) wSess.plain = nextPlain;
+      if (appUnlocked) {
+        NL().setPlain(noteId, nextPlain);
+        scheduleLockedSeal(noteId);
+        const active = global.BN_STORAGE.getActiveNote();
+        if (active && active.id === noteId && !$('noteLockGate') && !global.BN_STORAGE.getActiveCompareJob()) {
+          loadActiveNoteIntoEditor(false);
+        }
+      } else if (NL() && NL().encryptWithCredentials && wSess && wSess.creds) {
+        NL().encryptWithCredentials(wSess.creds, nextPlain).then((env) => {
+          const curNote = global.BN_STORAGE.getNoteById(noteId);
+          if (!env || !curNote || !isNoteLocked(curNote)) return;
+          recentSelfSealed.set(noteId, Date.now());
+          global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' }, { ignoreProtect: true });
+          scheduleEditSync();
+        }).catch(() => {});
+      }
+      return true;
     }
     const patch = { content };
     if (Array.isArray(runs) || Array.isArray(styles)) {
@@ -3919,20 +4413,21 @@
       return;
     }
     if (isNoteLocked(note)) {
+      markLockNoteTyping(note.id);
       // Locked note: keep the plaintext in memory and store only the re-encrypted envelope
-      const cur = NL().getPlain(note);
+      const cur = NL().getPlain(note) || (NL().getSessionPlain ? NL().getSessionPlain(note.id) : null);
       if (!cur) return; // password not entered: nothing here may reach the stored note
       const next = { c: newValue, h: cur.h, f: cur.f };
       if (richHtml !== undefined) {
-        const hasFmt = !!(richHtml && global.BN_RICH && global.BN_RICH.hasFormatting(richHtml));
-        next.h = hasFmt ? richHtml : null;
-        next.f = hasFmt ? global.BN_RICH.fingerprint(newValue) : '';
+        next.h = richHtml || null;
+        next.f = richHtml ? global.BN_RICH.fingerprint(newValue) : '';
       }
       if (next.c === cur.c && next.h === cur.h && next.f === cur.f) return;
       NL().setPlain(note.id, next);
       updateCanvasDates();
       renderNoteTimelines(newValue);
       scheduleLockedSeal(note.id);
+      syncUnlockedNoteToWidgets(note.id);
       return;
     }
     const patch = { content: newValue };
@@ -4706,7 +5201,7 @@
           global.BN_STORAGE.updateNote(note.id, { [key]: on });
           renderSidebar();
           const active = global.BN_STORAGE.getActiveNote();
-          if (active && active.id === note.id) { applyNoteProtectionUi(active); if (key === 'protectEdit') renderNoteGrid(); }
+          if (active && active.id === note.id) { applyNoteProtectionUi(active); renderInlineTagBar(); if (isNoteLocked(active) && NL() && NL().hasSession(active.id)) renderLockCountdownPill(active.id); if (key === 'protectEdit') renderNoteGrid(); }
           if (on) showMiniPopup(t('appName'), t(key === 'protectDelete' ? 'noteProtectDeleteOn' : 'noteProtectEditOn'), 'info');
           scheduleEditSync();
         }
@@ -5456,6 +5951,7 @@
     const trigger = () => {
       if (document.hidden) {
         if (global.BN_STORAGE && global.BN_STORAGE.commitNoteSessions) global.BN_STORAGE.commitNoteSessions(null);
+        if (!global.BN_BRIDGE || !global.BN_BRIDGE.isDesktop) relockUntilClosedNotes();
         if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
         return;
       }
@@ -5565,12 +6061,13 @@
         if (res && res.comparesChanged && global.BN_STORAGE.getActiveCompareJob()) renderActiveWorkspace(false);
         setTimeout(resumePendingJoin, 300);
         const activeIdChanged = !prevSnap || !nextActive || nextActive.id !== prevSnap.id;
+        const selfSealedRecently = !!(nextActive && recentSelfSealed.has(nextActive.id) && (Date.now() - recentSelfSealed.get(nextActive.id)) < 3000);
         const activeUpdatedByRemote = !!(
           prevSnap && nextActive && (
             (res && Array.isArray(res.updatedNoteIds) && res.updatedNoteIds.includes(prevSnap.id)) ||
             (nextActive.title || '') !== prevSnap.title ||
-            (nextActive.content || '') !== prevSnap.content ||
-            (nextActive.updatedAt || '') !== prevSnap.updatedAt ||
+            (!selfSealedRecently && (nextActive.content || '') !== prevSnap.content) ||
+            (!selfSealedRecently && (nextActive.updatedAt || '') !== prevSnap.updatedAt) ||
             !!nextActive.deleted !== prevSnap.deleted ||
             !!nextActive.archived !== prevSnap.archived
           )
@@ -5757,7 +6254,14 @@
       const webWarnHtml = isPureWebMode ? `<div class="ob-web-warn">⚠ ${global.BN_SEARCH.escapeHtml(t('obWebCookieWarn'))}</div>` : '';
       host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><div><h2 class="modal-title">${t('obTitle')}</h2><p class="modal-subtitle">${t('obSubtitle')}</p></div><div class="segmented"><button type="button" class="${state.settings.language === 'en' ? 'active' : ''}" data-ob-lang="en">EN</button><button type="button" class="${state.settings.language === 'tr' ? 'active' : ''}" data-ob-lang="tr">TR</button></div></div><div class="modal-body">${webWarnHtml}<div class="mode-cards"><button type="button" class="mode-card" id="obPickLocal"><div class="mode-card-title">💾 ${t('obLocalTitle')}</div><div class="mode-card-desc">${t('obLocalDesc')}</div></button><button type="button" class="mode-card" id="obPickSync"><div class="mode-card-title">☁️ ${t('obSyncTitle')}</div><div class="mode-card-desc">${t('obSyncDesc')}</div></button></div></div></div>`;
       host.querySelectorAll('[data-ob-lang]').forEach((b) => b.addEventListener('click', () => { state.settings.language = b.getAttribute('data-ob-lang'); global.BN_I18N.setLanguage(state.settings.language); applyStaticLocale(); openOnboardingModal('choose'); }));
-      $('obPickLocal').addEventListener('click', () => openOnboardingModal('local_import'));
+      $('obPickLocal').addEventListener('click', () => {
+        pendingOnboardingLocalImport = true;
+        pendingImportService = '';
+        const inp = $('importFileInput');
+        inp.accept = '.md,.txt,.json,.html,.htm,.mht,.rtf,.csv,.jex,.enex';
+        inp.value = '';
+        inp.click();
+      });
       $('obPickSync').addEventListener('click', () => openOnboardingModal('google_sync'));
       openModal('onboardingModal'); return;
     }

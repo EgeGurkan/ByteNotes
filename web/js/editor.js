@@ -40,6 +40,8 @@
   const CALC_LINE_RE = /^[ \t]*\/calc[ \t]+(.+?)[ \t]*$/i;
   const SEARCH_LINE_RE = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/i;
   const WEATHER_LINE_RE = /^[ \t]*\/weather[ \t]+(.+?)[ \t]+@(-?\d{1,3}(?:\.\d+)?),[ \t]*(-?\d{1,3}(?:\.\d+)?)[ \t]*$/i;
+  const TIMELINE_LINE_RE = /^[ \t]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t]+(.+)$/i;
+  const TIMELINE_ITEM_RE = /\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/;
 
   // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
   function evalCalc(expr) {
@@ -201,7 +203,7 @@
     cmdLayer = document.createElement('div');
     cmdLayer.id = 'cmdRunLayer'; cmdLayer.className = 'cmd-run-layer'; cmdLayer.setAttribute('aria-hidden', 'false');
     editorStage.appendChild(cmdLayer);
-    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip')) e.preventDefault(); });
+    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn')) e.preventDefault(); });
     // Slash commands inside formatted (rich) notes: the rich editor is created later, so listen on the stage
     editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') checkSlashTriggerRich(); });
     editorStage.addEventListener('keyup', (e) => { if (e.target && e.target.id === 'richEditor' && /^(Arrow|Home|End)/.test(e.key) && !slashOpen) checkSlashTriggerRich(); });
@@ -212,6 +214,13 @@
     }, true);
     editorStage.addEventListener('focusout', (e) => { if (e.target && e.target.id === 'richEditor') setTimeout(closeSlashMenu, 140); });
     cmdLayer.addEventListener('click', (e) => {
+      const del = e.target.closest('.pill-del-btn');
+      if (del) {
+        e.preventDefault(); e.stopPropagation();
+        const ds = Number(del.dataset.delStart), de = Number(del.dataset.delEnd);
+        if (isFinite(ds) && isFinite(de) && de >= ds) deleteTextSpan(ds, de);
+        return;
+      }
       const chip = e.target.closest('.inline-chip');
       if (chip) {
         e.preventDefault(); e.stopPropagation();
@@ -418,15 +427,16 @@
       const rawKind = m[1].toLowerCase();
       const kind = rawKind === 'registry' ? 'reg' : rawKind;
       const rest = (m[2] || '').trim();
-      let command = rest, multiline = false;
+      let command = rest, multiline = false, blockEnd = starts[i] + lines[i].length;
       if (!rest) {
         let j = i + 1;
         while (j < lines.length && lines[j].trim() !== '' && !CMD_LINE_RE.test(lines[j])) j++;
         command = lines.slice(i + 1, j).join('\n');
         multiline = true;
         if (!command.trim()) continue;
+        blockEnd = starts[j - 1] + lines[j - 1].length;
       }
-      out.push({ kind, rawLen: 1 + rawKind.length, command, multiline, pos: starts[i] + lines[i].length, slash: starts[i] + lines[i].indexOf('/') });
+      out.push({ kind, rawLen: 1 + rawKind.length, command, multiline, lineStart: starts[i], blockEnd, pos: starts[i] + lines[i].length, slash: starts[i] + lines[i].indexOf('/') });
     }
     return out;
   }
@@ -462,8 +472,15 @@
         const lat = Number(m[2]), lon = Number(m[3]);
         if (Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
         const w = typeof onWeatherChip === 'function' ? onWeatherChip(lat, lon) : null;
-        const lineStart = (end - line.length) + Math.max(0, line.indexOf('/'));
-        out.push({ type: 'weather', lineStart, pos: end, place, lat, lon, text: (w && w.text) || '…', loading: !w || !!w.loading, bad: !!(w && w.error), title: (w && w.title) || t('weatherRefreshHint') });
+        const lineStart = end - line.length;
+        const slashStart = lineStart + Math.max(0, line.indexOf('/'));
+        out.push({ type: 'weather', lineStart, slashStart, pos: end, place, lat, lon, text: (w && w.text) || '…', loading: !w || !!w.loading, bad: !!(w && w.error), title: (w && w.title) || t('weatherRefreshHint') });
+        continue;
+      }
+      m = TIMELINE_LINE_RE.exec(line);
+      if (m && TIMELINE_ITEM_RE.test(m[1])) {
+        const lineStart = end - line.length;
+        out.push({ type: 'timeline', lineStart, pos: end, lineIdx: i });
       }
     }
     return out;
@@ -481,10 +498,13 @@
     const frag = document.createDocumentFragment();
     const placed = [];
     if (blocks.length || chips.length) { cmdLayer.style.setProperty('--cmd-cover', opaqueBackdrop()); cmdLayer.style.setProperty('--cmd-ink', getComputedStyle(textarea).color); }
+    const delTitle = t('pillDelete') || 'Delete';
     blocks.forEach((b, idx) => {
       // The button covers the "/cmd" prefix itself, so the command text follows it on the same row
       const a = measureCaretCoords(b.slash);
       const z = measureCaretCoords(b.slash + (b.rawLen || (1 + b.kind.length)));
+      const wrap = document.createElement('div');
+      wrap.className = 'cmd-pill-wrap';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cmd-run-btn on-prefix' + (desktop ? '' : ' unavailable');
@@ -494,25 +514,52 @@
       btn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><span>' + b.kind + '</span>';
       const h = Math.round(Math.min(21, Math.max(17, a.lh * 0.72)));
       btn.style.height = h + 'px';
-      btn.style.top = Math.round(a.y + Math.max(0, (a.lh - h) / 2) - 2) + 'px';
       const sameRow = Math.abs(z.y - a.y) < 2 && z.x > a.x;
       const pw = Math.round(sameRow ? Math.max(28, z.x - a.x + 3) : 40);
       btn.style.width = pw + 'px';
       if (pw < 36) btn.classList.add('tight'); // narrow prefixes (/run, small fonts): smaller label
-      placed.push({ btn, left: Math.max(0, Math.round(a.x - 3)) });
-      frag.appendChild(btn);
+      wrap.style.top = Math.round(a.y + Math.max(0, (a.lh - h) / 2) - 2) + 'px';
+      wrap.style.height = h + 'px';
+      wrap.style.width = pw + 'px';
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'pill-del-btn';
+      del.dataset.delStart = String(b.lineStart);
+      del.dataset.delEnd = String(b.blockEnd);
+      del.title = delTitle;
+      del.setAttribute('aria-label', delTitle);
+      del.textContent = '×';
+      wrap.appendChild(btn);
+      wrap.appendChild(del);
+      placed.push({ btn: wrap, left: Math.max(0, Math.round(a.x - 3)) });
+      frag.appendChild(wrap);
     });
     chips.forEach((ch) => {
-      if (ch.type === 'weather' && ch.lineStart != null) {
+      if (ch.type === 'timeline' && ch.lineStart != null) {
         const a = measureCaretCoords(ch.lineStart);
+        const c = measureCaretCoords(ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'timeline-line-mask';
+        mask.style.left = '0px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.width = Math.max(120, width) + 'px';
+        mask.style.height = Math.max(22, Math.round((c.y - a.y) + c.lh + 2)) + 'px';
+        frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'weather' && ch.lineStart != null) {
+        const a = measureCaretCoords(ch.slashStart != null ? ch.slashStart : ch.lineStart);
         const c = measureCaretCoords(ch.pos);
         const mask = document.createElement('div');
         mask.className = 'weather-chip-mask';
         mask.style.left = Math.max(0, Math.round(a.x - 2)) + 'px';
         mask.style.top = Math.round(a.y) + 'px';
-        mask.style.height = Math.max(22, Math.round(a.lh)) + 'px';
+        mask.style.height = Math.max(22, Math.round((c.y - a.y) + c.lh + 2)) + 'px';
+        mask.style.alignItems = 'flex-start';
         const spanW = (Math.abs(c.y - a.y) < 4 && c.x > a.x) ? Math.round(c.x - a.x + 14) : Math.max(160, width - Math.round(a.x));
         mask.style.minWidth = Math.min(width, Math.max(120, spanW)) + 'px';
+        const wrap = document.createElement('div');
+        wrap.className = 'weather-chip-wrap';
         const el = document.createElement('button');
         el.type = 'button';
         el.className = 'inline-chip weather-chip on-line' + (ch.bad ? ' bad' : '') + (ch.loading ? ' loading' : '');
@@ -521,7 +568,17 @@
         el.title = ch.title || '';
         const shortPlace = ch.place ? ch.place.split(',')[0].trim() : '';
         el.textContent = shortPlace ? (shortPlace + ' · ' + ch.text) : ch.text;
-        mask.appendChild(el);
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'pill-del-btn';
+        del.dataset.delStart = String(ch.lineStart);
+        del.dataset.delEnd = String(ch.pos);
+        del.title = delTitle;
+        del.setAttribute('aria-label', delTitle);
+        del.textContent = '×';
+        wrap.appendChild(el);
+        wrap.appendChild(del);
+        mask.appendChild(wrap);
         frag.appendChild(mask);
         return;
       }
@@ -1291,6 +1348,33 @@
     if (currentQuery && matchCount > 0) setTimeout(scrollToActiveMatch, 60);
   }
 
+  // Delete a line/block span cleanly (also consuming one trailing or leading newline)
+  function deleteTextSpan(start, end) {
+    if (!textarea || textarea.readOnly) return;
+    const v = textarea.value || '';
+    let s = Math.max(0, Math.min(v.length, Number(start) || 0));
+    let e = Math.max(s, Math.min(v.length, Number(end) || s));
+    if (e < v.length && v[e] === '\n') e++;
+    else if (s > 0 && v[s - 1] === '\n') s--;
+    textarea.value = v.slice(0, s) + v.slice(e);
+    textarea.setSelectionRange(s, s);
+    handleInput();
+    renderCommandButtons();
+  }
+
+  // Replace or remove a logical line (works in plain mode and keeps rich mode in sync via caller)
+  function replaceLineText(lineIdx, replacement) {
+    if (!textarea || textarea.readOnly) return false;
+    const lines = String(textarea.value || '').replace(/\r/g, '').split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return false;
+    if (replacement == null) lines.splice(lineIdx, 1);
+    else lines[lineIdx] = String(replacement);
+    const next = lines.join('\n');
+    textarea.value = next;
+    handleInput();
+    return true;
+  }
+
   function getTextareaSelectionRect() {
     if (!textarea) return null;
     const a = measureCaretCoords(textarea.selectionStart || 0), b = measureCaretCoords(textarea.selectionEnd || 0);
@@ -1299,5 +1383,5 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

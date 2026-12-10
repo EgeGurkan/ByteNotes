@@ -43,7 +43,8 @@
 
   async function encryptWith(key, salt, iter, plain) {
     const iv = global.crypto.getRandomValues(new Uint8Array(12));
-    const payload = te.encode(JSON.stringify({ c: String(plain.c || ''), h: plain.h || null, f: plain.f || '' }));
+    const normC = String((plain && plain.c) || '').replace(/\r\n?/g, '\n');
+    const payload = te.encode(JSON.stringify({ c: normC, h: (plain && plain.h) || null, f: (plain && plain.f) || '' }));
     const ct = await global.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, payload);
     return PREFIX + [b64(salt), iter, b64(iv), b64(ct)].join(':');
   }
@@ -51,7 +52,8 @@
   async function decryptWith(key, parsed) {
     const pt = await global.crypto.subtle.decrypt({ name: 'AES-GCM', iv: parsed.iv }, key, parsed.ct);
     const o = JSON.parse(td.decode(pt));
-    return { c: String((o && o.c) || ''), h: (o && typeof o.h === 'string') ? o.h : null, f: (o && typeof o.f === 'string') ? o.f : '' };
+    const normC = String((o && o.c) || '').replace(/\r\n?/g, '\n');
+    return { c: normC, h: (o && typeof o.h === 'string' && o.h) ? o.h : null, f: (o && typeof o.f === 'string') ? o.f : '' };
   }
 
   // New lock (or new password): returns the envelope; the note stays unlocked in this session
@@ -59,8 +61,10 @@
     if (!available()) throw new Error('WebCrypto unavailable');
     const salt = global.crypto.getRandomValues(new Uint8Array(16));
     const key = await deriveKey(password, salt, ITERATIONS);
-    const env = await encryptWith(key, salt, ITERATIONS, plain);
-    sessions.set(noteId, { key, salt, iter: ITERATIONS, cipher: env, plain: { c: String(plain.c || ''), h: plain.h || null, f: plain.f || '' } });
+    const normC = String((plain && plain.c) || '').replace(/\r\n?/g, '\n');
+    const cleanPlain = { c: normC, h: (plain && plain.h) || null, f: (plain && plain.f) || '' };
+    const env = await encryptWith(key, salt, ITERATIONS, cleanPlain);
+    sessions.set(noteId, { key, salt, iter: ITERATIONS, cipher: env, plain: cleanPlain, gen: 1 });
     return env;
   }
 
@@ -71,8 +75,23 @@
     const key = await deriveKey(password, parsed.salt, parsed.iter);
     let plain;
     try { plain = await decryptWith(key, parsed); } catch (_) { return null; }
-    sessions.set(note.id, { key, salt: parsed.salt, iter: parsed.iter, cipher: note.content, plain });
+    sessions.set(note.id, { key, salt: parsed.salt, iter: parsed.iter, cipher: note.content, plain, gen: 1 });
     return plain;
+  }
+
+  // Verify password and decrypt without altering the main app's unlocked session (used by timed widget unlock)
+  async function verifyAndDecrypt(note, password) {
+    const parsed = parse(note && note.content);
+    if (!parsed || !available()) return null;
+    const key = await deriveKey(password, parsed.salt, parsed.iter);
+    let plain;
+    try { plain = await decryptWith(key, parsed); } catch (_) { return null; }
+    return { plain, key, salt: parsed.salt, iter: parsed.iter };
+  }
+
+  async function encryptWithCredentials(creds, plain) {
+    if (!creds || !creds.key || !creds.salt || !available()) return null;
+    return await encryptWith(creds.key, creds.salt, creds.iter || ITERATIONS, plain);
   }
 
   // Plaintext of an unlocked note whose stored envelope is the one we decrypted/wrote; else null
@@ -80,6 +99,10 @@
     const s = note && sessions.get(note.id);
     if (!s || s.cipher !== note.content) return null;
     return s.plain;
+  }
+  function getSessionPlain(noteId) {
+    const s = noteId && sessions.get(noteId);
+    return s ? s.plain : null;
   }
   function hasSession(noteId) { return sessions.has(noteId); }
 
@@ -98,9 +121,12 @@
   function setPlain(noteId, plain) {
     const s = sessions.get(noteId);
     if (!s) return false;
-    s.plain = { c: String(plain.c || ''), h: plain.h || null, f: plain.f || '' };
+    const normC = String((plain && plain.c) || '').replace(/\r\n?/g, '\n');
+    s.plain = { c: normC, h: (plain && plain.h) || null, f: (plain && plain.f) || '' };
+    s.gen = (s.gen || 0) + 1;
     return true;
   }
+  function getGen(noteId) { const s = sessions.get(noteId); return s ? (s.gen || 0) : 0; }
   async function seal(noteId) {
     const s = sessions.get(noteId);
     if (!s) return null;
@@ -112,5 +138,5 @@
   function forget(noteId) { sessions.delete(noteId); }
   function forgetAll() { sessions.clear(); }
 
-  global.BN_NOTELOCK = { PREFIX, available, isEnvelope, isLocked, lock, unlock, getPlain, hasSession, refresh, setPlain, seal, markSealed, forget, forgetAll };
+  global.BN_NOTELOCK = { PREFIX, available, isEnvelope, isLocked, lock, unlock, verifyAndDecrypt, encryptWithCredentials, getPlain, getSessionPlain, getGen, hasSession, refresh, setPlain, seal, markSealed, forget, forgetAll };
 })(window);

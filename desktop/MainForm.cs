@@ -210,7 +210,11 @@ public sealed class MainForm : Form
         if (!_windowStateReady || !Visible) return;
         if (WindowState == FormWindowState.Normal && Width >= MinimumSize.Width && Height >= MinimumSize.Height)
             _lastNormalBounds = Bounds;
-        if (WindowState == FormWindowState.Minimized) return;
+        if (WindowState == FormWindowState.Minimized)
+        {
+            if (_webReady) DispatchToWeb("appMinimized", new { });
+            return;
+        }
 
         if (_windowStateSaveTimer == null)
         {
@@ -367,8 +371,10 @@ public sealed class MainForm : Form
             _widgets.PickNote += widgetId => { ShowAndFocus(); DispatchToWeb("widgetPickNote", new { widgetId }); };
             _widgets.NewNoteFor += widgetId => { ShowAndFocus(); DispatchToWeb("widgetNewNote", new { widgetId }); };
             _widgets.NeedSync += RequestWidgetSync;
-            _widgets.EditNote += (noteId, content, runs, styles) => { if (_webReady) DispatchToWeb("widgetEditNote", new { noteId, content, runs, styles }); };
+            _widgets.EditNote += (widgetId, noteId, content, runs, styles) => { if (_webReady) DispatchToWeb("widgetEditNote", new { widgetId, noteId, content, runs, styles }); };
             _widgets.RenameNote += (noteId, title) => { if (_webReady) DispatchToWeb("widgetRenameNote", new { noteId, title }); };
+            _widgets.UnlockRequested += (widgetId, noteId, password, minutes) => { if (_webReady) DispatchToWeb("widgetUnlockRequest", new { widgetId, noteId, password, minutes }); };
+            _widgets.WidgetRelocked += widgetId => { if (_webReady) DispatchToWeb("widgetRelocked", new { widgetId }); };
             _widgets.ShowAll();
         }
         catch { }
@@ -598,7 +604,11 @@ public sealed class MainForm : Form
 
     private void ToggleWindowVisibility()
     {
-        if (Visible && WindowState != FormWindowState.Minimized) Hide();
+        if (Visible && WindowState != FormWindowState.Minimized)
+        {
+            if (_webReady) DispatchToWeb("appMinimized", new { });
+            Hide();
+        }
         else ShowAndFocus();
     }
 
@@ -618,6 +628,7 @@ public sealed class MainForm : Form
         {
             e.Cancel = true;
             _trayIcon.Visible = true;
+            if (_webReady) DispatchToWeb("appMinimized", new { });
             Hide();
             // Closing the window counts as "done editing": an archiver waiting on an opened file may now update it
             if (_webReady) DispatchToWeb("releaseLocalFiles", new { });
@@ -902,6 +913,18 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
+                case "widgetUnlockResult":
+                    _widgets?.ApplyUnlockResult(payload);
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                case "widgetSyncUnlock":
+                    _widgets?.ApplyAppUnlockSync(payload);
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                case "widgetSyncRelock":
+                    _widgets?.ApplyAppRelockSync(payload);
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
                 case "resolveDropPaths":
                 {
                     var items = new List<object>();
@@ -1080,7 +1103,7 @@ public sealed class MainForm : Form
                     }
                     else if (cmd == "minimize")
                     {
-                        if (_minimizeBehavior == "tray") { _trayIcon.Visible = true; Hide(); }
+                        if (_minimizeBehavior == "tray") { if (_webReady) DispatchToWeb("appMinimized", new { }); _trayIcon.Visible = true; Hide(); }
                         else WindowState = FormWindowState.Minimized;
                     }
                     else if (cmd == "maximize") { WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized; SaveWindowState(); }

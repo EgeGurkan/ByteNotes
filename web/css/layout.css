@@ -815,7 +815,12 @@ body.compact-ui .canvas-dates.dates-stacked { bottom: calc(22px + var(--safe-bot
 .folder-header[data-color] { opacity: 1; }
 .folder-group > .folder-header[data-color] + .folder-children { margin-top: 3px; }
 .tab-pill[data-color] { background: color-mix(in srgb, var(--tint) 30%, var(--pill-bg)); border-color: color-mix(in srgb, var(--tint) 55%, transparent); }
-.note-lock-mark { font-size: 10px; opacity: 0.7; margin-left: 4px; flex-shrink: 0; }
+.note-lock-mark { font-size: 11px; opacity: 0.72; margin-left: 4px; flex-shrink: 0; }
+button.note-lock-mark.unlocked {
+  background: transparent; border: none; padding: 1px 4px; border-radius: 5px;
+  cursor: pointer; opacity: 0.92; line-height: 1; transition: background 0.12s, transform 0.12s;
+}
+button.note-lock-mark.unlocked:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); opacity: 1; transform: scale(1.08); }
 
 /* Context menu color row */
 .context-menu .ctx-color-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 7px 9px 5px; border-top: 1px solid var(--modal-border); margin-top: 3px; }

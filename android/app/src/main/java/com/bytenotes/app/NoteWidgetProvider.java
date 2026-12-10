@@ -125,6 +125,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                     slim.put("title", n.optString("title", ""));
                     slim.put("content", n.optString("content", ""));
                     slim.put("missing", n.optBoolean("missing", false));
+                    slim.put("locked", n.optBoolean("locked", false));
                     slim.put("useCustomBg", n.optBoolean("useCustomBg", false));
                     slim.put("color", n.optString("color", ""));
                     JSONArray runs = n.optJSONArray("runs");
@@ -245,6 +246,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         int fg = parseColor(theme, "fg", dark ? Color.parseColor("#E8EDF3") : Color.parseColor("#1B1F24"));
         int muted = parseColor(theme, "muted", dark ? Color.parseColor("#9AA4B2") : Color.parseColor("#5B6470"));
         int border = parseColor(theme, "border", dark ? Color.parseColor("#343A44") : Color.parseColor("#D9DDE3"));
+        int accent = parseColor(theme, "accent", dark ? Color.parseColor("#63B3FF") : Color.parseColor("#2563EB"));
         // A coloured note tints its widget, like the coloured rows in the app
         String tintHex = note != null && !note.optBoolean("missing", false) ? note.optString("color", "") : "";
         if (tintHex.matches("#[0-9a-fA-F]{6}")) {
@@ -259,9 +261,12 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         double customBgOp = Math.max(0.05, Math.min(1.0, theme.optDouble("customBgOpacity", 0.45)));
         boolean noteUsesCustomBg = "custom".equals(theme.optString("bgStyle", "")) || (note != null && note.optBoolean("useCustomBg", false));
 
+        boolean isLockedNote = note != null && !note.optBoolean("missing", false) && note.optBoolean("locked", false);
         RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_note);
         Bitmap customBmp = null;
-        if (noteUsesCustomBg && !customBgB64.isEmpty()) {
+        if (isLockedNote) {
+            customBmp = buildLockedBlurBgBitmap(ctx, noteUsesCustomBg ? customBgB64 : "", bg, accent, fg, dark, customBgOp, opacity);
+        } else if (noteUsesCustomBg && !customBgB64.isEmpty()) {
             customBmp = buildCustomBgBitmap(ctx, customBgB64, bg, customBgOp, opacity);
         }
         if (customBmp != null) {
@@ -282,7 +287,19 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         intent.setAction("com.bytenotes.app.WIDGET_" + widgetId);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
 
-        if (noteId.isEmpty() || note == null) {
+        if (isLockedNote) {
+            // Locked note: hide title, title divider & body; show blurred backdrop + 5x centered padlock
+            rv.setViewVisibility(R.id.widget_title, View.GONE);
+            rv.setViewVisibility(R.id.widget_divider, View.GONE);
+            rv.setViewVisibility(R.id.widget_content_list, View.GONE);
+            rv.setViewVisibility(R.id.widget_content, View.GONE);
+            Bitmap lockBmp = buildBigLockBitmap(ctx, accent, fg);
+            if (lockBmp != null) rv.setImageViewBitmap(R.id.widget_lock_icon, lockBmp);
+            rv.setViewVisibility(R.id.widget_lock_icon, View.VISIBLE);
+            intent.putExtra(EXTRA_OPEN_NOTE, noteId);
+        } else if (noteId.isEmpty() || note == null) {
+            rv.setViewVisibility(R.id.widget_lock_icon, View.GONE);
+            rv.setViewVisibility(R.id.widget_content_list, View.VISIBLE);
             String pick = labels.optString("pick", ctx.getString(R.string.widget_tap_to_pick));
             rv.setTextViewText(R.id.widget_title, "Byte Notes");
             rv.setTextViewText(R.id.widget_content, noteId.isEmpty() ? pick : "…");
@@ -292,6 +309,8 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             if (noteId.isEmpty()) intent.putExtra(EXTRA_PICK_WIDGET, widgetId);
             else intent.putExtra(EXTRA_OPEN_NOTE, noteId);
         } else {
+            rv.setViewVisibility(R.id.widget_lock_icon, View.GONE);
+            rv.setViewVisibility(R.id.widget_content_list, View.VISIBLE);
             boolean missing = note.optBoolean("missing", false);
             String title = note.optString("title", "");
             if (title.trim().isEmpty()) title = labels.optString("untitled", "Untitled");
@@ -304,17 +323,20 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             else intent.putExtra(EXTRA_OPEN_NOTE, noteId);
         }
 
-        Intent svcIntent = new Intent(ctx, NoteWidgetService.class);
-        svcIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId);
-        svcIntent.setData(android.net.Uri.parse(svcIntent.toUri(Intent.URI_INTENT_SCHEME)));
-        rv.setRemoteAdapter(R.id.widget_content_list, svcIntent);
-        rv.setEmptyView(R.id.widget_content_list, R.id.widget_content);
+        if (!isLockedNote) {
+            Intent svcIntent = new Intent(ctx, NoteWidgetService.class);
+            svcIntent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId);
+            svcIntent.setData(android.net.Uri.parse(svcIntent.toUri(Intent.URI_INTENT_SCHEME)));
+            rv.setRemoteAdapter(R.id.widget_content_list, svcIntent);
+            rv.setEmptyView(R.id.widget_content_list, R.id.widget_content);
+        }
 
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getActivity(ctx, widgetId, intent, flags);
         rv.setOnClickPendingIntent(R.id.widget_root, pi);
         rv.setOnClickPendingIntent(R.id.widget_title, pi);
+        rv.setOnClickPendingIntent(R.id.widget_lock_icon, pi);
 
         int tplFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) tplFlags |= PendingIntent.FLAG_MUTABLE;
@@ -333,6 +355,123 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * k),
             Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * k),
             Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * k));
+    }
+
+    private static Bitmap buildLockedBlurBgBitmap(Context ctx, String b64, int baseBg, int accent, int fg, boolean dark, double customOp, double winOp) {
+        try {
+            int outW = 360, outH = 260;
+            Bitmap src = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+            Canvas sc = new Canvas(src);
+            sc.drawColor(baseBg);
+            if (b64 != null && !b64.isEmpty()) {
+                try {
+                    byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+                    Bitmap img = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                    if (img != null) {
+                        float scale = Math.max((float) outW / img.getWidth(), (float) outH / img.getHeight());
+                        int sw = Math.round(img.getWidth() * scale);
+                        int sh = Math.round(img.getHeight() * scale);
+                        Paint ip = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                        ip.setAlpha((int) Math.round(customOp * 255));
+                        sc.drawBitmap(img, new Rect(0, 0, img.getWidth(), img.getHeight()),
+                            new Rect((outW - sw) / 2, (outH - sh) / 2, (outW + sw) / 2, (outH + sh) / 2), ip);
+                        img.recycle();
+                    }
+                } catch (Exception ignored) {}
+            } else {
+                Paint blob = new Paint(Paint.ANTI_ALIAS_FLAG);
+                blob.setColor(Color.argb(dark ? 62 : 44, Color.red(accent), Color.green(accent), Color.blue(accent)));
+                sc.drawCircle(outW * 0.25f, outH * 0.25f, outW * 0.42f, blob);
+                blob.setColor(Color.argb(dark ? 40 : 28, Color.red(fg), Color.green(fg), Color.blue(fg)));
+                sc.drawCircle(outW * 0.78f, outH * 0.78f, outW * 0.46f, blob);
+            }
+            // Downsample + upsample frosted blur
+            Bitmap tiny = Bitmap.createScaledBitmap(src, 24, 18, true);
+            src.recycle();
+            Bitmap blurred = Bitmap.createScaledBitmap(tiny, outW, outH, true);
+            tiny.recycle();
+
+            Bitmap out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            float density = ctx.getResources().getDisplayMetrics().density;
+            float radius = 16f * density;
+            Paint maskPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            maskPaint.setColor(Color.WHITE);
+            c.drawRoundRect(new RectF(0, 0, outW, outH), radius, radius, maskPaint);
+
+            Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+            bp.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+            c.drawBitmap(blurred, 0, 0, bp);
+            blurred.recycle();
+
+            Paint veil = new Paint(Paint.ANTI_ALIAS_FLAG);
+            veil.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP));
+            veil.setColor(Color.argb(dark ? 95 : 115, Color.red(baseBg), Color.green(baseBg), Color.blue(baseBg)));
+            c.drawRect(0, 0, outW, outH, veil);
+
+            if (winOp < 0.999) {
+                Bitmap alphaOut = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+                Canvas ac = new Canvas(alphaOut);
+                Paint ap = new Paint(Paint.ANTI_ALIAS_FLAG);
+                ap.setAlpha((int) Math.round(winOp * 255));
+                ac.drawBitmap(out, 0, 0, ap);
+                out.recycle();
+                return alphaOut;
+            }
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Bitmap buildBigLockBitmap(Context ctx, int accent, int fg) {
+        try {
+            int size = 256;
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas g = new Canvas(bmp);
+            float cx = size / 2f, cy = size / 2f;
+
+            Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
+            halo.setColor(Color.argb(48, Color.red(accent), Color.green(accent), Color.blue(accent)));
+            g.drawCircle(cx, cy, size * 0.44f, halo);
+
+            int lockCol = mixColor(fg, accent, 0.5f);
+            float strokeW = 14f;
+            float bodyW = 124f, bodyH = 88f;
+            float shR = bodyW * 0.30f;
+            float shH = shR * 1.65f;
+            float totalH = shH + bodyH;
+            float topY = cy - totalH / 2f;
+            float bodyX = cx - bodyW / 2f, bodyY = topY + shH;
+
+            Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(strokeW);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setColor(lockCol);
+
+            RectF arcRect = new RectF(cx - shR, topY, cx + shR, topY + shR * 2f);
+            g.drawArc(arcRect, 180f, 180f, false, stroke);
+            g.drawLine(cx - shR, topY + shR, cx - shR, bodyY + 4f, stroke);
+            g.drawLine(cx + shR, topY + shR, cx + shR, bodyY + 4f, stroke);
+
+            RectF bodyRect = new RectF(bodyX, bodyY, bodyX + bodyW, bodyY + bodyH);
+            Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fill.setColor(Color.argb(60, Color.red(accent), Color.green(accent), Color.blue(accent)));
+            g.drawRoundRect(bodyRect, 22f, 22f, fill);
+            g.drawRoundRect(bodyRect, 22f, 22f, stroke);
+
+            Paint kh = new Paint(Paint.ANTI_ALIAS_FLAG);
+            kh.setColor(lockCol);
+            float khY = bodyY + bodyH * 0.42f;
+            g.drawCircle(cx, khY, 10f, kh);
+            stroke.setStrokeWidth(10f);
+            g.drawLine(cx, khY + 6f, cx, bodyY + bodyH * 0.74f, stroke);
+            return bmp;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static Bitmap buildCustomBgBitmap(Context ctx, String b64, int baseBg, double customOp, double winOp) {

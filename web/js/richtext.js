@@ -192,7 +192,7 @@
 
   // Short fingerprint of the plain text a richHtml belongs to (FNV-1a + length)
   function fingerprint(text) {
-    const s = String(text || '');
+    const s = String(text || '').replace(/\r\n?/g, '\n');
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return s.length.toString(36) + '.' + h.toString(36);
@@ -275,7 +275,7 @@
   // Controller
   // ------------------------------------------------------------------------
   let el = null, stage = null, bodyWrap = null, textarea = null, bar = null, cb = {};
-  let active = false, savedRange = null, barHideTimer = 0, lastEmitHtml = '';
+  let active = false, savedRange = null, savedTaSel = null, barHideTimer = 0, barInteractingUntil = 0, lastEmitHtml = '';
   // The two colour swatches: red and black at start, then the last two colours used.
   // Kept in memory only, so every new session starts with red and black again.
   let recentColors = ['#ef4444', '#000000'];
@@ -306,13 +306,26 @@
       textarea.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && !e.altKey && !active) {
           const k = e.key.toLowerCase();
-          if ((k === 'b' || k === 'i' || k === 'u') && textarea.selectionStart !== textarea.selectionEnd) {
+          if (k === 'b' || k === 'i' || k === 'u') {
+            if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
             e.preventDefault();
             apply(k === 'b' ? 'bold' : k === 'i' ? 'italic' : 'underline');
           }
         }
       });
+      textarea.addEventListener('select', () => onSelectionChange());
+      textarea.addEventListener('mouseup', () => setTimeout(onSelectionChange, 12));
+      textarea.addEventListener('dblclick', () => setTimeout(onSelectionChange, 15));
+      textarea.addEventListener('keyup', () => setTimeout(onSelectionChange, 12));
+      textarea.addEventListener('touchend', () => setTimeout(onSelectionChange, 30));
     }
+    el.addEventListener('mouseup', () => setTimeout(onSelectionChange, 12));
+    el.addEventListener('dblclick', () => setTimeout(onSelectionChange, 15));
+    el.addEventListener('keyup', () => setTimeout(onSelectionChange, 12));
+    el.addEventListener('touchend', () => setTimeout(onSelectionChange, 30));
+    // Catch drag-selections released outside the textarea/richEditor (e.g. dragged past left margin)
+    document.addEventListener('mouseup', () => setTimeout(onSelectionChange, 15));
+    document.addEventListener('pointerup', () => setTimeout(onSelectionChange, 15));
     buildBar();
     document.addEventListener('selectionchange', onSelectionChange);
     window.addEventListener('resize', () => hideBar());
@@ -447,9 +460,11 @@
   // ---- selection helpers ----
   function selectionInRich() {
     const sel = document.getSelection();
-    if (!sel || !sel.rangeCount) return null;
+    if (!sel || !sel.rangeCount || !el) return null;
     const r = sel.getRangeAt(0);
-    return el.contains(r.commonAncestorContainer) ? r : null;
+    if (el.contains(r.commonAncestorContainer)) return r;
+    if (el.contains(r.startContainer) || el.contains(r.endContainer)) return r;
+    return null;
   }
   function restoreRange() {
     if (!savedRange) return false;
@@ -631,10 +646,18 @@
   function apply(cmd, arg) {
     if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
     if (!active) {
-      if (!textarea || textarea.selectionStart === textarea.selectionEnd) return;
-      convertFromTextarea(null);
-    } else if (!selectionInRich()) {
-      restoreRange();
+      if (!textarea) return;
+      if (textarea.selectionStart === textarea.selectionEnd && savedTaSel && savedTaSel.end > savedTaSel.start && savedTaSel.end <= (textarea.value || '').length) {
+        textarea.focus({ preventScroll: true });
+        textarea.setSelectionRange(savedTaSel.start, savedTaSel.end);
+      }
+      const hasSel = textarea.selectionStart !== textarea.selectionEnd;
+      if (!hasSel && !(cmd === 'bold' || cmd === 'italic' || cmd === 'underline')) return;
+      savedTaSel = null;
+      convertFromTextarea(hasSel ? null : '');
+    } else {
+      const curR = selectionInRich();
+      if (!curR || curR.collapsed) restoreRange();
     }
     try { document.execCommand('styleWithCSS', false, false); } catch (_) {}
     if (cmd === 'bold' || cmd === 'italic' || cmd === 'underline' || cmd === 'strikeThrough') {
@@ -753,8 +776,27 @@
     picker.addEventListener('input', () => applyPickedColor(picker.value, false));
     picker.addEventListener('change', () => applyPickedColor(picker.value, true));
     // Keep the text selection: never let the toolbar take focus (except when typing a manual font size)
-    bar.addEventListener('mousedown', (e) => { if (!e.target.closest('.rfb-size-input')) e.preventDefault(); });
-    bar.addEventListener('pointerdown', (e) => { if (!e.target.closest('.rfb-size-input')) e.preventDefault(); });
+    const snapshotSelectionForBar = () => {
+      barInteractingUntil = Date.now() + 650;
+      if (active) {
+        const r = selectionInRich();
+        if (r && !r.collapsed) savedRange = r.cloneRange();
+      } else if (textarea && textarea.selectionStart !== textarea.selectionEnd) {
+        savedTaSel = { start: textarea.selectionStart, end: textarea.selectionEnd };
+      }
+    };
+    const guardBarDown = (e) => {
+      if (!e.target.closest('.rfb-size-input')) {
+        snapshotSelectionForBar();
+        e.preventDefault();
+      }
+    };
+    bar.addEventListener('mousedown', guardBarDown);
+    bar.addEventListener('pointerdown', guardBarDown);
+    // Do NOT call preventDefault() on touchstart: on Android WebView that suppresses the synthesized click event!
+    bar.addEventListener('touchstart', (e) => {
+      if (!e.target.closest('.rfb-size-input')) snapshotSelectionForBar();
+    }, { passive: true });
     sizeInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); applySizeFromPop(sizeInput.value); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSizePop(); restoreRange(); }
@@ -832,15 +874,17 @@
     if (!rect) { hideBar(); return; }
     const bw = bar.offsetWidth || 300, bh = bar.offsetHeight || 40;
     const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || document.body.classList.contains('compact-ui');
-    const vh = (window.visualViewport ? window.visualViewport.height : window.innerHeight);
+    const vv = window.visualViewport;
+    const vh = vv ? vv.height : window.innerHeight;
+    const vTop = vv ? (vv.offsetTop || 0) : 0;
     // Touch screens show their own copy/paste menu above the selection, so the bar goes below it there.
     let top = touch ? rect.bottom + 30 : rect.top - bh - 10;
-    if (!touch && top < 8) top = rect.bottom + 10;
-    if (touch && top + bh > vh - 8) top = Math.max(8, rect.top - bh - 54);
+    if (!touch && top < vTop + 8) top = rect.bottom + 10;
+    if (touch && top + bh > vTop + vh - 8) top = Math.max(vTop + 8, rect.top - bh - 54);
     let left = (rect.left + rect.right) / 2 - bw / 2;
     left = Math.max(8, Math.min(window.innerWidth - bw - 8, left));
     bar.style.left = Math.round(left) + 'px';
-    bar.style.top = Math.round(Math.max(8, top)) + 'px';
+    bar.style.top = Math.round(Math.max(vTop + 8, top)) + 'px';
   }
 
   function refreshBarState() {
@@ -865,21 +909,25 @@
   function hideBar(now) {
     if (!bar) return;
     if (barHideTimer) clearTimeout(barHideTimer);
-    if (now) { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; return; }
-    barHideTimer = setTimeout(() => { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; }, 120);
+    if (now) { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; savedTaSel = null; return; }
+    barHideTimer = setTimeout(() => { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; savedTaSel = null; }, 120);
   }
 
   function onSelectionChange() {
     if (!bar) return;
-    // Keep the bar open while typing a manual font size in its numeric input
+    // Keep the bar open while typing a manual font size in its numeric input or tapping a toolbar button
     if (sizePop && sizePop.classList.contains('open') && document.activeElement && sizePop.contains(document.activeElement)) return;
+    if (Date.now() < barInteractingUntil) return;
     if (typeof cb.canFormat === 'function' && !cb.canFormat()) { hideBar(); return; }
     if (active) {
       const r = selectionInRich();
       if (r && !r.collapsed) { savedRange = r.cloneRange(); showBar(); return; }
       hideBar(); return;
     }
-    if (textarea && document.activeElement === textarea && textarea.selectionStart !== textarea.selectionEnd) { showBar(); return; }
+    if (textarea && document.activeElement === textarea && textarea.selectionStart !== textarea.selectionEnd) {
+      savedTaSel = { start: textarea.selectionStart, end: textarea.selectionEnd };
+      showBar(); return;
+    }
     hideBar();
   }
 

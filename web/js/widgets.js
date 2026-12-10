@@ -87,6 +87,11 @@
       lineNumbers: t('showLineNumbersLabel'), lineRuleOff: t('lineRuleOff'), lineRuleLine: t('lineRuleLine'), lineRuleDots: t('lineRuleDots'),
       cmdRunTitle: t('cmdRunTitle'), cmdRunBtn: t('cmdRunBtn'), cancel: t('cancel'),
       tlDaysLeft: t('tlDaysLeft'), tlLastDay: t('tlLastDay'), tlToday: t('tlToday'), tlOverdue: t('tlOverdue'), tlUpcoming: t('tlUpcoming'),
+      tlEditTitle: t('tlEditTitle'), tlItemLabel: t('tlItemLabel'), tlStartDate: t('tlStartDate'), tlEndDate: t('tlEndDate'),
+      tlAddRow: t('tlAddRow'), tlDeleteAll: t('tlDeleteAll'), pillDelete: t('pillDelete'), save: t('save'),
+      widgetUnlockTitle: t('widgetUnlockTitle'), widgetUnlockDesc: t('widgetUnlockDesc'),
+      lockPw: t('lockPw'), lockOpenBtn: t('lockOpenBtn'), lockWrong: t('lockWrong'),
+      lockDurationLabel: t('lockDurationLabel'), lockDurUnlimited: t('lockDurUnlimited'), lockRelockNow: t('lockRelockNow'),
       lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
     };
   }
@@ -114,9 +119,21 @@
     const notes = ids.map((id) => {
       const n = global.BN_STORAGE.getNoteById(id);
       if (!n || n.deleted) return { id, missing: true, title: '', content: '', useCustomBg: false };
-      // Password-locked notes never reach a widget in plain text
+      // Password-locked notes never reach a widget in plain text during normal sync
       if (global.BN_NOTELOCK && global.BN_NOTELOCK.isLocked(n)) {
-        return { id, missing: false, readOnly: true, title: n.title || '', content: '🔒', updatedAt: n.updatedAt || '', useCustomBg: (n.bgStyle || g.bgStyle) === 'custom', color: tintHex(n.color) };
+        const noteCustomBgB64 = (n.customBgDataUrl && global.BN_BACKGROUNDS)
+          ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(n.customBgDataUrl, () => syncNow(true))
+          : '';
+        const noteCustomBgOp = n.customBgOpacity != null ? Math.min(1, Math.max(0.05, Number(n.customBgOpacity))) : null;
+        return {
+          id, missing: false, locked: true, readOnly: true,
+          title: '', content: '', updatedAt: n.updatedAt || '',
+          bgStyle: n.bgStyle || '',
+          useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
+          customBgBase64: noteCustomBgB64,
+          customBgOpacity: noteCustomBgOp,
+          color: tintHex(n.color)
+        };
       }
       let full = String(n.content || '');
       let gridOnly = false;
@@ -235,6 +252,7 @@
       await global.BN_BRIDGE.widgetAdd(noteId);
       lastDesktopIds = Array.from(new Set(lastDesktopIds.concat([noteId])));
       await syncNow(true);
+      if (ctx && ctx.onWidgetsSynced) ctx.onWidgetsSynced([noteId]);
       return true;
     }
     if (isAndroid()) {
@@ -261,7 +279,7 @@
     if (isDesktop()) {
       global.BN_BRIDGE.onHostEvent('widgetsRequestSync', (p) => {
         lastDesktopIds = (p && Array.isArray(p.noteIds)) ? p.noteIds : [];
-        syncNow(true);
+        syncNow(true).then(() => { if (ctx && ctx.onWidgetsSynced) ctx.onWidgetsSynced(lastDesktopIds); });
       });
       global.BN_BRIDGE.onHostEvent('widgetOpenNote', (p) => { if (p && p.noteId) ctx.openNote(p.noteId); });
       global.BN_BRIDGE.onHostEvent('widgetPickNote', (p) => { if (p && p.widgetId != null) ctx.openPicker((noteId) => assignWidget(p.widgetId, noteId)); });
@@ -273,11 +291,25 @@
       // Text and formatting edited in a desktop widget are saved into the note (and synced like any other edit)
       global.BN_BRIDGE.onHostEvent('widgetEditNote', (p) => {
         if (!p || !p.noteId || typeof p.content !== 'string' || !ctx.editNote) return;
-        if (ctx.editNote(p.noteId, p.content, p.runs, p.styles)) syncNow(false);
+        if (ctx.editNote(p.noteId, p.content, p.runs, p.styles, p.widgetId)) syncNow(false);
       });
       global.BN_BRIDGE.onHostEvent('widgetRenameNote', (p) => {
         if (!p || !p.noteId || typeof p.title !== 'string' || !ctx.renameNote) return;
         if (ctx.renameNote(p.noteId, p.title)) syncNow(false);
+      });
+      global.BN_BRIDGE.onHostEvent('widgetUnlockRequest', async (p) => {
+        if (!p || !p.widgetId || !p.noteId) return;
+        let result = { widgetId: String(p.widgetId), noteId: String(p.noteId), ok: false };
+        try {
+          if (ctx.unlockForWidget) {
+            const res = await ctx.unlockForWidget(String(p.widgetId), String(p.noteId), String(p.password || ''), p.minutes != null ? Number(p.minutes) : 5);
+            if (res && res.ok) result = Object.assign(result, res);
+          }
+        } catch (_) {}
+        global.BN_BRIDGE.widgetUnlockResult(result).catch(() => {});
+      });
+      global.BN_BRIDGE.onHostEvent('widgetRelocked', (p) => {
+        if (p && p.widgetId && ctx.relockWidget) ctx.relockWidget(String(p.widgetId));
       });
       global.BN_BRIDGE.widgetHello().catch(() => {});
     } else {
