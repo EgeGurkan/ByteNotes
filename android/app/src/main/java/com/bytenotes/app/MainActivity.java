@@ -97,6 +97,7 @@ public class MainActivity extends AppCompatActivity {
     private volatile int safeInsetBottomCss = 0;
     private volatile int safeInsetLeftCss = 0;
     private volatile int safeInsetRightCss = 0;
+    private volatile Boolean lastAppliedDarkStatusBar = null;
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -837,6 +838,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void setStatusBarAppearance(boolean dark) {
+        if (lastAppliedDarkStatusBar != null && lastAppliedDarkStatusBar == dark) return;
+        lastAppliedDarkStatusBar = dark;
         try {
             getApplicationContext().getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                     .edit().putBoolean("lastDarkTheme", dark).apply();
@@ -846,12 +849,6 @@ public class MainActivity extends AppCompatActivity {
                 int bg = dark ? 0xFF141920 : 0xFFEEF2F7;
                 webView.setBackgroundColor(bg);
                 if (webView.getParent() instanceof View) ((View) webView.getParent()).setBackgroundColor(bg);
-            }
-            getWindow().setStatusBarColor(Color.TRANSPARENT);
-            getWindow().setNavigationBarColor(Color.TRANSPARENT);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                getWindow().setStatusBarContrastEnforced(false);
-                getWindow().setNavigationBarContrastEnforced(false);
             }
             WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
             if (controller != null) {
