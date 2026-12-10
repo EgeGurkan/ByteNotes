@@ -1284,7 +1284,9 @@
         const parsed = JSON.parse(remoteSettingsJson);
         if (parsed && typeof parsed === 'object') {
           const prevCustomBg = state.settings.globalStyle && state.settings.globalStyle.customBgDataUrl;
+          const prevWidget = state.settings.widget ? Object.assign({}, state.settings.widget) : null;
           state.settings = Object.assign({}, state.settings, parsed);
+          if (prevWidget) state.settings.widget = prevWidget;
           if (parsed.globalStyle) state.settings.globalStyle = Object.assign({}, state.settings.globalStyle, parsed.globalStyle);
           if (prevCustomBg && (!state.settings.globalStyle || !state.settings.globalStyle.customBgDataUrl)) {
             state.settings.globalStyle.customBgDataUrl = prevCustomBg;
@@ -1301,12 +1303,14 @@
       const remoteSettingsTs = Date.parse(remoteUpdatedAt || 0) || 0;
       const compareLocal = JSON.parse(JSON.stringify(state.settings));
       if (compareLocal.globalStyle) compareLocal.globalStyle.customBgDataUrl = '';
+      delete compareLocal.widget;
       let remoteComparable = '';
       if (remoteSettingsJson) {
         try {
           const rObj = JSON.parse(remoteSettingsJson);
           if (rObj && typeof rObj === 'object') {
             delete rObj.updatedAt;
+            delete rObj.widget;
             remoteComparable = JSON.stringify(rObj);
           }
         } catch (_) {}

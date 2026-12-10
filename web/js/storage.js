@@ -124,7 +124,7 @@
           groupId: PERSONAL_GROUP_ID,
           folder: 'Personal',
           order: 0,
-          bgStyle: null, fontFamily: null, fontColor: null, fontSize: null,
+          bgStyle: null, customBgDataUrl: null, customBgOpacity: null, fontFamily: null, fontColor: null, fontSize: null,
           pinned: false, archived: false, deleted: false,
           icon: '',
           tags: [],
@@ -758,7 +758,7 @@
       groupId,
       folder: getGroupName(groupId),
       order: typeof o.order === 'number' ? o.order : minOrder,
-      bgStyle: o.bgStyle || null, fontFamily: o.fontFamily || null, fontColor: o.fontColor || null, fontSize: o.fontSize || null,
+      bgStyle: o.bgStyle || null, customBgDataUrl: o.customBgDataUrl || null, customBgOpacity: o.customBgOpacity != null ? Number(o.customBgOpacity) : null, fontFamily: o.fontFamily || null, fontColor: o.fontColor || null, fontSize: o.fontSize || null,
       pinned: !!o.pinned,
       archived: !!o.archived,
       deleted: false,
@@ -861,6 +861,8 @@
       content: src.content,
       groupId: src.groupId,
       bgStyle: src.bgStyle,
+      customBgDataUrl: src.customBgDataUrl || null,
+      customBgOpacity: src.customBgOpacity != null ? src.customBgOpacity : null,
       fontFamily: src.fontFamily,
       fontColor: src.fontColor,
       fontSize: src.fontSize,
@@ -1056,8 +1058,8 @@
       cardGap: g.cardGap != null ? g.cardGap : 5,
       acrylicBlur: g.acrylicBlur,
       acrylicOpacity: g.acrylicOpacity,
-      customBgDataUrl: g.customBgDataUrl || '',
-      customBgOpacity: g.customBgOpacity != null ? g.customBgOpacity : 0.5,
+      customBgDataUrl: (n && n.customBgDataUrl) ? n.customBgDataUrl : (g.customBgDataUrl || ''),
+      customBgOpacity: (n && n.customBgOpacity != null) ? Number(n.customBgOpacity) : (g.customBgOpacity != null ? g.customBgOpacity : 0.5),
       seasonalMode: g.seasonalMode || 'auto'
     };
   }

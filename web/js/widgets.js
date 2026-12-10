@@ -52,8 +52,10 @@
       : '';
     const customBgOpacity = Math.min(1, Math.max(0.05, Number(g.customBgOpacity != null ? g.customBgOpacity : 0.5)));
     const seasonalPal = global.BN_BACKGROUNDS ? global.BN_BACKGROUNDS.getWidgetPaletteOverride('seasonal', g.seasonalMode, mode) : null;
+    const season = global.BN_BACKGROUNDS ? global.BN_BACKGROUNDS.resolveSeason(g.seasonalMode) : 'winter';
     return Object.assign({
       mode,
+      appDark: mode !== 'light',
       dark: p.dark !== undefined ? p.dark : mode !== 'light',
       opacity: Math.min(1, Math.max(0.4, Number(w.opacity) || 1)),
       fontSize: Math.min(24, Math.max(10, Number(w.fontSize) || 14)),
@@ -62,6 +64,7 @@
       lineRuleStyle: s.showLineRules ? (s.lineRuleStyle === 'dots' ? 'dots' : 'line') : 'none',
       lineRuleOpacity: Math.min(1, Math.max(0.05, Number(s.lineRuleOpacity != null ? s.lineRuleOpacity : 0.25))),
       bgStyle: g.bgStyle || 'acrylic',
+      season,
       customBgBase64,
       customBgOpacity,
       seasonal: seasonalPal || null
@@ -151,6 +154,10 @@
           attachments.push({ name: String(m.name || 'image'), kind: 'media' });
         });
       }
+      const noteCustomBgB64 = (n.customBgDataUrl && global.BN_BACKGROUNDS)
+        ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(n.customBgDataUrl, () => syncNow(true))
+        : '';
+      const noteCustomBgOp = n.customBgOpacity != null ? Math.min(1, Math.max(0.05, Number(n.customBgOpacity))) : null;
       return Object.assign({
         id,
         missing: false,
@@ -159,7 +166,10 @@
         title: n.title || '',
         content: truncated ? full.slice(0, limit) : full,
         updatedAt: n.updatedAt || '',
+        bgStyle: n.bgStyle || '',
         useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
+        customBgBase64: noteCustomBgB64,
+        customBgOpacity: noteCustomBgOp,
         color: tintHex(n.color),
         fontFamilies: families,
         fontScale: Math.round(fontScale * 1000) / 1000

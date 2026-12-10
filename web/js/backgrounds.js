@@ -20,10 +20,9 @@
   let height = 0;
   let dpr = 1;
 
-  // Cached widget-sized custom background (max 560px) so widget sync stays lightweight
-  let widgetCacheSrc = '';
-  let widgetCacheB64 = '';
-  let widgetCacheLoading = false;
+  // Cached widget-sized custom backgrounds (max 560px) keyed by dataUrl so per-note photos never thrash
+  const widgetCacheMap = new Map();
+  const widgetCacheLoadingSet = new Set();
 
   function getAutoSeason() {
     const m = new Date().getMonth(); // 0..11
@@ -150,9 +149,9 @@
 
   function getCachedWidgetCustomBg(dataUrl, onReady) {
     if (!dataUrl) return '';
-    if (dataUrl === widgetCacheSrc && widgetCacheB64) return widgetCacheB64;
-    if (!widgetCacheLoading) {
-      widgetCacheLoading = true;
+    if (widgetCacheMap.has(dataUrl)) return widgetCacheMap.get(dataUrl);
+    if (!widgetCacheLoadingSet.has(dataUrl)) {
+      widgetCacheLoadingSet.add(dataUrl);
       const srcSnapshot = dataUrl;
       const img = new Image();
       img.onload = () => {
@@ -164,20 +163,22 @@
           const c = document.createElement('canvas');
           c.width = w; c.height = h;
           c.getContext('2d').drawImage(img, 0, 0, w, h);
-          widgetCacheSrc = srcSnapshot;
-          widgetCacheB64 = stripDataUrlPrefix(c.toDataURL('image/jpeg', 0.82));
+          if (widgetCacheMap.size >= 10) {
+            const firstKey = widgetCacheMap.keys().next().value;
+            if (firstKey !== undefined) widgetCacheMap.delete(firstKey);
+          }
+          widgetCacheMap.set(srcSnapshot, stripDataUrlPrefix(c.toDataURL('image/jpeg', 0.82)));
         } catch (_) {
-          widgetCacheSrc = srcSnapshot;
-          widgetCacheB64 = stripDataUrlPrefix(srcSnapshot);
+          widgetCacheMap.set(srcSnapshot, stripDataUrlPrefix(srcSnapshot));
         } finally {
-          widgetCacheLoading = false;
+          widgetCacheLoadingSet.delete(srcSnapshot);
           if (typeof onReady === 'function') onReady();
         }
       };
-      img.onerror = () => { widgetCacheLoading = false; };
+      img.onerror = () => { widgetCacheLoadingSet.delete(srcSnapshot); };
       img.src = dataUrl;
     }
-    return widgetCacheB64 || stripDataUrlPrefix(dataUrl);
+    return stripDataUrlPrefix(dataUrl);
   }
 
   function resizeCanvas() {

@@ -14,6 +14,7 @@ namespace ByteNotes;
 internal sealed class WidgetTheme
 {
     public bool Dark = true;
+    public bool AppDark = true;
     public Color Back = Color.FromArgb(30, 34, 41);
     public Color Fore = Color.FromArgb(232, 237, 243);
     public Color Muted = Color.FromArgb(154, 164, 178);
@@ -25,6 +26,7 @@ internal sealed class WidgetTheme
     public string LineRuleStyle = "none"; // "none" | "line" | "dots"
     public double LineRuleOpacity = 0.25;
     public string BgStyle = "acrylic";
+    public string Season = "winter";
     public string CustomBgBase64 = "";
     public double CustomBgOpacity = 0.45;
     public bool SeasonalDark = true;
@@ -64,64 +66,80 @@ internal sealed class WidgetTheme
         return t;
     }
 
+    /// <summary>Copy of this theme with a specific background style applied (used for per-note or per-widget backgrounds).</summary>
+    public WidgetTheme WithBgStyle(string? bgStyle, string? customBgB64 = null, double? customBgOp = null)
+    {
+        if (string.IsNullOrEmpty(bgStyle)) return this;
+        var t = (WidgetTheme)MemberwiseClone();
+        t.BgStyle = bgStyle;
+        if (bgStyle == "paper")
+        {
+            t.Dark = false; t.Back = Color.FromArgb(0xFA, 0xF6, 0xEE); t.Fore = Color.FromArgb(0x2A, 0x24, 0x1D);
+            t.Muted = Color.FromArgb(0x7A, 0x6E, 0x5D); t.Border = Color.FromArgb(0xE4, 0xDA, 0xC8);
+        }
+        else if (bgStyle == "white")
+        {
+            t.Dark = false; t.Back = Color.White; t.Fore = Color.FromArgb(0x1B, 0x1F, 0x24);
+            t.Muted = Color.FromArgb(0x5B, 0x64, 0x70); t.Border = Color.FromArgb(0xD9, 0xDD, 0xE3);
+        }
+        else if (bgStyle == "acrylic")
+        {
+            t.Dark = AppDark;
+            t.Back = AppDark ? Color.FromArgb(0x1E, 0x22, 0x29) : Color.FromArgb(0xF7, 0xF8, 0xFA);
+            t.Fore = AppDark ? Color.FromArgb(0xE8, 0xED, 0xF3) : Color.FromArgb(0x1B, 0x1F, 0x24);
+            t.Muted = AppDark ? Color.FromArgb(0x9A, 0xA4, 0xB2) : Color.FromArgb(0x5B, 0x64, 0x70);
+            t.Border = AppDark ? Color.FromArgb(0x34, 0x3A, 0x44) : Color.FromArgb(0xD9, 0xDD, 0xE3);
+            t.Opacity = Math.Min(t.Opacity, 0.85);
+        }
+        else if (bgStyle == "black")
+        {
+            t.Dark = true; t.Back = Color.FromArgb(0x05, 0x06, 0x08); t.Fore = Color.FromArgb(0xF1, 0xF5, 0xF9);
+            t.Muted = Color.FromArgb(0x94, 0xA3, 0xB8); t.Border = Color.FromArgb(0x26, 0x2A, 0x31);
+        }
+        else if (bgStyle == "seasonal")
+        {
+            t.Dark = SeasonalDark; t.Back = SeasonalBack; t.Fore = SeasonalFore;
+            t.Muted = SeasonalMuted; t.Border = SeasonalBorder;
+        }
+        else if (bgStyle == "matrix")
+        {
+            t.Dark = true; t.Back = Color.FromArgb(0x06, 0x10, 0x0A); t.Fore = Color.FromArgb(0xD8, 0xF8, 0xE6);
+            t.Muted = Color.FromArgb(0x7B, 0xC8, 0x9C); t.Border = Color.FromArgb(0x1B, 0x3B, 0x28);
+        }
+        else if (bgStyle == "custom")
+        {
+            t.Dark = AppDark;
+            t.Back = AppDark ? Color.FromArgb(0x1E, 0x22, 0x29) : Color.FromArgb(0xF7, 0xF8, 0xFA);
+            t.Fore = AppDark ? Color.FromArgb(0xE8, 0xED, 0xF3) : Color.FromArgb(0x1B, 0x1F, 0x24);
+            t.Muted = AppDark ? Color.FromArgb(0x9A, 0xA4, 0xB2) : Color.FromArgb(0x5B, 0x64, 0x70);
+            t.Border = AppDark ? Color.FromArgb(0x34, 0x3A, 0x44) : Color.FromArgb(0xD9, 0xDD, 0xE3);
+            if (!string.IsNullOrEmpty(customBgB64)) t.CustomBgBase64 = customBgB64;
+            if (customBgOp.HasValue) t.CustomBgOpacity = Math.Clamp(customBgOp.Value, 0.05, 1.0);
+        }
+        else if (bgStyle.StartsWith("color:#", StringComparison.OrdinalIgnoreCase) && bgStyle.Length == 13)
+        {
+            try
+            {
+                var c = ColorTranslator.FromHtml(bgStyle.Substring(6));
+                bool light = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0 > 0.56;
+                t.Dark = !light;
+                t.Back = c;
+                t.Fore = light ? Color.FromArgb(0x11, 0x18, 0x27) : Color.FromArgb(0xF3, 0xF6, 0xFB);
+                t.Muted = light ? Color.FromArgb(0x4B, 0x55, 0x63) : Color.FromArgb(0x9A, 0xA4, 0xB2);
+                t.Border = light ? Color.FromArgb(0xCB, 0xD5, 0xE1) : Color.FromArgb(0x3B, 0x42, 0x52);
+            }
+            catch { }
+        }
+        return t;
+    }
+
     /// <summary>Copy of this theme with per-widget right-click background overrides (null = follow app background).</summary>
     public WidgetTheme WithOverrides(WidgetRecord rec)
     {
         var bgOv = rec.BgStyleOverride;
         if (string.IsNullOrEmpty(bgOv) && !rec.OpacityOverride.HasValue && !rec.FontSizeOverride.HasValue && !rec.ShowTitleOverride.HasValue && !rec.ShowLineNumbersOverride.HasValue && string.IsNullOrEmpty(rec.LineRuleStyleOverride))
             return this;
-        var t = (WidgetTheme)MemberwiseClone();
-        if (!string.IsNullOrEmpty(bgOv))
-        {
-            t.BgStyle = bgOv;
-            if (bgOv == "paper")
-            {
-                t.Dark = false; t.Back = Color.FromArgb(0xFA, 0xF6, 0xEE); t.Fore = Color.FromArgb(0x2A, 0x24, 0x1D);
-                t.Muted = Color.FromArgb(0x7A, 0x6E, 0x5D); t.Border = Color.FromArgb(0xE4, 0xDA, 0xC8);
-            }
-            else if (bgOv == "white")
-            {
-                t.Dark = false; t.Back = Color.White; t.Fore = Color.FromArgb(0x1B, 0x1F, 0x24);
-                t.Muted = Color.FromArgb(0x5B, 0x64, 0x70); t.Border = Color.FromArgb(0xD9, 0xDD, 0xE3);
-            }
-            else if (bgOv == "acrylic")
-            {
-                t.Back = t.Dark ? Color.FromArgb(0x1E, 0x22, 0x29) : Color.FromArgb(0xF7, 0xF8, 0xFA);
-                t.Fore = t.Dark ? Color.FromArgb(0xE8, 0xED, 0xF3) : Color.FromArgb(0x1B, 0x1F, 0x24);
-                t.Muted = t.Dark ? Color.FromArgb(0x9A, 0xA4, 0xB2) : Color.FromArgb(0x5B, 0x64, 0x70);
-                t.Border = t.Dark ? Color.FromArgb(0x34, 0x3A, 0x44) : Color.FromArgb(0xD9, 0xDD, 0xE3);
-                t.Opacity = Math.Min(t.Opacity, 0.85);
-            }
-            else if (bgOv == "black")
-            {
-                t.Dark = true; t.Back = Color.FromArgb(0x05, 0x06, 0x08); t.Fore = Color.FromArgb(0xF1, 0xF5, 0xF9);
-                t.Muted = Color.FromArgb(0x94, 0xA3, 0xB8); t.Border = Color.FromArgb(0x26, 0x2A, 0x31);
-            }
-            else if (bgOv == "seasonal")
-            {
-                t.Dark = SeasonalDark; t.Back = SeasonalBack; t.Fore = SeasonalFore;
-                t.Muted = SeasonalMuted; t.Border = SeasonalBorder;
-            }
-            else if (bgOv == "matrix")
-            {
-                t.Dark = true; t.Back = Color.FromArgb(0x06, 0x10, 0x0A); t.Fore = Color.FromArgb(0xD8, 0xF8, 0xE6);
-                t.Muted = Color.FromArgb(0x7B, 0xC8, 0x9C); t.Border = Color.FromArgb(0x1B, 0x3B, 0x28);
-            }
-            else if (bgOv.StartsWith("color:#", StringComparison.OrdinalIgnoreCase) && bgOv.Length == 13)
-            {
-                try
-                {
-                    var c = ColorTranslator.FromHtml(bgOv.Substring(6));
-                    bool light = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0 > 0.56;
-                    t.Dark = !light;
-                    t.Back = c;
-                    t.Fore = light ? Color.FromArgb(0x11, 0x18, 0x27) : Color.FromArgb(0xF3, 0xF6, 0xFB);
-                    t.Muted = light ? Color.FromArgb(0x4B, 0x55, 0x63) : Color.FromArgb(0x9A, 0xA4, 0xB2);
-                    t.Border = light ? Color.FromArgb(0xCB, 0xD5, 0xE1) : Color.FromArgb(0x3B, 0x42, 0x52);
-                }
-                catch { }
-            }
-        }
+        var t = !string.IsNullOrEmpty(bgOv) ? WithBgStyle(bgOv) : (WidgetTheme)MemberwiseClone();
         if (rec.OpacityOverride.HasValue) t.Opacity = Math.Clamp(rec.OpacityOverride.Value, 0.4, 1.0);
         if (rec.FontSizeOverride.HasValue) t.FontSize = Math.Clamp(rec.FontSizeOverride.Value, 10f, 24f);
         if (rec.ShowTitleOverride.HasValue) t.ShowTitle = rec.ShowTitleOverride.Value;
@@ -136,6 +154,7 @@ internal sealed class WidgetTheme
         if (payload.TryGetProperty("theme", out var th) && th.ValueKind == JsonValueKind.Object)
         {
             t.Dark = !th.TryGetProperty("dark", out var d) || d.ValueKind != JsonValueKind.False;
+            t.AppDark = th.TryGetProperty("appDark", out var ad) ? ad.ValueKind != JsonValueKind.False : t.Dark;
             t.Back = Hex(th, "bg", t.Back);
             t.Fore = Hex(th, "fg", t.Fore);
             t.Muted = Hex(th, "muted", t.Muted);
@@ -147,6 +166,7 @@ internal sealed class WidgetTheme
             if (th.TryGetProperty("lineRuleStyle", out var lrs) && lrs.GetString() is string lrstr) t.LineRuleStyle = lrstr;
             if (th.TryGetProperty("lineRuleOpacity", out var lro) && lro.TryGetDouble(out var lrop)) t.LineRuleOpacity = Math.Clamp(lrop, 0.05, 1.0);
             if (th.TryGetProperty("bgStyle", out var bs) && bs.GetString() is string bstr) t.BgStyle = bstr;
+            if (th.TryGetProperty("season", out var sn) && sn.GetString() is string sstr && !string.IsNullOrWhiteSpace(sstr)) t.Season = sstr;
             if (th.TryGetProperty("customBgBase64", out var cb) && cb.GetString() is string cstr) t.CustomBgBase64 = cstr;
             if (th.TryGetProperty("customBgOpacity", out var co) && co.TryGetDouble(out var cop)) t.CustomBgOpacity = Math.Clamp(cop, 0.05, 1.0);
             if (th.TryGetProperty("seasonal", out var sp) && sp.ValueKind == JsonValueKind.Object)
@@ -212,8 +232,9 @@ internal sealed class WidgetRecord
     public int W { get; set; } = 300;
     public int H { get; set; } = 220;
     public bool TopMost { get; set; }
-    // Per-widget visual overrides (null = follow the app background by default)
+    // Per-widget visual overrides (local-only in Widgets.json, never synced; null = follow app/note)
     public string? BgStyleOverride { get; set; }
+    public string? CustomBgPath { get; set; }
     public string? ThemeMode { get; set; }
     public double? OpacityOverride { get; set; }
     public float? FontSizeOverride { get; set; }
@@ -476,9 +497,9 @@ internal sealed class WidgetBgPickerPanel : Control
         if (_hoverIdx != -1) { _hoverIdx = -1; Invalidate(); }
     }
 
-    protected override void OnMouseClick(MouseEventArgs e)
+    protected override void OnMouseUp(MouseEventArgs e)
     {
-        base.OnMouseClick(e);
+        base.OnMouseUp(e);
         if (e.Button != MouseButtons.Left) return;
         int idx = HitIndex(e.Location);
         if (idx >= 0 && idx < Keys.Length) BackgroundPicked?.Invoke(Keys[idx]);
@@ -872,6 +893,7 @@ internal sealed class NoteWidgetForm : Form
     private const int PAD_X = 6;          // editor inset inside the viewport
     private const int WM_NCLBUTTONDBLCLK = 0x00A3;
     public WidgetRecord Record { get; }
+    private readonly string _appDataRoot;
     private WidgetTheme _theme = new();
     private string _title = "";
     private bool _missing, _readOnly, _settingText, _useCustomBg, _editingCustomBg, _pickingColor;
@@ -886,9 +908,8 @@ internal sealed class NoteWidgetForm : Form
     private float _fontPx = 15f;
     private bool _formatted;
     private Font? _ownedFont;
-    private string _bgCachedB64 = "";
-    private double _bgCachedOpacity = -1;
-    private Color _bgCachedBack = Color.Empty;
+    private string _bgCachedKey = "";
+    private string _bgCachedSrcKey = "";
     private Image? _bgSrcImage;
     private Bitmap? _bgComposite;
     private Color _bgAvgColor = Color.FromArgb(30, 34, 41);
@@ -906,18 +927,20 @@ internal sealed class NoteWidgetForm : Form
     private string _rawTitle = "";
     private bool _editingTitle;
 
-    private bool WantsCustomBg => string.IsNullOrEmpty(Record.BgStyleOverride)
-        ? (_useCustomBg || _theme.BgStyle == "custom")
-        : Record.BgStyleOverride == "custom";
-    private bool HasCustomBg => _bgComposite != null && WantsCustomBg;
+    private string EffectiveBgStyle => !string.IsNullOrEmpty(Record.BgStyleOverride)
+        ? Record.BgStyleOverride!
+        : (!string.IsNullOrEmpty(_theme.BgStyle) ? _theme.BgStyle : (_useCustomBg ? "custom" : "acrylic"));
+    private bool WantsVisualComposite => EffectiveBgStyle == "seasonal" || EffectiveBgStyle == "matrix" || EffectiveBgStyle == "custom";
+    private bool HasCustomBg => _bgComposite != null && WantsVisualComposite;
 
     public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser, CustomizationChanged;
     public event Action<NoteWidgetForm, string, List<object[]>, List<object[]>>? EditRequested;
     public event Action<NoteWidgetForm, string>? RenameRequested;
 
-    public NoteWidgetForm(WidgetRecord rec)
+    public NoteWidgetForm(WidgetRecord rec, string appDataRoot)
     {
         Record = rec;
+        _appDataRoot = appDataRoot;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         MaximizeBox = false;
@@ -949,7 +972,12 @@ internal sealed class NoteWidgetForm : Form
         _miLineNumbers.Click += (_, _) => { Record.ShowLineNumbersOverride = !_theme.ShowLineNumbers; CustomizationChanged?.Invoke(this); };
         _miResetBg.Click += (_, _) =>
         {
+            if (!string.IsNullOrEmpty(Record.CustomBgPath))
+            {
+                try { if (File.Exists(Record.CustomBgPath)) File.Delete(Record.CustomBgPath); } catch { }
+            }
             Record.BgStyleOverride = null;
+            Record.CustomBgPath = null;
             Record.ThemeMode = null;
             Record.OpacityOverride = null;
             Record.FontSizeOverride = null;
@@ -1078,8 +1106,66 @@ internal sealed class NoteWidgetForm : Form
             finally { _pickingColor = false; }
             return;
         }
+        if (bgKey == "custom")
+        {
+            _pickingColor = true;
+            try
+            {
+                using var dlg = new OpenFileDialog
+                {
+                    Title = _theme.LBgCustom,
+                    Filter = "Images|*.ico;*.bmp;*.jpg;*.jpeg;*.png;*.jxl;*.heic;*.heif;*.webp;*.gif;*.tif;*.tiff|All files|*.*",
+                    CheckFileExists = true
+                };
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.FileName))
+                {
+                    var saved = SaveLocalWidgetBgImage(dlg.FileName);
+                    if (!string.IsNullOrEmpty(saved))
+                    {
+                        Record.CustomBgPath = saved;
+                        Record.BgStyleOverride = "custom";
+                        CustomizationChanged?.Invoke(this);
+                    }
+                    return;
+                }
+                bool hasLocal = !string.IsNullOrEmpty(Record.CustomBgPath) && File.Exists(Record.CustomBgPath);
+                if (hasLocal || !string.IsNullOrEmpty(_theme.CustomBgBase64))
+                {
+                    Record.BgStyleOverride = "custom";
+                    CustomizationChanged?.Invoke(this);
+                }
+            }
+            finally { _pickingColor = false; }
+            return;
+        }
         Record.BgStyleOverride = bgKey;
         CustomizationChanged?.Invoke(this);
+    }
+
+    private string? SaveLocalWidgetBgImage(string srcPath)
+    {
+        try
+        {
+            var raw = File.ReadAllBytes(srcPath);
+            var pngBytes = WicImageDecoder.DecodeToPng(raw);
+            using var ms = new MemoryStream(pngBytes ?? raw);
+            using var img = Image.FromStream(ms);
+            int maxDim = 800;
+            float ratio = Math.Min(1f, (float)maxDim / Math.Max(1, Math.Max(img.Width, img.Height)));
+            int w = Math.Max(1, (int)Math.Round(img.Width * ratio));
+            int h = Math.Max(1, (int)Math.Round(img.Height * ratio));
+            using var resized = new Bitmap(w, h, PixelFormat.Format24bppRgb);
+            using (var g = Graphics.FromImage(resized))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(img, 0, 0, w, h);
+            }
+            Directory.CreateDirectory(_appDataRoot);
+            var dest = Path.Combine(_appDataRoot, $"widget-bg-{Record.Id}.jpg");
+            resized.Save(dest, ImageFormat.Jpeg);
+            return dest;
+        }
+        catch { return null; }
     }
 
     private void HideFormatBar()
@@ -1442,26 +1528,78 @@ internal sealed class NoteWidgetForm : Form
 
     private void EnsureCustomBgComposite()
     {
-        bool want = WantsCustomBg && !string.IsNullOrEmpty(_theme.CustomBgBase64);
-        if (!want)
+        var effBg = EffectiveBgStyle;
+        if (!WantsVisualComposite)
         {
             _bgComposite?.Dispose(); _bgComposite = null;
             _bgSrcImage?.Dispose(); _bgSrcImage = null;
-            _bgCachedB64 = "";
+            _bgCachedKey = "";
+            _bgCachedSrcKey = "";
             return;
         }
 
-        bool b64Changed = _theme.CustomBgBase64 != _bgCachedB64;
-        if (b64Changed)
+        int w = Math.Max(1, ClientSize.Width);
+        int h = Math.Max(1, ClientSize.Height);
+
+        if (effBg == "seasonal" || effBg == "matrix")
         {
             _bgSrcImage?.Dispose(); _bgSrcImage = null;
-            _bgCachedB64 = _theme.CustomBgBase64;
+            _bgCachedSrcKey = "";
+            string key = $"{effBg}|{w}x{h}|{_theme.Dark}|{_theme.Season}|{_theme.Back.ToArgb()}";
+            if (key == _bgCachedKey && _bgComposite != null) return;
+
+            _bgComposite?.Dispose();
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                if (effBg == "matrix") DrawMatrixComposite(g, w, h);
+                else DrawSeasonalComposite(g, w, h, _theme.Season, !_theme.Dark);
+            }
+            _bgAvgColor = SampleAverageColor(bmp, _theme.Back);
+            _bgComposite = bmp;
+            _bgCachedKey = key;
+            return;
+        }
+
+        // effBg == "custom": prefer widget's local photo when user set a widget-local custom bg, else theme's (note/global) custom bg
+        string? localPath = (!string.IsNullOrEmpty(Record.CustomBgPath) && File.Exists(Record.CustomBgPath))
+            ? Record.CustomBgPath
+            : null;
+        bool useLocalFile = localPath != null && Record.BgStyleOverride == "custom";
+        string srcKey = useLocalFile
+            ? ("file:" + localPath + "|" + File.GetLastWriteTimeUtc(localPath!).Ticks)
+            : (!string.IsNullOrEmpty(_theme.CustomBgBase64) ? ("b64:" + _theme.CustomBgBase64.GetHashCode() + ":" + _theme.CustomBgBase64.Length) : "");
+
+        if (string.IsNullOrEmpty(srcKey))
+        {
+            _bgComposite?.Dispose(); _bgComposite = null;
+            _bgSrcImage?.Dispose(); _bgSrcImage = null;
+            _bgCachedKey = "";
+            _bgCachedSrcKey = "";
+            return;
+        }
+
+        if (srcKey != _bgCachedSrcKey)
+        {
+            _bgSrcImage?.Dispose(); _bgSrcImage = null;
+            _bgCachedSrcKey = srcKey;
             try
             {
-                var bytes = Convert.FromBase64String(_bgCachedB64);
-                using var ms = new MemoryStream(bytes);
-                using var tmp = Image.FromStream(ms);
-                _bgSrcImage = new Bitmap(tmp);
+                if (useLocalFile)
+                {
+                    var bytes = File.ReadAllBytes(localPath!);
+                    using var ms = new MemoryStream(bytes);
+                    using var tmp = Image.FromStream(ms);
+                    _bgSrcImage = new Bitmap(tmp);
+                }
+                else
+                {
+                    var bytes = Convert.FromBase64String(_theme.CustomBgBase64);
+                    using var ms = new MemoryStream(bytes);
+                    using var tmp = Image.FromStream(ms);
+                    _bgSrcImage = new Bitmap(tmp);
+                }
             }
             catch
             {
@@ -1472,20 +1610,16 @@ internal sealed class NoteWidgetForm : Form
         if (_bgSrcImage == null)
         {
             _bgComposite?.Dispose(); _bgComposite = null;
+            _bgCachedKey = "";
             return;
         }
 
-        int w = Math.Max(1, ClientSize.Width);
-        int h = Math.Max(1, ClientSize.Height);
-        if (!b64Changed && _bgComposite != null && _bgComposite.Width == w && _bgComposite.Height == h &&
-            Math.Abs(_bgCachedOpacity - _theme.CustomBgOpacity) < 0.005 && _bgCachedBack == _theme.Back)
-        {
-            return;
-        }
+        string compKey = $"custom|{srcKey}|{w}x{h}|{_theme.CustomBgOpacity:F2}|{_theme.Back.ToArgb()}";
+        if (compKey == _bgCachedKey && _bgComposite != null) return;
 
         _bgComposite?.Dispose();
-        var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
-        using (var g = Graphics.FromImage(bmp))
+        var cbmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(cbmp))
         {
             g.Clear(_theme.Back);
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -1500,6 +1634,14 @@ internal sealed class NoteWidgetForm : Form
             g.DrawImage(_bgSrcImage, new Rectangle(ox, oy, sw, sh), 0, 0, _bgSrcImage.Width, _bgSrcImage.Height, GraphicsUnit.Pixel, ia);
         }
 
+        _bgAvgColor = SampleAverageColor(cbmp, _theme.Back);
+        _bgComposite = cbmp;
+        _bgCachedKey = compKey;
+    }
+
+    private static Color SampleAverageColor(Bitmap bmp, Color fallback)
+    {
+        int w = bmp.Width, h = bmp.Height;
         long sumR = 0, sumG = 0, sumB = 0; int samples = 0;
         for (int sy = 1; sy <= 5; sy++)
         {
@@ -1511,10 +1653,117 @@ internal sealed class NoteWidgetForm : Form
                 sumR += c.R; sumG += c.G; sumB += c.B; samples++;
             }
         }
-        _bgAvgColor = samples > 0 ? Color.FromArgb((int)(sumR / samples), (int)(sumG / samples), (int)(sumB / samples)) : _theme.Back;
-        _bgComposite = bmp;
-        _bgCachedOpacity = _theme.CustomBgOpacity;
-        _bgCachedBack = _theme.Back;
+        return samples > 0 ? Color.FromArgb((int)(sumR / samples), (int)(sumG / samples), (int)(sumB / samples)) : fallback;
+    }
+
+    private static void DrawMatrixComposite(Graphics g, int w, int h)
+    {
+        using (var bg = new LinearGradientBrush(new Rectangle(0, 0, w, h), Color.FromArgb(0x03, 0x0A, 0x06), Color.FromArgb(0x08, 0x1E, 0x12), 90f))
+            g.FillRectangle(bg, 0, 0, w, h);
+
+        const string chars = "01{}[]()=>λ$#";
+        using var font = new Font("Consolas", 10f, FontStyle.Regular, GraphicsUnit.Pixel);
+        int colW = 18;
+        int cols = Math.Max(4, w / colW);
+        for (int c = 0; c < cols; c++)
+        {
+            int seed = (c * 73 + 19) % 97;
+            if (seed % 3 == 0) continue; // keep sparse so note text stays crisp
+            int x = c * colW + 4;
+            int headY = ((seed * 37) % Math.Max(40, h));
+            int len = 6 + (seed % 7);
+            for (int k = 0; k < len; k++)
+            {
+                int y = headY - k * 13;
+                if (y < -12 || y > h) continue;
+                int alpha = k == 0 ? 78 : Math.Max(14, 58 - k * 7);
+                var col = k == 0 ? Color.FromArgb(alpha, 167, 243, 208) : Color.FromArgb(alpha, 52, 211, 153);
+                char ch = chars[(seed + k * 5) % chars.Length];
+                using var br = new SolidBrush(col);
+                g.DrawString(ch.ToString(), font, br, x, y);
+            }
+        }
+    }
+
+    private static void DrawSeasonalComposite(Graphics g, int w, int h, string season, bool isLight)
+    {
+        Color topCol, midCol, botCol, glowCol, m1Col, m2Col;
+        switch ((season ?? "winter").ToLowerInvariant())
+        {
+            case "spring":
+                topCol = isLight ? Color.FromArgb(0xDB, 0xEA, 0xFE) : Color.FromArgb(0x18, 0x22, 0x38);
+                midCol = isLight ? Color.FromArgb(0xFC, 0xE7, 0xF3) : Color.FromArgb(0x33, 0x29, 0x44);
+                botCol = isLight ? Color.FromArgb(0xED, 0xE9, 0xFE) : Color.FromArgb(0x26, 0x1F, 0x33);
+                glowCol = isLight ? Color.FromArgb(145, 255, 236, 210) : Color.FromArgb(65, 249, 168, 212);
+                m1Col = isLight ? Color.FromArgb(52, 139, 92, 146) : Color.FromArgb(165, 56, 48, 84);
+                m2Col = isLight ? Color.FromArgb(68, 109, 72, 128) : Color.FromArgb(205, 34, 28, 56);
+                break;
+            case "summer":
+                topCol = isLight ? Color.FromArgb(0xBA, 0xE6, 0xFD) : Color.FromArgb(0x0F, 0x20, 0x36);
+                midCol = isLight ? Color.FromArgb(0xFE, 0xF3, 0xC7) : Color.FromArgb(0x29, 0x37, 0x4F);
+                botCol = isLight ? Color.FromArgb(0xFD, 0xE6, 0x8A) : Color.FromArgb(0x1A, 0x27, 0x36);
+                glowCol = isLight ? Color.FromArgb(150, 251, 191, 36) : Color.FromArgb(95, 251, 146, 60);
+                m1Col = isLight ? Color.FromArgb(56, 56, 132, 178) : Color.FromArgb(150, 30, 52, 78);
+                m2Col = isLight ? Color.FromArgb(72, 37, 99, 140) : Color.FromArgb(195, 13, 27, 42);
+                break;
+            case "autumn":
+                topCol = isLight ? Color.FromArgb(0xFE, 0xD7, 0xAA) : Color.FromArgb(0x24, 0x16, 0x1E);
+                midCol = isLight ? Color.FromArgb(0xFD, 0xBA, 0x74) : Color.FromArgb(0x3D, 0x22, 0x24);
+                botCol = isLight ? Color.FromArgb(0xFE, 0xF3, 0xC7) : Color.FromArgb(0x2B, 0x18, 0x18);
+                glowCol = isLight ? Color.FromArgb(145, 251, 146, 60) : Color.FromArgb(85, 234, 88, 12);
+                m1Col = isLight ? Color.FromArgb(55, 154, 52, 18) : Color.FromArgb(165, 92, 42, 34);
+                m2Col = isLight ? Color.FromArgb(72, 124, 45, 18) : Color.FromArgb(205, 52, 24, 22);
+                break;
+            default: // winter
+                topCol = isLight ? Color.FromArgb(0xE0, 0xF2, 0xFE) : Color.FromArgb(0x0B, 0x16, 0x28);
+                midCol = isLight ? Color.FromArgb(0xEE, 0xF5, 0xFC) : Color.FromArgb(0x16, 0x2A, 0x45);
+                botCol = isLight ? Color.FromArgb(0xDB, 0xEA, 0xFE) : Color.FromArgb(0x0F, 0x1D, 0x33);
+                glowCol = isLight ? Color.FromArgb(135, 191, 219, 254) : Color.FromArgb(75, 96, 165, 250);
+                m1Col = isLight ? Color.FromArgb(50, 71, 108, 148) : Color.FromArgb(165, 28, 49, 78);
+                m2Col = isLight ? Color.FromArgb(68, 51, 82, 118) : Color.FromArgb(205, 17, 32, 54);
+                break;
+        }
+
+        using (var sky = new LinearGradientBrush(new Rectangle(0, 0, w, h), topCol, botCol, 90f))
+        {
+            sky.InterpolationColors = new ColorBlend
+            {
+                Colors = new[] { topCol, midCol, botCol },
+                Positions = new[] { 0f, 0.55f, 1f }
+            };
+            g.FillRectangle(sky, 0, 0, w, h);
+        }
+
+        // Soft sun/moon halo
+        int rad = Math.Max(40, (int)(Math.Max(w, h) * 0.42f));
+        int cx = (int)(w * 0.76f), cy = (int)(h * 0.28f);
+        using (var path = new GraphicsPath())
+        {
+            path.AddEllipse(cx - rad, cy - rad, rad * 2, rad * 2);
+            using var pgb = new PathGradientBrush(path)
+            {
+                CenterColor = glowCol,
+                SurroundColors = new[] { Color.Transparent }
+            };
+            g.FillPath(pgb, path);
+        }
+
+        // Layered mountain silhouettes
+        void DrawRidge(float baseRatio, float ampRatio, float freq, float phase, Color col)
+        {
+            var pts = new List<PointF> { new(0, h) };
+            for (int i = 0; i <= 10; i++)
+            {
+                float x = w * i / 10f;
+                float y = h * baseRatio - (float)Math.Sin(i * freq + phase) * h * ampRatio;
+                pts.Add(new PointF(x, y));
+            }
+            pts.Add(new PointF(w, h));
+            using var br = new SolidBrush(col);
+            g.FillPolygon(br, pts.ToArray());
+        }
+        DrawRidge(0.72f, 0.09f, 0.7f, 0.5f, m1Col);
+        DrawRidge(0.84f, 0.06f, 0.9f, 1.4f, m2Col);
     }
 
     protected override void Dispose(bool disposing)
@@ -1938,10 +2187,11 @@ internal sealed class NoteWidgetForm : Form
 /// <summary>Owns widget windows and their layout file (%LOCALAPPDATA%\ByteNotes\Widgets.json — ids & positions only, never note content).</summary>
 internal sealed class NoteWidgetManager
 {
+    private readonly string _appDataRoot;
     private readonly string _file;
     private readonly List<WidgetRecord> _records = new();
     private readonly Dictionary<string, NoteWidgetForm> _forms = new();
-    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg, string color)> _notes = new();
+    private readonly Dictionary<string, (string title, string content, bool missing, bool readOnly, bool useCustomBg, string color, string bgStyle, string customBgB64, double? customBgOp)> _notes = new();
     private readonly Dictionary<string, WidgetNoteFormat> _runs = new();
     private WidgetTheme _theme = new();
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 600 };
@@ -1955,6 +2205,7 @@ internal sealed class NoteWidgetManager
 
     public NoteWidgetManager(string appDataRoot)
     {
+        _appDataRoot = appDataRoot;
         _file = Path.Combine(appDataRoot, "Widgets.json");
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Save(); };
         try
@@ -1993,7 +2244,7 @@ internal sealed class NoteWidgetManager
         if (_forms.ContainsKey(rec.Id)) return;
         var b = EnsureOnScreen(new Rectangle(rec.X, rec.Y, Math.Max(180, rec.W), Math.Max(110, rec.H)));
         rec.X = b.X; rec.Y = b.Y;
-        var f = new NoteWidgetForm(rec);
+        var f = new NoteWidgetForm(rec, _appDataRoot);
         f.OpenRequested += w => { if (!string.IsNullOrEmpty(w.Record.NoteId)) OpenNote?.Invoke(w.Record.NoteId); };
         f.ChangeRequested += w => PickNote?.Invoke(w.Record.Id);
         f.NewRequested += w => NewNoteFor?.Invoke(w.Record.Id);
@@ -2002,7 +2253,7 @@ internal sealed class NoteWidgetManager
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
-            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
+            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (cur.title, text, cur.missing, cur.readOnly, cur.useCustomBg, cur.color, cur.bgStyle, cur.customBgB64, cur.customBgOp);
             var nextFmt = new WidgetNoteFormat();
             if (_runs.TryGetValue(nid, out var fm)) { nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale; nextFmt.Attachments = new List<(string, string)>(fm.Attachments); }
             foreach (var r in colors) nextFmt.Colors.Add(((int)r[0], (int)r[1], (string)r[2]));
@@ -2015,7 +2266,7 @@ internal sealed class NoteWidgetManager
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
-            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (title, cur.content, cur.missing, cur.readOnly, cur.useCustomBg, cur.color);
+            if (_notes.TryGetValue(nid, out var cur)) _notes[nid] = (title, cur.content, cur.missing, cur.readOnly, cur.useCustomBg, cur.color, cur.bgStyle, cur.customBgB64, cur.customBgOp);
             foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             RenameNote?.Invoke(nid, title);
         };
@@ -2030,9 +2281,32 @@ internal sealed class NoteWidgetManager
     {
         try
         {
-            var th = _theme.WithOverrides(f.Record);
-            if (_notes.TryGetValue(f.Record.NoteId, out var n)) f.SetData(n.missing ? th : th.WithTint(n.color), n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
-            else f.SetData(th, "", "…", false, true, false);
+            if (_notes.TryGetValue(f.Record.NoteId, out var n))
+            {
+                WidgetTheme th;
+                if (!string.IsNullOrEmpty(f.Record.BgStyleOverride))
+                {
+                    // Local widget right-click background override ALWAYS takes top priority over app/note background and tint
+                    th = _theme.WithOverrides(f.Record);
+                }
+                else if (!n.missing && !string.IsNullOrEmpty(n.bgStyle))
+                {
+                    // Otherwise follow the note's own per-note background
+                    th = _theme.WithBgStyle(n.bgStyle, n.customBgB64, n.customBgOp).WithOverrides(f.Record);
+                }
+                else
+                {
+                    // Otherwise follow the app global theme/background (with optional sidebar tint)
+                    th = _theme.WithOverrides(f.Record);
+                    if (!n.missing) th = th.WithTint(n.color);
+                }
+                f.SetData(th, n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr) ? rr : null);
+            }
+            else
+            {
+                var th = _theme.WithOverrides(f.Record);
+                f.SetData(th, "", "…", false, true, false);
+            }
         }
         catch { } // a widget refresh must never bring down the app
     }
@@ -2068,6 +2342,11 @@ internal sealed class NoteWidgetManager
 
     public void Remove(string widgetId)
     {
+        var rec = _records.FirstOrDefault(r => r.Id == widgetId);
+        if (rec != null && !string.IsNullOrEmpty(rec.CustomBgPath))
+        {
+            try { if (File.Exists(rec.CustomBgPath)) File.Delete(rec.CustomBgPath); } catch { }
+        }
         _records.RemoveAll(r => r.Id == widgetId);
         if (_forms.TryGetValue(widgetId, out var f)) { _forms.Remove(widgetId); f.Close(); f.Dispose(); }
         Save();
@@ -2086,8 +2365,11 @@ internal sealed class NoteWidgetManager
                 bool readOnly = n.TryGetProperty("readOnly", out var ro) && ro.ValueKind == JsonValueKind.True;
                 bool useCustomBg = n.TryGetProperty("useCustomBg", out var ucb) && ucb.ValueKind == JsonValueKind.True;
                 string color = n.TryGetProperty("color", out var col) && col.ValueKind == JsonValueKind.String ? col.GetString() ?? "" : "";
+                string bgStyle = n.TryGetProperty("bgStyle", out var nbs) && nbs.ValueKind == JsonValueKind.String ? nbs.GetString() ?? "" : "";
+                string customBgB64 = n.TryGetProperty("customBgBase64", out var ncb) && ncb.ValueKind == JsonValueKind.String ? ncb.GetString() ?? "" : "";
+                double? customBgOp = (n.TryGetProperty("customBgOpacity", out var nco) && nco.ValueKind == JsonValueKind.Number && nco.TryGetDouble(out var ncop)) ? ncop : null;
                 _notes[id] = (n.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "",
-                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg, color);
+                              n.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "", missing, readOnly, useCustomBg, color, bgStyle, customBgB64, customBgOp);
                 var fmt = new WidgetNoteFormat();
                 if (n.TryGetProperty("runs", out var ra) && ra.ValueKind == JsonValueKind.Array)
                 {
