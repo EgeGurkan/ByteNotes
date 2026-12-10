@@ -583,7 +583,6 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         for (int wid : ids) {
             if (noteId.equals(p.getString("w_" + wid, ""))) {
                 p.edit().remove("w_" + wid).apply();
-                cancelRelockAlarm(ctx, wid);
                 render(ctx, mgr, wid);
                 removed = true;
             }
