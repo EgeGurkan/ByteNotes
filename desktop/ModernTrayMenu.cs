@@ -47,7 +47,7 @@ internal static class ModernTrayMenu
             else if (item is ToolStripControlHost)
             {
                 item.Padding = Padding.Empty;
-                item.Margin = new Padding(4, 2, 4, 2);
+                item.Margin = new Padding(0, 2, 0, 2);
             }
             else
             {
@@ -79,7 +79,7 @@ internal static class ModernTrayMenu
             if (item is ToolStripSeparator || !item.Available) continue;
             if (item is ToolStripControlHost host)
             {
-                int hw = host.Control != null ? host.Control.Width + host.Margin.Horizontal : host.Width;
+                int hw = host.Control != null ? host.Control.Width : host.Width;
                 maxHost = Math.Max(maxHost, hw);
                 continue;
             }
@@ -87,8 +87,20 @@ internal static class ModernTrayMenu
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             maxText = Math.Max(maxText, sz.Width);
         }
-        int targetW = Math.Max(120, Math.Max(TextIndent * 2 + maxText, maxHost + 8));
         menu.AutoSize = true;
+        menu.PerformLayout();
+        int dispLeft = Math.Max(menu.Padding.Left, menu.DisplayRectangle.Left);
+        int sideInset = Math.Max(6, dispLeft);
+        int targetW = Math.Max(120, Math.Max(TextIndent * 2 + maxText, maxHost + sideInset * 2));
+        foreach (ToolStripItem item in menu.Items)
+        {
+            if (item is ToolStripControlHost host && host.Control != null)
+            {
+                int desiredLeft = Math.Max(dispLeft, (targetW - host.Control.Width) / 2);
+                int leftMargin = Math.Max(0, desiredLeft - dispLeft);
+                host.Margin = new Padding(leftMargin, 2, leftMargin, 2);
+            }
+        }
         int h = menu.GetPreferredSize(new Size(targetW, 0)).Height;
         menu.AutoSize = false;
         menu.Size = new Size(targetW, h);

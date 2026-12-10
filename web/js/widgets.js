@@ -106,6 +106,20 @@
   }
 
   let lastDesktopIds = [];
+  let lastAndroidIds = [];
+
+  function hasWidget(noteId) {
+    if (!noteId || !isSupported()) return false;
+    if (isDesktop()) return lastDesktopIds.includes(noteId);
+    if (isAndroid()) {
+      try {
+        const ids = JSON.parse(global.ByteNotesAndroid.getWidgetNoteIds() || '[]');
+        if (Array.isArray(ids)) { lastAndroidIds = ids; return ids.includes(noteId); }
+      } catch (_) {}
+      return lastAndroidIds.includes(noteId);
+    }
+    return false;
+  }
 
   // Note colour (named or '#rrggbb') -> '#rrggbb' for the native widget hosts ('' = no colour)
   const NAMED_TINTS = { red: '#ef4444', orange: '#f97316', yellow: '#eab308', green: '#22c55e', teal: '#14b8a6', blue: '#3b82f6', purple: '#a855f7', pink: '#ec4899', gray: '#94a3b8' };
@@ -272,6 +286,7 @@
   // Add a widget for a note (desktop: new widget window, Android: pin to home screen)
   async function addWidgetForNote(noteId) {
     if (!noteId) return false;
+    if (hasWidget(noteId)) return false;
     if (isDesktop()) {
       await global.BN_BRIDGE.widgetAdd(noteId);
       lastDesktopIds = Array.from(new Set(lastDesktopIds.concat([noteId])));
@@ -281,6 +296,30 @@
     }
     if (isAndroid()) {
       const ok = !!global.ByteNotesAndroid.requestPinWidget(noteId);
+      if (ok) lastAndroidIds = Array.from(new Set(lastAndroidIds.concat([noteId])));
+      await syncNow(true);
+      return ok;
+    }
+    return false;
+  }
+
+  async function removeWidgetForNote(noteId) {
+    if (!noteId || !isSupported()) return false;
+    if (isDesktop()) {
+      await global.BN_BRIDGE.widgetRemove(noteId);
+      lastDesktopIds = lastDesktopIds.filter((x) => x !== noteId);
+      await syncNow(true);
+      if (ctx && ctx.onWidgetsSynced) ctx.onWidgetsSynced(lastDesktopIds);
+      return true;
+    }
+    if (isAndroid()) {
+      let ok = false;
+      try {
+        if (typeof global.ByteNotesAndroid.removeWidgetForNote === 'function') {
+          ok = !!global.ByteNotesAndroid.removeWidgetForNote(noteId);
+        }
+      } catch (_) {}
+      lastAndroidIds = lastAndroidIds.filter((x) => x !== noteId);
       await syncNow(true);
       return ok;
     }
@@ -351,5 +390,5 @@
     syncNow(true);
   }
 
-  global.BN_WIDGETS = { init, isSupported, getSettings, resolveWidgetTheme, addWidgetForNote, scheduleSync, syncNow };
+  global.BN_WIDGETS = { init, isSupported, getSettings, resolveWidgetTheme, addWidgetForNote, removeWidgetForNote, hasWidget, scheduleSync, syncNow };
 })(window);

@@ -3568,9 +3568,39 @@ internal sealed class NoteWidgetForm : Form
         int dst = Math.Clamp(toLineIdx, 0, lines.Count - 1);
         if (dst == fromLineIdx) { RefreshCommandButtons(); return; }
         var moved = lines[fromLineIdx];
-        lines.RemoveAt(fromLineIdx);
-        lines.Insert(dst, moved);
-        _editor.Text = string.Join("\n", lines);
+
+        // Compute character span of fromLineIdx (plus its separating '\n') and remove via SelectedText
+        // so all RTF formatting (bold/italic/color/size) on every other line is preserved.
+        int fromStart = 0;
+        for (int i = 0; i < fromLineIdx; i++) fromStart += lines[i].Length + 1;
+        int delStart = fromStart;
+        int delLen = lines[fromLineIdx].Length;
+        if (fromLineIdx < lines.Count - 1) delLen += 1; // include trailing '\n'
+        else if (fromStart > 0) { delStart -= 1; delLen += 1; } // last line: include preceding '\n'
+
+        _editor.Select(delStart, delLen);
+        _editor.SelectedText = "";
+
+        var remLines = lines.ToList();
+        remLines.RemoveAt(fromLineIdx);
+
+        if (dst >= remLines.Count)
+        {
+            _editor.Select(_editor.TextLength, 0);
+            _editor.SelectionFont = _editor.Font;
+            _editor.SelectionColor = _editor.ForeColor;
+            _editor.SelectedText = (remLines.Count > 0 ? "\n" : "") + moved;
+        }
+        else
+        {
+            int insStart = 0;
+            for (int i = 0; i < dst; i++) insStart += remLines[i].Length + 1;
+            _editor.Select(insStart, 0);
+            _editor.SelectionFont = _editor.Font;
+            _editor.SelectionColor = _editor.ForeColor;
+            _editor.SelectedText = moved + "\n";
+        }
+
         _dirty = true;
         _lastLocalEdit = DateTime.UtcNow;
         FlushEdit();
@@ -3597,10 +3627,28 @@ internal sealed class NoteWidgetForm : Form
         var text = (_editor.Text ?? "").Replace("\r\n", "\n");
         var lines = text.Split('\n').ToList();
         if (lineIdx < 0 || lineIdx >= lines.Count) return;
-        if (replacement == null) lines.RemoveAt(lineIdx);
-        else lines[lineIdx] = replacement;
-        var next = string.Join("\n", lines);
-        _editor.Text = next;
+
+        int lineStart = 0;
+        for (int i = 0; i < lineIdx; i++) lineStart += lines[i].Length + 1;
+        int lineLen = lines[lineIdx].Length;
+
+        if (replacement == null)
+        {
+            int delStart = lineStart;
+            int delLen = lineLen;
+            if (lineIdx < lines.Count - 1) delLen += 1;
+            else if (delStart > 0) { delStart -= 1; delLen += 1; }
+            _editor.Select(delStart, delLen);
+            _editor.SelectedText = "";
+        }
+        else
+        {
+            _editor.Select(lineStart, lineLen);
+            _editor.SelectionFont = _editor.Font;
+            _editor.SelectionColor = _editor.ForeColor;
+            _editor.SelectedText = replacement;
+        }
+
         _dirty = true;
         _lastLocalEdit = DateTime.UtcNow;
         FlushEdit();
@@ -5778,6 +5826,13 @@ internal sealed class NoteWidgetManager
 
     public string Add(string noteId)
     {
+        var existing = _records.FirstOrDefault(r => r.NoteId == noteId);
+        if (existing != null)
+        {
+            EnsureForm(existing);
+            NeedSync?.Invoke();
+            return existing.Id;
+        }
         var wa = Screen.PrimaryScreen!.WorkingArea;
         int offset = (_records.Count % 6) * 28;
         var rec = new WidgetRecord
@@ -5793,6 +5848,14 @@ internal sealed class NoteWidgetManager
         EnsureForm(rec);
         NeedSync?.Invoke();
         return rec.Id;
+    }
+
+    public bool RemoveByNoteId(string noteId)
+    {
+        var matches = _records.Where(r => r.NoteId == noteId).Select(r => r.Id).ToList();
+        if (matches.Count == 0) return false;
+        foreach (var wid in matches) Remove(wid);
+        return true;
     }
 
     public void SetNote(string widgetId, string noteId)

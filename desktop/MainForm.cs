@@ -905,6 +905,13 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, new { widgetId = wid });
                     break;
                 }
+                case "widgetRemove":
+                {
+                    var noteId = payload.TryGetProperty("noteId", out var wn) ? wn.GetString() ?? "" : "";
+                    var removed = !string.IsNullOrEmpty(noteId) && _widgets != null && _widgets.RemoveByNoteId(noteId);
+                    SendBridgeReply(id, true, new { ok = true, removed });
+                    break;
+                }
                 case "widgetSetNote":
                 {
                     var wId = payload.TryGetProperty("widgetId", out var wi) ? wi.GetString() ?? "" : "";

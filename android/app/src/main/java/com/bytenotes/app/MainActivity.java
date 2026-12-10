@@ -888,6 +888,16 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public boolean removeWidgetForNote(String noteId) {
+            if (noteId == null || noteId.isEmpty()) return false;
+            try {
+                return NoteWidgetProvider.removeWidgetsForNote(getApplicationContext(), noteId);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public String takePendingWidgetAction() {
             webAppReady = true;
             String a = pendingWidgetAction;

@@ -1662,11 +1662,17 @@
     if (fromIdx < 0 || fromIdx >= lines.length) return false;
     const clampedTo = Math.max(0, Math.min(lines.length - 1, Number(toIdx) || 0));
     if (clampedTo === fromIdx) return false;
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && global.BN_RICH.element);
+    if (richOn && typeof global.BN_RICH.moveLine === 'function') {
+      if (global.BN_RICH.moveLine(fromIdx, clampedTo)) {
+        renderCommandButtons();
+        return true;
+      }
+    }
     const [moved] = lines.splice(fromIdx, 1);
     lines.splice(clampedTo, 0, moved);
     const next = lines.join('\n');
     textarea.value = next;
-    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && global.BN_RICH.element);
     if (richOn) {
       global.BN_RICH.show(global.BN_RICH.plainToHtml(next));
       global.BN_RICH.emit();

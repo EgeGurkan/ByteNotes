@@ -989,8 +989,142 @@
     return sanitize(html);
   }
 
+  // Move a logical line inside the rich editor while preserving all formatting on every line.
+  function moveLine(fromIdx, toIdx) {
+    if (!active || !el) return false;
+    const oldPlain = String(textarea ? textarea.value : '').replace(/\r\n?/g, '\n');
+    const oldLines = oldPlain.split('\n');
+    if (fromIdx < 0 || fromIdx >= oldLines.length) return false;
+    const clampedTo = Math.max(0, Math.min(oldLines.length - 1, Number(toIdx) || 0));
+    if (clampedTo === fromIdx) return false;
+
+    const BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'BLOCKQUOTE', 'LI']);
+    const KEEP_BLOCK_TAG = new Set(['H1', 'H2', 'H3', 'BLOCKQUOTE']);
+
+    const root = document.createElement('div');
+    root.innerHTML = sanitize(el.innerHTML);
+
+    const domLines = [];
+    let curLine = { tag: 'div', frag: document.createDocumentFragment(), hasContent: false };
+    let started = false;
+    let endedBlock = false;
+    const pushLine = (nextTag) => {
+      domLines.push(curLine);
+      curLine = { tag: nextTag || 'div', frag: document.createDocumentFragment(), hasContent: false };
+      endedBlock = false;
+    };
+    const appendWrapped = (ancestors, node) => {
+      let wrapped = node;
+      for (let i = ancestors.length - 1; i >= 0; i--) {
+        const clone = ancestors[i].cloneNode(false);
+        clone.appendChild(wrapped);
+        wrapped = clone;
+      }
+      curLine.frag.appendChild(wrapped);
+      curLine.hasContent = true;
+      started = true;
+    };
+    const walk = (node, ancestors, curBlockTag) => {
+      for (let i = 0; i < node.childNodes.length; i++) {
+        const ch = node.childNodes[i];
+        if (ch.nodeType === 3) {
+          const val = ch.nodeValue || '';
+          if (!val) continue;
+          if (endedBlock) pushLine('div');
+          const parts = val.split('\n');
+          for (let k = 0; k < parts.length; k++) {
+            if (k > 0) pushLine(curBlockTag || 'div');
+            if (parts[k].length > 0) appendWrapped(ancestors, document.createTextNode(parts[k]));
+          }
+        } else if (ch.nodeType === 1) {
+          const tag = ch.tagName.toUpperCase();
+          if (tag === 'BR') {
+            if (endedBlock) pushLine('div');
+            pushLine(curBlockTag || 'div');
+            started = true;
+          } else if (tag === 'UL' || tag === 'OL') {
+            walk(ch, ancestors, curBlockTag);
+          } else if (BLOCK_TAGS.has(tag)) {
+            const nextTag = KEEP_BLOCK_TAG.has(tag) ? tag.toLowerCase() : 'div';
+            if (started || endedBlock) pushLine(nextTag);
+            else curLine.tag = nextTag;
+            started = true;
+            walk(ch, ancestors, nextTag);
+            endedBlock = true;
+          } else {
+            if (endedBlock) pushLine('div');
+            walk(ch, ancestors.concat([ch]), curBlockTag);
+          }
+        }
+      }
+    };
+    walk(root, [], 'div');
+    domLines.push(curLine);
+
+    // Strip a lone trailing placeholder line caused by a final <br> if it exceeds plain line count by 1
+    if (domLines.length === oldLines.length + 1 && !domLines[domLines.length - 1].hasContent) {
+      domLines.pop();
+    }
+
+    let nextHtml = null;
+    if (domLines.length === oldLines.length) {
+      const [movedDom] = domLines.splice(fromIdx, 1);
+      domLines.splice(clampedTo, 0, movedDom);
+      const out = document.createElement('div');
+      domLines.forEach((ln, idx) => {
+        if (ln.tag && ln.tag !== 'div') {
+          const box = document.createElement(ln.tag);
+          if (ln.hasContent && ln.frag.childNodes.length) box.appendChild(ln.frag);
+          else box.appendChild(document.createElement('br'));
+          out.appendChild(box);
+        } else {
+          if (idx > 0 && (!domLines[idx - 1].tag || domLines[idx - 1].tag === 'div')) {
+            out.appendChild(document.createElement('br'));
+          }
+          if (ln.hasContent && ln.frag.childNodes.length) {
+            out.appendChild(ln.frag);
+          }
+        }
+      });
+      if (domLines.length && !domLines[domLines.length - 1].hasContent && (!domLines[domLines.length - 1].tag || domLines[domLines.length - 1].tag === 'div')) {
+        out.appendChild(document.createElement('br'));
+      }
+      nextHtml = sanitize(out.innerHTML);
+    } else {
+      // Fallback: remap per-character color & style marks by line index so formatting still survives
+      const marks = charMarks(el.innerHTML, oldPlain);
+      const lineSlices = [];
+      let off = 0;
+      for (let i = 0; i < oldLines.length; i++) {
+        const l = oldLines[i].length;
+        lineSlices.push({ text: oldLines[i], marks: marks ? marks.slice(off, off + l) : null });
+        off += l + 1;
+      }
+      const [movedSlice] = lineSlices.splice(fromIdx, 1);
+      lineSlices.splice(clampedTo, 0, movedSlice);
+      const nextPlain = lineSlices.map((s) => s.text).join('\n');
+      if (marks) {
+        const PLAIN = { c: '', f: 0, em: 1 };
+        const newMarks = [];
+        lineSlices.forEach((s, idx) => {
+          if (idx > 0) newMarks.push(PLAIN);
+          if (s.marks) for (let k = 0; k < s.marks.length; k++) newMarks.push(s.marks[k]);
+        });
+        const cRuns = runsOf(newMarks, (m) => m.c, (s, l, m) => [s, l, m.c]);
+        const sRuns = runsOf(newMarks, (m) => (m.f || m.em !== 1) ? m.f + '|' + m.em : '', (s, l, m) => [s, l, m.f, m.em]);
+        nextHtml = fromRuns(nextPlain, cRuns, sRuns) || plainToHtml(nextPlain);
+      } else {
+        nextHtml = plainToHtml(nextPlain);
+      }
+    }
+
+    show(nextHtml);
+    emit();
+    return true;
+  }
+
   global.BN_RICH = {
-    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns,
+    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

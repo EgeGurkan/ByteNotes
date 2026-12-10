@@ -4691,14 +4691,14 @@
       `<div class="nsp-size-stepper"><button type="button" class="bn-btn sm" id="nspSizeDown">−</button><span class="nsp-size-val" id="nspSizeVal">${curSize}px</span><button type="button" class="bn-btn sm" id="nspSizeUp">+</button></div></div>` +
       `<div><div class="nsp-section-lbl">${t('fontColorLabel')}</div>` +
       `<div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-nsp-color="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="nspColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:26px;height:24px;border:none;background:transparent;cursor:pointer;" /></div></div>` +
-      `<div><div class="nsp-section-lbl">${t('showLineRulesLabel')}</div>` +
+      `<div><div class="nsp-section-lbl">${t('lineRulesLabel')}</div>` +
       `<div class="nsp-seg">` +
       `<button type="button" class="nsp-seg-btn ${curLineRule === 'none' ? 'active' : ''}" data-nsp-rule="none">${t('lineRuleOff')}</button>` +
       `<button type="button" class="nsp-seg-btn ${curLineRule === 'line' ? 'active' : ''}" data-nsp-rule="line">─ ${t('lineRuleLine')}</button>` +
       `<button type="button" class="nsp-seg-btn ${curLineRule === 'dots' ? 'active' : ''}" data-nsp-rule="dots">··· ${t('lineRuleDots')}</button>` +
       `</div></div>` +
       `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('showLineNumbersLabel')}</span>` +
-      `<label class="switch"><input id="nspLineNumbers" type="checkbox" ${curLineNums ? 'checked' : ''} /><span class="slider"></span></label></div>`;
+      `<label class="toggle"><input id="nspLineNumbers" type="checkbox" ${curLineNums ? 'checked' : ''} /><span class="toggle-track"></span></label></div>`;
 
     const patchNoteStyle = (patch, rerender) => {
       global.BN_STORAGE.updateNote(note.id, patch);
@@ -5289,7 +5289,12 @@
       `<button type="button" data-cact="share">🤝 ${t('shareNote')}</button>` +
       `<button type="button" data-cact="print">🖨️ ${t('ctxPrint')}</button>` +
       `<button type="button" data-cact="remind">⏰ ${t('ctxSetReminder')}</button>` +
-      (global.BN_WIDGETS && global.BN_WIDGETS.isSupported() ? `<button type="button" data-cact="widget">🪟 ${t('ctxAddWidget')}</button>` : '') +
+      (global.BN_WIDGETS && global.BN_WIDGETS.isSupported()
+        ? (() => {
+            const hasW = !!(global.BN_WIDGETS.hasWidget && global.BN_WIDGETS.hasWidget(note.id));
+            return `<button type="button" data-cact="widget">${hasW ? '🗑️ ' + t('widgetClose') : '🪟 ' + t('ctxAddWidget')}</button>`;
+          })()
+        : '') +
       (isNoteLocked(note) ? `<button type="button" data-cact="unlock">🔓 ${t('ctxUnlockRemove')}</button>`
         : (canLockNote(note) ? `<button type="button" data-cact="lock">🔒 ${t('ctxLockNote')}</button>` : '')) +
       `<div class="ctx-sep"></div>` +
@@ -5366,7 +5371,7 @@
         else if (act === 'send') openSendModal(note);
         else if (act === 'share') openShareNoteModal(note);
         else if (act === 'print') printNote(note);
-        else if (act === 'widget') addActiveNoteAsWidget(note.id);
+        else if (act === 'widget') toggleNoteWidget(note.id);
         else if (act === 'ps1') global.BN_BRIDGE.runLocalScript(note.localFilePath, 'powershell').catch((err) => showMiniPopup(t('appName'), err.message, 'error'));
         else if (act === 'cmd') global.BN_BRIDGE.runLocalScript(note.localFilePath, 'cmd').catch((err) => showMiniPopup(t('appName'), err.message, 'error'));
         else if (act === 'reg') {
@@ -6672,12 +6677,13 @@
   // ------------------------------------------------------------------------
   // Note widgets: note picker + settings card
   // ------------------------------------------------------------------------
-  function openWidgetNotePicker(onPick) {
+  function openWidgetNotePicker(onPick, showStatus) {
     const esc = global.BN_SEARCH.escapeHtml;
     const notes = global.BN_STORAGE.getActiveNotes();
+    const hasW = (nid) => !!(showStatus && global.BN_WIDGETS && global.BN_WIDGETS.hasWidget && global.BN_WIDGETS.hasWidget(nid));
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🪟 ${t('widgetPickTitle')}</h3><button type="button" class="icon-btn" id="btnCloseWidgetPick">✕</button></div>` +
       `<div class="modal-body"><input id="widgetPickSearch" class="bn-input" placeholder="${t('searchPlaceholder')}" style="width:100%;margin-bottom:8px;" />` +
-      `<div id="widgetPickList" class="widget-pick-list">${notes.map((n) => `<button type="button" class="widget-pick-item" data-wpick="${n.id}"><span class="widget-pick-title">${esc(n.title || t('untitled'))}</span><span class="widget-pick-snippet">${isNoteLocked(n) ? '🔒' : esc(String(n.content || '').split('\n').find((l) => l.trim()) || '').slice(0, 80)}</span></button>`).join('')}</div></div></div>`;
+      `<div id="widgetPickList" class="widget-pick-list">${notes.map((n) => `<button type="button" class="widget-pick-item" data-wpick="${n.id}"><span class="widget-pick-title">${esc(n.title || t('untitled'))}${hasW(n.id) ? ` <span style="opacity:.7;font-size:11px;">(${esc(t('widgetClose'))})</span>` : ''}</span><span class="widget-pick-snippet">${isNoteLocked(n) ? '🔒' : esc(String(n.content || '').split('\n').find((l) => l.trim()) || '').slice(0, 80)}</span></button>`).join('')}</div></div></div>`;
     $('btnCloseWidgetPick').addEventListener('click', () => closeModal('confirmModal'));
     $('widgetPickSearch').addEventListener('input', (e) => {
       const q = e.target.value.trim().toLowerCase();
@@ -6686,7 +6692,7 @@
     $('widgetPickList').querySelectorAll('[data-wpick]').forEach((b) => b.addEventListener('click', () => {
       closeModal('confirmModal');
       onPick(b.getAttribute('data-wpick'));
-      showMiniPopup(t('appName'), t('widgetAssignedToast'), 'info');
+      if (!showStatus) showMiniPopup(t('appName'), t('widgetAssignedToast'), 'info');
     }));
     openModal('confirmModal');
     setTimeout(() => { if ($('widgetPickSearch')) $('widgetPickSearch').focus(); }, 60);
@@ -6695,8 +6701,20 @@
   async function addActiveNoteAsWidget(noteId) {
     const id = noteId || (global.BN_STORAGE.getActiveNote() || {}).id;
     if (!id || !global.BN_WIDGETS || !global.BN_WIDGETS.isSupported()) return;
+    if (global.BN_WIDGETS.hasWidget && global.BN_WIDGETS.hasWidget(id)) return;
     const ok = await global.BN_WIDGETS.addWidgetForNote(id);
     showMiniPopup(t('appName'), ok ? (global.BN_BRIDGE.isDesktop ? t('widgetAddedDesktopToast') : t('widgetAddedAndroidToast')) : t('widgetAddManualAndroid'), 'info');
+  }
+
+  async function toggleNoteWidget(noteId) {
+    const id = noteId || (global.BN_STORAGE.getActiveNote() || {}).id;
+    if (!id || !global.BN_WIDGETS || !global.BN_WIDGETS.isSupported()) return;
+    if (global.BN_WIDGETS.hasWidget && global.BN_WIDGETS.hasWidget(id)) {
+      const removed = await global.BN_WIDGETS.removeWidgetForNote(id);
+      if (removed) showMiniPopup(t('appName'), t('widgetRemovedToast'), 'info');
+      return;
+    }
+    await addActiveNoteAsWidget(id);
   }
 
   function renderWidgetSettingsCard() {
@@ -6717,7 +6735,7 @@
     $('widgetOpacityRange').addEventListener('input', (e) => { w.opacity = Math.round(Number(e.target.value) * 100) / 100; $('widgetOpacityVal').textContent = Math.round(w.opacity * 100) + '%'; save(); });
     $('widgetFontRange').addEventListener('input', (e) => { w.fontSize = Number(e.target.value); $('widgetFontVal').textContent = w.fontSize + 'px'; save(); });
     $('chkWidgetTitle').addEventListener('change', (e) => { w.showTitle = e.target.checked; save(); });
-    $('btnAddWidget').addEventListener('click', () => openWidgetNotePicker((noteId) => addActiveNoteAsWidget(noteId)));
+    $('btnAddWidget').addEventListener('click', () => openWidgetNotePicker((noteId) => toggleNoteWidget(noteId), true));
   }
 
   function renderEmailSettingsCard(s) {

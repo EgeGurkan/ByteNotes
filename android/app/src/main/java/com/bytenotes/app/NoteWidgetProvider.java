@@ -563,6 +563,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
     /** Asks the launcher to pin a new widget that shows noteId (Android 8+ launchers that support it). */
     static boolean requestPin(Context ctx, String noteId) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+        if (noteId == null || noteId.isEmpty() || boundNoteIds(ctx).contains(noteId)) return false;
         AppWidgetManager mgr = ctx.getSystemService(AppWidgetManager.class);
         if (mgr == null || !mgr.isRequestPinAppWidgetSupported()) return false;
         prefs(ctx).edit().putString("pending_pin_note", noteId).putLong("pending_pin_at", System.currentTimeMillis()).apply();
@@ -571,6 +572,23 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags |= PendingIntent.FLAG_MUTABLE;
         PendingIntent success = PendingIntent.getBroadcast(ctx, 7301, cb, flags);
         return mgr.requestPinAppWidget(new ComponentName(ctx, NoteWidgetProvider.class), null, success);
+    }
+
+    static boolean removeWidgetsForNote(Context ctx, String noteId) {
+        if (noteId == null || noteId.isEmpty()) return false;
+        AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
+        int[] ids = mgr.getAppWidgetIds(new ComponentName(ctx, NoteWidgetProvider.class));
+        SharedPreferences p = prefs(ctx);
+        boolean removed = false;
+        for (int wid : ids) {
+            if (noteId.equals(p.getString("w_" + wid, ""))) {
+                p.edit().remove("w_" + wid).apply();
+                cancelRelockAlarm(ctx, wid);
+                render(ctx, mgr, wid);
+                removed = true;
+            }
+        }
+        return removed;
     }
 
     static void setWidgetNote(Context ctx, int widgetId, String noteId) {

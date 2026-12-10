@@ -370,6 +370,7 @@
   function widgetHello() { return isDesktop ? invokeDesktop('widgetHello', {}) : Promise.resolve({}); }
   function widgetSync(payload) { return isDesktop ? invokeDesktop('widgetSync', payload || {}) : Promise.resolve({}); }
   function widgetAdd(noteId) { return isDesktop ? invokeDesktop('widgetAdd', { noteId }) : Promise.resolve({}); }
+  function widgetRemove(noteId) { return isDesktop ? invokeDesktop('widgetRemove', { noteId }) : Promise.resolve({ ok: false }); }
   function widgetSetNote(widgetId, noteId) { return isDesktop ? invokeDesktop('widgetSetNote', { widgetId: String(widgetId), noteId }) : Promise.resolve({}); }
   function widgetUnlockResult(payload) { return isDesktop ? invokeDesktop('widgetUnlockResult', payload || {}) : Promise.resolve({}); }
   function widgetSyncUnlock(payload) { return isDesktop ? invokeDesktop('widgetSyncUnlock', payload || {}) : Promise.resolve({}); }
@@ -603,7 +604,7 @@
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
     openExternalUrl, prepareEmailSend, printCurrentDocument,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
-    widgetHello, widgetSync, widgetAdd, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock,
+    widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
     startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh
   };
