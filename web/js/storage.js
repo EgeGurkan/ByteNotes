@@ -1244,7 +1244,7 @@
       existing.content = nextContent;
       if (opts.grid !== undefined) existing.grid = opts.grid ? JSON.parse(JSON.stringify(opts.grid)) : null;
       existing.isLocalOnly = true;
-      existing.groupId = existing.groupId && getGroupById(existing.groupId) ? existing.groupId : PERSONAL_GROUP_ID;
+      existing.groupId = existing.groupId && getGroupById(existing.groupId) ? existing.groupId : ROOT_GROUP_ID;
       existing.folder = getGroupName(existing.groupId);
       existing.fileExt = ext;
       existing.dirty = false;
@@ -1259,7 +1259,7 @@
       title: name,
       content: nextContent,
       grid: opts.grid || null,
-      groupId: PERSONAL_GROUP_ID,
+      groupId: ROOT_GROUP_ID,
       isLocalOnly: true,
       localFilePath: norm,
       fileExt: ext,

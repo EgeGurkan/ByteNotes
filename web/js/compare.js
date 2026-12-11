@@ -406,6 +406,7 @@
       title: name,
       content: parsedGrid ? '' : content,
       grid: parsedGrid,
+      groupId: global.BN_STORAGE.ROOT_GROUP_ID,
       isLocalOnly: true,
       fileExt: ext,
       dirty: false,
@@ -595,6 +596,12 @@
     const rt = getRuntime(job.id);
     const notes = global.BN_STORAGE.getActiveNotes();
 
+    // Preserve scroll position when re-rendering the same compare view (e.g. arrow copy, undo, save)
+    const prevScroll = container.querySelector('#compareBodyScroll');
+    const keepScroll = !!(rt.lastRenderedJobId === job.id && rt.lastRenderedKind === job.kind && prevScroll);
+    const savedScrollTop = keepScroll ? prevScroll.scrollTop : 0;
+    const savedScrollLeft = keepScroll ? prevScroll.scrollLeft : 0;
+
     const leftNote = job.kind === 'notes' && job.leftNoteId ? global.BN_STORAGE.getNoteById(job.leftNoteId) : null;
     const rightNote = job.kind === 'notes' && job.rightNoteId ? global.BN_STORAGE.getNoteById(job.rightNoteId) : null;
     const dL = job.kind === 'notes' ? syncDraft(rt, 'left', leftNote) : rt.drafts.left;
@@ -683,9 +690,16 @@
 
         ${job.kind === 'notes' ? `
           <div class="compare-selectors">
-            <select id="cmpLeftNoteSel" class="compare-select ${unsaved.includes('left') ? 'dirty' : ''}">${noteOptsHtml(job.leftNoteId)}</select>
+            <div class="compare-side-picker">
+              <select id="cmpLeftNoteSel" class="compare-select ${unsaved.includes('left') ? 'dirty' : ''}">${noteOptsHtml(job.leftNoteId)}</select>
+              <button type="button" class="canvas-chip-btn cmp-pick-file-btn" id="btnCmpPickLeftFile" title="${esc(t('cmpPickFile'))}">📂</button>
+            </div>
             <button type="button" class="canvas-chip-btn" id="btnCmpSwap" title="${t('cmpSwap')}">⇄</button>
-            <select id="cmpRightNoteSel" class="compare-select ${unsaved.includes('right') ? 'dirty' : ''}">${noteOptsHtml(job.rightNoteId)}</select>
+            <div class="compare-side-picker">
+              <select id="cmpRightNoteSel" class="compare-select ${unsaved.includes('right') ? 'dirty' : ''}">${noteOptsHtml(job.rightNoteId)}</select>
+              <button type="button" class="canvas-chip-btn cmp-pick-file-btn" id="btnCmpPickRightFile" title="${esc(t('cmpPickFile'))}">📂</button>
+            </div>
+            <input type="file" id="cmpSideFileInput" style="display:none;" />
           </div>
           ${unsaved.length ? `
             <div class="compare-unsaved-bar">
@@ -726,6 +740,16 @@
     `;
 
     bindCompareEvents(container, job, diffRows, visibleRows, callbacks);
+
+    rt.lastRenderedJobId = job.id;
+    rt.lastRenderedKind = job.kind;
+    if (keepScroll) {
+      const nextScroll = container.querySelector('#compareBodyScroll');
+      if (nextScroll) {
+        nextScroll.scrollTop = savedScrollTop;
+        nextScroll.scrollLeft = savedScrollLeft;
+      }
+    }
 
     // Keep the sidebar's unsaved (●) marker in sync with the draft state
     const dirtyKey = unsaved.join(',');
@@ -1105,6 +1129,53 @@
         const val = rSel.value;
         guardReplace(job, ['right'], () => { job.rightNoteId = val; rt.undoStack = []; updateNotesTitle(job, callbacks); rerender(); }, callbacks);
         rSel.value = job.rightNoteId || '';
+      });
+      const sideFileInput = container.querySelector('#cmpSideFileInput');
+      let pendingPickSide = 'left';
+      const triggerPickSide = (side) => {
+        if (!sideFileInput) return;
+        pendingPickSide = side;
+        sideFileInput.value = '';
+        sideFileInput.click();
+      };
+      const btnPickL = container.querySelector('#btnCmpPickLeftFile');
+      const btnPickR = container.querySelector('#btnCmpPickRightFile');
+      if (btnPickL) btnPickL.addEventListener('click', () => triggerPickSide('left'));
+      if (btnPickR) btnPickR.addEventListener('click', () => triggerPickSide('right'));
+      if (sideFileInput) sideFileInput.addEventListener('change', async () => {
+        const file = sideFileInput.files && sideFileInput.files[0];
+        if (!file) return;
+        const side = pendingPickSide;
+        let content = '';
+        const ext = (file.name && file.name.lastIndexOf('.') !== -1) ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase() : '';
+        if (global.BN_OFFICE && (ext === '.docx' || ext === '.doc' || ext === '.xlsx' || ext === '.xls')) {
+          try {
+            const buf = await file.arrayBuffer();
+            if (ext === '.docx') content = (await global.BN_OFFICE.parseDocxBuffer(buf, file.name)).content || '';
+            else if (ext === '.doc') content = (await global.BN_OFFICE.parseLegacyDocBuffer(buf, file.name)).content || '';
+            else if (ext === '.xlsx') {
+              const g = await global.BN_OFFICE.parseXlsxBuffer(buf);
+              content = global.BN_OFFICE.buildDelimitedText(g, ',', false);
+            } else {
+              content = await decodeFileSmartText(file);
+            }
+          } catch (_) {
+            content = await decodeFileSmartText(file);
+          }
+        } else {
+          content = await decodeFileSmartText(file);
+        }
+        const applyPicked = () => {
+          const note = ensureNoteForDroppedFile({ file, path: file.path || '' }, content);
+          if (!note) return;
+          if (side === 'left') job.leftNoteId = note.id; else job.rightNoteId = note.id;
+          rt.drafts[side] = null;
+          rt.undoStack = [];
+          rt.activeDiffPos = -1;
+          updateNotesTitle(job, callbacks);
+          rerender();
+        };
+        guardReplace(job, [side], applyPicked, callbacks);
       });
       container.querySelector('#btnCmpSwap').addEventListener('click', () => {
         const tmp = job.leftNoteId; job.leftNoteId = job.rightNoteId; job.rightNoteId = tmp;

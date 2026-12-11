@@ -915,6 +915,44 @@
     return true;
   }
 
+  function isSearchModeActive() {
+    const si = $('sidebarSearchInput');
+    return !!(searchQuery || (si && (si.value || document.activeElement === si)));
+  }
+
+  function exitSearchMode() {
+    const si = $('sidebarSearchInput');
+    const clearBtn = $('btnSearchClear');
+    if (si) { si.value = ''; si.blur(); }
+    if (clearBtn) clearBtn.classList.remove('visible');
+    if (searchQuery) {
+      searchQuery = '';
+      renderSidebar();
+      global.BN_EDITOR.setSearchHighlight('');
+    } else if (global.BN_EDITOR && typeof global.BN_EDITOR.setSearchHighlight === 'function') {
+      global.BN_EDITOR.setSearchHighlight('');
+    }
+  }
+
+  function closeCompareJobWithConfirm(jobId) {
+    const job = (global.BN_STORAGE.getState().compareJobs || []).find((j) => j.id === jobId);
+    if (!job) return;
+    const doClose = () => { global.BN_STORAGE.closeCompareJob(jobId); renderSidebar(); renderActiveWorkspace(false); };
+    if (global.BN_COMPARE.hasUnsavedDrafts(job)) {
+      openConfirmDialog({
+        title: t('cmpUnsavedTitle'),
+        body: t('cmpUnsavedBody', { name: job.title || t('newCompare') }),
+        buttons: [
+          { label: t('cancel') },
+          { label: t('cmpUnsavedSave'), variant: 'primary', onClick: async () => { await global.BN_COMPARE.saveDrafts(job, compareCallbacks()); doClose(); } },
+          { label: t('cmpDraftDiscard'), variant: 'danger', onClick: doClose }
+        ]
+      });
+      return;
+    }
+    doClose();
+  }
+
   function handleGlobalKeyDown(e) {
     if (recordingHotkey) return;
     if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); toggleSidebar(); }
@@ -922,6 +960,7 @@
     else if ((e.ctrlKey || e.metaKey) && e.key === ',') { e.preventDefault(); openSettingsModal('appearance'); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
+      if (isSearchModeActive()) { exitSearchMode(); return; }
       if (global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
       $('sidebarSearchInput').focus(); $('sidebarSearchInput').select();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -943,6 +982,7 @@
       e.preventDefault();
       printNote(active);
     } else if (e.key === 'Escape') {
+      if (isSearchModeActive() && !anyModalOpen()) exitSearchMode();
       closeContextMenu(); closeNoteIoMenu(); closeNoteStylePopover(); closeNoteBgPickerPopover(); closeIconPickerPopover(); closeEmojiPickerPopover();
       ['confirmModal', 'pluginsModal', 'settingsModal'].forEach(closeModal);
     }
@@ -1006,18 +1046,35 @@
     return String(c || '').split('+').map((p) => map[p] || p).join(' + ');
   }
   function handleNoteShortcuts(e) {
-    if (recordingShortcut || recordingHotkey || !noteShortcutsSupported() || e.repeat && e.key.length === 1) return;
+    if (recordingShortcut || recordingHotkey || !noteShortcutsSupported() || (e.repeat && e.key.length === 1)) return;
     const combo = comboFromEvent(e);
     if (!combo) return;
     const sc = getNoteShortcuts();
     const action = NOTE_SHORTCUT_ACTIONS.find((a) => sc[a].includes(combo));
+    const hasModifier = !!(e.ctrlKey || e.altKey || e.metaKey);
+    const isCtrlW = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key || '').toLowerCase() === 'w';
+    const activeCmp = global.BN_STORAGE.getActiveCompareJob();
+    // Allow deleteNote shortcut (e.g. Delete, Alt+Delete, Ctrl+W, or custom setting) to close active Compare job
+    if (activeCmp) {
+      if (anyModalOpen()) return;
+      if (!hasModifier && isEditableTarget(e.target)) return;
+      if (action === 'deleteNote' || isCtrlW) {
+        e.preventDefault(); e.stopPropagation();
+        closeContextMenu();
+        closeCompareJobWithConfirm(activeCmp.id);
+      }
+      return;
+    }
     if (!action) return;
-    // Not while writing in a note, not inside dialogs or other text fields
-    if (!noteShortcutScope || anyModalOpen() || global.BN_STORAGE.getActiveCompareJob()) return;
+    if (anyModalOpen()) return;
     const tgt = e.target;
-    if (isEditableTarget(tgt) && !(tgt && (tgt.id === 'noteContentInput' || tgt.id === 'noteTitleInput' || tgt.id === 'richEditor' || (tgt.closest && tgt.closest('#richEditor'))))) return;
-    // A key without Ctrl/Alt/Meta (e.g. plain Delete) never fires while a text field has the cursor
-    if (!e.altKey && !e.ctrlKey && !e.metaKey && isEditableTarget(tgt)) return;
+    // Plain single-key shortcuts (e.g. Delete) never fire while editing a note or outside sidebar scope;
+    // 2+ key modifier shortcuts (e.g. Ctrl+W, Ctrl+Delete, Alt+Delete) work even while editing a note.
+    if (!hasModifier) {
+      if (!noteShortcutScope || isEditableTarget(tgt)) return;
+    } else if (isEditableTarget(tgt) && !(tgt && (tgt.id === 'noteContentInput' || tgt.id === 'noteTitleInput' || tgt.id === 'richEditor' || (tgt.closest && tgt.closest('#richEditor'))))) {
+      return;
+    }
     e.preventDefault(); e.stopPropagation();
     closeContextMenu();
     if (action === 'newNote') { noteShortcutScope = false; createAndOpenNewNote(); return; }
@@ -1253,7 +1310,7 @@
     } else {
       const name = file.name || 'file.txt';
       const dot = name.lastIndexOf('.');
-      global.BN_STORAGE.createNote({ title: name, content: text, isLocalOnly: true, fileExt: dot !== -1 ? name.slice(dot).toLowerCase() : '', dirty: false, select: true });
+      global.BN_STORAGE.createNote({ title: name, content: text, groupId: global.BN_STORAGE.ROOT_GROUP_ID, isLocalOnly: true, fileExt: dot !== -1 ? name.slice(dot).toLowerCase() : '', dirty: false, select: true });
     }
     renderSidebar(); renderActiveWorkspace(true);
   }
@@ -2032,22 +2089,7 @@
     listEl.querySelectorAll('[data-cmp-close]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        const jobId = btn.getAttribute('data-cmp-close');
-        const job = (global.BN_STORAGE.getState().compareJobs || []).find((j) => j.id === jobId);
-        const doClose = () => { global.BN_STORAGE.closeCompareJob(jobId); renderSidebar(); renderActiveWorkspace(false); };
-        if (job && global.BN_COMPARE.hasUnsavedDrafts(job)) {
-          openConfirmDialog({
-            title: t('cmpUnsavedTitle'),
-            body: t('cmpUnsavedBody', { name: job.title || t('newCompare') }),
-            buttons: [
-              { label: t('cancel') },
-              { label: t('cmpUnsavedSave'), variant: 'primary', onClick: async () => { await global.BN_COMPARE.saveDrafts(job, compareCallbacks()); doClose(); } },
-              { label: t('cmpDraftDiscard'), variant: 'danger', onClick: doClose }
-            ]
-          });
-          return;
-        }
-        doClose();
+        closeCompareJobWithConfirm(btn.getAttribute('data-cmp-close'));
       });
     });
     if ($('btnToggleArchiveSection')) $('btnToggleArchiveSection').addEventListener('click', () => {
@@ -2492,7 +2534,7 @@
         }
       } else {
         global.BN_STORAGE.selectCompareJob(null);
-        global.BN_STORAGE.createNote({ title: parsedTitle, content, grid, isLocalOnly: true, fileExt: ext, dirty: false, select: true });
+        global.BN_STORAGE.createNote({ title: parsedTitle, content, grid, groupId: global.BN_STORAGE.ROOT_GROUP_ID, isLocalOnly: true, fileExt: ext, dirty: false, select: true });
       }
       renderSidebar(); renderActiveWorkspace(true); scheduleEditSync();
       if (legacyWarn) showMiniPopup(t('appName'), t('officeLegacyDocNote'), 'info');

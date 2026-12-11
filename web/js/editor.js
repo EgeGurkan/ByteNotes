@@ -8,20 +8,20 @@
 
   const SLASH_COMMANDS = [
     { id: 'emoji', trigger: '/emoji', aliases: ['/ifade'], labelKey: 'slashEmoji', action: 'emoji' },
-    { id: 'remind', trigger: '/remind', aliases: ['/hatirlat'], labelKey: 'slashRemind', action: 'remind' },
+    { id: 'remind', trigger: '/remind', aliases: ['/hatirlat', '/hatırlat', '/hatırlatıcı', '/hatirlatici'], labelKey: 'slashRemind', action: 'remind' },
     { id: 'grid', trigger: '/grid', aliases: ['/table', '/tablo', '/excel'], labelKey: 'slashGrid', action: 'grid' },
-    { id: 'code', trigger: '/code', labelKey: 'slashCode', insert: '```\n\n```', cursorOffset: -4 },
-    { id: 'todo', trigger: '/todo', labelKey: 'slashTodo', insert: '- [ ] ', cursorOffset: 0 },
-    { id: 'h1', trigger: '/h1', labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
-    { id: 'h2', trigger: '/h2', labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },
-    { id: 'quote', trigger: '/quote', labelKey: 'slashQuote', insert: '> ', cursorOffset: 0 },
-    { id: 'hr', trigger: '/hr', labelKey: 'slashHr', insert: '\n---\n', cursorOffset: 0 },
-    { id: 'date', trigger: '/date', labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 },
+    { id: 'code', trigger: '/code', aliases: ['/kod'], labelKey: 'slashCode', insert: '```\n\n```', cursorOffset: -4 },
+    { id: 'todo', trigger: '/todo', aliases: ['/yapilacak', '/yapılacak', '/gorev', '/görev'], labelKey: 'slashTodo', insert: '- [ ] ', cursorOffset: 0 },
+    { id: 'h1', trigger: '/h1', aliases: ['/baslik1', '/başlık1'], labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
+    { id: 'h2', trigger: '/h2', aliases: ['/baslik2', '/başlık2'], labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },
+    { id: 'quote', trigger: '/quote', aliases: ['/alinti', '/alıntı'], labelKey: 'slashQuote', insert: '> ', cursorOffset: 0 },
+    { id: 'hr', trigger: '/hr', aliases: ['/cizgi', '/çizgi', '/ayirici', '/ayırıcı'], labelKey: 'slashHr', insert: '\n---\n', cursorOffset: 0 },
+    { id: 'date', trigger: '/date', aliases: ['/tarih'], labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 },
     // Command lines: the prefix stays in the note; a ▶ button next to the line runs it (desktop app)
     { id: 'cmd', trigger: '/cmd', labelKey: 'slashCmd', insert: '/cmd ', cursorOffset: 0 },
     { id: 'ps1', trigger: '/ps1', aliases: ['/powershell'], labelKey: 'slashPs1', insert: '/ps1 ', cursorOffset: 0 },
     { id: 'bat', trigger: '/bat', labelKey: 'slashBat', insert: '/bat ', cursorOffset: 0 },
-    { id: 'run', trigger: '/run', aliases: ['/calistir'], labelKey: 'slashRun', insert: '/run ', cursorOffset: 0 },
+    { id: 'run', trigger: '/run', aliases: ['/calistir', '/çalıştır'], labelKey: 'slashRun', insert: '/run ', cursorOffset: 0 },
     { id: 'reg', trigger: '/reg', aliases: ['/registry'], labelKey: 'slashReg', insert: '/reg ', cursorOffset: 0 },
     { id: 'timeline', trigger: '/timeline', aliases: ['/zamançizelgesi', '/zamancizelgesi'], labelKey: 'slashTimeline', insert: () => {
       const fmt = (d) => String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear();
@@ -1160,16 +1160,27 @@
 
   function handleCaretMove() { updateCaretPosition(); checkSlashTrigger(); requestAnimationFrame(keepCaretClearOfFooter); }
 
+  function foldTr(s) {
+    return String(s || '')
+      .replace(/İ/g, 'i').replace(/I/g, 'i').replace(/ı/g, 'i')
+      .replace(/Ğ/g, 'g').replace(/ğ/g, 'g')
+      .replace(/Ü/g, 'u').replace(/ü/g, 'u')
+      .replace(/Ş/g, 's').replace(/ş/g, 's')
+      .replace(/Ö/g, 'o').replace(/ö/g, 'o')
+      .replace(/Ç/g, 'c').replace(/ç/g, 'c')
+      .toLowerCase();
+  }
+
   function checkSlashTrigger() {
     const pos = textarea.selectionStart;
-    const match = textarea.value.slice(0, pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöç]*)$/i);
+    const match = textarea.value.slice(0, pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöçĞÜŞİÖÇ]*)$/i);
     if (!match) { closeSlashMenu(); return; }
     slashStartPos = pos - match[1].length;
     slashEndPos = pos;
     slashHost = 'ta'; slashRich = null;
     const c = measureCaretCoords(pos);
     const tr = textarea.getBoundingClientRect(), sr = editorStage.getBoundingClientRect();
-    openSlashMenu(match[1].toLowerCase(), { x: c.x + tr.left - sr.left, y: c.y + tr.top - sr.top, lh: c.lh });
+    openSlashMenu(foldTr(match[1]), { x: c.x + tr.left - sr.left, y: c.y + tr.top - sr.top, lh: c.lh });
   }
 
   // Same menu for formatted notes: the "/query" sits in a text node of the rich editor
@@ -1181,22 +1192,32 @@
     const node = r.startContainer;
     if (node.nodeType !== 3 || !rich.contains(node)) { if (slashHost === 'rich') closeSlashMenu(); return; }
     const before = (node.nodeValue || '').slice(0, r.startOffset).replace(/ /g, ' ');
-    const match = before.match(/(?:^|\s)(\/[a-z0-9ğüşıöç]*)$/i);
+    const match = before.match(/(?:^|\s)(\/[a-z0-9ğüşıöçĞÜŞİÖÇ]*)$/i);
     if (!match) { if (slashHost === 'rich') closeSlashMenu(); return; }
     slashHost = 'rich';
     slashRich = { node, start: r.startOffset - match[1].length, end: r.startOffset };
     const rect = r.getClientRects()[0] || r.getBoundingClientRect();
     const sr = editorStage.getBoundingClientRect();
     const lh = parseFloat(getComputedStyle(rich).lineHeight) || 24;
-    openSlashMenu(match[1].toLowerCase(), { x: rect.left - sr.left, y: (rect.top || sr.top) - sr.top, lh: rect.height || lh });
+    openSlashMenu(foldTr(match[1]), { x: rect.left - sr.left, y: (rect.top || sr.top) - sr.top, lh: rect.height || lh });
   }
 
   // Coords are relative to the editor stage. The menu opens below the line, or above it when the
   // window / phone keyboard leaves too little room below; long lists scroll inside the menu.
   function openSlashMenu(q, coords) {
+    const fq = foldTr(q);
+    const t = global.BN_I18N && global.BN_I18N.t ? global.BN_I18N.t : ((k) => k);
+    const matchesLabel = (c) => {
+      if (fq.length <= 1) return false;
+      const lbl = foldTr(t(c.labelKey)).replace(/^[^a-z0-9]+/, '');
+      return ('/' + lbl).startsWith(fq);
+    };
     // Commands whose own name matches come first (e.g. "/ca" → /calc before /run's alias /calistir)
-    filteredSlash = SLASH_COMMANDS.filter((c) => c.trigger.startsWith(q) || (c.aliases && c.aliases.some((a) => a.startsWith(q))))
-      .sort((a, b) => (b.trigger.startsWith(q) ? 1 : 0) - (a.trigger.startsWith(q) ? 1 : 0));
+    filteredSlash = SLASH_COMMANDS.filter((c) =>
+      foldTr(c.trigger).startsWith(fq) ||
+      (c.aliases && c.aliases.some((a) => foldTr(a).startsWith(fq))) ||
+      matchesLabel(c)
+    ).sort((a, b) => (foldTr(b.trigger).startsWith(fq) ? 1 : 0) - (foldTr(a.trigger).startsWith(fq) ? 1 : 0));
     if (!filteredSlash.length) { closeSlashMenu(); return; }
     slashOpen = true;
     slashSelectedIdx = Math.min(slashSelectedIdx, filteredSlash.length - 1);
