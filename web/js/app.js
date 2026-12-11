@@ -395,18 +395,28 @@
     });
     // A tap/click in the empty space below the note text puts the caret at the end of the note
     // (not at the top, where the browser leaves it when nothing under the finger can take focus)
+    let editorScrollDown = null;
+    $('editorScroll').addEventListener('pointerdown', (e) => {
+      editorScrollDown = { x: e.clientX, y: e.clientY, target: e.target };
+    });
     $('editorScroll').addEventListener('click', (e) => {
+      const down = editorScrollDown;
+      editorScrollDown = null;
       const tg = e.target;
-      if (!tg || !(tg.id === 'editorScroll' || tg.id === 'editorBodyWrap' || tg.id === 'editorStage' || tg.classList.contains('editor-column'))) return;
+      const isEmptyCanvasTarget = (el) => !!(el && (el.id === 'editorScroll' || el.id === 'editorBodyWrap' || el.id === 'editorStage' || (el.classList && el.classList.contains('editor-column'))));
+      if (!isEmptyCanvasTarget(tg)) return;
+      if (down && (!isEmptyCanvasTarget(down.target) || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6)) return;
       if (document.body.classList.contains('note-edit-protected') || $('editorScroll').classList.contains('note-locked')) return;
       if (!global.BN_STORAGE.getActiveNote()) return;
       const sel = window.getSelection && window.getSelection();
       if (sel && !sel.isCollapsed) return;
       const rich = global.BN_RICH && global.BN_RICH.isActive() ? global.BN_RICH.element : null;
-      const box = (rich || $('noteContentInput')).getBoundingClientRect();
-      if (e.clientY < box.top) return; // above the text (title / tag bar area)
+      const ta = $('noteContentInput');
+      if (!rich && ta && ta.selectionStart !== ta.selectionEnd) return;
+      const box = (rich || ta).getBoundingClientRect();
+      if (e.clientY < box.bottom) return; // only empty space below the note text, never left/right margins
       if (rich) { global.BN_RICH.focusEnd(); return; }
-      const ta = $('noteContentInput'), L = ta.value.length;
+      const L = ta.value.length;
       ta.focus({ preventScroll: true }); ta.setSelectionRange(L, L);
       if (global.BN_EDITOR.keepCaretClearOfFooter) requestAnimationFrame(global.BN_EDITOR.keepCaretClearOfFooter);
     });
