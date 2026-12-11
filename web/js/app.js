@@ -368,7 +368,6 @@
       renderSidebar(); updateCanvasChips(); scheduleEditSync();
     });
     $('btnNoteStyle').addEventListener('click', (ev) => { ev.stopPropagation(); toggleNoteStylePopover(); });
-    if ($('btnNoteBg')) $('btnNoteBg').addEventListener('click', (ev) => { ev.stopPropagation(); toggleNoteBgPickerFromTopbar(); });
     if ($('btnInsertEmoji')) {
       $('btnInsertEmoji').addEventListener('click', (ev) => {
         ev.stopPropagation();
@@ -619,7 +618,7 @@
     document.addEventListener('click', (ev) => {
       closeContextMenu(); closeNoteIoMenu();
       if (!ev.target.closest('#noteStylePopover') && !ev.target.closest('#btnNoteStyle')) closeNoteStylePopover();
-      if (!ev.target.closest('#noteBgPickerPopover') && !ev.target.closest('#btnNoteBg') && !ev.target.closest('#contextMenu')) closeNoteBgPickerPopover();
+      if (!ev.target.closest('#noteBgPickerPopover') && !ev.target.closest('#contextMenu')) closeNoteBgPickerPopover();
       if (!ev.target.closest('#iconPickerPopover') && !ev.target.closest('#contextMenu')) closeIconPickerPopover();
       // The click that picked "/emoji" in the slash menu must not close the picker it just opened
       if (!ev.target.closest('#emojiPickerPopover') && !ev.target.closest('#btnInsertEmoji') && Date.now() - emojiOpenedAt > 400) closeEmojiPickerPopover();
@@ -1458,7 +1457,6 @@
     $('zenRevealBtn').title = t('tooltipSidebar');
     $('btnToggleSidebar').title = t('tooltipSidebar');
     $('btnNoteStyle').title = t('tooltipNoteStyle');
-    if ($('btnNoteBg')) $('btnNoteBg').title = t('tooltipNoteBg');
     if ($('btnInsertEmoji')) $('btnInsertEmoji').title = t('tooltipInsertEmoji');
     $('btnInsertPhoto').title = t('tooltipInsertPhoto');
     if ($('btnAttachFile')) $('btnAttachFile').title = t('tooltipAttachFile');
@@ -5092,25 +5090,6 @@
     if (tb && tb.classList.contains('style-open') && !($('noteStylePopover') && $('noteStylePopover').classList.contains('open'))) {
       tb.classList.remove('style-open'); updateTopbarTitleBounds();
     }
-  }
-
-  function toggleNoteBgPickerFromTopbar() {
-    const pop = $('noteBgPickerPopover');
-    const active = global.BN_STORAGE.getActiveNote();
-    const isBlank = !active && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas();
-    if (!pop || (!active && !isBlank)) return;
-    const targetId = active ? active.id : '__blank__';
-    if (pop.classList.contains('open') && noteBgPickerNoteId === targetId) {
-      closeNoteBgPickerPopover();
-      return;
-    }
-    const btn = $('btnNoteBg');
-    const r = btn ? btn.getBoundingClientRect() : null;
-    const pw = 288;
-    const anchorPos = r ? { clientX: Math.max(10, r.right - pw), clientY: r.bottom + 2 } : null;
-    openNoteBgPickerPopover(anchorPos, targetId);
-    const tb = $('canvasTopbar');
-    if (tb) { tb.classList.add('style-open'); updateTopbarTitleBounds(); }
   }
 
   function openNoteBgPickerPopover(anchorPos, noteId) {
