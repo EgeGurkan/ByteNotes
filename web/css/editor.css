@@ -715,7 +715,7 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
 /* ---- /todo interactive checklist card ---- */
 .bn-todo-card {
   position: relative;
-  display: flex; flex-direction: column; gap: 3px;
+  display: flex; flex-direction: column;
   width: 100%; padding: 6px 10px 8px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--canvas-border) 88%, transparent);
@@ -723,8 +723,13 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
   backdrop-filter: blur(8px);
   font-family: var(--font-ui); color: var(--canvas-text);
   cursor: grab; user-select: none; box-sizing: border-box;
-  overflow-y: auto; overflow-x: hidden;
+  overflow: visible;
   transition: border-color 140ms ease, background 140ms ease;
+}
+.bn-todo-list {
+  display: flex; flex-direction: column; gap: 3px;
+  width: 100%; flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
 }
 .bn-todo-card:hover {
   border-color: color-mix(in srgb, var(--accent, #3b82f6) 55%, var(--canvas-border));
@@ -734,7 +739,7 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
 .bn-todo-card.resizing .bn-tl-resize-handle { opacity: 0.95; }
 .bn-todo-row {
   display: flex; align-items: center; gap: 8px;
-  min-height: 24px; padding: 2px 18px 2px 2px;
+  min-height: 24px; padding: 2px 6px 2px 2px;
   border-radius: 6px;
   transition: background 120ms ease, opacity 140ms ease;
 }
@@ -767,13 +772,26 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
 }
 .bn-todo-edit-item {
   display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; border-radius: 8px;
-  background: var(--bg-soft, rgba(128,128,128,0.08));
-}
-.bn-todo-edit-item input[type="checkbox"] {
-  width: 16px; height: 16px; accent-color: var(--accent, #3b82f6); cursor: pointer; flex: 0 0 auto;
+  padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--border, rgba(128,128,128,0.22));
+  background: var(--bg-soft, rgba(128,128,128,0.06));
 }
 .bn-todo-edit-item input[type="text"] { flex: 1 1 auto; min-width: 0; }
+.bn-modal-4btn-footer {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.bn-modal-4btn-footer .bn-btn {
+  width: 100%;
+  justify-content: center;
+  padding-left: 6px;
+  padding-right: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .lock-gate-keep { justify-content: center; font-size: 12.5px; margin-top: 4px; }
 .lock-gate-dur-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;

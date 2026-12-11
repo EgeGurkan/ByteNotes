@@ -3407,10 +3407,13 @@
       ).join('');
       $('confirmModal').innerHTML =
         `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t('tlEditTitle'))}</h3><button type="button" class="icon-btn" id="btnTlClose">✕</button></div>` +
-        `<div class="modal-body"><div class="bn-tl-edit-list" id="tlEditList">${rowsHtml}</div>` +
-        `<div style="margin-top:10px;"><button type="button" class="bn-btn sm" id="btnTlAddRow">${esc(t('tlAddRow'))}</button></div></div>` +
-        `<div class="modal-footer" style="justify-content:space-between;"><button type="button" class="bn-btn danger" id="btnTlDeleteAll">${esc(t('tlDeleteAll'))}</button>` +
-        `<div style="display:flex;gap:8px;"><button type="button" class="bn-btn" id="btnTlCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnTlSave">${esc(t('save'))}</button></div></div></div>`;
+        `<div class="modal-body"><div class="bn-tl-edit-list" id="tlEditList">${rowsHtml}</div></div>` +
+        `<div class="modal-footer bn-modal-4btn-footer">` +
+        `<button type="button" class="bn-btn" id="btnTlAddRow">${esc(t('tlAddRow'))}</button>` +
+        `<button type="button" class="bn-btn danger" id="btnTlDeleteAll">${esc(t('tlDeleteAll'))}</button>` +
+        `<button type="button" class="bn-btn" id="btnTlCancel">${esc(t('cancel'))}</button>` +
+        `<button type="button" class="bn-btn primary" id="btnTlSave">${esc(t('save'))}</button>` +
+        `</div></div>`;
 
       const syncFromDom = () => {
         draft = Array.from(document.querySelectorAll('#tlEditList .bn-tl-edit-item')).map((row) => ({
@@ -3715,17 +3718,14 @@
       if (!list) return;
       list.innerHTML = items.map((it, idx) =>
         `<div class="bn-todo-edit-item" data-idx="${idx}">` +
-          `<input type="checkbox" class="bn-todo-edit-chk" ${it.done ? 'checked' : ''} />` +
           `<input type="text" class="bn-input bn-todo-edit-txt" value="${esc(it.text)}" placeholder="${esc(t('todoItemPlaceholder'))}" />` +
           `<button type="button" class="bn-tl-edit-remove" data-rm="${idx}" title="${esc(t('pillDelete'))}">×</button>` +
         `</div>`
       ).join('');
       list.querySelectorAll('.bn-todo-edit-item').forEach((row) => {
         const idx = Number(row.getAttribute('data-idx'));
-        const chk = row.querySelector('.bn-todo-edit-chk');
         const txt = row.querySelector('.bn-todo-edit-txt');
         const rm = row.querySelector('.bn-tl-edit-remove');
-        if (chk) chk.addEventListener('change', () => { items[idx].done = chk.checked; });
         if (txt) {
           txt.addEventListener('input', () => { items[idx].text = txt.value; });
           txt.addEventListener('keydown', (ev) => {
@@ -3742,10 +3742,13 @@
       });
     };
     host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">☑ ${esc(t('todoEditTitle'))}</h3><button type="button" class="icon-btn" id="btnCloseTodoEdit">✕</button></div>` +
-      `<div class="modal-body" style="display:flex;flex-direction:column;gap:10px;"><div id="bnTodoEditList" class="bn-tl-edit-list"></div>` +
-      `<div style="margin-top:4px;"><button type="button" class="bn-btn sm" id="btnTodoAddRow">${esc(t('todoAddRow'))}</button></div></div>` +
-      `<div class="modal-footer" style="justify-content:space-between;"><button type="button" class="bn-btn danger" id="btnTodoDeleteAll">${esc(t('todoDeleteAll'))}</button>` +
-      `<div style="display:flex;gap:8px;"><button type="button" class="bn-btn" id="btnTodoCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnTodoSave">${esc(t('save'))}</button></div></div></div>`;
+      `<div class="modal-body" style="display:flex;flex-direction:column;gap:10px;"><div id="bnTodoEditList" class="bn-tl-edit-list"></div></div>` +
+      `<div class="modal-footer bn-modal-4btn-footer">` +
+      `<button type="button" class="bn-btn" id="btnTodoAddRow">${esc(t('todoAddRow'))}</button>` +
+      `<button type="button" class="bn-btn danger" id="btnTodoDeleteAll">${esc(t('todoDeleteAll'))}</button>` +
+      `<button type="button" class="bn-btn" id="btnTodoCancel">${esc(t('cancel'))}</button>` +
+      `<button type="button" class="bn-btn primary" id="btnTodoSave">${esc(t('save'))}</button>` +
+      `</div></div>`;
     openModal('confirmModal');
     renderRows();
     const close = () => closeModal('confirmModal');
@@ -3784,21 +3787,26 @@
     const activeNote = global.BN_STORAGE.getActiveNote();
     const savedSz = activeNote && activeNote.todoSizes && activeNote.todoSizes[sizeKey];
     const maxLineW = getNoteLineMaxWidth(parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600);
-    if (savedSz && savedSz.w) {
+    const mobileFull = isCompactUi();
+    if (!mobileFull && savedSz && savedSz.w) {
       host.style.width = Math.max(180, Math.min(maxLineW, Math.round(savedSz.w))) + 'px';
     } else {
       host.style.width = maxLineW + 'px';
     }
     host.innerHTML = `<div class="bn-todo-card" data-todo-card-line="${lineIdx}" title="${editHint}">` +
       `<button type="button" class="pill-del-btn" data-todo-del-line="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
-      `${rows}<div class="bn-tl-resize-handle" title="${resizeHint}" aria-label="${resizeHint}"></div></div>`;
+      `<div class="bn-todo-list">${rows}</div><div class="bn-tl-resize-handle" title="${resizeHint}" aria-label="${resizeHint}"></div></div>`;
     const card = host.querySelector('.bn-todo-card');
     const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
-    const minH = Math.max(42, parsed.items.length * 28 + 16);
+    const minH = Math.max(40, parsed.items.length * 28 + 16);
     const defaultH = Math.max(minH, Math.round(parsed.items.length * lh + 16));
     if (card) {
-      const targetH = (savedSz && savedSz.h) ? Math.max(minH, Math.min(520, Math.round(savedSz.h))) : defaultH;
-      card.style.height = targetH + 'px';
+      if (!mobileFull && savedSz && savedSz.h) {
+        card.style.height = Math.max(minH, Math.min(520, Math.round(savedSz.h))) + 'px';
+      } else {
+        card.style.height = 'auto';
+        card.style.minHeight = minH + 'px';
+      }
     }
     const delBtn = host.querySelector('.pill-del-btn[data-todo-del-line]');
     if (delBtn) {

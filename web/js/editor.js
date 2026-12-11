@@ -14,8 +14,7 @@
     { id: 'todo', trigger: '/todo', aliases: ['/yapilacak', '/yapılacak', '/gorev', '/görev', '/liste'], labelKey: 'slashTodo', insert: () => {
       const tr = global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr';
       const a = tr ? 'Görev 1' : 'Task 1';
-      const b = tr ? 'Görev 2' : 'Task 2';
-      return `/todo ([ ] "${a}" [ ] "${b}")\n\n\n`;
+      return `/todo ([ ] "${a}")\n\n\n`;
     }, cursorOffset: 0 },
     { id: 'h1', trigger: '/h1', aliases: ['/baslik1', '/başlık1'], labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
     { id: 'h2', trigger: '/h2', aliases: ['/baslik2', '/başlık2'], labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },

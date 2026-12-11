@@ -1888,12 +1888,15 @@ internal sealed class WidgetTodoCard : Control
     }
 }
 
-/// <summary>Native modal editor for /todo checklists directly from a desktop widget.</summary>
+/// <summary>Modern rounded borderless modal editor for /todo checklists matching WidgetTimelineEditDialog.</summary>
 internal sealed class WidgetTodoDialog : Form
 {
     private readonly WidgetTheme _theme;
-    private readonly FlowLayoutPanel _list;
-    private readonly List<(CheckBox chk, TextBox txt)> _rows = new();
+    private readonly FlowLayoutPanel _listPanel = new();
+    private readonly List<(bool done, TextBox txt, Panel row)> _rows = new();
+    private Point _dragStart;
+    private bool _dragging;
+
     public List<WidgetTodoItem> ResultItems { get; } = new();
     public bool DeleteWholeList { get; private set; }
 
@@ -1901,84 +1904,152 @@ internal sealed class WidgetTodoDialog : Form
     {
         _theme = theme;
         bool tr = theme.Lang == "tr";
-        Text = tr ? "Yapılacaklar Listesini Düzenle" : "Edit Todo List";
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
-        MinimizeBox = false;
+        FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
-        Size = new Size(390, 360);
+        ShowInTaskbar = false;
+        TopMost = true;
+        DoubleBuffered = true;
+        KeyPreview = true;
         BackColor = theme.Back;
         ForeColor = theme.Fore;
-        TopMost = true;
+        ClientSize = new Size(444, 360);
 
-        _list = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoScroll = true,
-            Padding = new Padding(12, 10, 12, 6),
-            BackColor = theme.Back
-        };
-        Controls.Add(_list);
+        var closeBtn = new WidgetDialogButton("✕", false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40, 10) };
+        closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        Controls.Add(closeBtn);
 
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 84, BackColor = theme.Back, Padding = new Padding(12, 4, 12, 10) };
-        var btnAdd = new Button { Text = tr ? "+ Görev ekle" : "+ Add task", Left = 12, Top = 4, Width = 120, Height = 28, FlatStyle = FlatStyle.Flat, ForeColor = theme.Fore, BackColor = theme.Dark ? Color.FromArgb(45, 52, 66) : Color.FromArgb(232, 236, 242) };
-        btnAdd.FlatAppearance.BorderColor = theme.Border;
-        btnAdd.Click += (_, _) => AddRow(false, "", focus: true);
-
-        var btnDel = new Button { Text = tr ? "Listeyi sil" : "Delete list", Left = 250, Top = 4, Width = 112, Height = 28, FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(239, 68, 68), BackColor = theme.Back };
-        btnDel.FlatAppearance.BorderColor = Color.FromArgb(140, 239, 68, 68);
-        btnDel.Click += (_, _) => { DeleteWholeList = true; DialogResult = DialogResult.OK; Close(); };
-
-        var btnCancel = new Button { Text = theme.LCancel, Left = 166, Top = 42, Width = 92, Height = 30, FlatStyle = FlatStyle.Flat, ForeColor = theme.Fore, BackColor = theme.Back };
-        btnCancel.FlatAppearance.BorderColor = theme.Border;
-        btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-
-        var btnSave = new Button { Text = theme.LSave, Left = 266, Top = 42, Width = 96, Height = 30, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = theme.Accent };
-        btnSave.FlatAppearance.BorderSize = 0;
-        btnSave.Click += (_, _) =>
-        {
-            ResultItems.Clear();
-            foreach (var (chk, txt) in _rows)
-            {
-                var s = (txt.Text ?? "").Trim();
-                if (!string.IsNullOrEmpty(s)) ResultItems.Add(new WidgetTodoItem { Done = chk.Checked, Text = s });
-            }
-            DialogResult = DialogResult.OK;
-            Close();
-        };
-
-        bottom.Controls.AddRange(new Control[] { btnAdd, btnDel, btnCancel, btnSave });
-        Controls.Add(bottom);
+        _listPanel.Location = new Point(16, 56);
+        _listPanel.Size = new Size(ClientSize.Width - 32, ClientSize.Height - 118);
+        _listPanel.FlowDirection = FlowDirection.TopDown;
+        _listPanel.WrapContents = false;
+        _listPanel.AutoScroll = true;
+        _listPanel.BackColor = theme.Back;
+        Controls.Add(_listPanel);
 
         foreach (var it in initial) AddRow(it.Done, it.Text, focus: false);
         if (_rows.Count == 0) AddRow(false, "", focus: true);
+
+        int pad = 16, gap = 8;
+        int bw = (ClientSize.Width - pad * 2 - gap * 3) / 4;
+        int btnY = ClientSize.Height - 44;
+
+        var addBtn = new WidgetDialogButton(tr ? "+ Görev ekle" : "+ Add task", false, theme) { Size = new Size(bw, 32), Location = new Point(pad, btnY) };
+        addBtn.Click += (_, _) => AddRow(false, "", focus: true);
+
+        var delBtn = new WidgetDialogButton(tr ? "Listeyi sil" : "Delete list", false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap), btnY) };
+        delBtn.Click += (_, _) => { DeleteWholeList = true; DialogResult = DialogResult.OK; Close(); };
+
+        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 2, btnY) };
+        cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+
+        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 3, btnY) };
+        saveBtn.Click += (_, _) => SaveAndClose();
+
+        Controls.AddRange(new Control[] { addBtn, delBtn, cancelBtn, saveBtn });
+
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            else if (e.KeyCode == Keys.Enter && e.Control) SaveAndClose();
+        };
+        MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Y < 46) { _dragging = true; _dragStart = e.Location; } };
+        MouseMove += (_, e) => { if (_dragging) Location = new Point(Left + e.X - _dragStart.X, Top + e.Y - _dragStart.Y); };
+        MouseUp += (_, _) => _dragging = false;
     }
 
     private void AddRow(bool done, string text, bool focus)
     {
-        var row = new Panel { Width = 340, Height = 32, Margin = new Padding(0, 0, 0, 6), BackColor = _theme.Back };
-        var chk = new CheckBox { Checked = done, Left = 2, Top = 6, Width = 20, Height = 20 };
-        var txt = new TextBox
+        var rowBg = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, Color.White, 0.05) : WidgetDrawUtil.Mix(_theme.Back, Color.Black, 0.03);
+        var inputBg = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, Color.Black, 0.25) : Color.White;
+        var row = new Panel { Size = new Size(392, 46), BackColor = _theme.Back, Margin = new Padding(0, 0, 0, 8) };
+        row.Paint += (_, e) =>
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 0.5f, row.Width - 1.5f, row.Height - 1.5f), 10f);
+            using var br = new SolidBrush(rowBg);
+            using var pen = new Pen(_theme.Border, 1f);
+            e.Graphics.FillPath(br, path);
+            e.Graphics.DrawPath(pen, path);
+        };
+
+        bool tbFocused = false;
+        var tbWrap = new Panel { Location = new Point(10, 9), Size = new Size(336, 28), BackColor = rowBg };
+        tbWrap.Paint += (_, e) =>
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 0.5f, tbWrap.Width - 1.5f, tbWrap.Height - 1.5f), 7f);
+            using var br = new SolidBrush(inputBg);
+            using var pen = new Pen(tbFocused ? _theme.Accent : _theme.Border, 1f);
+            e.Graphics.FillPath(br, path);
+            e.Graphics.DrawPath(pen, path);
+        };
+        var tb = new TextBox
         {
             Text = text,
-            Left = 26,
-            Top = 4,
-            Width = 278,
-            BackColor = _theme.Dark ? Color.FromArgb(36, 41, 52) : Color.White,
+            Location = new Point(8, 5),
+            Size = new Size(320, 18),
+            BackColor = inputBg,
             ForeColor = _theme.Fore,
-            BorderStyle = BorderStyle.FixedSingle
+            BorderStyle = BorderStyle.None,
+            Font = new Font("Segoe UI", 9.5f)
         };
-        var rm = new Button { Text = "×", Left = 310, Top = 3, Width = 26, Height = 24, FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(239, 68, 68), BackColor = _theme.Back };
-        rm.FlatAppearance.BorderSize = 0;
-        var entry = (chk, txt);
+        tb.GotFocus += (_, _) => { tbFocused = true; tbWrap.Invalidate(); };
+        tb.LostFocus += (_, _) => { tbFocused = false; tbWrap.Invalidate(); };
+        tb.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && !e.Control) { e.SuppressKeyPress = true; AddRow(false, "", focus: true); } };
+        tbWrap.Controls.Add(tb);
+
+        var rmBtn = new WidgetDialogButton("×", false, _theme) { Location = new Point(354, 9), Size = new Size(28, 28) };
+        row.Controls.AddRange(new Control[] { tbWrap, rmBtn });
+        var entry = (done, tb, row);
         _rows.Add(entry);
-        rm.Click += (_, _) => { _rows.Remove(entry); _list.Controls.Remove(row); row.Dispose(); };
-        txt.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; AddRow(false, "", focus: true); } };
-        row.Controls.AddRange(new Control[] { chk, txt, rm });
-        _list.Controls.Add(row);
-        if (focus) txt.Focus();
+        rmBtn.Click += (_, _) =>
+        {
+            _rows.Remove(entry);
+            _listPanel.Controls.Remove(row);
+            row.Dispose();
+        };
+        _listPanel.Controls.Add(row);
+        if (focus) tb.Focus();
+    }
+
+    private void SaveAndClose()
+    {
+        ResultItems.Clear();
+        foreach (var r in _rows)
+        {
+            var s = (r.txt.Text ?? "").Trim();
+            if (!string.IsNullOrEmpty(s)) ResultItems.Add(new WidgetTodoItem { Done = r.done, Text = s });
+        }
+        if (ResultItems.Count == 0) DeleteWholeList = true;
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int round = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            int dark = _theme.Dark ? 1 : 0;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(_theme.Back);
+        using (var bp = new Pen(_theme.Border, 1f)) g.DrawRectangle(bp, 0, 0, Width - 1, Height - 1);
+        using (var hp = new Pen(_theme.Border, 1f)) g.DrawLine(hp, 1, 46, Width - 2, 46);
+        using (var fp = new Pen(_theme.Border, 1f)) g.DrawLine(fp, 1, Height - 54, Width - 2, Height - 54);
+        using var hf = new Font("Segoe UI Semibold", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        string title = _theme.Lang == "tr" ? "Yapılacaklar Listesini Düzenle" : "Edit Todo List";
+        TextRenderer.DrawText(g, "☑  " + title, hf, new Rectangle(16, 11, Width - 64, 26), _theme.Fore,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 }
 
@@ -2280,14 +2351,14 @@ internal sealed class WidgetTimelineEditDialog : Form
         KeyPreview = true;
         BackColor = theme.Back;
         ForeColor = theme.Fore;
-        ClientSize = new Size(428, 386);
+        ClientSize = new Size(444, 386);
 
         var closeBtn = new WidgetDialogButton("✕", false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40, 10) };
         closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
         Controls.Add(closeBtn);
 
         _listPanel.Location = new Point(16, 56);
-        _listPanel.Size = new Size(ClientSize.Width - 32, ClientSize.Height - 154);
+        _listPanel.Size = new Size(ClientSize.Width - 32, ClientSize.Height - 118);
         _listPanel.FlowDirection = FlowDirection.TopDown;
         _listPanel.WrapContents = false;
         _listPanel.AutoScroll = true;
@@ -2296,18 +2367,18 @@ internal sealed class WidgetTimelineEditDialog : Form
 
         foreach (var it in items) AddRow(it.label, it.start, it.end);
 
-        var addBtn = new WidgetDialogButton(theme.LTlAddRow, false, theme) { Size = new Size(124, 28), Location = new Point(16, ClientSize.Height - 90) };
-        addBtn.Click += (_, _) => AddRow(theme.Lang == "tr" ? "Yeni iş" : "New task", DateTime.Today, DateTime.Today.AddMonths(1));
-        Controls.Add(addBtn);
-
+        int pad = 16, gap = 8;
+        int bw = (ClientSize.Width - pad * 2 - gap * 3) / 4;
         int btnY = ClientSize.Height - 44;
-        var delBtn = new WidgetDialogButton(theme.LTlDeleteAll, false, theme) { Size = new Size(134, 32), Location = new Point(16, btnY) };
+        var addBtn = new WidgetDialogButton(theme.LTlAddRow, false, theme) { Size = new Size(bw, 32), Location = new Point(pad, btnY) };
+        addBtn.Click += (_, _) => AddRow(theme.Lang == "tr" ? "Yeni iş" : "New task", DateTime.Today, DateTime.Today.AddMonths(1));
+        var delBtn = new WidgetDialogButton(theme.LTlDeleteAll, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap), btnY) };
         delBtn.Click += (_, _) => { DeletedAll = true; DialogResult = DialogResult.OK; Close(); };
-        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(88, 32), Location = new Point(ClientSize.Width - 198, btnY) };
+        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 2, btnY) };
         cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(88, 32), Location = new Point(ClientSize.Width - 104, btnY) };
+        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 3, btnY) };
         saveBtn.Click += (_, _) => SaveAndClose();
-        Controls.AddRange(new Control[] { delBtn, cancelBtn, saveBtn });
+        Controls.AddRange(new Control[] { addBtn, delBtn, cancelBtn, saveBtn });
 
         KeyDown += (_, e) =>
         {
@@ -3633,7 +3704,7 @@ internal sealed class NoteWidgetForm : Form
         {
             Trigger = "/todo", Aliases = new[] { "/yapilacak", "/yapılacak", "/gorev", "/görev", "/liste" },
             LabelEn = "Todo List", LabelTr = "Yapılacaklar Listesi",
-            BuildInsert = tr => tr ? "/todo ([ ] \"Görev 1\" [ ] \"Görev 2\")\n\n" : "/todo ([ ] \"Task 1\" [ ] \"Task 2\")\n\n"
+            BuildInsert = tr => tr ? "/todo ([ ] \"Görev 1\")\n\n" : "/todo ([ ] \"Task 1\")\n\n"
         },
         new WidgetSlashItem { Trigger = "/code", LabelEn = "Code block", LabelTr = "Kod bloğu", BuildInsert = _ => "```\n\n```", CursorOffset = -4 },
         new WidgetSlashItem { Trigger = "/h1", LabelEn = "Heading 1", LabelTr = "Başlık 1", BuildInsert = _ => "# " },
@@ -3865,7 +3936,12 @@ internal sealed class NoteWidgetForm : Form
         var td = ParseWidgetTodos().FirstOrDefault(x => x.LineIdx == lineIdx);
         if (td == null) return;
         using var dlg = new WidgetTodoDialog(_theme, td.Items);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        dlg.StartPosition = FormStartPosition.Manual;
+        var wa = Screen.FromControl(this).WorkingArea;
+        int dx = Math.Clamp(Left + (Width - dlg.Width) / 2, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - dlg.Width - 8));
+        int dy = Math.Clamp(Top + (Height - dlg.Height) / 2, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - dlg.Height - 8));
+        dlg.Location = new Point(dx, dy);
+        if (dlg.ShowDialog() != DialogResult.OK) return;
         if (dlg.DeleteWholeList || dlg.ResultItems.Count == 0) ReplaceWidgetTodoLine(lineIdx, "");
         else ReplaceWidgetTodoLine(lineIdx, FormatWidgetTodoLine(td.Prefix, dlg.ResultItems));
     }
