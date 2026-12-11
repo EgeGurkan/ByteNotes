@@ -654,8 +654,12 @@
 
     // Backdrop clicks close modals
     ['settingsModal', 'pluginsModal', 'confirmModal'].forEach((mid) => {
+      // only a press that also STARTED on the backdrop closes it (a text selection dragged out must not)
+      let downOnBackdrop = false;
+      $(mid).addEventListener('pointerdown', (ev) => { downOnBackdrop = ev.target === $(mid); });
       $(mid).addEventListener('click', (ev) => {
-        if (ev.target !== $(mid)) return;
+        if (ev.target !== $(mid) || !downOnBackdrop) return;
+        downOnBackdrop = false;
         // Invite / share dialogs only close with their own buttons (a stray click next to them lost the invite)
         if (mid === 'confirmModal' && $(mid).querySelector('#joinCodeInput, #shareEmailInput')) return;
         if (mid === 'settingsModal') recordingHotkey = false;
@@ -3408,9 +3412,8 @@
       $('confirmModal').innerHTML =
         `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t('tlEditTitle'))}</h3><button type="button" class="icon-btn" id="btnTlClose">✕</button></div>` +
         `<div class="modal-body"><div class="bn-tl-edit-list" id="tlEditList">${rowsHtml}</div></div>` +
-        `<div class="modal-footer bn-modal-4btn-footer">` +
-        `<button type="button" class="bn-btn" id="btnTlAddRow">${esc(t('tlAddRow'))}</button>` +
-        `<button type="button" class="bn-btn danger" id="btnTlDeleteAll">${esc(t('tlDeleteAll'))}</button>` +
+        `<div class="modal-footer bn-modal-3btn-footer">` +
+        `<button type="button" class="bn-btn bn-btn-add" id="btnTlAddRow">${esc(t('tlAddRow'))}</button>` +
         `<button type="button" class="bn-btn" id="btnTlCancel">${esc(t('cancel'))}</button>` +
         `<button type="button" class="bn-btn primary" id="btnTlSave">${esc(t('save'))}</button>` +
         `</div></div>`;
@@ -3424,10 +3427,6 @@
       };
       $('btnTlClose').addEventListener('click', () => closeModal('confirmModal'));
       $('btnTlCancel').addEventListener('click', () => closeModal('confirmModal'));
-      $('btnTlDeleteAll').addEventListener('click', () => {
-        closeModal('confirmModal');
-        updateTimelineLineInActiveNote(lineIdx, null);
-      });
       $('btnTlAddRow').addEventListener('click', () => {
         syncFromDom();
         draft.push({ label: (global.BN_I18N.getLanguage() === 'tr') ? 'Yeni iş' : 'New task', startIso: todayIso, endIso: nextMonthIso });
@@ -3743,9 +3742,8 @@
     };
     host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">☑ ${esc(t('todoEditTitle'))}</h3><button type="button" class="icon-btn" id="btnCloseTodoEdit">✕</button></div>` +
       `<div class="modal-body" style="display:flex;flex-direction:column;gap:10px;"><div id="bnTodoEditList" class="bn-tl-edit-list"></div></div>` +
-      `<div class="modal-footer bn-modal-4btn-footer">` +
-      `<button type="button" class="bn-btn" id="btnTodoAddRow">${esc(t('todoAddRow'))}</button>` +
-      `<button type="button" class="bn-btn danger" id="btnTodoDeleteAll">${esc(t('todoDeleteAll'))}</button>` +
+      `<div class="modal-footer bn-modal-3btn-footer">` +
+      `<button type="button" class="bn-btn bn-btn-add" id="btnTodoAddRow">${esc(t('todoAddRow'))}</button>` +
       `<button type="button" class="bn-btn" id="btnTodoCancel">${esc(t('cancel'))}</button>` +
       `<button type="button" class="bn-btn primary" id="btnTodoSave">${esc(t('save'))}</button>` +
       `</div></div>`;
@@ -3760,7 +3758,6 @@
       const last = host.querySelector(`.bn-todo-edit-item[data-idx="${items.length - 1}"] .bn-todo-edit-txt`);
       if (last) last.focus();
     });
-    $('btnTodoDeleteAll').addEventListener('click', () => { close(); deleteTodoList(lineIdx); });
     $('btnTodoSave').addEventListener('click', () => {
       const valid = items.map((x) => ({ done: !!x.done, text: String(x.text || '').trim() })).filter((x) => x.text);
       close();
@@ -6543,7 +6540,7 @@
     let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
     let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0, lastSwipeDoneAt = 0, lastRejectedAt = 0;
     let pendStartX = 0, pendY = 0, scrollEl = null, scrollTop0 = 0;
-    const SWIPE_EXCLUDE = '.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
+    const SWIPE_EXCLUDE = '.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .bn-tl-resize-handle, .bn-todo-card, .timeline-line-mask, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
     const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
     const overlayMode = () => window.innerWidth <= 768;
     const hiddenX = () => -(sbW + 20);

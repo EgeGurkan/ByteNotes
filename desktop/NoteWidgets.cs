@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
@@ -49,7 +49,7 @@ internal sealed class WidgetTheme
         LCmdRunTitle = "Run {kind}", LCmdRunBtn = "Run", LCancel = "Cancel",
         LTlDaysLeft = "{n}d left", LTlLastDay = "Last day!", LTlToday = "Ends today!", LTlOverdue = "Ended", LTlUpcoming = "Starts in {n}d",
         LTlEditTitle = "Edit Timeline", LTlItemLabel = "Task name", LTlStartDate = "Start date", LTlEndDate = "End date",
-        LTlAddRow = "+ Add item", LTlDeleteAll = "Delete timeline", LPillDelete = "Delete", LSave = "Save",
+        LTlAddRow = "+ Add Item", LTlDeleteAll = "Delete timeline", LPillDelete = "Delete", LSave = "Save",
         LWidgetUnlockTitle = "Unlock Encrypted Note", LWidgetUnlockDesc = "Enter password and choose how long to show it:",
         LLockPw = "Password", LLockOpenBtn = "Unlock", LLockWrong = "Wrong password.", LLockDurationLabel = "Auto-Lock Duration", LLockDurUnlimited = "Until Closed", LLockRelockNow = "Lock now",
         Lang = "en";
@@ -1930,22 +1930,21 @@ internal sealed class WidgetTodoDialog : Form
         if (_rows.Count == 0) AddRow(false, "", focus: true);
 
         int pad = 16, gap = 8;
-        int bw = (ClientSize.Width - pad * 2 - gap * 3) / 4;
+        int bw = (ClientSize.Width - pad * 2 - gap * 2) / 3;
+        int addW = bw + 24; bw = (ClientSize.Width - pad * 2 - gap * 2 - addW) / 2;
         int btnY = ClientSize.Height - 44;
 
-        var addBtn = new WidgetDialogButton(tr ? "+ Görev ekle" : "+ Add task", false, theme) { Size = new Size(bw, 32), Location = new Point(pad, btnY) };
+        var addBtn = new WidgetDialogButton(tr ? "+ Görev Ekle" : "+ Add Task", false, theme) { Size = new Size(addW, 36), Location = new Point(pad, btnY - 2), Font = new Font("Segoe UI Semibold", 10f) };
         addBtn.Click += (_, _) => AddRow(false, "", focus: true);
 
-        var delBtn = new WidgetDialogButton(tr ? "Listeyi sil" : "Delete list", false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap), btnY) };
-        delBtn.Click += (_, _) => { DeleteWholeList = true; DialogResult = DialogResult.OK; Close(); };
 
-        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 2, btnY) };
+        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + addW + gap, btnY) };
         cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
 
-        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 3, btnY) };
+        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(bw, 32), Location = new Point(pad + addW + gap + bw + gap, btnY) };
         saveBtn.Click += (_, _) => SaveAndClose();
 
-        Controls.AddRange(new Control[] { addBtn, delBtn, cancelBtn, saveBtn });
+        Controls.AddRange(new Control[] { addBtn, cancelBtn, saveBtn });
 
         KeyDown += (_, e) =>
         {
@@ -2368,17 +2367,16 @@ internal sealed class WidgetTimelineEditDialog : Form
         foreach (var it in items) AddRow(it.label, it.start, it.end);
 
         int pad = 16, gap = 8;
-        int bw = (ClientSize.Width - pad * 2 - gap * 3) / 4;
+        int bw = (ClientSize.Width - pad * 2 - gap * 2) / 3;
+        int addW = bw + 24; bw = (ClientSize.Width - pad * 2 - gap * 2 - addW) / 2;
         int btnY = ClientSize.Height - 44;
-        var addBtn = new WidgetDialogButton(theme.LTlAddRow, false, theme) { Size = new Size(bw, 32), Location = new Point(pad, btnY) };
+        var addBtn = new WidgetDialogButton(theme.LTlAddRow, false, theme) { Size = new Size(addW, 36), Location = new Point(pad, btnY - 2), Font = new Font("Segoe UI Semibold", 10f) };
         addBtn.Click += (_, _) => AddRow(theme.Lang == "tr" ? "Yeni iş" : "New task", DateTime.Today, DateTime.Today.AddMonths(1));
-        var delBtn = new WidgetDialogButton(theme.LTlDeleteAll, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap), btnY) };
-        delBtn.Click += (_, _) => { DeletedAll = true; DialogResult = DialogResult.OK; Close(); };
-        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 2, btnY) };
+        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(bw, 32), Location = new Point(pad + addW + gap, btnY) };
         cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(bw, 32), Location = new Point(pad + (bw + gap) * 3, btnY) };
+        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(bw, 32), Location = new Point(pad + addW + gap + bw + gap, btnY) };
         saveBtn.Click += (_, _) => SaveAndClose();
-        Controls.AddRange(new Control[] { addBtn, delBtn, cancelBtn, saveBtn });
+        Controls.AddRange(new Control[] { addBtn, cancelBtn, saveBtn });
 
         KeyDown += (_, e) =>
         {
