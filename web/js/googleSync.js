@@ -1813,5 +1813,5 @@
     global.BN_STORAGE.persist(true);
     return { updated, errors, needsScope };
   }
-  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, ensureCustomizationFolder, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, ensureCustomizationFolder, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, hasLocalDirty: () => hasLocalUnsyncedChanges, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

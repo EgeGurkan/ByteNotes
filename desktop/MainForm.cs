@@ -62,6 +62,8 @@ public sealed class MainForm : Form
     private bool _allowVisible = true;
     private bool _forceExit;
     private bool _exitFlushStarted;
+    private System.Windows.Forms.Timer? _exitFallbackTimer;
+    private readonly SemaphoreSlim _saveStateLock = new(1, 1);
     private bool _hotkeyRegistered;
     private bool _webReady;
     private NoteWidgetManager? _widgets;
@@ -399,6 +401,7 @@ public sealed class MainForm : Form
                     var msg = await reader.ReadToEndAsync(_pipeCts.Token);
                     BeginInvoke(() =>
                     {
+                        CancelPendingExit();
                         ShowAndFocus();
                         if (!string.IsNullOrWhiteSpace(msg) && msg != "__ACTIVATE__")
                         {
@@ -621,6 +624,17 @@ public sealed class MainForm : Form
         BringToFront();
     }
 
+    private void CancelPendingExit()
+    {
+        if (!_exitFlushStarted) return;
+        _exitFlushStarted = false;
+        _forceExit = false;
+        try { _exitFallbackTimer?.Stop(); _exitFallbackTimer?.Dispose(); } catch { }
+        _exitFallbackTimer = null;
+        try { _trayIcon.Visible = _trayEnabled; } catch { }
+        try { _widgets?.RestoreAfterCancelledExit(); } catch { }
+    }
+
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         SaveWindowState();
@@ -646,11 +660,19 @@ public sealed class MainForm : Form
             try { _widgets?.HideAllForExit(); } catch { }
             try { Hide(); _trayIcon.Visible = false; } catch { }
             DispatchToWeb("appExitFlush", new { });
-            var fallback = new System.Windows.Forms.Timer { Interval = 6000 };
-            fallback.Tick += (_, _) => { fallback.Stop(); fallback.Dispose(); Close(); };
-            fallback.Start();
+            try { _exitFallbackTimer?.Stop(); _exitFallbackTimer?.Dispose(); } catch { }
+            _exitFallbackTimer = new System.Windows.Forms.Timer { Interval = 7500 };
+            _exitFallbackTimer.Tick += (_, _) =>
+            {
+                try { _exitFallbackTimer?.Stop(); _exitFallbackTimer?.Dispose(); } catch { }
+                _exitFallbackTimer = null;
+                if (_exitFlushStarted) Close();
+            };
+            _exitFallbackTimer.Start();
             return;
         }
+        try { _exitFallbackTimer?.Stop(); _exitFallbackTimer?.Dispose(); } catch { }
+        _exitFallbackTimer = null;
         _windowStateSaveTimer?.Stop();
         _windowStateSaveTimer?.Dispose();
         _pipeCts.Cancel();
@@ -1048,7 +1070,9 @@ public sealed class MainForm : Form
                 case "saveState":
                 {
                     var rawJson = payload.GetProperty("json").GetString() ?? "{}";
-                    await SaveAppDataStateAsync(rawJson);
+                    await _saveStateLock.WaitAsync();
+                    try { await SaveAppDataStateAsync(rawJson); }
+                    finally { _saveStateLock.Release(); }
                     SendBridgeReply(id, true, new { saved = true });
                     break;
                 }

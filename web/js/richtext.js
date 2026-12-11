@@ -1124,7 +1124,7 @@
   }
 
   global.BN_RICH = {
-    init, show, hide, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine,
+    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

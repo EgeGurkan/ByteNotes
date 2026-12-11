@@ -686,19 +686,29 @@
     global.BN_BRIDGE.onHostEvent('traySyncNow', () => runFullSync(true));
     global.BN_BRIDGE.onHostEvent('trayOpenSettings', () => openSettingsModal('appearance'));
     global.BN_BRIDGE.onHostEvent('appMinimized', () => relockUntilClosedNotes());
-    // Real app exit (Desktop): flush pending unsaved edits to Google Drive before the host deletes the volatile sync cache
+    // Real app exit (Desktop): flush pending unsaved edits to Google Drive and disk before closing
+    const pendingExitTasks = new Set();
+    global.BN_TRACK_EXIT_TASK = (p) => {
+      if (!p || typeof p.finally !== 'function') return p;
+      pendingExitTasks.add(p);
+      return p.finally(() => pendingExitTasks.delete(p));
+    };
     global.BN_BRIDGE.onHostEvent('appExitFlush', async () => {
       try {
+        if (pendingExitTasks.size > 0) {
+          await Promise.race([Promise.allSettled(Array.from(pendingExitTasks)), new Promise((r) => setTimeout(r, 2500))]);
+        }
         const st = global.BN_STORAGE.getState();
-        const hadPending = !!editSyncTimer;
+        const hadPending = !!editSyncTimer || !!(global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.hasLocalDirty === 'function' && global.BN_GOOGLE_SYNC.hasLocalDirty());
         if (editSyncTimer) { clearTimeout(editSyncTimer); editSyncTimer = null; }
         if (lockShownNoteId && NL() && NL().hasSession(lockShownNoteId)) {
           try { await sealLockedNow(lockShownNoteId); } catch (_) {}
         }
         try { flushLocalFileSave(); } catch (_) {}
-        global.BN_STORAGE.persist(true);
+        try { await global.BN_STORAGE.persist(true); } catch (_) {}
         if (hadPending && st.mode === 'sync' && st.google && st.google.accessToken) {
-          await Promise.race([runFullSync(false), new Promise((r) => setTimeout(r, 6000))]);
+          await Promise.race([runFullSync(false, { force: true }), new Promise((r) => setTimeout(r, 6000))]);
+          try { await global.BN_STORAGE.persist(true); } catch (_) {}
         }
       } catch (_) {}
       global.BN_BRIDGE.notifyExitFlushDone();
@@ -1493,6 +1503,26 @@
     if (s.globalHotkey) global.BN_BRIDGE.setGlobalHotkey(s.globalHotkey).catch(() => {});
   }
 
+  function clearAllSelections() {
+    try {
+      const ae = document.activeElement;
+      if (ae && ae !== document.body && (ae.id === 'noteContentInput' || ae.id === 'noteTitleInput' || ae.id === 'richEditor' || (ae.closest && ae.closest('#editorScroll')))) {
+        ae.blur();
+      }
+      ['noteContentInput', 'noteTitleInput'].forEach((id) => {
+        const el = $(id);
+        if (el && typeof el.selectionStart === 'number' && el.selectionStart !== el.selectionEnd) {
+          el.setSelectionRange(el.selectionEnd, el.selectionEnd);
+        }
+      });
+    } catch (_) {}
+    try {
+      const sel = window.getSelection && window.getSelection();
+      if (sel && sel.rangeCount) sel.removeAllRanges();
+    } catch (_) {}
+    if (global.BN_RICH && typeof global.BN_RICH.hideBar === 'function') global.BN_RICH.hideBar(true);
+  }
+
   function toggleSidebar() {
     clearAllTouchDragGhosts();
     if (peekOpenTimer) { clearTimeout(peekOpenTimer); peekOpenTimer = null; }
@@ -1501,6 +1531,7 @@
     if (shell) shell.classList.remove('sidebar-peek');
     const state = global.BN_STORAGE.getState();
     state.sidebarCollapsed = !state.sidebarCollapsed;
+    if (!state.sidebarCollapsed) clearAllSelections();
     shell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
     global.BN_STORAGE.persist(true);
     syncAndroidStatusBarPolarity();
@@ -1537,6 +1568,7 @@
       peekOpenTimer = setTimeout(() => {
         peekOpenTimer = null;
         if (global.BN_STORAGE.getState().sidebarCollapsed && btn.matches(':hover')) {
+          clearAllSelections();
           shell.classList.add('sidebar-peek');
         }
       }, 240);
@@ -4565,13 +4597,15 @@
           loadActiveNoteIntoEditor(false);
         }
       } else if (NL() && NL().encryptWithCredentials && wSess && wSess.creds) {
-        NL().encryptWithCredentials(wSess.creds, nextPlain).then((env) => {
+        const sealP = NL().encryptWithCredentials(wSess.creds, nextPlain).then((env) => {
           const curNote = global.BN_STORAGE.getNoteById(noteId);
           if (!env || !curNote || !isNoteLocked(curNote)) return;
           recentSelfSealed.set(noteId, Date.now());
           global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' }, { ignoreProtect: true });
+          global.BN_STORAGE.persist(true);
           scheduleEditSync();
         }).catch(() => {});
+        if (typeof global.BN_TRACK_EXIT_TASK === 'function') global.BN_TRACK_EXIT_TASK(sealP);
       }
       return true;
     }
@@ -4582,6 +4616,7 @@
     }
     if ((note.content || '') === content && (patch.richHtml === undefined || (note.richHtml || null) === (patch.richHtml || null))) return false;
     global.BN_STORAGE.updateNote(note.id, patch);
+    global.BN_STORAGE.persist(true);
     if (note.localFilePath && global.BN_BRIDGE.isDesktop) saveLocalFileSmart(note, false);
     const active = global.BN_STORAGE.getActiveNote();
     if (active && active.id === note.id && !global.BN_STORAGE.getActiveCompareJob()) loadActiveNoteIntoEditor(false);
@@ -6248,6 +6283,7 @@
       // past 40 % of the way it goes on; a quick flick decides on its own
       let open = wasCollapsed ? progress > 0.4 : progress > 0.6;
       if (Math.abs(velX) > 0.3) open = velX > 0;
+      if (open) clearAllSelections();
       setPos(open ? 0 : hiddenX(), true);
       mode = null;
       lastSwipeDoneAt = Date.now();

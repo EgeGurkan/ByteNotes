@@ -6045,9 +6045,16 @@ internal sealed class NoteWidgetManager
         _forms.Clear();
     }
 
-    /// <summary>Quitting: hand pending widget edits to the app, then hide the widgets at once.</summary>
+    /// <summary>Quitting: hand pending widget edits and layout changes to the app, then hide the widgets at once.</summary>
     public void HideAllForExit()
     {
+        if (_saveTimer.Enabled) { _saveTimer.Stop(); Save(); }
         foreach (var f in _forms.Values.ToList()) { try { f.FlushPendingEdit(); f.Hide(); } catch { } }
+    }
+
+    /// <summary>User reopened the app while a background exit flush was still running: bring widgets back.</summary>
+    public void RestoreAfterCancelledExit()
+    {
+        foreach (var f in _forms.Values.ToList()) { try { if (!f.IsDisposed && !f.Visible) f.Show(); } catch { } }
     }
 }
