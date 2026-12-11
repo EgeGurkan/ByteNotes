@@ -376,9 +376,26 @@
     if (!versionable(note)) return false;
     const before = JSON.stringify(note.versions || []);
     let merged = cleanVersions((note.versions || []).concat(Array.isArray(otherList) ? otherList : []));
+    const clearedTs = (!note.isLocalOnly && !note.localFilePath && state.settings && state.settings.versionsClearedAt)
+      ? (Date.parse(state.settings.versionsClearedAt) || 0) : 0;
+    if (clearedTs > 0) merged = merged.filter((x) => (Date.parse((x && x.at) || 0) || 0) > clearedTs);
     if (isEnvelopeText(note.content)) merged = merged.filter((x) => isEnvelopeText(x.content));
     note.versions = merged;
     return JSON.stringify(merged) !== before;
+  }
+  function pruneSyncedVersionsBefore(isoTs) {
+    const cut = Date.parse(isoTs || 0) || 0;
+    if (!cut) return 0;
+    let pruned = 0;
+    (state.notes || []).forEach((n) => {
+      if (!n || n.isLocalOnly || n.localFilePath || !Array.isArray(n.versions) || !n.versions.length) return;
+      const next = n.versions.filter((v) => (Date.parse((v && v.at) || 0) || 0) > cut);
+      if (next.length !== n.versions.length) {
+        pruned += n.versions.length - next.length;
+        n.versions = next;
+      }
+    });
+    return pruned;
   }
   function getNoteVersions(id) {
     const n = getNoteById(id);
@@ -1118,6 +1135,9 @@
       }
     });
     if (cleared > 0 || queuedFiles > 0) {
+      const clearedAt = new Date().toISOString();
+      state.settings.versionsClearedAt = clearedAt;
+      state.settings.updatedAt = clearedAt;
       notifyCloudDirty();
       persist();
     }
@@ -1396,7 +1416,7 @@
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
     createNote, updateNote, duplicateNote, VERSION_MAX, addNoteVersion, commitNoteSessions, mergeNoteVersions, getNoteVersions, restoreNoteVersion, snapshotOfNote, cleanVersions,
 moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
-    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, onFileNoteReleased,
+    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, calendarOccurrences,

@@ -1117,6 +1117,23 @@
     if (settingsReadOk) { try { gres = mergeGroups(state, groupsRaw, spreadsheetId); } catch (_) { gres = null; } }
     const knownGroupIds = new Set((state.groups || []).map((g) => g.id));
 
+    // Propagate "Clear Previous Versions" watermark before merging notes so cleared cloud versions never resurrect
+    try {
+      let remoteClearedAt = '';
+      if (remoteSettingsJson) {
+        const rSet = JSON.parse(remoteSettingsJson);
+        if (rSet && typeof rSet.versionsClearedAt === 'string') remoteClearedAt = rSet.versionsClearedAt;
+      }
+      const localClearedAt = (state.settings && typeof state.settings.versionsClearedAt === 'string') ? state.settings.versionsClearedAt : '';
+      const rCut = Date.parse(remoteClearedAt || 0) || 0;
+      const lCut = Date.parse(localClearedAt || 0) || 0;
+      const effectiveCut = Math.max(rCut, lCut);
+      if (rCut > lCut) state.settings.versionsClearedAt = remoteClearedAt;
+      if (effectiveCut > 0 && global.BN_STORAGE.pruneSyncedVersionsBefore) {
+        global.BN_STORAGE.pruneSyncedVersionsBefore(new Date(effectiveCut).toISOString());
+      }
+    } catch (_) {}
+
     // 2a. A note that is Local on this device but still/again in the cloud:
     //     cloud copy newer -> it was moved back to a sync service elsewhere, so adopt it here too;
     //     local copy newer -> the cloud row is a stale re-upload, remove it from the sheet again.
@@ -1406,7 +1423,11 @@
           const prevCustomBg = state.settings.globalStyle && state.settings.globalStyle.customBgDataUrl;
           const prevCustomBgDriveId = state.settings.globalStyle && state.settings.globalStyle.customBgDriveId;
           const prevWidget = state.settings.widget ? Object.assign({}, state.settings.widget) : null;
+          const prevVersionsClearedAt = state.settings.versionsClearedAt || '';
           state.settings = Object.assign({}, state.settings, parsed);
+          if ((Date.parse(prevVersionsClearedAt) || 0) > (Date.parse(state.settings.versionsClearedAt || 0) || 0)) {
+            state.settings.versionsClearedAt = prevVersionsClearedAt;
+          }
           if (prevWidget) state.settings.widget = prevWidget;
           if (parsed.globalStyle) state.settings.globalStyle = Object.assign({}, state.settings.globalStyle, parsed.globalStyle);
           const nextG = state.settings.globalStyle;
