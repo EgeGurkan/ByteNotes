@@ -182,6 +182,116 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .apply();
     }
 
+    /**
+     * Merges calendar reminders pulled from Google Drive in the background (while the app is closed)
+     * with existing non-calendar local items (legacy note reminders & timeline milestones), firing
+     * any recently-missed items (within 24h) and scheduling all upcoming alarms.
+     */
+    public static synchronized void mergeRemoteCalendarItems(Context context, JSONArray remoteCalItems) {
+        Context appCtx = context.getApplicationContext();
+        AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+        SharedPreferences sp = prefs(appCtx);
+
+        JSONArray existing;
+        try {
+            existing = new JSONArray(sp.getString(KEY_ITEMS, "[]"));
+        } catch (Exception e) {
+            existing = new JSONArray();
+        }
+
+        cancelAllScheduled(appCtx, am, sp);
+
+        long now = System.currentTimeMillis();
+        JSONArray stored = new JSONArray();
+        JSONArray reqCodes = new JSONArray();
+        Set<String> seenIds = new HashSet<>();
+
+        // Keep existing non-calendar items (note reminders & timeline milestones)
+        for (int i = 0; i < existing.length(); i++) {
+            JSONObject item = existing.optJSONObject(i);
+            if (item == null) continue;
+            if ("cal".equals(item.optString("kind", "cal"))) continue;
+            String id = item.optString("id", "").trim();
+            long triggerAt = item.optLong("triggerAt", 0L);
+            if (id.isEmpty() || triggerAt <= now || !seenIds.add(id)) continue;
+            stored.put(item);
+            int rc = requestCodeForId(id);
+            reqCodes.put(rc);
+            scheduleSingle(appCtx, am, item, rc);
+        }
+
+        // Add/merge remote calendar items
+        if (remoteCalItems != null) {
+            for (int i = 0; i < remoteCalItems.length(); i++) {
+                JSONObject raw = remoteCalItems.optJSONObject(i);
+                if (raw == null) continue;
+                String id = raw.optString("id", "").trim();
+                if (id.isEmpty() || !seenIds.add(id)) continue;
+
+                long triggerAt = raw.optLong("triggerAt", 0L);
+                if (triggerAt <= 0L) continue;
+
+                String repeat = raw.optString("repeat", "once");
+                int every = Math.max(1, raw.optInt("every", 1));
+                JSONArray days = raw.optJSONArray("days");
+                String key = buildKey("cal", id, triggerAt, raw.optString("key", ""));
+
+                if (triggerAt <= now) {
+                    if (now - triggerAt <= MISSED_FIRE_WINDOW_MS && !isAlreadyFired(appCtx, key)) {
+                        markFired(appCtx, key, now);
+                        postNotification(
+                                appCtx,
+                                raw.optString("title", "Byte Notes"),
+                                raw.optString("body", ""),
+                                raw.optBoolean("alarm", false),
+                                raw.optString("noteId", ""),
+                                id
+                        );
+                    }
+                    if ("once".equals(repeat)) continue;
+                    long next = advanceToFuture(triggerAt, now, repeat, every, days);
+                    if (next <= now) continue;
+                    triggerAt = next;
+                    key = buildKey("cal", id, triggerAt, "");
+                }
+
+                if (isAlreadyFired(appCtx, key)) {
+                    if ("once".equals(repeat)) continue;
+                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days);
+                    if (next <= now) continue;
+                    triggerAt = next;
+                    key = buildKey("cal", id, triggerAt, "");
+                }
+
+                try {
+                    JSONObject item = new JSONObject();
+                    item.put("id", id);
+                    item.put("kind", "cal");
+                    item.put("key", key);
+                    item.put("triggerAt", triggerAt);
+                    item.put("title", raw.optString("title", "Byte Notes"));
+                    item.put("body", raw.optString("body", ""));
+                    item.put("alarm", raw.optBoolean("alarm", false));
+                    item.put("noteId", raw.optString("noteId", ""));
+                    item.put("repeat", repeat);
+                    item.put("every", every);
+                    if (days != null) item.put("days", days);
+
+                    stored.put(item);
+                    int rc = requestCodeForId(id);
+                    reqCodes.put(rc);
+                    scheduleSingle(appCtx, am, item, rc);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        sp.edit()
+                .putString(KEY_ITEMS, stored.toString())
+                .putString(KEY_REQ_CODES, reqCodes.toString())
+                .apply();
+    }
+
     /** Called on device boot, app update, time/timezone change, or exact-alarm permission grant. */
     public static synchronized void rescheduleAll(Context context) {
         Context appCtx = context.getApplicationContext();

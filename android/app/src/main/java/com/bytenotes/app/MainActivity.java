@@ -1326,5 +1326,13 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void configureBackgroundSync(boolean enabled, int intervalHours, String spreadsheetId, String lang) {
+            try {
+                BackgroundSyncJobService.configure(getApplicationContext(), enabled, intervalHours, spreadsheetId, lang);
+            } catch (Exception ignored) {
+            }
+        }
     }
 }

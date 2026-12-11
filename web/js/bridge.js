@@ -388,6 +388,24 @@
   }
 
   let lastSyncedRemindersJson = null;
+  let lastBgSyncConfigKey = null;
+
+  function configureAndroidBackgroundSync(cfg) {
+    if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.configureBackgroundSync !== 'function') return false;
+    try {
+      const enabled = !!(cfg && cfg.enabled);
+      const hours = Number(cfg && cfg.intervalHours != null ? cfg.intervalHours : 1) || 0;
+      const sheetId = String((cfg && cfg.spreadsheetId) || '');
+      const lang = String((cfg && cfg.lang) || 'en');
+      const key = `${enabled}|${hours}|${sheetId}|${lang}`;
+      if (key === lastBgSyncConfigKey) return true;
+      global.ByteNotesAndroid.configureBackgroundSync(enabled, hours, sheetId, lang);
+      lastBgSyncConfigKey = key;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   function syncAndroidReminders(items) {
     if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.syncReminders !== 'function') return false;
@@ -641,7 +659,7 @@
     openExternalUrl, prepareEmailSend, printCurrentDocument,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock,
-    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, pickFolder, readFolderFiles, writeTextFile, httpFetch,
+    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch,
     startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh
   };
 })(window);

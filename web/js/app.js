@@ -4234,12 +4234,32 @@
     return out;
   }
 
+  function syncAndroidBackgroundConfig() {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid || typeof global.BN_BRIDGE.configureAndroidBackgroundSync !== 'function') return;
+    try {
+      const st = global.BN_STORAGE.getState();
+      const s = st && st.settings ? st.settings : {};
+      const g = st && st.google ? st.google : {};
+      const rawH = s.androidBgSyncHours;
+      const hours = (rawH === undefined || rawH === null) ? 1 : Number(rawH);
+      const validHours = [0, 1, 3, 6, 9, 12, 24].includes(hours) ? hours : 1;
+      const enabled = st.mode === 'sync' && !!g.spreadsheetId && validHours > 0;
+      global.BN_BRIDGE.configureAndroidBackgroundSync({
+        enabled,
+        intervalHours: validHours,
+        spreadsheetId: g.spreadsheetId || '',
+        lang: (global.BN_I18N && typeof global.BN_I18N.getLanguage === 'function') ? global.BN_I18N.getLanguage() : 'en'
+      });
+    } catch (_) {}
+  }
+
   let androidRemSyncTimer = null;
   function syncAndroidReminders() {
     if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid || typeof global.BN_BRIDGE.syncAndroidReminders !== 'function') return;
     if (androidRemSyncTimer) { clearTimeout(androidRemSyncTimer); androidRemSyncTimer = null; }
     try {
       global.BN_BRIDGE.syncAndroidReminders(collectAndroidReminders());
+      syncAndroidBackgroundConfig();
     } catch (_) {}
   }
 
@@ -7152,7 +7172,7 @@
         ${profileBlock}
       </div>
       ${!connected ? `<div class="setting-card"><div><div class="setting-label">${t('accountLocalProfileTitle')}</div><div class="setting-desc">${t('accountLocalProfileDesc')}</div></div><div class="setting-row"><input id="localProfName" class="bn-input" style="flex:1;" placeholder="${t('accountLocalNamePh')}" value="${global.BN_SEARCH.escapeHtml(lp.name || '')}" /><input id="localProfEmail" class="bn-input" style="flex:1;" placeholder="${t('accountLocalEmailPh')}" value="${global.BN_SEARCH.escapeHtml(lp.email || '')}" /><button type="button" class="bn-btn sm" id="btnSaveLocalProf">${t('accountLocalSaveBtn')}</button></div></div>` : ''}
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div><div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div>${global.BN_BRIDGE && global.BN_BRIDGE.isAndroid ? (() => { const curH = (s.androidBgSyncHours === undefined || s.androidBgSyncHours === null) ? 1 : Number(s.androidBgSyncHours); const opts = [0, 1, 3, 6, 9, 12, 24].map((h) => `<option value="${h}" ${curH === h ? 'selected' : ''}>${h === 0 ? t('androidBgSyncOff') : t('androidBgSyncHours', { n: h })}</option>`).join(''); return `<div class="setting-row"><div><div class="setting-label">${t('androidBgSyncLabel')}</div><div class="setting-desc">${t('androidBgSyncDesc')}</div></div><select id="selAndroidBgSyncHours" class="bn-select" style="width:auto;min-width:130px;">${opts}</select></div>`; })() : ''}<div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">🔗 ${t('joinTitle')}</div><div class="setting-desc">${t('joinSettingsDesc')}</div></div><button type="button" class="bn-btn sm" id="btnJoinSharedSettings">${t('joinShortBtn')}</button></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">🧩 ${t('pluginsTitle')}</div><div class="setting-desc">${t('pluginsSettingsDesc')}</div></div><button type="button" class="bn-btn sm" id="btnOpenPluginsFromSettings">${t('pluginsOpenBtn')}</button></div></div>`;
 
@@ -7185,6 +7205,7 @@
     $('chkSyncAfterEdit').addEventListener('change', (e) => { s.syncAfterEdit = e.target.checked; global.BN_STORAGE.persist(); });
     $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); global.BN_STORAGE.persist(); restartPeriodicSync(); });
+    if ($('selAndroidBgSyncHours')) $('selAndroidBgSyncHours').addEventListener('change', (e) => { const v = Number(e.target.value); s.androidBgSyncHours = [0, 1, 3, 6, 9, 12, 24].includes(v) ? v : 1; global.BN_STORAGE.persist(true); syncAndroidBackgroundConfig(); });
     $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('btnManualSyncNow').addEventListener('click', () => runFullSync(true));
     $('btnOpenPluginsFromSettings').addEventListener('click', () => { closeModal('settingsModal'); openPluginsModal(); });

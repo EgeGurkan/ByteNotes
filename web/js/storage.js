@@ -86,6 +86,7 @@
         syncAfterEdit: true,
         syncDebounceSec: 5,
         syncIntervalMin: 1,
+        androidBgSyncHours: 1,
         syncErrorPopupSec: 5,
         email: { provider: 'gmail', customUrl: '', mode: 'text', format: 'txt', defaultTo: '' },
         widget: { theme: 'app', opacity: 0.85, fontSize: 15, showTitle: true }, // 'app' follows the app theme
