@@ -620,6 +620,9 @@
     if (saveTimer) clearTimeout(saveTimer);
     if (immediate) global.BN_BRIDGE.savePortableState(state);
     else saveTimer = setTimeout(() => global.BN_BRIDGE.savePortableState(state), 180);
+    if (typeof global.BN_SCHEDULE_SYNC_ANDROID_REMINDERS === 'function') {
+      global.BN_SCHEDULE_SYNC_ANDROID_REMINDERS(!!immediate);
+    }
   }
 
   // The calendar note is never listed as a note (it is shown as the Calendar section instead)

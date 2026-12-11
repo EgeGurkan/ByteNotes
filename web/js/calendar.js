@@ -213,8 +213,13 @@
         alarm: !!modal.querySelector('#calFAlarm').checked
       }));
       selectedDay = dayKey(start); viewYear = start.getFullYear(); viewMonth = start.getMonth();
-      if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
+      if (global.BN_BRIDGE && typeof global.BN_BRIDGE.requestNotificationPermission === 'function') {
+        try { global.BN_BRIDGE.requestNotificationPermission(); } catch (_) {}
+      } else if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
         try { global.Notification.requestPermission(); } catch (_) {}
+      }
+      if (typeof global.BN_SYNC_ANDROID_REMINDERS === 'function') {
+        try { global.BN_SYNC_ANDROID_REMINDERS(); } catch (_) {}
       }
       close();
       changed();
@@ -228,14 +233,28 @@
     let due = [];
     try { due = S().takeDueCalendarItems(Date.now()); } catch (_) { due = []; }
     if (!due.length) return;
+    const firedMap = (global.BN_BRIDGE && typeof global.BN_BRIDGE.getFiredAndroidReminders === 'function')
+      ? global.BN_BRIDGE.getFiredAndroidReminders() : {};
+    const now = Date.now();
     due.forEach((it) => {
       const title = '📅 ' + (it.title || t('calendarSection'));
       const msg = it.msg || repeatLabel(it);
-      try { global.BN_BRIDGE.showNotification(title, msg); } catch (_) {}
-      if (cb.popup) cb.popup(title, msg, !!it.alarm);
+      const dueMs = Date.parse(it.next);
+      const key = 'cal:' + it.id + ':' + dueMs;
+      const firedAt = Number(firedMap[key] || 0);
+      if (!firedAt) {
+        try { global.BN_BRIDGE.showNotification(title, msg); } catch (_) {}
+        if (cb.popup) cb.popup(title, msg, !!it.alarm);
+      } else if (now - firedAt < 30000) {
+        // Fired natively seconds ago while app is open: show in-app popup/alarm without duplicating system notification
+        if (cb.popup) cb.popup(title, msg, !!it.alarm);
+      }
     });
     if (isVisible()) render();
     if (cb.onChanged) cb.onChanged();
+    if (typeof global.BN_SYNC_ANDROID_REMINDERS === 'function') {
+      try { global.BN_SYNC_ANDROID_REMINDERS(); } catch (_) {}
+    }
   }
 
   function isVisible() {

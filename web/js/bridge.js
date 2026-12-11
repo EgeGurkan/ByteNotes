@@ -387,6 +387,42 @@
     return false;
   }
 
+  let lastSyncedRemindersJson = null;
+
+  function syncAndroidReminders(items) {
+    if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.syncReminders !== 'function') return false;
+    try {
+      const json = JSON.stringify(Array.isArray(items) ? items : []);
+      if (json === lastSyncedRemindersJson) return true;
+      global.ByteNotesAndroid.syncReminders(json);
+      lastSyncedRemindersJson = json;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getFiredAndroidReminders() {
+    if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.getFiredReminders !== 'function') return {};
+    try {
+      const raw = global.ByteNotesAndroid.getFiredReminders();
+      const parsed = raw ? JSON.parse(raw) : {};
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function requestNotificationPermission() {
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.requestNotificationPermission === 'function') {
+      try { global.ByteNotesAndroid.requestNotificationPermission(); return true; } catch (_) {}
+    }
+    if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
+      try { global.Notification.requestPermission(); return true; } catch (_) {}
+    }
+    return false;
+  }
+
   async function showNotification(title, body) {
     const t = String(title || 'Byte Notes');
     const b = String(body || '');
@@ -605,7 +641,7 @@
     openExternalUrl, prepareEmailSend, printCurrentDocument,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock,
-    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, pickFolder, readFolderFiles, writeTextFile, httpFetch,
+    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, pickFolder, readFolderFiles, writeTextFile, httpFetch,
     startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh
   };
 })(window);

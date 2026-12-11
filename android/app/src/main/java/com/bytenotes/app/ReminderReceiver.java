@@ -1,0 +1,563 @@
+package com.bytenotes.app;
+
+import android.Manifest;
+import android.app.AlarmManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.BitmapFactory;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Calendar;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Set;
+
+/**
+ * Native Android reminder & alarm scheduler + BroadcastReceiver.
+ * Keeps upcoming reminders persisted in SharedPreferences ("bn_reminders") and scheduled via
+ * AlarmManager so notifications fire reliably even when the app is in the background, swiped away,
+ * or after a device reboot.
+ */
+public class ReminderReceiver extends BroadcastReceiver {
+
+    static final String ACTION_REMINDER_FIRE = "com.bytenotes.app.ACTION_REMINDER_FIRE";
+    private static final String PREFS = "bn_reminders";
+    private static final String KEY_ITEMS = "items_json";
+    private static final String KEY_FIRED = "fired_map_json";
+    private static final String KEY_REQ_CODES = "req_codes_json";
+
+    static final String CHANNEL_REMINDERS = "bytenotes_reminders";
+    static final String CHANNEL_ALARMS = "bytenotes_alarms";
+
+    private static final String EXTRA_ID = "bn_rem_id";
+    private static final String EXTRA_KEY = "bn_rem_key";
+    private static final String EXTRA_TITLE = "bn_rem_title";
+    private static final String EXTRA_BODY = "bn_rem_body";
+    private static final String EXTRA_ALARM = "bn_rem_alarm";
+    private static final String EXTRA_NOTE_ID = "bn_rem_note_id";
+    private static final String EXTRA_TRIGGER_AT = "bn_rem_trigger_at";
+
+    private static final long FIRED_RETENTION_MS = 30L * 86400L * 1000L;
+    private static final long MISSED_FIRE_WINDOW_MS = 24L * 3600L * 1000L;
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static int requestCodeForId(String id) {
+        int h = (id != null ? id.hashCode() : 0) & 0x0FFFFFFF;
+        return 100000 + h;
+    }
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (intent == null || !ACTION_REMINDER_FIRE.equals(intent.getAction())) return;
+        Context appCtx = context.getApplicationContext();
+        String id = intent.getStringExtra(EXTRA_ID);
+        String key = intent.getStringExtra(EXTRA_KEY);
+        String title = intent.getStringExtra(EXTRA_TITLE);
+        String body = intent.getStringExtra(EXTRA_BODY);
+        boolean alarm = intent.getBooleanExtra(EXTRA_ALARM, false);
+        String noteId = intent.getStringExtra(EXTRA_NOTE_ID);
+        long triggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L);
+
+        synchronized (ReminderReceiver.class) {
+            if (key != null && !key.isEmpty() && isAlreadyFired(appCtx, key)) {
+                return;
+            }
+            if (key != null && !key.isEmpty()) {
+                markFired(appCtx, key, System.currentTimeMillis());
+            }
+
+            postNotification(appCtx, title, body, alarm, noteId, id);
+
+            // Advance recurring item or remove one-shot item from native store
+            if (id != null && !id.isEmpty()) {
+                advanceOrRemoveStoredItem(appCtx, id, triggerAt);
+            }
+        }
+    }
+
+    /** Called from WebView (via MainActivity.AndroidBridge) whenever reminders change. */
+    public static synchronized void syncFromJson(Context context, String json) {
+        Context appCtx = context.getApplicationContext();
+        AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+        SharedPreferences sp = prefs(appCtx);
+
+        // Cancel all previously scheduled PendingIntents first so deleted/edited reminders never fire
+        cancelAllScheduled(appCtx, am, sp);
+
+        JSONArray parsed;
+        try {
+            parsed = new JSONArray(json != null && !json.isEmpty() ? json : "[]");
+        } catch (Exception e) {
+            parsed = new JSONArray();
+        }
+
+        long now = System.currentTimeMillis();
+        JSONArray stored = new JSONArray();
+        JSONArray reqCodes = new JSONArray();
+        Set<String> seenIds = new HashSet<>();
+
+        for (int i = 0; i < parsed.length(); i++) {
+            JSONObject raw = parsed.optJSONObject(i);
+            if (raw == null) continue;
+            String id = raw.optString("id", "").trim();
+            if (id.isEmpty() || !seenIds.add(id)) continue;
+
+            long triggerAt = raw.optLong("triggerAt", 0L);
+            if (triggerAt <= 0L) continue;
+
+            String kind = raw.optString("kind", "cal");
+            String repeat = raw.optString("repeat", "once");
+            int every = Math.max(1, raw.optInt("every", 1));
+            JSONArray days = raw.optJSONArray("days");
+
+            // If triggerAt is already in the past, advance recurring items to next future occurrence;
+            // one-shot past items are handled immediately by WebView's own tick().
+            if (triggerAt <= now) {
+                if ("once".equals(repeat) || "timeline".equals(kind)) {
+                    continue;
+                }
+                long next = advanceToFuture(triggerAt, now, repeat, every, days);
+                if (next <= now) continue;
+                triggerAt = next;
+            }
+
+            String key = buildKey(kind, id, triggerAt, raw.optString("key", ""));
+            if (isAlreadyFired(appCtx, key)) {
+                if (!"once".equals(repeat) && !"timeline".equals(kind)) {
+                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days);
+                    if (next > now) {
+                        triggerAt = next;
+                        key = buildKey(kind, id, triggerAt, "");
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+
+            try {
+                JSONObject item = new JSONObject();
+                item.put("id", id);
+                item.put("kind", kind);
+                item.put("key", key);
+                item.put("triggerAt", triggerAt);
+                item.put("title", raw.optString("title", "Byte Notes"));
+                item.put("body", raw.optString("body", ""));
+                item.put("alarm", raw.optBoolean("alarm", false));
+                item.put("noteId", raw.optString("noteId", ""));
+                item.put("repeat", repeat);
+                item.put("every", every);
+                if (days != null) item.put("days", days);
+
+                stored.put(item);
+                int rc = requestCodeForId(id);
+                reqCodes.put(rc);
+                scheduleSingle(appCtx, am, item, rc);
+            } catch (Exception ignored) {
+            }
+        }
+
+        sp.edit()
+                .putString(KEY_ITEMS, stored.toString())
+                .putString(KEY_REQ_CODES, reqCodes.toString())
+                .apply();
+    }
+
+    /** Called on device boot, app update, time/timezone change, or exact-alarm permission grant. */
+    public static synchronized void rescheduleAll(Context context) {
+        Context appCtx = context.getApplicationContext();
+        AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+        SharedPreferences sp = prefs(appCtx);
+
+        JSONArray items;
+        try {
+            items = new JSONArray(sp.getString(KEY_ITEMS, "[]"));
+        } catch (Exception e) {
+            return;
+        }
+
+        cancelAllScheduled(appCtx, am, sp);
+
+        long now = System.currentTimeMillis();
+        JSONArray kept = new JSONArray();
+        JSONArray reqCodes = new JSONArray();
+
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("id", "").trim();
+            if (id.isEmpty()) continue;
+
+            long triggerAt = item.optLong("triggerAt", 0L);
+            String kind = item.optString("kind", "cal");
+            String repeat = item.optString("repeat", "once");
+            int every = Math.max(1, item.optInt("every", 1));
+            JSONArray days = item.optJSONArray("days");
+            String key = item.optString("key", buildKey(kind, id, triggerAt, ""));
+
+            if (triggerAt <= now) {
+                // Missed while device was powered off: fire if within 24h and not yet fired
+                if (now - triggerAt <= MISSED_FIRE_WINDOW_MS && !isAlreadyFired(appCtx, key)) {
+                    markFired(appCtx, key, now);
+                    postNotification(
+                            appCtx,
+                            item.optString("title", "Byte Notes"),
+                            item.optString("body", ""),
+                            item.optBoolean("alarm", false),
+                            item.optString("noteId", ""),
+                            id
+                    );
+                }
+                if (!"once".equals(repeat) && !"timeline".equals(kind)) {
+                    long next = advanceToFuture(triggerAt, now, repeat, every, days);
+                    if (next > now) {
+                        try {
+                            item.put("triggerAt", next);
+                            item.put("key", buildKey(kind, id, next, ""));
+                            kept.put(item);
+                            int rc = requestCodeForId(id);
+                            reqCodes.put(rc);
+                            scheduleSingle(appCtx, am, item, rc);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                continue;
+            }
+
+            kept.put(item);
+            int rc = requestCodeForId(id);
+            reqCodes.put(rc);
+            scheduleSingle(appCtx, am, item, rc);
+        }
+
+        sp.edit()
+                .putString(KEY_ITEMS, kept.toString())
+                .putString(KEY_REQ_CODES, reqCodes.toString())
+                .apply();
+    }
+
+    /** Returns JSON map of { key: firedTimestampMs } so WebView can avoid duplicate notifications. */
+    public static synchronized String getFiredMapJson(Context context) {
+        Context appCtx = context.getApplicationContext();
+        JSONObject map = pruneFiredMap(loadFiredMap(appCtx), System.currentTimeMillis());
+        prefs(appCtx).edit().putString(KEY_FIRED, map.toString()).apply();
+        return map.toString();
+    }
+
+    private static void advanceOrRemoveStoredItem(Context appCtx, String targetId, long firedTriggerAt) {
+        SharedPreferences sp = prefs(appCtx);
+        AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+        JSONArray items;
+        try {
+            items = new JSONArray(sp.getString(KEY_ITEMS, "[]"));
+        } catch (Exception e) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        JSONArray nextItems = new JSONArray();
+        JSONArray reqCodes = new JSONArray();
+
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("id", "");
+            if (id.equals(targetId)) {
+                String kind = item.optString("kind", "cal");
+                String repeat = item.optString("repeat", "once");
+                int every = Math.max(1, item.optInt("every", 1));
+                JSONArray days = item.optJSONArray("days");
+                long baseMs = firedTriggerAt > 0L ? firedTriggerAt : item.optLong("triggerAt", now);
+
+                if (!"once".equals(repeat) && !"timeline".equals(kind)) {
+                    long next = advanceToFuture(baseMs, Math.max(now, baseMs + 1000L), repeat, every, days);
+                    if (next > now) {
+                        try {
+                            item.put("triggerAt", next);
+                            item.put("key", buildKey(kind, id, next, ""));
+                            nextItems.put(item);
+                            int rc = requestCodeForId(id);
+                            reqCodes.put(rc);
+                            scheduleSingle(appCtx, am, item, rc);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                continue;
+            }
+            nextItems.put(item);
+            reqCodes.put(requestCodeForId(id));
+        }
+
+        sp.edit()
+                .putString(KEY_ITEMS, nextItems.toString())
+                .putString(KEY_REQ_CODES, reqCodes.toString())
+                .apply();
+    }
+
+    private static void cancelAllScheduled(Context appCtx, AlarmManager am, SharedPreferences sp) {
+        if (am == null) return;
+        try {
+            JSONArray oldCodes = new JSONArray(sp.getString(KEY_REQ_CODES, "[]"));
+            int piFlags = PendingIntent.FLAG_NO_CREATE
+                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            for (int i = 0; i < oldCodes.length(); i++) {
+                int rc = oldCodes.optInt(i, -1);
+                if (rc < 0) continue;
+                Intent intent = new Intent(appCtx, ReminderReceiver.class);
+                intent.setAction(ACTION_REMINDER_FIRE);
+                PendingIntent pi = PendingIntent.getBroadcast(appCtx, rc, intent, piFlags);
+                if (pi != null) {
+                    am.cancel(pi);
+                    pi.cancel();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void scheduleSingle(Context appCtx, AlarmManager am, JSONObject item, int requestCode) {
+        if (am == null || item == null) return;
+        long triggerAt = item.optLong("triggerAt", 0L);
+        if (triggerAt <= 0L) return;
+
+        Intent fireIntent = new Intent(appCtx, ReminderReceiver.class);
+        fireIntent.setAction(ACTION_REMINDER_FIRE);
+        fireIntent.putExtra(EXTRA_ID, item.optString("id", ""));
+        fireIntent.putExtra(EXTRA_KEY, item.optString("key", ""));
+        fireIntent.putExtra(EXTRA_TITLE, item.optString("title", "Byte Notes"));
+        fireIntent.putExtra(EXTRA_BODY, item.optString("body", ""));
+        fireIntent.putExtra(EXTRA_ALARM, item.optBoolean("alarm", false));
+        fireIntent.putExtra(EXTRA_NOTE_ID, item.optString("noteId", ""));
+        fireIntent.putExtra(EXTRA_TRIGGER_AT, triggerAt);
+
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getBroadcast(appCtx, requestCode, fireIntent, piFlags);
+
+        boolean isAlarm = item.optBoolean("alarm", false);
+        try {
+            boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
+            if (isAlarm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && canExact) {
+                Intent showIntent = new Intent(appCtx, MainActivity.class);
+                showIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent showPi = PendingIntent.getActivity(appCtx, requestCode + 1, showIntent, piFlags);
+                am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerAt, showPi), pi);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (canExact) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                }
+            } else {
+                am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            }
+        } catch (SecurityException se) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                } else {
+                    am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+                }
+            } catch (Exception ignored) {
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void ensureChannels(Context ctx, NotificationManager nm) {
+        if (nm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+
+        NotificationChannel remCh = new NotificationChannel(
+                CHANNEL_REMINDERS,
+                "Byte Notes Reminders",
+                NotificationManager.IMPORTANCE_HIGH
+        );
+        remCh.enableVibration(true);
+        remCh.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(remCh);
+
+        NotificationChannel alarmCh = new NotificationChannel(
+                CHANNEL_ALARMS,
+                "Byte Notes Alarms",
+                NotificationManager.IMPORTANCE_HIGH
+        );
+        alarmCh.enableVibration(true);
+        alarmCh.setVibrationPattern(new long[]{0, 400, 250, 400, 250, 400});
+        alarmCh.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
+        Uri alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        if (alarmSound == null) alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        if (alarmSound != null) {
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+            alarmCh.setSound(alarmSound, attrs);
+        }
+        nm.createNotificationChannel(alarmCh);
+    }
+
+    public static void postNotification(Context ctx, String title, String body, boolean alarm, String noteId, String id) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            ensureChannels(ctx, nm);
+
+            String chId = alarm ? CHANNEL_ALARMS : CHANNEL_REMINDERS;
+            Intent tapIntent = new Intent(ctx, MainActivity.class);
+            tapIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            if (noteId != null && !noteId.isEmpty()) {
+                tapIntent.putExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE, noteId);
+            }
+
+            int notifId = (id != null && !id.isEmpty())
+                    ? (200000 + (id.hashCode() & 0x0FFFFFFF))
+                    : (int) (System.currentTimeMillis() & 0x7fffffff);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getActivity(ctx, notifId, tapIntent, piFlags);
+
+            String safeTitle = (title != null && !title.trim().isEmpty()) ? title : "Byte Notes";
+            String safeBody = body != null ? body : "";
+
+            NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, chId)
+                    .setSmallIcon(R.drawable.ic_stat_bytenotes)
+                    .setLargeIcon(BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher))
+                    .setColor(0xFF2563EB)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeBody)
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(alarm ? NotificationCompat.CATEGORY_ALARM : NotificationCompat.CATEGORY_REMINDER)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setDefaults(alarm ? NotificationCompat.DEFAULT_VIBRATE : NotificationCompat.DEFAULT_ALL)
+                    .setContentIntent(pi)
+                    .setAutoCancel(true);
+
+            nm.notify(notifId, b.build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String buildKey(String kind, String id, long triggerAt, String explicitKey) {
+        if ("timeline".equals(kind) && explicitKey != null && !explicitKey.isEmpty()) {
+            return explicitKey;
+        }
+        return kind + ":" + id + ":" + triggerAt;
+    }
+
+    private static JSONObject loadFiredMap(Context appCtx) {
+        try {
+            return new JSONObject(prefs(appCtx).getString(KEY_FIRED, "{}"));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    private static JSONObject pruneFiredMap(JSONObject map, long now) {
+        JSONObject out = new JSONObject();
+        long cutoff = now - FIRED_RETENTION_MS;
+        Iterator<String> it = map.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            long ts = map.optLong(k, 0L);
+            if (ts >= cutoff) {
+                try { out.put(k, ts); } catch (Exception ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private static boolean isAlreadyFired(Context appCtx, String key) {
+        if (key == null || key.isEmpty()) return false;
+        return loadFiredMap(appCtx).has(key);
+    }
+
+    private static void markFired(Context appCtx, String key, long firedAtMs) {
+        if (key == null || key.isEmpty()) return;
+        JSONObject map = pruneFiredMap(loadFiredMap(appCtx), firedAtMs);
+        try {
+            map.put(key, firedAtMs);
+        } catch (Exception ignored) {
+        }
+        prefs(appCtx).edit().putString(KEY_FIRED, map.toString()).apply();
+    }
+
+    /** Mirrors storage.js stepCal() so recurring reminders keep firing even when the app stays closed. */
+    private static long advanceToFuture(long baseMs, long afterMs, String repeat, int every, JSONArray days) {
+        if (repeat == null || "once".equals(repeat)) return -1L;
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(baseMs);
+        int guard = 0;
+        while (cal.getTimeInMillis() <= afterMs && guard++ < 5000) {
+            if (!stepCalendar(cal, repeat, every, days)) return -1L;
+        }
+        return cal.getTimeInMillis() > afterMs ? cal.getTimeInMillis() : -1L;
+    }
+
+    private static boolean stepCalendar(Calendar cal, String repeat, int every, JSONArray days) {
+        if ("weekdays".equals(repeat) || "weekend".equals(repeat) || "days".equals(repeat)) {
+            Set<Integer> allowed = new HashSet<>();
+            if ("weekdays".equals(repeat)) {
+                for (int d = 1; d <= 5; d++) allowed.add(d);
+            } else if ("weekend".equals(repeat)) {
+                allowed.add(0);
+                allowed.add(6);
+            } else if (days != null) {
+                for (int i = 0; i < days.length(); i++) {
+                    int v = days.optInt(i, -1);
+                    if (v >= 0 && v <= 6) allowed.add(v);
+                }
+            }
+            if (allowed.isEmpty()) return false;
+            for (int i = 0; i < 7; i++) {
+                cal.add(Calendar.DAY_OF_MONTH, 1);
+                int jsDay = cal.get(Calendar.DAY_OF_WEEK) - 1; // Sun=0 .. Sat=6
+                if (allowed.contains(jsDay)) return true;
+            }
+            return false;
+        }
+        int step = Math.max(1, every);
+        if ("daily".equals(repeat)) {
+            cal.add(Calendar.DAY_OF_MONTH, step);
+            return true;
+        }
+        if ("weekly".equals(repeat)) {
+            cal.add(Calendar.DAY_OF_MONTH, 7 * step);
+            return true;
+        }
+        if ("monthly".equals(repeat)) {
+            cal.add(Calendar.MONTH, step);
+            return true;
+        }
+        if ("yearly".equals(repeat)) {
+            cal.add(Calendar.YEAR, step);
+            return true;
+        }
+        return false;
+    }
+}

@@ -4120,19 +4120,144 @@
       }]);
       global.BN_STORAGE.updateNote(note.id, { reminders: nextReminders });
       global.BN_STORAGE.persist(true);
-      if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
+      if (global.BN_BRIDGE && typeof global.BN_BRIDGE.requestNotificationPermission === 'function') {
+        try { global.BN_BRIDGE.requestNotificationPermission(); } catch (_) {}
+      } else if (typeof global.Notification === 'function' && global.Notification.permission === 'default') {
         try { global.Notification.requestPermission(); } catch (_) {}
       }
+      syncAndroidReminders();
       closeModal('confirmModal'); renderRemindersBar(); renderSidebar();
       showMiniPopup(t('appName'), t('remindSavedToast'), 'info');
     });
     openModal('confirmModal');
   }
 
+  function simpleHash32(str) {
+    let h = 2166136261;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  function collectAndroidReminders() {
+    const out = [];
+    const state = global.BN_STORAGE.getState();
+    const now = Date.now();
+    const DAY_MS = 86400000;
+
+    // 1. Calendar reminders (includes note-linked reminders)
+    try {
+      const calItems = global.BN_STORAGE.getCalendarItems();
+      calItems.forEach((it) => {
+        if (!it || it.active === false) return;
+        const at = Date.parse(it.next);
+        if (isNaN(at)) return;
+        const repeat = it.repeat || 'once';
+        if (at <= now && repeat === 'once') return;
+        out.push({
+          id: it.id,
+          kind: 'cal',
+          key: 'cal:' + it.id + ':' + at,
+          triggerAt: at,
+          title: '📅 ' + (it.title || t('calendarSection')),
+          body: it.msg || (global.BN_CALENDAR ? global.BN_CALENDAR.repeatLabel(it) : ''),
+          alarm: !!it.alarm,
+          noteId: it.noteId || '',
+          repeat,
+          every: it.every || 1,
+          days: Array.isArray(it.days) ? it.days : undefined
+        });
+      });
+    } catch (_) {}
+
+    // 2. Legacy note reminders & 3. Timeline milestones
+    (state.notes || []).forEach((note) => {
+      if (!note || note.deleted) return;
+      if (Array.isArray(note.reminders)) {
+        note.reminders.forEach((rem) => {
+          if (!rem || rem.active === false) return;
+          const due = Date.parse(rem.triggerAt);
+          if (isNaN(due)) return;
+          const repeat = rem.repeat || 'once';
+          if (due <= now && repeat === 'once') return;
+          const nid = 'nrem_' + note.id + '_' + rem.id;
+          out.push({
+            id: nid,
+            kind: 'note',
+            key: 'note:' + nid + ':' + due,
+            triggerAt: due,
+            title: '🔔 ' + (note.title || t('appName')),
+            body: rem.message || plainTextOf(note).slice(0, 120),
+            alarm: !!rem.alarm,
+            noteId: note.id,
+            repeat,
+            every: 1
+          });
+        });
+      }
+      const text = note.locked ? (unlockedPlain[note.id] || '') : (note.content || '');
+      if (text && /\/(?:timeline|zaman[cç]izelgesi)\b/i.test(text)) {
+        const groups = parseTimelines(text);
+        const notified = (note.timelineNotified && typeof note.timelineNotified === 'object') ? note.timelineNotified : {};
+        groups.forEach((g) => {
+          g.items.forEach((it) => {
+            const sMs = it.start.getTime();
+            const eMs = it.end.getTime();
+            const span = Math.max(DAY_MS, eMs - sMs);
+            const tlKey = `${it.label}|${it.startStr}|${it.endStr}`;
+            const prev = Number(notified[tlKey] || 0);
+            [25, 50, 75, 100].forEach((q) => {
+              if (q <= prev) return;
+              const at = Math.round(sMs + (span * q) / 100);
+              if (at <= now) return;
+              const id = 'tl_' + simpleHash32(note.id + '|' + tlKey + '|' + q);
+              out.push({
+                id,
+                kind: 'timeline',
+                key: 'tl:' + note.id + ':' + tlKey + ':' + q,
+                triggerAt: at,
+                title: '📊 ' + (note.title || t('appName')),
+                body: t('tlMilestone' + q, { label: it.label }),
+                alarm: false,
+                noteId: note.id,
+                repeat: 'once',
+                every: 1
+              });
+            });
+          });
+        });
+      }
+    });
+    return out;
+  }
+
+  let androidRemSyncTimer = null;
+  function syncAndroidReminders() {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid || typeof global.BN_BRIDGE.syncAndroidReminders !== 'function') return;
+    if (androidRemSyncTimer) { clearTimeout(androidRemSyncTimer); androidRemSyncTimer = null; }
+    try {
+      global.BN_BRIDGE.syncAndroidReminders(collectAndroidReminders());
+    } catch (_) {}
+  }
+
+  function scheduleSyncAndroidReminders(immediate) {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid) return;
+    if (androidRemSyncTimer) { clearTimeout(androidRemSyncTimer); androidRemSyncTimer = null; }
+    if (immediate) { syncAndroidReminders(); return; }
+    androidRemSyncTimer = setTimeout(syncAndroidReminders, 350);
+  }
+  global.BN_SYNC_ANDROID_REMINDERS = syncAndroidReminders;
+  global.BN_SCHEDULE_SYNC_ANDROID_REMINDERS = scheduleSyncAndroidReminders;
+
   function checkTimelineMilestones() {
     const state = global.BN_STORAGE.getState();
     const nowMs = Date.now();
     const DAY_MS = 86400000;
+    const firedMap = (global.BN_BRIDGE && typeof global.BN_BRIDGE.getFiredAndroidReminders === 'function')
+      ? global.BN_BRIDGE.getFiredAndroidReminders() : {};
     let changed = false;
     (state.notes || []).forEach((note) => {
       if (note.deleted) return;
@@ -4156,8 +4281,13 @@
             changed = true;
             const title = '📊 ' + (note.title || t('appName'));
             const msg = t('tlMilestone' + q, { label: it.label });
-            global.BN_BRIDGE.showNotification(title, msg);
-            showMiniPopup(title, msg, 'info');
+            const firedAt = Number(firedMap['tl:' + note.id + ':' + key + ':' + q] || 0);
+            if (!firedAt) {
+              global.BN_BRIDGE.showNotification(title, msg);
+              showMiniPopup(title, msg, 'info');
+            } else if (nowMs - firedAt < 30000) {
+              showMiniPopup(title, msg, 'info');
+            }
           }
         });
       });
@@ -4167,37 +4297,60 @@
   }
   global.BN_CHECK_TIMELINE_MILESTONES = checkTimelineMilestones;
 
-  function startReminderScheduler() {
-    setInterval(() => {
-      const state = global.BN_STORAGE.getState();
-      const now = Date.now();
-      let changed = false;
-      (state.notes || []).forEach((note) => {
-        if (note.deleted || !Array.isArray(note.reminders)) return;
-        note.reminders.forEach((rem) => {
-          if (rem.active === false) return;
-          const due = Date.parse(rem.triggerAt);
-          if (!isNaN(due) && now >= due) {
-            const title = '🔔 ' + (note.title || t('appName'));
-            const msg = rem.message || plainTextOf(note).slice(0, 120);
+  function runNoteReminderCheck() {
+    const state = global.BN_STORAGE.getState();
+    const now = Date.now();
+    const firedMap = (global.BN_BRIDGE && typeof global.BN_BRIDGE.getFiredAndroidReminders === 'function')
+      ? global.BN_BRIDGE.getFiredAndroidReminders() : {};
+    let changed = false;
+    (state.notes || []).forEach((note) => {
+      if (note.deleted || !Array.isArray(note.reminders)) return;
+      note.reminders.forEach((rem) => {
+        if (rem.active === false) return;
+        const due = Date.parse(rem.triggerAt);
+        if (!isNaN(due) && now >= due) {
+          const title = '🔔 ' + (note.title || t('appName'));
+          const msg = rem.message || plainTextOf(note).slice(0, 120);
+          const nid = 'nrem_' + note.id + '_' + rem.id;
+          const firedAt = Number(firedMap['note:' + nid + ':' + due] || 0);
+          if (!firedAt) {
             global.BN_BRIDGE.showNotification(title, msg);
             showMiniPopup(title, msg, 'info');
             if (rem.alarm) startAlarm(title, msg);
-            const next = new Date(due);
-            if (rem.repeat === 'daily') { next.setDate(next.getDate() + 1); rem.triggerAt = next.toISOString(); }
-            else if (rem.repeat === 'weekly') { next.setDate(next.getDate() + 7); rem.triggerAt = next.toISOString(); }
-            else if (rem.repeat === 'monthly') { next.setMonth(next.getMonth() + 1); rem.triggerAt = next.toISOString(); }
-            else { rem.active = false; }
-            changed = true;
+          } else if (now - firedAt < 30000) {
+            showMiniPopup(title, msg, 'info');
+            if (rem.alarm) startAlarm(title, msg);
           }
-        });
+          const next = new Date(due);
+          if (rem.repeat === 'daily') { next.setDate(next.getDate() + 1); rem.triggerAt = next.toISOString(); }
+          else if (rem.repeat === 'weekly') { next.setDate(next.getDate() + 7); rem.triggerAt = next.toISOString(); }
+          else if (rem.repeat === 'monthly') { next.setMonth(next.getMonth() + 1); rem.triggerAt = next.toISOString(); }
+          else { rem.active = false; }
+          changed = true;
+        }
       });
-      if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); if (isCardsView()) renderSidebar(); }
-      checkTimelineMilestones();
-    }, 15000);
-    setTimeout(checkTimelineMilestones, 3000);
+    });
+    if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); if (isCardsView()) renderSidebar(); }
+    checkTimelineMilestones();
+  }
+
+  function startReminderScheduler() {
+    setInterval(runNoteReminderCheck, 15000);
+    setTimeout(() => { checkTimelineMilestones(); syncAndroidReminders(); }, 3000);
     setInterval(nudgeUpcomingReminderNotes, 30000);
     setTimeout(nudgeUpcomingReminderNotes, 2500);
+    if (global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          syncAndroidReminders();
+        } else {
+          if (global.BN_CALENDAR && typeof global.BN_CALENDAR.tick === 'function') global.BN_CALENDAR.tick();
+          runNoteReminderCheck();
+          syncAndroidReminders();
+        }
+      });
+      global.addEventListener('pagehide', syncAndroidReminders);
+    }
   }
 
   // fileInfos: [{ file: File, path: string }] (path is set on Desktop)

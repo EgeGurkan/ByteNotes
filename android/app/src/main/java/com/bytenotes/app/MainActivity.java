@@ -1294,29 +1294,34 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void showNotification(String title, String body) {
+            runOnUiThread(() -> ReminderReceiver.postNotification(MainActivity.this, title, body, false, "", ""));
+        }
+
+        @JavascriptInterface
+        public void syncReminders(String json) {
+            try {
+                ReminderReceiver.syncFromJson(getApplicationContext(), json);
+            } catch (Exception ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String getFiredReminders() {
+            try {
+                return ReminderReceiver.getFiredMapJson(getApplicationContext());
+            } catch (Exception ignored) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
             runOnUiThread(() -> {
                 try {
-                    NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                    if (nm == null) return;
-                    String chId = "bytenotes_reminders";
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        NotificationChannel ch = new NotificationChannel(chId, "Byte Notes Reminders", NotificationManager.IMPORTANCE_HIGH);
-                        nm.createNotificationChannel(ch);
+                    if (Build.VERSION.SDK_INT >= 33
+                            && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
                     }
-                    Intent tapIntent = new Intent(MainActivity.this, MainActivity.class);
-                    tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
-                    PendingIntent pi = PendingIntent.getActivity(MainActivity.this, 2002, tapIntent, piFlags);
-                    NotificationCompat.Builder b = new NotificationCompat.Builder(MainActivity.this, chId)
-                            .setSmallIcon(R.drawable.ic_stat_bytenotes)
-                            .setLargeIcon(BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher))
-                            .setColor(0xFF2563EB)
-                            .setContentTitle(title != null ? title : "Byte Notes")
-                            .setContentText(body != null ? body : "")
-                            .setPriority(NotificationCompat.PRIORITY_HIGH)
-                            .setContentIntent(pi)
-                            .setAutoCancel(true);
-                    nm.notify((int) (System.currentTimeMillis() & 0x7fffffff), b.build());
                 } catch (Exception ignored) {
                 }
             });
