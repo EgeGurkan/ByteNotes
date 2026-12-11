@@ -1361,6 +1361,7 @@ internal sealed class WidgetTimelineCard : Control
     public event Action<WidgetTimelineCard, int>? DragMoved;
     public event Action<WidgetTimelineCard, int>? DragFinished;
     public event Action<WidgetTimelineCard, Size>? ResizeFinished;
+    public event Action<WidgetTimelineCard>? FullWidthRequested;
 
     public const int RowH = 32;
     public const int RowGap = 4;
@@ -1421,6 +1422,16 @@ internal sealed class WidgetTimelineCard : Control
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Right)
+        {
+            if (_canEdit)
+            {
+                Width = _maxWidth;
+                Invalidate();
+                FullWidthRequested?.Invoke(this);
+            }
+            return;
+        }
         if (e.Button != MouseButtons.Left) return;
         _downScreen = PointToScreen(e.Location);
         _origTop = Top;
@@ -1606,6 +1617,368 @@ internal sealed class WidgetTimelineCard : Control
             g.DrawLine(gpen, Width - 10, Height - 3, Width - 3, Height - 10);
             g.DrawLine(gpen, Width - 6, Height - 3, Width - 3, Height - 6);
         }
+    }
+}
+
+internal sealed class WidgetTodoItem
+{
+    public bool Done;
+    public string Text = "";
+}
+
+internal sealed class WidgetTodoLine
+{
+    public int LineIdx;
+    public int LineStart;
+    public int LineLen;
+    public string Prefix = "/todo";
+    public List<WidgetTodoItem> Items = new();
+}
+
+/// <summary>Inline interactive /todo checklist card in desktop widgets: click checkbox to toggle & sort done to bottom, click item to edit, right-click for full width, drag to move, resize within line width.</summary>
+internal sealed class WidgetTodoCard : Control
+{
+    private readonly WidgetTheme _theme;
+    private readonly Color _cover;
+    private readonly bool _canEdit;
+    private int _hoverIdx = -1;
+    private bool _hoverChk;
+    private bool _hoverDel;
+    private bool _mouseDown;
+    private bool _clickingDel;
+    private int _clickingChkIdx = -1;
+    private bool _dragging;
+    private bool _resizing;
+    private Point _downScreen;
+    private int _origTop;
+    private Size _origSize;
+    private readonly int _maxWidth;
+
+    public int LineIdx { get; }
+    public List<WidgetTodoItem> Items { get; }
+    public event Action<int, int>? ToggleItemRequested;
+    public event Action<int>? EditRequested;
+    public event Action<int>? DeleteListRequested;
+    public event Action<WidgetTodoCard, int>? DragMoved;
+    public event Action<WidgetTodoCard, int>? DragFinished;
+    public event Action<WidgetTodoCard, Size>? ResizeFinished;
+    public event Action<WidgetTodoCard>? FullWidthRequested;
+
+    public const int RowH = 24;
+    public const int PadY = 6;
+
+    public WidgetTodoCard(int lineIdx, List<WidgetTodoItem> items, WidgetTheme theme, Color cover, bool canEdit, int maxWidth = 600)
+    {
+        LineIdx = lineIdx;
+        Items = items;
+        _theme = theme;
+        _cover = cover;
+        _canEdit = canEdit;
+        _maxWidth = Math.Max(140, maxWidth);
+        BackColor = cover;
+        TabStop = false;
+        Cursor = canEdit ? Cursors.Hand : Cursors.Default;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    public static int MeasureHeight(int itemCount) => Math.Max(38, PadY * 2 + Math.Max(1, itemCount) * RowH + 4);
+
+    private Rectangle ItemRect(int i) => new(4, PadY + i * RowH, Math.Max(40, Width - 8), RowH);
+    private Rectangle CheckboxRect(int i)
+    {
+        var r = ItemRect(i);
+        return new Rectangle(r.X + 4, r.Y + (RowH - 15) / 2, 15, 15);
+    }
+    private RectangleF DelRect => new(Width - 16.5f, 3f, 13.5f, 13.5f);
+    private Rectangle ResizeRect => new(Math.Max(0, Width - 14), Math.Max(0, Height - 14), 14, 14);
+
+    private (int idx, bool chk, bool del) HitTest(Point pt)
+    {
+        if (_canEdit && DelRect.Contains(pt)) return (-1, false, true);
+        for (int i = 0; i < Items.Count; i++)
+        {
+            var r = ItemRect(i);
+            if (!r.Contains(pt)) continue;
+            var cb = Rectangle.Inflate(CheckboxRect(i), 3, 3);
+            return (i, cb.Contains(pt), false);
+        }
+        return (-1, false, false);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        if (!_dragging && !_resizing && (_hoverIdx != -1 || _hoverChk || _hoverDel))
+        {
+            _hoverIdx = -1; _hoverChk = false; _hoverDel = false;
+            Invalidate();
+        }
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Right)
+        {
+            if (_canEdit)
+            {
+                Width = _maxWidth;
+                Invalidate();
+                FullWidthRequested?.Invoke(this);
+            }
+            return;
+        }
+        if (e.Button != MouseButtons.Left) return;
+        _downScreen = PointToScreen(e.Location);
+        _origTop = Top;
+        _origSize = Size;
+        if (_canEdit && ResizeRect.Contains(e.Location))
+        {
+            _mouseDown = true; _resizing = true; _dragging = false; _clickingDel = false; _clickingChkIdx = -1;
+            Cursor = Cursors.SizeNWSE;
+            BringToFront();
+            Capture = true;
+            return;
+        }
+        var (idx, chk, del) = HitTest(e.Location);
+        _mouseDown = true;
+        _resizing = false;
+        _dragging = false;
+        _clickingDel = del;
+        _clickingChkIdx = (chk && idx >= 0) ? idx : -1;
+        Capture = true;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_mouseDown && _resizing)
+        {
+            var cur = PointToScreen(e.Location);
+            int nw = Math.Max(140, Math.Min(_maxWidth, _origSize.Width + (cur.X - _downScreen.X)));
+            int nh = Math.Max(MeasureHeight(Items.Count), Math.Min(420, _origSize.Height + (cur.Y - _downScreen.Y)));
+            Size = new Size(nw, nh);
+            Invalidate();
+            return;
+        }
+        if (_mouseDown && _canEdit && !_clickingDel && _clickingChkIdx < 0)
+        {
+            var cur = PointToScreen(e.Location);
+            int dy = cur.Y - _downScreen.Y, dx = cur.X - _downScreen.X;
+            if (!_dragging && (Math.Abs(dy) > 5 || Math.Abs(dx) > 5))
+            {
+                _dragging = true;
+                Cursor = Cursors.SizeNS;
+                BringToFront();
+            }
+            if (_dragging)
+            {
+                Top = Math.Max(0, _origTop + dy);
+                DragMoved?.Invoke(this, Top);
+                Invalidate();
+                return;
+            }
+        }
+        if (_canEdit && ResizeRect.Contains(e.Location)) { Cursor = Cursors.SizeNWSE; return; }
+        Cursor = _canEdit ? Cursors.Hand : Cursors.Default;
+        var (idx, chk, del) = HitTest(e.Location);
+        if (idx != _hoverIdx || chk != _hoverChk || del != _hoverDel)
+        {
+            _hoverIdx = idx; _hoverChk = chk; _hoverDel = del;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (!_mouseDown) return;
+        bool wasResize = _resizing, wasDrag = _dragging, wasDel = _clickingDel;
+        int chkIdx = _clickingChkIdx;
+        _mouseDown = false; _resizing = false; _dragging = false; _clickingDel = false; _clickingChkIdx = -1;
+        Capture = false;
+        Cursor = _canEdit ? Cursors.Hand : Cursors.Default;
+
+        if (wasResize) { ResizeFinished?.Invoke(this, Size); return; }
+        if (wasDel)
+        {
+            if (_canEdit && DelRect.Contains(e.Location)) DeleteListRequested?.Invoke(LineIdx);
+            return;
+        }
+        if (chkIdx >= 0)
+        {
+            if (_canEdit && Rectangle.Inflate(CheckboxRect(chkIdx), 4, 4).Contains(e.Location))
+                ToggleItemRequested?.Invoke(LineIdx, chkIdx);
+            return;
+        }
+        if (wasDrag) { DragFinished?.Invoke(this, Top); return; }
+        if (_canEdit && ClientRectangle.Contains(e.Location)) EditRequested?.Invoke(LineIdx);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
+
+        var cardRect = new Rectangle(0, 0, Math.Max(10, Width - 1), Math.Max(10, Height - 1));
+        var cardFill = _theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42);
+        var cardBorder = (_dragging || _resizing) ? _theme.Accent : Color.FromArgb(_theme.Dark ? 70 : 55, _theme.Border);
+        using (var path = WidgetDrawUtil.RoundedRect(cardRect, 8f))
+        using (var br = new SolidBrush(cardFill))
+        using (var pen = new Pen(cardBorder, (_dragging || _resizing) ? 1.5f : 1f))
+        {
+            g.FillPath(br, path);
+            g.DrawPath(pen, path);
+        }
+
+        using var normFont = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+        using var doneFont = new Font("Segoe UI", 9.5f, FontStyle.Strikeout);
+        for (int i = 0; i < Items.Count; i++)
+        {
+            var r = ItemRect(i);
+            if (r.Y + 4 > Height - 4) break;
+            var it = Items[i];
+            if (i == _hoverIdx && !_dragging && !_resizing)
+            {
+                using var hbr = new SolidBrush(Color.FromArgb(_theme.Dark ? 20 : 12, _theme.Fore));
+                using var hpath = WidgetDrawUtil.RoundedRect(r, 5f);
+                g.FillPath(hbr, hpath);
+            }
+            var cb = CheckboxRect(i);
+            using (var cbPath = WidgetDrawUtil.RoundedRect(cb, 4f))
+            {
+                if (it.Done)
+                {
+                    using var fbr = new SolidBrush(_theme.Accent);
+                    g.FillPath(fbr, cbPath);
+                    using var cpen = new Pen(Color.White, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+                    g.DrawLines(cpen, new[] { new PointF(cb.X + 3.2f, cb.Y + 7.6f), new PointF(cb.X + 6.2f, cb.Y + 10.6f), new PointF(cb.X + 11.6f, cb.Y + 4.4f) });
+                }
+                else
+                {
+                    var bcol = (i == _hoverIdx && _hoverChk) ? _theme.Accent : Color.FromArgb(130, _theme.Muted);
+                    using var bpen = new Pen(bcol, 1.4f);
+                    g.DrawPath(bpen, cbPath);
+                }
+            }
+            var txtRect = new Rectangle(cb.Right + 7, r.Y, Math.Max(20, r.Right - cb.Right - 22), r.Height);
+            var txtColor = it.Done ? Color.FromArgb(135, _theme.Muted) : _theme.Fore;
+            TextRenderer.DrawText(g, it.Text, it.Done ? doneFont : normFont, txtRect, txtColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+        }
+
+        if (_canEdit && (_hoverDel || _hoverIdx >= 0) && !_dragging && !_resizing)
+        {
+            var dr = DelRect;
+            using var dbr = new SolidBrush(_hoverDel ? Color.FromArgb(239, 68, 68) : Color.FromArgb(140, _theme.Muted));
+            g.FillEllipse(dbr, dr);
+            using var xpen = new Pen(Color.White, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(xpen, dr.X + 4f, dr.Y + 4f, dr.Right - 4f, dr.Bottom - 4f);
+            g.DrawLine(xpen, dr.Right - 4f, dr.Y + 4f, dr.X + 4f, dr.Bottom - 4f);
+        }
+
+        if (_canEdit && !_dragging)
+        {
+            var gripCol = Color.FromArgb(_resizing ? 210 : 120, _theme.Muted);
+            using var gpen = new Pen(gripCol, 1.2f);
+            g.DrawLine(gpen, Width - 10, Height - 3, Width - 3, Height - 10);
+            g.DrawLine(gpen, Width - 6, Height - 3, Width - 3, Height - 6);
+        }
+    }
+}
+
+/// <summary>Native modal editor for /todo checklists directly from a desktop widget.</summary>
+internal sealed class WidgetTodoDialog : Form
+{
+    private readonly WidgetTheme _theme;
+    private readonly FlowLayoutPanel _list;
+    private readonly List<(CheckBox chk, TextBox txt)> _rows = new();
+    public List<WidgetTodoItem> ResultItems { get; } = new();
+    public bool DeleteWholeList { get; private set; }
+
+    public WidgetTodoDialog(WidgetTheme theme, List<WidgetTodoItem> initial)
+    {
+        _theme = theme;
+        bool tr = theme.Lang == "tr";
+        Text = tr ? "Yapılacaklar Listesini Düzenle" : "Edit Todo List";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        Size = new Size(390, 360);
+        BackColor = theme.Back;
+        ForeColor = theme.Fore;
+        TopMost = true;
+
+        _list = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            Padding = new Padding(12, 10, 12, 6),
+            BackColor = theme.Back
+        };
+        Controls.Add(_list);
+
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 84, BackColor = theme.Back, Padding = new Padding(12, 4, 12, 10) };
+        var btnAdd = new Button { Text = tr ? "+ Görev ekle" : "+ Add task", Left = 12, Top = 4, Width = 120, Height = 28, FlatStyle = FlatStyle.Flat, ForeColor = theme.Fore, BackColor = theme.Dark ? Color.FromArgb(45, 52, 66) : Color.FromArgb(232, 236, 242) };
+        btnAdd.FlatAppearance.BorderColor = theme.Border;
+        btnAdd.Click += (_, _) => AddRow(false, "", focus: true);
+
+        var btnDel = new Button { Text = tr ? "Listeyi sil" : "Delete list", Left = 250, Top = 4, Width = 112, Height = 28, FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(239, 68, 68), BackColor = theme.Back };
+        btnDel.FlatAppearance.BorderColor = Color.FromArgb(140, 239, 68, 68);
+        btnDel.Click += (_, _) => { DeleteWholeList = true; DialogResult = DialogResult.OK; Close(); };
+
+        var btnCancel = new Button { Text = theme.LCancel, Left = 166, Top = 42, Width = 92, Height = 30, FlatStyle = FlatStyle.Flat, ForeColor = theme.Fore, BackColor = theme.Back };
+        btnCancel.FlatAppearance.BorderColor = theme.Border;
+        btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+
+        var btnSave = new Button { Text = theme.LSave, Left = 266, Top = 42, Width = 96, Height = 30, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = theme.Accent };
+        btnSave.FlatAppearance.BorderSize = 0;
+        btnSave.Click += (_, _) =>
+        {
+            ResultItems.Clear();
+            foreach (var (chk, txt) in _rows)
+            {
+                var s = (txt.Text ?? "").Trim();
+                if (!string.IsNullOrEmpty(s)) ResultItems.Add(new WidgetTodoItem { Done = chk.Checked, Text = s });
+            }
+            DialogResult = DialogResult.OK;
+            Close();
+        };
+
+        bottom.Controls.AddRange(new Control[] { btnAdd, btnDel, btnCancel, btnSave });
+        Controls.Add(bottom);
+
+        foreach (var it in initial) AddRow(it.Done, it.Text, focus: false);
+        if (_rows.Count == 0) AddRow(false, "", focus: true);
+    }
+
+    private void AddRow(bool done, string text, bool focus)
+    {
+        var row = new Panel { Width = 340, Height = 32, Margin = new Padding(0, 0, 0, 6), BackColor = _theme.Back };
+        var chk = new CheckBox { Checked = done, Left = 2, Top = 6, Width = 20, Height = 20 };
+        var txt = new TextBox
+        {
+            Text = text,
+            Left = 26,
+            Top = 4,
+            Width = 278,
+            BackColor = _theme.Dark ? Color.FromArgb(36, 41, 52) : Color.White,
+            ForeColor = _theme.Fore,
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        var rm = new Button { Text = "×", Left = 310, Top = 3, Width = 26, Height = 24, FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(239, 68, 68), BackColor = _theme.Back };
+        rm.FlatAppearance.BorderSize = 0;
+        var entry = (chk, txt);
+        _rows.Add(entry);
+        rm.Click += (_, _) => { _rows.Remove(entry); _list.Controls.Remove(row); row.Dispose(); };
+        txt.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; AddRow(false, "", focus: true); } };
+        row.Controls.AddRange(new Control[] { chk, txt, rm });
+        _list.Controls.Add(row);
+        if (focus) txt.Focus();
     }
 }
 
@@ -2950,6 +3323,7 @@ internal sealed class NoteWidgetForm : Form
     private List<WidgetTimelineItem> _timelines = new();
     private readonly List<Rectangle> _tlRects = new();
     private readonly Dictionary<string, Size> _tlCustomSizes = new();
+    private readonly Dictionary<string, Size> _todoCustomSizes = new();
     private int _tlDropLineY = -1;
     private int _tlDropTargetLine = -1;
     private bool _tlUrgent;
@@ -3255,7 +3629,12 @@ internal sealed class NoteWidgetForm : Form
         },
         new WidgetSlashItem { Trigger = "/weather", Aliases = new[] { "/hava" }, LabelEn = "Weather", LabelTr = "Hava durumu", BuildInsert = _ => "/weather Istanbul @41.0082,28.9784" },
         new WidgetSlashItem { Trigger = "/calc", Aliases = new[] { "/hesap" }, LabelEn = "Calculator", LabelTr = "Hesap makinesi", BuildInsert = _ => "/calc " },
-        new WidgetSlashItem { Trigger = "/todo", LabelEn = "Checklist", LabelTr = "Görev maddesi", BuildInsert = _ => "- [ ] " },
+        new WidgetSlashItem
+        {
+            Trigger = "/todo", Aliases = new[] { "/yapilacak", "/yapılacak", "/gorev", "/görev", "/liste" },
+            LabelEn = "Todo List", LabelTr = "Yapılacaklar Listesi",
+            BuildInsert = tr => tr ? "/todo ([ ] \"Görev 1\" [ ] \"Görev 2\")\n\n" : "/todo ([ ] \"Task 1\" [ ] \"Task 2\")\n\n"
+        },
         new WidgetSlashItem { Trigger = "/code", LabelEn = "Code block", LabelTr = "Kod bloğu", BuildInsert = _ => "```\n\n```", CursorOffset = -4 },
         new WidgetSlashItem { Trigger = "/h1", LabelEn = "Heading 1", LabelTr = "Başlık 1", BuildInsert = _ => "# " },
         new WidgetSlashItem { Trigger = "/h2", LabelEn = "Heading 2", LabelTr = "Başlık 2", BuildInsert = _ => "## " },
@@ -3409,6 +3788,86 @@ internal sealed class NoteWidgetForm : Form
         if (m.Success && int.TryParse(m.Groups[1].Value, out int y2) && int.TryParse(m.Groups[2].Value, out int mo2) && int.TryParse(m.Groups[3].Value, out int d2))
             if (mo2 >= 1 && mo2 <= 12 && d2 >= 1 && d2 <= DateTime.DaysInMonth(y2, mo2)) return new DateTime(y2, mo2, d2);
         return null;
+    }
+
+    private static readonly Regex TodoLineRx = new(@"^[ \t\u00A0]*(/(?:todo|yapilacak|yapılacak|liste))[ \t\u00A0]+(.+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex TodoItemRx = new(@"\[( |x|X)\]\s*[""“”']([^""“”']+)[""“”']", RegexOptions.Compiled);
+
+    private List<WidgetTodoLine> ParseWidgetTodos()
+    {
+        var outList = new List<WidgetTodoLine>();
+        var text = (_editor.Text ?? "").Replace("\r\n", "\n");
+        var lines = text.Split('\n');
+        int pos = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            int lineStart = pos;
+            pos += line.Length + 1;
+            var m = TodoLineRx.Match(line);
+            if (!m.Success) continue;
+            var items = new List<WidgetTodoItem>();
+            foreach (Match im in TodoItemRx.Matches(m.Groups[2].Value))
+            {
+                var txt = im.Groups[2].Value.Trim();
+                if (string.IsNullOrEmpty(txt)) continue;
+                items.Add(new WidgetTodoItem { Done = im.Groups[1].Value.Equals("x", StringComparison.OrdinalIgnoreCase), Text = txt });
+            }
+            if (items.Count > 0)
+            {
+                outList.Add(new WidgetTodoLine { LineIdx = i, LineStart = lineStart, LineLen = line.Length, Prefix = m.Groups[1].Value, Items = items });
+            }
+        }
+        return outList;
+    }
+
+    private static string FormatWidgetTodoLine(string prefix, List<WidgetTodoItem> items)
+    {
+        var sorted = items.Where(x => !string.IsNullOrWhiteSpace(x.Text))
+            .OrderBy(x => x.Done ? 1 : 0)
+            .ToList();
+        if (sorted.Count == 0) return "";
+        string Esc(string s) => (s ?? "").Replace("\"", "'").Replace("“", "'").Replace("”", "'").Replace("\r", " ").Replace("\n", " ").Trim();
+        return (string.IsNullOrWhiteSpace(prefix) ? "/todo" : prefix) + " (" +
+            string.Join(" ", sorted.Select(it => $"[{(it.Done ? "x" : " ")}] \"{Esc(it.Text)}\"")) + ")";
+    }
+
+    private void ReplaceWidgetTodoLine(int lineIdx, string nextLine)
+    {
+        if (_readOnly || _missing) return;
+        var text = (_editor.Text ?? "").Replace("\r\n", "\n");
+        var lines = text.Split('\n').ToList();
+        if (lineIdx < 0 || lineIdx >= lines.Count) return;
+        if (string.IsNullOrEmpty(nextLine)) lines.RemoveAt(lineIdx);
+        else lines[lineIdx] = nextLine;
+        var nextText = string.Join("\n", lines);
+        _settingText = true;
+        _editor.Text = nextText;
+        _settingText = false;
+        _dirty = true;
+        _lastLocalEdit = DateTime.UtcNow;
+        FlushEdit();
+        LayoutAll();
+        RefreshCommandButtons();
+    }
+
+    private void ToggleWidgetTodoItem(int lineIdx, int itemIdx)
+    {
+        var td = ParseWidgetTodos().FirstOrDefault(x => x.LineIdx == lineIdx);
+        if (td == null || itemIdx < 0 || itemIdx >= td.Items.Count) return;
+        td.Items[itemIdx].Done = !td.Items[itemIdx].Done;
+        ReplaceWidgetTodoLine(lineIdx, FormatWidgetTodoLine(td.Prefix, td.Items));
+    }
+
+    private void OpenTodoEditDialog(int lineIdx)
+    {
+        if (_readOnly || _missing) return;
+        var td = ParseWidgetTodos().FirstOrDefault(x => x.LineIdx == lineIdx);
+        if (td == null) return;
+        using var dlg = new WidgetTodoDialog(_theme, td.Items);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (dlg.DeleteWholeList || dlg.ResultItems.Count == 0) ReplaceWidgetTodoLine(lineIdx, "");
+        else ReplaceWidgetTodoLine(lineIdx, FormatWidgetTodoLine(td.Prefix, dlg.ResultItems));
     }
 
     private List<WidgetTimelineItem> ParseWidgetTimelines()
@@ -3773,7 +4232,7 @@ internal sealed class NoteWidgetForm : Form
                 int coverH = Math.Max(linePitch, (pEnd.Y - p1.Y) + linePitch);
                 int x = _editor.Left + Math.Max(0, p1.X - 2);
                 int y = _editor.Top + p1.Y;
-                int availW = Math.Max(80, _view.ClientSize.Width - x - PAD_X);
+                int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 4, _view.ClientSize.Width - x - PAD_X));
                 var groupItems = _timelines.Where(t => t.LineIdx == tl.lineIdx).ToList();
                 string szKey = string.Join("|", groupItems.Select(t => t.Label));
                 // Match desktop app's exact 2-line-per-item vertical footprint so line overlaps behave identically
@@ -3799,6 +4258,10 @@ internal sealed class NoteWidgetForm : Form
                     card.ResizeFinished += (_, sz) =>
                     {
                         if (!string.IsNullOrEmpty(szKey)) _tlCustomSizes[szKey] = sz;
+                    };
+                    card.FullWidthRequested += _ =>
+                    {
+                        if (!string.IsNullOrEmpty(szKey)) _tlCustomSizes.Remove(szKey);
                     };
                     card.DragMoved += (_, midY) =>
                     {
@@ -3827,6 +4290,62 @@ internal sealed class NoteWidgetForm : Form
                     mask.BringToFront();
                     _cmdButtons.Add(mask);
                 }
+            }
+            catch { }
+        }
+
+        // 2b. /todo interactive checklist cards (full line width by default, checkbox toggle, click-to-edit, right-click full width, drag & line-width resize)
+        var todoLines = ParseWidgetTodos();
+        foreach (var td in todoLines)
+        {
+            try
+            {
+                var p1 = _editor.GetPositionFromCharIndex(Math.Min(td.LineStart, Math.Max(0, _editor.TextLength - 1)));
+                int endIdx = Math.Min(td.LineStart + Math.Max(0, td.LineLen - 1), Math.Max(0, _editor.TextLength - 1));
+                var pEnd = _editor.GetPositionFromCharIndex(endIdx);
+                int linePitch = Math.Max(18, _editor.Font.Height);
+                int coverH = Math.Max(linePitch, (pEnd.Y - p1.Y) + linePitch);
+                int x = _editor.Left + Math.Max(0, p1.X - 2);
+                int y = _editor.Top + p1.Y;
+                int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 4, _view.ClientSize.Width - x - PAD_X));
+                string szKey = string.Join("|", td.Items.Select(t => t.Text).OrderBy(s => s, StringComparer.Ordinal));
+                int defaultH = Math.Max(coverH, WidgetTodoCard.MeasureHeight(td.Items.Count));
+                int cardW = availW;
+                int cardH = defaultH;
+                if (!string.IsNullOrEmpty(szKey) && _todoCustomSizes.TryGetValue(szKey, out var customSz))
+                {
+                    cardW = Math.Max(140, Math.Min(availW, customSz.Width));
+                    cardH = Math.Max(defaultH, Math.Min(420, customSz.Height));
+                }
+                if (y + cardH < 0 || y > _view.Height) continue;
+                var card = new WidgetTodoCard(td.LineIdx, td.Items, _theme, cover, canDel, availW)
+                {
+                    Bounds = new Rectangle(x, y, cardW, cardH)
+                };
+                card.ToggleItemRequested += (lIdx, iIdx) => ToggleWidgetTodoItem(lIdx, iIdx);
+                card.EditRequested += (lIdx) => OpenTodoEditDialog(lIdx);
+                card.DeleteListRequested += (lIdx) => ReplaceWidgetTodoLine(lIdx, "");
+                card.ResizeFinished += (_, sz) => { if (!string.IsNullOrEmpty(szKey)) _todoCustomSizes[szKey] = sz; };
+                card.FullWidthRequested += _ => { if (!string.IsNullOrEmpty(szKey)) _todoCustomSizes.Remove(szKey); };
+                card.DragMoved += (_, midY) =>
+                {
+                    var (tgt, indY) = FindTargetLineForViewY(midY);
+                    _tlDropTargetLine = tgt;
+                    _tlDropLineY = indY;
+                    _view.Invalidate();
+                };
+                card.DragFinished += (c, midY) =>
+                {
+                    var (tgt, _) = FindTargetLineForViewY(midY);
+                    _tlDropLineY = -1;
+                    _tlDropTargetLine = -1;
+                    _view.Invalidate();
+                    if (tgt != c.LineIdx) MoveTimelineLine(c.LineIdx, tgt);
+                    else RefreshCommandButtons();
+                };
+                _view.Controls.Add(card);
+                card.BringToFront();
+                _cmdButtons.Add(card);
             }
             catch { }
         }

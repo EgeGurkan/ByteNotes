@@ -11,7 +11,12 @@
     { id: 'remind', trigger: '/remind', aliases: ['/hatirlat', '/hatırlat', '/hatırlatıcı', '/hatirlatici'], labelKey: 'slashRemind', action: 'remind' },
     { id: 'grid', trigger: '/grid', aliases: ['/table', '/tablo', '/excel'], labelKey: 'slashGrid', action: 'grid' },
     { id: 'code', trigger: '/code', aliases: ['/kod'], labelKey: 'slashCode', insert: '```\n\n```', cursorOffset: -4 },
-    { id: 'todo', trigger: '/todo', aliases: ['/yapilacak', '/yapılacak', '/gorev', '/görev'], labelKey: 'slashTodo', insert: '- [ ] ', cursorOffset: 0 },
+    { id: 'todo', trigger: '/todo', aliases: ['/yapilacak', '/yapılacak', '/gorev', '/görev', '/liste'], labelKey: 'slashTodo', insert: () => {
+      const tr = global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr';
+      const a = tr ? 'Görev 1' : 'Task 1';
+      const b = tr ? 'Görev 2' : 'Task 2';
+      return `/todo ([ ] "${a}" [ ] "${b}")\n\n\n`;
+    }, cursorOffset: 0 },
     { id: 'h1', trigger: '/h1', aliases: ['/baslik1', '/başlık1'], labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
     { id: 'h2', trigger: '/h2', aliases: ['/baslik2', '/başlık2'], labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },
     { id: 'quote', trigger: '/quote', aliases: ['/alinti', '/alıntı'], labelKey: 'slashQuote', insert: '> ', cursorOffset: 0 },
@@ -42,6 +47,8 @@
   const WEATHER_LINE_RE = /^[ \t\u00A0]*\/weather[ \t\u00A0]+(.+?)[ \t\u00A0]+@(-?\d{1,3}(?:\.\d+)?),[ \t\u00A0]*(-?\d{1,3}(?:\.\d+)?)[ \t\u00A0]*$/i;
   const TIMELINE_LINE_RE = /^[ \t\u00A0]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t\u00A0]+(.+)$/i;
   const TIMELINE_ITEM_RE = /\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/;
+  const TODO_LINE_RE = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i;
+  const TODO_ITEM_RE = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/;
 
   // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
   function evalCalc(expr) {
@@ -86,7 +93,7 @@
   }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
-  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
@@ -190,6 +197,7 @@
     onChipAction = callbacks && callbacks.onChipAction;
     onSearchState = callbacks && callbacks.onSearchState;
     onRenderTimelineInline = callbacks && callbacks.onRenderTimelineInline;
+    onRenderTodoInline = callbacks && callbacks.onRenderTodoInline;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -229,7 +237,7 @@
     cmdLayer = document.createElement('div');
     cmdLayer.id = 'cmdRunLayer'; cmdLayer.className = 'cmd-run-layer'; cmdLayer.setAttribute('aria-hidden', 'false');
     editorStage.appendChild(cmdLayer);
-    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn, .bn-tl-row')) e.preventDefault(); });
+    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn, .bn-tl-row, .bn-todo-card, .bn-todo-row, .bn-todo-chk')) e.preventDefault(); });
     // Slash commands & live pills inside formatted (rich) notes: the rich editor is created later, so listen on the stage
     editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') { checkSlashTriggerRich(); scheduleCommandButtons(); } });
     editorStage.addEventListener('keyup', (e) => { if (e.target && e.target.id === 'richEditor' && /^(Arrow|Home|End)/.test(e.key) && !slashOpen) checkSlashTriggerRich(); });
@@ -507,6 +515,12 @@
       if (m && TIMELINE_ITEM_RE.test(m[1])) {
         const lineStart = end - line.length;
         out.push({ type: 'timeline', lineStart, pos: end, lineIdx: i });
+        continue;
+      }
+      m = TODO_LINE_RE.exec(line);
+      if (m && TODO_ITEM_RE.test(m[1])) {
+        const lineStart = end - line.length;
+        out.push({ type: 'todo', lineStart, pos: end, lineIdx: i });
       }
     }
     return out;
@@ -643,7 +657,7 @@
         const s = Math.max(0, ch.slashStart != null ? ch.slashStart : ch.lineStart);
         const e = Math.min(len, ch.pos);
         if (e > s) spans.push({ start: s, end: e });
-      } else if (ch.type === 'timeline' && ch.lineStart != null) {
+      } else if ((ch.type === 'timeline' || ch.type === 'todo') && ch.lineStart != null) {
         const s = Math.max(0, ch.lineStart);
         const e = Math.min(len, ch.pos);
         if (e > s) spans.push({ start: s, end: e });
@@ -803,6 +817,21 @@
         mask.style.minHeight = Math.max(22, Math.round((c.y - a.y) + c.lh)) + 'px';
         if (typeof onRenderTimelineInline === 'function') {
           onRenderTimelineInline(mask, ch.lineIdx, rawText, a.lh);
+        }
+        frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'todo' && ch.lineStart != null) {
+        const { a, z: c } = measureSpan(ch.lineStart, ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'timeline-line-mask todo-line-mask';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
+        mask.style.left = '0px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.width = Math.max(200, width) + 'px';
+        mask.style.minHeight = Math.max(22, Math.round((c.y - a.y) + c.lh)) + 'px';
+        if (typeof onRenderTodoInline === 'function') {
+          onRenderTodoInline(mask, ch.lineIdx, rawText, a.lh);
         }
         frag.appendChild(mask);
         return;

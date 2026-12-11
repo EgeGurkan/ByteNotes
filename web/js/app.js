@@ -156,7 +156,8 @@
       onWeatherChip: (lat, lon) => weatherChip(lat, lon),
       onChipAction: (chip) => handleInlineChip(chip),
       onSearchState: (q) => ({ loading: aiSearchPending.has(String(q || '').trim().toLowerCase()) }),
-      onRenderTimelineInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTimelineCard(host, lineIdx, rawText, lineHeightPx)
+      onRenderTimelineInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTimelineCard(host, lineIdx, rawText, lineHeightPx),
+      onRenderTodoInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx)
     });
     if (global.BN_RICH) {
       global.BN_RICH.init({
@@ -3493,9 +3494,11 @@
     const sizeKey = g.items.map((x) => x.label).join('|') || ('line_' + g.lineIdx);
     const activeNote = global.BN_STORAGE.getActiveNote();
     const savedSz = activeNote && activeNote.timelineSizes && activeNote.timelineSizes[sizeKey];
-    const maxStageW = parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600;
+    const maxStageW = getNoteLineMaxWidth(parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600);
     if (savedSz && savedSz.w) {
       host.style.width = Math.max(180, Math.min(maxStageW, Math.round(savedSz.w))) + 'px';
+    } else {
+      host.style.width = maxStageW + 'px';
     }
     const resizeHint = esc(t('tlResizeHint') || (global.BN_I18N.getLanguage() === 'tr' ? 'Boyutlandır' : 'Resize'));
     host.innerHTML = `<div class="bn-timeline-card" data-tl-card-line="${g.lineIdx}">${rows}<div class="bn-tl-resize-handle" title="${resizeHint}" aria-label="${resizeHint}"></div></div>`;
@@ -3525,7 +3528,7 @@
         const startW = host.getBoundingClientRect().width || maxStageW;
         const startH = card.getBoundingClientRect().height || defaultH;
         const minH = Math.max(44, g.items.length * 42);
-        const stageW = ($('editorStage') && $('editorStage').clientWidth) || maxStageW;
+        const stageW = getNoteLineMaxWidth(maxStageW);
         let curW = startW, curH = startH;
         card.classList.add('resizing');
         const onMove = (mv) => {
@@ -3551,6 +3554,19 @@
       });
     }
     if (card) {
+      card.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const note = global.BN_STORAGE.getActiveNote();
+        if (note && note.protectEdit) return;
+        const fullW = getNoteLineMaxWidth(maxStageW);
+        host.style.width = fullW + 'px';
+        if (note && note.timelineSizes && note.timelineSizes[sizeKey]) {
+          delete note.timelineSizes[sizeKey].w;
+          if (!note.timelineSizes[sizeKey].h) delete note.timelineSizes[sizeKey];
+          global.BN_STORAGE.persist();
+        }
+      });
       card.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || ev.target.closest('.pill-del-btn, .bn-tl-resize-handle')) return;
         ev.preventDefault();
@@ -3621,6 +3637,287 @@
       });
     }
   }
+  function getNoteLineMaxWidth(fallback) {
+    try {
+      const ed = (global.BN_RICH && global.BN_RICH.isActive() && global.BN_RICH.element) ? global.BN_RICH.element : $('noteContentInput');
+      if (ed && ed.clientWidth > 0) {
+        const cs = getComputedStyle(ed);
+        const inner = ed.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+        if (inner > 120) return Math.floor(inner);
+      }
+      const st = $('editorStage');
+      if (st && st.clientWidth > 120) return Math.floor(st.clientWidth);
+    } catch (_) {}
+    return Math.max(180, Math.floor(fallback || 600));
+  }
+
+  // ---- /todo interactive checklist cards ----
+  const TODO_LINE_RE = /^[ \t\u00A0]*(\/(?:todo|yapilacak|yapılacak|liste))[ \t\u00A0]+(.+)$/i;
+  const TODO_ITEM_RE_G = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/g;
+  function parseTodoLine(lineText) {
+    const m = TODO_LINE_RE.exec(String(lineText || ''));
+    if (!m) return null;
+    const prefix = m[1];
+    const items = [];
+    TODO_ITEM_RE_G.lastIndex = 0;
+    let im;
+    while ((im = TODO_ITEM_RE_G.exec(m[2]))) {
+      const text = String(im[2] || '').trim();
+      if (!text) continue;
+      items.push({ done: im[1].toLowerCase() === 'x', text });
+    }
+    return items.length ? { prefix, items } : null;
+  }
+  function sortTodoItems(items) {
+    const open = [], done = [];
+    (items || []).forEach((it) => { if (it && it.text) (it.done ? done : open).push({ done: !!it.done, text: String(it.text).trim() }); });
+    return open.concat(done);
+  }
+  function formatTodoLine(prefix, items) {
+    const sorted = sortTodoItems(items);
+    if (!sorted.length) return '';
+    const escQ = (s) => String(s || '').replace(/["“”]/g, "'").replace(/[\r\n]+/g, ' ').trim();
+    return (prefix || '/todo') + ' (' + sorted.map((it) => `[${it.done ? 'x' : ' '}] "${escQ(it.text)}"`).join(' ') + ')';
+  }
+  function applyTodoLineUpdate(lineIdx, nextLineText) {
+    updateTimelineLineInActiveNote(lineIdx, nextLineText ? nextLineText : null);
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  function toggleTodoItem(lineIdx, itemIdx) {
+    const note = global.BN_STORAGE.getActiveNote();
+    const pv = note ? plainView(note) : null;
+    if (!pv) return;
+    const lines = String(pv.content || '').replace(/\r\n?/g, '\n').split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return;
+    const parsed = parseTodoLine(lines[lineIdx]);
+    if (!parsed || itemIdx < 0 || itemIdx >= parsed.items.length) return;
+    parsed.items[itemIdx].done = !parsed.items[itemIdx].done;
+    applyTodoLineUpdate(lineIdx, formatTodoLine(parsed.prefix, parsed.items));
+  }
+  function deleteTodoList(lineIdx) {
+    applyTodoLineUpdate(lineIdx, '');
+  }
+  function openTodoEditModal(lineIdx) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note || note.protectEdit) return;
+    const pv = plainView(note);
+    if (!pv) return;
+    const lines = String(pv.content || '').replace(/\r\n?/g, '\n').split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return;
+    const parsed = parseTodoLine(lines[lineIdx]);
+    if (!parsed) return;
+    const items = parsed.items.map((x) => ({ done: !!x.done, text: x.text }));
+    const esc = global.BN_SEARCH.escapeHtml;
+    const host = $('confirmModal');
+    if (!host) return;
+    const renderRows = () => {
+      const list = host.querySelector('#bnTodoEditList');
+      if (!list) return;
+      list.innerHTML = items.map((it, idx) =>
+        `<div class="bn-todo-edit-item" data-idx="${idx}">` +
+          `<input type="checkbox" class="bn-todo-edit-chk" ${it.done ? 'checked' : ''} />` +
+          `<input type="text" class="bn-input bn-todo-edit-txt" value="${esc(it.text)}" placeholder="${esc(t('todoItemPlaceholder'))}" />` +
+          `<button type="button" class="bn-tl-edit-remove" data-rm="${idx}" title="${esc(t('pillDelete'))}">×</button>` +
+        `</div>`
+      ).join('');
+      list.querySelectorAll('.bn-todo-edit-item').forEach((row) => {
+        const idx = Number(row.getAttribute('data-idx'));
+        const chk = row.querySelector('.bn-todo-edit-chk');
+        const txt = row.querySelector('.bn-todo-edit-txt');
+        const rm = row.querySelector('.bn-tl-edit-remove');
+        if (chk) chk.addEventListener('change', () => { items[idx].done = chk.checked; });
+        if (txt) {
+          txt.addEventListener('input', () => { items[idx].text = txt.value; });
+          txt.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              items.splice(idx + 1, 0, { done: false, text: '' });
+              renderRows();
+              const nextInp = list.querySelector(`.bn-todo-edit-item[data-idx="${idx + 1}"] .bn-todo-edit-txt`);
+              if (nextInp) nextInp.focus();
+            }
+          });
+        }
+        if (rm) rm.addEventListener('click', () => { items.splice(idx, 1); renderRows(); });
+      });
+    };
+    host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">☑ ${esc(t('todoEditTitle'))}</h3><button type="button" class="icon-btn" id="btnCloseTodoEdit">✕</button></div>` +
+      `<div class="modal-body" style="display:flex;flex-direction:column;gap:10px;"><div id="bnTodoEditList" class="bn-tl-edit-list"></div>` +
+      `<div style="margin-top:4px;"><button type="button" class="bn-btn sm" id="btnTodoAddRow">${esc(t('todoAddRow'))}</button></div></div>` +
+      `<div class="modal-footer" style="justify-content:space-between;"><button type="button" class="bn-btn danger" id="btnTodoDeleteAll">${esc(t('todoDeleteAll'))}</button>` +
+      `<div style="display:flex;gap:8px;"><button type="button" class="bn-btn" id="btnTodoCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnTodoSave">${esc(t('save'))}</button></div></div></div>`;
+    openModal('confirmModal');
+    renderRows();
+    const close = () => closeModal('confirmModal');
+    $('btnCloseTodoEdit').addEventListener('click', close);
+    $('btnTodoCancel').addEventListener('click', close);
+    $('btnTodoAddRow').addEventListener('click', () => {
+      items.push({ done: false, text: '' });
+      renderRows();
+      const last = host.querySelector(`.bn-todo-edit-item[data-idx="${items.length - 1}"] .bn-todo-edit-txt`);
+      if (last) last.focus();
+    });
+    $('btnTodoDeleteAll').addEventListener('click', () => { close(); deleteTodoList(lineIdx); });
+    $('btnTodoSave').addEventListener('click', () => {
+      const valid = items.map((x) => ({ done: !!x.done, text: String(x.text || '').trim() })).filter((x) => x.text);
+      close();
+      applyTodoLineUpdate(lineIdx, formatTodoLine(parsed.prefix, valid));
+    });
+  }
+  function renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx) {
+    if (!host) return;
+    const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return;
+    const parsed = parseTodoLine(lines[lineIdx]);
+    if (!parsed || !parsed.items.length) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const editHint = esc(t('todoClickToEdit'));
+    const delLabel = esc(t('pillDelete'));
+    const resizeHint = esc(t('tlResizeHint') || (global.BN_I18N.getLanguage() === 'tr' ? 'Boyutlandır' : 'Resize'));
+    const rows = parsed.items.map((it, idx) =>
+      `<div class="bn-todo-row${it.done ? ' done' : ''}" data-todo-item="${idx}">` +
+        `<button type="button" class="bn-todo-chk" data-todo-chk="${idx}" aria-pressed="${it.done ? 'true' : 'false'}">${it.done ? '✓' : ''}</button>` +
+        `<span class="bn-todo-text">${esc(it.text)}</span>` +
+      `</div>`
+    ).join('');
+    const sizeKey = parsed.items.map((x) => x.text).sort().join('|') || ('todo_' + lineIdx);
+    const activeNote = global.BN_STORAGE.getActiveNote();
+    const savedSz = activeNote && activeNote.todoSizes && activeNote.todoSizes[sizeKey];
+    const maxLineW = getNoteLineMaxWidth(parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600);
+    if (savedSz && savedSz.w) {
+      host.style.width = Math.max(180, Math.min(maxLineW, Math.round(savedSz.w))) + 'px';
+    } else {
+      host.style.width = maxLineW + 'px';
+    }
+    host.innerHTML = `<div class="bn-todo-card" data-todo-card-line="${lineIdx}" title="${editHint}">` +
+      `<button type="button" class="pill-del-btn" data-todo-del-line="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
+      `${rows}<div class="bn-tl-resize-handle" title="${resizeHint}" aria-label="${resizeHint}"></div></div>`;
+    const card = host.querySelector('.bn-todo-card');
+    const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    const minH = Math.max(42, parsed.items.length * 28 + 16);
+    const defaultH = Math.max(minH, Math.round(parsed.items.length * lh + 16));
+    if (card) {
+      const targetH = (savedSz && savedSz.h) ? Math.max(minH, Math.min(520, Math.round(savedSz.h))) : defaultH;
+      card.style.height = targetH + 'px';
+    }
+    const delBtn = host.querySelector('.pill-del-btn[data-todo-del-line]');
+    if (delBtn) {
+      delBtn.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
+      delBtn.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); deleteTodoList(lineIdx); });
+    }
+    host.querySelectorAll('.bn-todo-chk[data-todo-chk]').forEach((chk) => {
+      chk.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
+      chk.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        toggleTodoItem(lineIdx, Number(chk.getAttribute('data-todo-chk')));
+      });
+    });
+    const resizeHandle = host.querySelector('.bn-tl-resize-handle');
+    if (resizeHandle && card) {
+      resizeHandle.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        const note = global.BN_STORAGE.getActiveNote();
+        if (note && note.protectEdit) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const startX = ev.clientX, startY = ev.clientY;
+        const startW = host.getBoundingClientRect().width || maxLineW;
+        const startH = card.getBoundingClientRect().height || defaultH;
+        const lineW = getNoteLineMaxWidth(maxLineW);
+        let curW = startW, curH = startH;
+        card.classList.add('resizing');
+        const onMove = (mv) => {
+          curW = Math.max(180, Math.min(lineW, Math.round(startW + (mv.clientX - startX))));
+          curH = Math.max(minH, Math.min(520, Math.round(startH + (mv.clientY - startY))));
+          host.style.width = curW + 'px';
+          card.style.height = curH + 'px';
+        };
+        const onEnd = () => {
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onEnd, true);
+          window.removeEventListener('pointercancel', onEnd, true);
+          card.classList.remove('resizing');
+          if (note) {
+            if (!note.todoSizes) note.todoSizes = {};
+            note.todoSizes[sizeKey] = { w: curW, h: curH };
+            global.BN_STORAGE.persist();
+          }
+        };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onEnd, true);
+        window.addEventListener('pointercancel', onEnd, true);
+      });
+    }
+    if (card) {
+      card.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const note = global.BN_STORAGE.getActiveNote();
+        if (note && note.protectEdit) return;
+        const fullW = getNoteLineMaxWidth(maxLineW);
+        host.style.width = fullW + 'px';
+        if (note && note.todoSizes && note.todoSizes[sizeKey]) {
+          delete note.todoSizes[sizeKey].w;
+          if (!note.todoSizes[sizeKey].h) delete note.todoSizes[sizeKey];
+          global.BN_STORAGE.persist();
+        }
+      });
+      card.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || ev.target.closest('.pill-del-btn, .bn-tl-resize-handle, .bn-todo-chk')) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const note = global.BN_STORAGE.getActiveNote();
+        const canDrag = !!(note && !note.protectEdit && global.BN_EDITOR && global.BN_EDITOR.getLineCoords && global.BN_EDITOR.moveLineText);
+        const startX = ev.clientX, startY = ev.clientY;
+        const startTop = parseFloat(host.style.top) || 0;
+        let dragging = false, targetLine = lineIdx, dropLine = null, lineCoords = null;
+        const cmdLayer = $('cmdRunLayer');
+        const cleanup = () => {
+          window.removeEventListener('pointermove', onMove, true);
+          window.removeEventListener('pointerup', onUp, true);
+          window.removeEventListener('pointercancel', onCancel, true);
+          host.classList.remove('dragging');
+          if (dropLine && dropLine.parentNode) dropLine.parentNode.removeChild(dropLine);
+          dropLine = null;
+        };
+        const onMove = (mv) => {
+          const dy = mv.clientY - startY, dx = mv.clientX - startX;
+          if (!dragging) {
+            if (!canDrag || Math.hypot(dx, dy) < 6) return;
+            dragging = true;
+            lineCoords = global.BN_EDITOR.getLineCoords();
+            host.classList.add('dragging');
+            if (cmdLayer) {
+              dropLine = document.createElement('div');
+              dropLine.className = 'bn-tl-drop-line';
+              cmdLayer.appendChild(dropLine);
+            }
+          }
+          const cardTop = Math.max(0, startTop + dy);
+          host.style.top = Math.round(cardTop) + 'px';
+          if (lineCoords && lineCoords.length) {
+            let best = lineCoords[0], bestDist = Infinity;
+            for (let i = 0; i < lineCoords.length; i++) {
+              const dist = Math.abs(cardTop - lineCoords[i].y);
+              if (dist < bestDist) { bestDist = dist; best = lineCoords[i]; }
+            }
+            targetLine = best.lineIdx;
+            if (dropLine) dropLine.style.top = Math.max(0, Math.round(best.y)) + 'px';
+          }
+        };
+        const onUp = () => {
+          const wasDrag = dragging, dst = targetLine;
+          cleanup();
+          if (!wasDrag) openTodoEditModal(lineIdx);
+          else if (dst !== lineIdx) global.BN_EDITOR.moveLineText(lineIdx, dst);
+          else host.style.top = Math.round(startTop) + 'px';
+        };
+        const onCancel = () => { cleanup(); host.style.top = Math.round(startTop) + 'px'; };
+        window.addEventListener('pointermove', onMove, true);
+        window.addEventListener('pointerup', onUp, true);
+        window.addEventListener('pointercancel', onCancel, true);
+      });
+    }
+  }
+
   function renderNoteTimelines() {
     // Timelines render inline at the exact line where /timeline was written (inside cmdLayer); keep top bar empty
     const bar = $('noteTimelinesBar');

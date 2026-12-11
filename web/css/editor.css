@@ -532,6 +532,8 @@ body.note-edit-protected .bn-caret { display: none !important; }
 .weather-chip-wrap:focus-within .pill-del-btn,
 .bn-tl-row:hover .pill-del-btn,
 .bn-tl-row:focus-within .pill-del-btn,
+.bn-todo-card:hover .pill-del-btn,
+.bn-todo-card:focus-within .pill-del-btn,
 .pill-del-btn:hover,
 .pill-del-btn:focus-visible {
   opacity: 1; transform: scale(1);
@@ -709,6 +711,69 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
   display: flex; align-items: center; justify-content: space-between;
   font-family: var(--font-mono); font-size: 9.5px; line-height: 1.15; opacity: 0.72;
 }
+
+/* ---- /todo interactive checklist card ---- */
+.bn-todo-card {
+  position: relative;
+  display: flex; flex-direction: column; gap: 3px;
+  width: 100%; padding: 6px 10px 8px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--canvas-border) 88%, transparent);
+  background: color-mix(in srgb, var(--canvas-text) 5%, transparent);
+  backdrop-filter: blur(8px);
+  font-family: var(--font-ui); color: var(--canvas-text);
+  cursor: grab; user-select: none; box-sizing: border-box;
+  overflow-y: auto; overflow-x: hidden;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.bn-todo-card:hover {
+  border-color: color-mix(in srgb, var(--accent, #3b82f6) 55%, var(--canvas-border));
+}
+.timeline-line-mask.dragging .bn-todo-card { cursor: grabbing; }
+.bn-todo-card:hover .bn-tl-resize-handle,
+.bn-todo-card.resizing .bn-tl-resize-handle { opacity: 0.95; }
+.bn-todo-row {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 24px; padding: 2px 18px 2px 2px;
+  border-radius: 6px;
+  transition: background 120ms ease, opacity 140ms ease;
+}
+.bn-todo-row:hover { background: color-mix(in srgb, var(--canvas-text) 6%, transparent); }
+.bn-todo-chk {
+  flex: 0 0 auto;
+  width: 17px; height: 17px;
+  border-radius: 5px;
+  border: 1.6px solid color-mix(in srgb, var(--canvas-text) 45%, transparent);
+  background: transparent;
+  color: #ffffff;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; line-height: 1;
+  padding: 0; cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+.bn-todo-chk:hover { border-color: var(--accent, #3b82f6); transform: scale(1.06); }
+.bn-todo-row.done .bn-todo-chk {
+  background: var(--accent, #3b82f6);
+  border-color: var(--accent, #3b82f6);
+}
+.bn-todo-text {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 13px; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bn-todo-row.done .bn-todo-text {
+  text-decoration: line-through;
+  opacity: 0.52;
+}
+.bn-todo-edit-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 8px;
+  background: var(--bg-soft, rgba(128,128,128,0.08));
+}
+.bn-todo-edit-item input[type="checkbox"] {
+  width: 16px; height: 16px; accent-color: var(--accent, #3b82f6); cursor: pointer; flex: 0 0 auto;
+}
+.bn-todo-edit-item input[type="text"] { flex: 1 1 auto; min-width: 0; }
 .lock-gate-keep { justify-content: center; font-size: 12.5px; margin-top: 4px; }
 .lock-gate-dur-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
