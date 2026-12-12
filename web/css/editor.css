@@ -718,10 +718,10 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
   display: flex; flex-direction: column;
   width: 100%; padding: 6px 10px 8px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--canvas-border) 88%, transparent);
-  background: color-mix(in srgb, var(--canvas-text) 5%, transparent);
-  backdrop-filter: blur(8px);
-  font-family: var(--font-ui); color: var(--canvas-text);
+  background: color-mix(in srgb, var(--canvas-text, #e2e8f0) 6%, var(--canvas-bg, rgba(15, 23, 42, 0.45)));
+  border: 1px solid color-mix(in srgb, var(--canvas-text, #e2e8f0) 14%, transparent);
+  font-family: var(--font-ui); color: var(--canvas-text, inherit);
+  min-width: 180px;
   cursor: grab; user-select: none; -webkit-user-select: none; box-sizing: border-box;
   touch-action: none; -webkit-touch-callout: none;
   overflow: visible;
@@ -733,8 +733,9 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
   overflow-y: auto; overflow-x: hidden;
 }
 .bn-todo-card:hover {
-  border-color: color-mix(in srgb, var(--accent, #3b82f6) 55%, var(--canvas-border));
+  border-color: color-mix(in srgb, var(--canvas-text, #e2e8f0) 14%, transparent);
 }
+.timeline-line-mask .bn-todo-card { cursor: grab; }
 .timeline-line-mask.dragging .bn-todo-card { cursor: grabbing; }
 .bn-todo-card:hover .bn-tl-resize-handle,
 .bn-todo-card.resizing .bn-tl-resize-handle { opacity: 0.95; }
@@ -744,7 +745,11 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
   border-radius: 6px;
   transition: background 120ms ease, opacity 140ms ease;
 }
-.bn-todo-row:hover { background: color-mix(in srgb, var(--canvas-text) 6%, transparent); }
+.bn-todo-row { cursor: pointer; }
+.bn-todo-row:hover {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #3b82f6) 35%, transparent);
+}
 .bn-todo-chk {
   flex: 0 0 auto;
   width: 17px; height: 17px;
@@ -774,8 +779,8 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
 .bn-todo-edit-item {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 10px; border-radius: 10px;
-  border: 1px solid var(--border, rgba(128,128,128,0.22));
-  background: var(--bg-soft, rgba(128,128,128,0.06));
+  border: 1px solid var(--modal-border);
+  background: color-mix(in srgb, var(--modal-text) 5%, transparent);
 }
 .bn-todo-edit-item input[type="text"] { flex: 1 1 auto; min-width: 0; }
 .bn-modal-3btn-footer {

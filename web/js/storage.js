@@ -40,6 +40,16 @@
     } catch (_) { return 'en'; }
   }
 
+  // Default side margin of the note page: 20px on phones, 60px on desktop
+  function defaultMarginX() {
+    try {
+      const ua = String((global.navigator && global.navigator.userAgent) || '');
+      if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return 20;
+      if (global.matchMedia && global.matchMedia('(pointer: coarse)').matches && (global.innerWidth || 1000) < 820) return 20;
+    } catch (_) {}
+    return 60;
+  }
+
   function defaultState() {
     const now = new Date().toISOString();
     const welcomeId = uid();
@@ -88,6 +98,7 @@
         syncIntervalMin: 1,
         androidBgSyncHours: 1,
         syncErrorPopupSec: 5,
+        scrollMemoryMin: 5, // a note opened again within this many minutes returns to where it was scrolled
         email: { provider: 'gmail', customUrl: '', mode: 'text', format: 'txt', defaultTo: '' },
         widget: { theme: 'app', opacity: 0.85, fontSize: 15, showTitle: true }, // 'app' follows the app theme
         globalStyle: {
@@ -95,9 +106,9 @@
           fontFamily: "'Aptos', 'Inter', 'Segoe UI', sans-serif",
           fontColor: 'auto',
           fontSize: 15,
-          lineHeight: 1.7,
-          maxWidth: 1120,
-          marginX: 15,
+          lineHeight: 1.5,
+          maxWidth: 2000,
+          marginX: defaultMarginX(),
           cardGap: 5,
           acrylicBlur: 30,
           acrylicOpacity: 0.75,
@@ -125,7 +136,7 @@
           title: DEFAULT_WELCOME_TITLE,
           content: DEFAULT_WELCOME_CONTENT,
           isDefaultWelcome: true,
-          groupId: PERSONAL_GROUP_ID,
+          groupId: ROOT_GROUP_ID,
           folder: 'Personal',
           order: 0,
           bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null,
@@ -149,6 +160,7 @@
   }
 
   let state = defaultState();
+  const undoStack = [];
   const navHistory = [];
   let navIndex = -1;
   let saveTimer = null;
@@ -206,6 +218,16 @@
       swap(w, 'opacity', 0.96, 0.85);
       swap(w, 'fontSize', 14, 15);
       s.defaultsV358 = true;
+    }
+    // 3.7.41: wider editor, platform-specific side margin, 1.5 line spacing (only where the old default was kept)
+    if (!merged.settings.defaultsV3741) {
+      const gs = merged.settings.globalStyle;
+      const swap = (key, oldV, newV) => { if (gs[key] === oldV || gs[key] == null) gs[key] = newV; };
+      swap('marginX', 15, defaultMarginX());
+      swap('maxWidth', 1120, 2000);
+      swap('lineHeight', 1.7, 1.5);
+      swap('fontSize', 15, 15);
+      merged.settings.defaultsV3741 = true;
     }
     if (merged.settings.theme === 'pixels') merged.settings.theme = 'system';
     merged.google = Object.assign({}, base.google, loaded.google || {});
@@ -467,7 +489,7 @@
       state.notes = state.notes.filter((n) => !n.isSessionEphemeral);
     }
     if (state.mode !== 'sync' && getActiveNotes().length === 0) {
-      createNote({ title: '', content: '', groupId: PERSONAL_GROUP_ID, select: true });
+      createNote({ title: '', content: '', groupId: ROOT_GROUP_ID, select: true });
     }
     const active = getActiveNote();
     if (active) { navHistory.length = 0; navHistory.push(active.id); navIndex = 0; }
@@ -1073,6 +1095,13 @@
     fileNoteReleased(note);
     note.deleted = true;
     note.updatedAt = new Date().toISOString();
+    // Ctrl+Z outside the editor brings back what the user just deleted (several notes deleted together undo together)
+    if (!(opts && (opts.ignoreProtect || opts.noUndo))) {
+      const nowMs = Date.now(), last = undoStack[undoStack.length - 1];
+      if (last && last.type === 'trash' && nowMs - last.at < 400) { last.ids.push(id); last.at = nowMs; }
+      else undoStack.push({ type: 'trash', ids: [id], at: nowMs });
+      if (undoStack.length > 50) undoStack.shift();
+    }
     if (state.activeNoteId === id) {
       const next = getActiveNotes()[0];
       state.activeNoteId = next ? next.id : createNote({ title: '', content: '' }).id;
@@ -1082,6 +1111,18 @@
     return true;
   }
 
+  // Undo the latest delete: returns the restored note ids ([] when there is nothing to undo)
+  function undoLastAction() {
+    while (undoStack.length) {
+      const op = undoStack.pop();
+      if (op.type !== 'trash') continue;
+      const ids = op.ids.filter((x) => { const n = getNoteById(x); return n && n.deleted; });
+      if (!ids.length) continue;
+      ids.forEach((x) => restoreNote(x));
+      return ids;
+    }
+    return [];
+  }
   function restoreNote(id) {
     const n = getNoteById(id);
     if (n) {
@@ -1219,7 +1260,7 @@
       wordWrap,
       lineHeight: g.lineHeight,
       maxWidth: g.maxWidth,
-      marginX: g.marginX != null ? g.marginX : 15,
+      marginX: g.marginX != null ? g.marginX : defaultMarginX(),
       cardGap: g.cardGap != null ? g.cardGap : 5,
       acrylicBlur: g.acrylicBlur,
       acrylicOpacity: g.acrylicOpacity,
@@ -1417,7 +1458,7 @@
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
     createNote, updateNote, duplicateNote, VERSION_MAX, addNoteVersion, commitNoteSessions, mergeNoteVersions, getNoteVersions, restoreNoteVersion, snapshotOfNote, cleanVersions,
 moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
-    toggleArchiveNote, moveNoteToTrash, restoreNote, deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
+    toggleArchiveNote, moveNoteToTrash, restoreNote, undoLastAction,deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, calendarOccurrences,

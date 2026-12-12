@@ -14,8 +14,8 @@
     { id: 'todo', trigger: '/todo', aliases: ['/yapilacak', '/yapılacak', '/gorev', '/görev', '/liste'], labelKey: 'slashTodo', insert: () => {
       const tr = global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr';
       const a = tr ? 'Görev 1' : 'Task 1';
-      return `/todo ([ ] "${a}")\n\n\n`;
-    }, cursorOffset: 0 },
+      return `/todo ([ ] "${a}")\n\n`;
+    }, cursorOffset: 0, block: true },
     { id: 'h1', trigger: '/h1', aliases: ['/baslik1', '/başlık1'], labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
     { id: 'h2', trigger: '/h2', aliases: ['/baslik2', '/başlık2'], labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },
     { id: 'quote', trigger: '/quote', aliases: ['/alinti', '/alıntı'], labelKey: 'slashQuote', insert: '> ', cursorOffset: 0 },
@@ -32,8 +32,8 @@
       const now = new Date();
       const end = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate());
       const lbl = (global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr') ? 'İş' : 'Task';
-      return `/timeline ("${lbl}" "${fmt(now)}" "${fmt(end)}")\n\n\n`;
-    }, cursorOffset: 0 },
+      return `/timeline ("${lbl}" "${fmt(now)}" "${fmt(end)}")\n\n`;
+    }, cursorOffset: 0, block: true },
     // Live chips: "/calc 12*(3+4)" shows "= 42"; "/weather Place @lat,lon" shows the current weather
     { id: 'calc', trigger: '/calc', aliases: ['/hesap'], labelKey: 'slashCalc', insert: '/calc ', cursorOffset: 0 },
     { id: 'weather', trigger: '/weather', aliases: ['/hava'], labelKey: 'slashWeather', action: 'weather' },
@@ -1285,6 +1285,32 @@
     });
   }
 
+  const LINE_START_CMDS = new Set(['todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
+  // True when the rich-editor line holding (node, offset) has visible text before that point
+  function richHasTextBefore(rich, node, offset) {
+    if (String(node.nodeValue || '').slice(0, offset).replace(/[\s ​]/g, '')) return true;
+    const BLOCK = /^(DIV|P|H1|H2|H3|BLOCKQUOTE|LI|PRE)$/;
+    let cur = node;
+    while (cur && cur !== rich) {
+      let prev = cur.previousSibling;
+      while (prev) {
+        if (prev.nodeName === 'BR' || (prev.nodeType === 1 && BLOCK.test(prev.nodeName))) return false;
+        if (String(prev.textContent || '').replace(/[\s ​]/g, '')) {
+          // A <br> inside an inline sibling ends the line before our node
+          if (prev.nodeType === 1 && prev.querySelector && prev.querySelector('br')) {
+            const parts = prev.innerHTML.split(/<br\s*\/?>/i);
+            const tmp = document.createElement('div'); tmp.innerHTML = parts[parts.length - 1];
+            return !!tmp.textContent.replace(/[\s ​]/g, '');
+          }
+          return true;
+        }
+        prev = prev.previousSibling;
+      }
+      cur = cur.parentNode;
+      if (cur && cur.nodeType === 1 && BLOCK.test(cur.nodeName)) return false;
+    }
+    return false;
+  }
   // Formatted note: replace the "/query" in its text node, then run the command
   function applySlashCommandRich(cmd) {
     const rich = global.BN_RICH && global.BN_RICH.element;
@@ -1297,11 +1323,13 @@
     r.setStart(s.node, Math.min(s.start, s.node.nodeValue.length));
     r.setEnd(s.node, Math.min(s.end, s.node.nodeValue.length));
     sel.removeAllRanges(); sel.addRange(r);
-    const insertion = cmd.action ? '' : (typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert);
+    let insertion = cmd.action ? '' : (typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert);
+    if (insertion && LINE_START_CMDS.has(cmd.id) && richHasTextBefore(rich, s.node, s.start)) insertion = '\n' + insertion;
     if (insertion) document.execCommand('insertText', false, insertion);
     else document.execCommand('delete');
     rich.dispatchEvent(new Event('input', { bubbles: true }));
-    const caretRect = (sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect()) || rich.getBoundingClientRect();
+    if (cmd.block && insertion) notifyCardInserted(insertion);
+    const caretRect =(sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect()) || rich.getBoundingClientRect();
     if (cmd.action === 'emoji' && typeof onOpenEmoji === 'function') {
       let saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
       onOpenEmoji({ left: caretRect.left, top: caretRect.top, bottom: caretRect.bottom }, (txt) => {
@@ -1406,14 +1434,25 @@
       if (typeof onCreateGrid === 'function') onCreateGrid();
       return;
     }
-    const insertion = typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert;
-    const before = textarea.value.slice(0, start);
+    let insertion = typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert;
+    let before = textarea.value.slice(0, start);
+    // Line commands only work at the start of a line: written after text, they go to a new line
+    if (LINE_START_CMDS.has(cmd.id) && /[^\n]$/.test(before)) {
+      before = before.replace(/[ \t ]+$/, '');
+      if (/[^\n]$/.test(before)) insertion = '\n' + insertion;
+    }
     textarea.value = before + insertion + textarea.value.slice(pos);
     const nextPos = before.length + insertion.length + (cmd.cursorOffset || 0);
     closeSlashMenu();
     textarea.focus();
     textarea.setSelectionRange(nextPos, nextPos);
     handleInput();
+    if (cmd.block) notifyCardInserted(insertion);
+  }
+  function notifyCardInserted(insertion) {
+    const first = String(insertion || '').replace(/^\n+/, '').split('\n')[0];
+    if (!first) return;
+    setTimeout(() => { try { document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: first } })); } catch (_) {} }, 220);
   }
 
   function closeSlashMenu() { slashOpen = false; slashMenu.classList.remove('visible'); if (slashHost === 'rich') { slashHost = 'ta'; slashRich = null; } }

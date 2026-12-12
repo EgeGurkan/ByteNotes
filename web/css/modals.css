@@ -871,3 +871,25 @@ body.is-android .sync-popup {
 @media (hover: none), (pointer: coarse) { .settings-version-btn:hover { background: transparent; } }
 @keyframes bnVerSpin { to { transform: rotate(360deg); } }
 @media (max-width: 720px) { .settings-version { margin-top: 0; margin-left: auto; padding: 0 4px; } }
+/* 3.7.41: every popup follows the app theme and fits comfortably on phones */
+.modal-dialog input.bn-input, .modal-dialog select.bn-select, .modal-dialog textarea {
+  background: color-mix(in srgb, var(--modal-text) 6%, transparent);
+  color: var(--modal-text);
+  border-color: var(--modal-border);
+}
+@media (max-width: 680px), (pointer: coarse) and (max-width: 900px) {
+  .modal-backdrop { padding: calc(8px + var(--safe-top, 0px)) 8px calc(8px + var(--safe-bottom, 0px)) 8px; }
+  .modal-dialog, .modal-dialog.compact, .modal-dialog.wide {
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px - var(--safe-top, 0px) - var(--safe-bottom, 0px));
+    border-radius: 14px;
+  }
+  .modal-header { padding: 12px 14px; }
+  .modal-body { padding: 14px; gap: 12px; }
+  .modal-footer { padding: 10px 14px; flex-wrap: wrap; }
+  .modal-footer .bn-btn { min-height: 40px; }
+  .bn-tl-edit-list { max-height: none; }
+  .bn-tl-edit-dates { grid-template-columns: 1fr; }
+  .bn-modal-3btn-footer { grid-template-columns: 1fr 1fr; }
+  .bn-modal-3btn-footer .bn-btn-add { grid-column: 1 / -1; }
+}

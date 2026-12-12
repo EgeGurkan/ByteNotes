@@ -32,7 +32,7 @@
   const isColorBg = (bg) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isColorBg && global.BN_BACKGROUNDS.isColorBg(bg));
   const parseColorBg = (bg, fb) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.parseColorBg) ? global.BN_BACKGROUNDS.parseColorBg(bg, fb) : (fb || '#1e293b');
   const isLightHexColor = (hex) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isLightHexColor && global.BN_BACKGROUNDS.isLightHexColor(hex));
-  const OFFICE_EXTS = ['.docx', '.doc', '.xlsx', '.xls', '.csv', '.tsv'];
+  const OFFICE_EXTS = ['.docx', '.doc', '.odt', '.xlsx', '.xls', '.csv', '.tsv'];
   const EMAIL_PROVIDERS = [
     { id: 'gmail', labelKey: 'emailProviderGmail', url: 'https://mail.google.com/mail/?view=cm&fs=1&to={to}&su={subject}&body={body}' },
     { id: 'outlook', labelKey: 'emailProviderOutlook', url: 'https://outlook.live.com/mail/0/deeplink/compose?to={to}&subject={subject}&body={body}' },
@@ -44,7 +44,7 @@
     { id: 'custom', labelKey: 'emailProviderCustom', url: '' }
   ];
   // Row 1: text formats, Row 2: scripts (rendered as a 4-column grid)
-  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.xml', '.md', '.bat', '.cmd', '.ps1', '.reg'];
+  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.xml', '.md', '.bat', '.cmd', '.ps1', '.reg', '.ini', '.inf', '.log', '.rtf', '.csv', '.css', '.ics', '.htm', '.html', '.js', '.mjs', '.php', '.odt'];
   const WEB_COOKIE_DISMISSED_KEY = 'bytenotes_web_cookie_dismissed';
 
   let searchQuery = '', editSyncTimer = null, localFileSaveTimer = null, periodicSyncTimer = null, popupTimer = null;
@@ -904,6 +904,7 @@
             const ext = getFileExtLower(n.localFilePath);
             if (ext === '.xlsx') n.grid = await global.BN_OFFICE.parseXlsxBuffer(bytes.buffer);
             else if (ext === '.docx') { const d = await global.BN_OFFICE.parseDocxBuffer(bytes.buffer, n.title); n.content = d.content || ''; }
+            else if (ext === '.odt') { const d = await global.BN_OFFICE.parseOdtBuffer(bytes.buffer, n.title); n.content = d.content || ''; }
           } else if (typeof res.content === 'string') {
             n.content = res.content;
           }
@@ -932,6 +933,7 @@
         const ext = getFileExtLower(note.localFilePath);
         if (ext === '.xlsx') note.grid = await global.BN_OFFICE.parseXlsxBuffer(bytes.buffer);
         else if (ext === '.docx') { const d = await global.BN_OFFICE.parseDocxBuffer(bytes.buffer, note.title); note.content = d.content || ''; }
+        else if (ext === '.odt') { const d = await global.BN_OFFICE.parseOdtBuffer(bytes.buffer, note.title); note.content = d.content || ''; }
       } else if (typeof res.content === 'string' && res.content !== note.content) {
         note.content = res.content;
       }
@@ -1121,6 +1123,21 @@
       scheduleEditSync();
     }
   }
+  // Ctrl+Z while no text field is being typed in: undo the latest note delete (restores it from the trash)
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key || '').toLowerCase() !== 'z') return;
+    const tgt = document.activeElement;
+    if (tgt && tgt !== document.body && isEditableTarget(tgt)) return;
+    if (Array.from(document.querySelectorAll('.open')).some((m) => m.querySelector(':scope > .modal-dialog'))) return;
+    const ids = global.BN_STORAGE.undoLastAction ? global.BN_STORAGE.undoLastAction() : [];
+    if (!ids.length) return;
+    e.preventDefault(); e.stopPropagation();
+    const first = global.BN_STORAGE.getNoteById(ids[0]);
+    if (first) global.BN_STORAGE.selectNote(first.id, false);
+    renderSidebar(); loadActiveNoteIntoEditor(true);
+    showMiniPopup(t('appName'), t('noteRestoredUndo', { n: ids.length }), 'info');
+    scheduleEditSync();
+  }, true);
   // Notes in the order the sidebar shows them (groups, pinned first, drag order, search filter)
   function sidebarNoteSequence() {
     const list = $('sidebarNotesList'); if (!list) return [];
@@ -1223,7 +1240,7 @@
     '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.cs', '.java', '.kt', '.go', '.rs', '.c',
     '.cpp', '.h', '.hpp', '.php', '.rb', '.swift', '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
     '.reg', '.ini', '.cfg', '.conf', '.yaml', '.yml', '.toml', '.log', '.sql', '.env', '.gitignore',
-    '.editorconfig', '.properties', '.gradle', '.cmake', '.tex', '.srt', '.vtt', '.svg', '.rtf', '.nfo', '.cue'
+    '.editorconfig', '.properties', '.gradle', '.cmake', '.tex', '.srt', '.vtt', '.svg', '.rtf', '.nfo', '.cue', '.inf', '.ics', '.csv'
   ]);
   const BINARY_UNSUPPORTED_EXTS = new Set([
     '.exe', '.dll', '.msi', '.com', '.sys', '.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz',
@@ -1231,7 +1248,7 @@
     '.webm', '.wmv', '.flv', '.iso', '.img', '.bin', '.dat', '.db', '.sqlite', '.sqlite3', '.psd',
     '.ai', '.fig', '.sketch', '.ttf', '.otf', '.woff', '.woff2', '.apk', '.ipa', '.jar', '.class',
     '.pyc', '.o', '.obj', '.lib', '.so', '.dylib', '.ico', '.bmp', '.jpg', '.jpeg', '.png', '.jxl',
-    '.heic', '.heif', '.webp', '.gif', '.tif', '.tiff', '.avif', '.pptx', '.ppt', '.odt', '.ods', '.odp', '.epub'
+    '.heic', '.heif', '.webp', '.gif', '.tif', '.tiff', '.avif', '.pptx', '.ppt', '.ods', '.odp', '.epub'
   ]);
 
   async function isSupportedNoteFile(file) {
@@ -1383,7 +1400,7 @@
       if (text.trim()) createNoteFromText(text);
       else {
         global.BN_STORAGE.selectCompareJob(null);
-        global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+        global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.ROOT_GROUP_ID, select: true });
         renderSidebar(); renderActiveWorkspace(false);
         handlePhotosAdded(imgs);
       }
@@ -1416,8 +1433,8 @@
     }
     const fontWithEmoji = /emoji/i.test(eff.fontFamily || '') ? eff.fontFamily : `${eff.fontFamily || 'sans-serif'}${EMOJI_FONT_TAIL}`;
     root.style.setProperty('--canvas-font', fontWithEmoji); root.style.setProperty('--canvas-font-size', (eff.fontSize || 15) + 'px');
-    root.style.setProperty('--canvas-line-height', String(eff.lineHeight || 1.7)); root.style.setProperty('--canvas-max-width', (eff.maxWidth || 1120) + 'px');
-    root.style.setProperty('--canvas-margin-x', (eff.marginX != null ? eff.marginX : 15) + 'px');
+    root.style.setProperty('--canvas-line-height', String(eff.lineHeight || 1.5)); root.style.setProperty('--canvas-max-width', (eff.maxWidth || 2000) + 'px');
+    root.style.setProperty('--canvas-margin-x', (eff.marginX != null ? eff.marginX : 60) + 'px');
     root.style.setProperty('--card-gap', Math.max(0, Math.min(24, Number(eff.cardGap != null ? eff.cardGap : 5))) + 'px');
     root.style.setProperty('--acrylic-blur', (eff.acrylicBlur != null ? eff.acrylicBlur : 30) + 'px'); root.style.setProperty('--acrylic-opacity', String(eff.acrylicOpacity != null ? eff.acrylicOpacity : 0.75));
     document.body.classList.toggle('show-line-numbers', !!eff.showLineNumbers);
@@ -1720,6 +1737,8 @@
       let out = '';
       children.forEach((grp) => {
         if (grp.id === global.BN_STORAGE.ROOT_GROUP_ID) return; // its notes sit right under "Notes"
+        // The unnamed default group stays hidden until it has notes, sub-groups, a name or an icon
+        if (grp.id === global.BN_STORAGE.PERSONAL_GROUP_ID && !grp.name && !grp.icon && !state.groups.some((x) => x.parentId === grp.id) && !activeNotes.some((n) => n.groupId === grp.id)) return;
         const grpNotes = activeNotes
           .filter((n) => n.groupId === grp.id && (!searchQuery.trim() || resultByNoteId.has(n.id)))
           .sort(global.BN_STORAGE.compareNotesForList);
@@ -2544,6 +2563,10 @@
         const res = await global.BN_OFFICE.parseDocxBuffer(arrayBuffer, filename);
         parsedTitle = localPath ? filename : (res.title || baseTitle);
         content = res.content || '';
+      } else if (ext === '.odt') {
+        const res = await global.BN_OFFICE.parseOdtBuffer(arrayBuffer, filename);
+        parsedTitle = localPath ? filename : (res.title || baseTitle);
+        content = res.content || '';
       } else if (ext === '.doc') {
         const res = global.BN_OFFICE.parseLegacyDocBuffer(arrayBuffer, filename);
         parsedTitle = localPath ? filename : (res.title || baseTitle);
@@ -2607,6 +2630,9 @@
         return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
       } else if (ext === '.docx' && global.BN_OFFICE) {
         const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildDocxBytes(note.title, note.content, note.grid));
+        return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
+      } else if (ext === '.odt' && global.BN_OFFICE) {
+        const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildOdtBytes(note.title, note.content));
         return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
       } else if ((ext === '.csv' || ext === '.tsv') && note.grid && global.BN_OFFICE) {
         return global.BN_BRIDGE.saveLocalFile(note.localFilePath, global.BN_OFFICE.buildCsvText(note.grid)).catch(() => {});
@@ -3624,10 +3650,9 @@
           cleanup();
           if (!wasDrag) {
             openTimelineEditModal(lineIdx);
-          } else if (dst !== lineIdx) {
-            global.BN_EDITOR.moveLineText(lineIdx, dst);
           } else {
             host.style.top = Math.round(startTop) + 'px';
+            moveInlineCard(lineIdx, dst, card, lh);
           }
         };
         const onCancel = () => {
@@ -3655,6 +3680,31 @@
   }
   // Keep exactly enough EMPTY lines under an inline card so it never covers text below.
   // Grows by inserting empty lines; shrinks only by removing empty lines. Lines with content are never touched.
+  function cardLinesNeeded(lineIdx, cardH, lineHeightPx) {
+    const ed = global.BN_EDITOR;
+    let lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    let provided = lh;
+    const coords = ed && ed.getLineCoords ? ed.getLineCoords() : null;
+    if (coords && coords[lineIdx]) {
+      const c = coords[lineIdx];
+      // Blank lines below are as tall as the measured editor lines (the caret metrics can be smaller)
+      const below = coords[lineIdx + 1];
+      if (below && below.lh > 10) lh = below.lh;
+      else if (c.lh > 10) lh = c.lh;
+      provided = (coords[lineIdx + 1] ? coords[lineIdx + 1].y : c.y + c.lh) - c.y;
+      // A line is never shorter than one line height (guards against a half-redrawn formatted editor)
+      provided = Math.max(provided || 0, c.lh || lh, lh);
+    }
+    // Lines the card covers beyond its own line (a few px of overlap is tolerated)
+    return Math.max(0, Math.ceil((cardH - provided - 3) / lh));
+  }
+  function countBlanksAfter(lines, lineIdx) {
+    let blanks = 0;
+    while (lineIdx + 1 + blanks < lines.length && lines[lineIdx + 1 + blanks] === '') blanks++;
+    return blanks;
+  }
+  // Keep exactly enough EMPTY lines under an inline card so it never covers text below.
+  // Grows by inserting empty lines; shrinks only by removing empty lines. Lines with content are never touched.
   function fitCardBlankLines(lineIdx, cardH, lineHeightPx) {
     try {
       const ed = global.BN_EDITOR;
@@ -3662,26 +3712,60 @@
       if (!ed || !ed.spliceBlankLines || !ta || ta.readOnly) return;
       const lines = String(ta.value || '').replace(/\r/g, '').split('\n');
       if (lineIdx < 0 || lineIdx >= lines.length) return;
-      const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
-      let provided = lh;
-      const coords = ed.getLineCoords ? ed.getLineCoords() : null;
-      if (coords && coords[lineIdx]) {
-        const c = coords[lineIdx];
-        provided = (coords[lineIdx + 1] ? coords[lineIdx + 1].y : c.y + c.lh) - c.y;
-        if (!(provided > 0)) provided = c.lh || lh;
-      }
-      const needed = Math.max(0, Math.ceil((cardH + 4 - provided) / lh - 0.05));
-      let blanks = 0;
-      while (lineIdx + 1 + blanks < lines.length && lines[lineIdx + 1 + blanks] === '') blanks++;
+      const needed = cardLinesNeeded(lineIdx, cardH, lineHeightPx);
+      const blanks = countBlanksAfter(lines, lineIdx);
       const isLast = lineIdx + 1 + blanks >= lines.length;
       if (needed > blanks) {
         if (isLast) return; // nothing below the card: no text to protect
         ed.spliceBlankLines(lineIdx + 1 + blanks, 0, needed - blanks);
-      } else if (needed < blanks && !isLast) {
-        ed.spliceBlankLines(lineIdx + 1 + needed, blanks - needed, 0);
+      } else if (needed < blanks) {
+        // At the end of the note keep one empty line for the caret under the card
+        const keep = isLast ? needed + 1 : needed;
+        if (keep < blanks) ed.spliceBlankLines(lineIdx + 1 + keep, blanks - keep, 0);
       }
     } catch (_) {}
   }
+  // Move a card line so it lands right before line `beforeIdx` (indices of the current note).
+  // The empty lines the card reserved at its old place go away, then the new place gets exactly what it needs.
+  function moveInlineCard(fromIdx, beforeIdx, cardEl, lineHeightPx) {
+    const ed = global.BN_EDITOR;
+    const ta = $('noteContentInput');
+    if (!ed || !ta || ta.readOnly || !ed.moveLineText) return;
+    const cardH = cardEl ? (cardEl.offsetHeight || 0) : 0;
+    let lines = String(ta.value || '').replace(/\r/g, '').split('\n');
+    if (fromIdx < 0 || fromIdx >= lines.length) return;
+    let dst = Math.max(0, Math.min(lines.length, beforeIdx | 0));
+    const owned = Math.min(cardLinesNeeded(fromIdx, cardH, lineHeightPx), countBlanksAfter(lines, fromIdx));
+    // Dropping onto its own line or the empty lines it reserves: nothing moves
+    if (dst >= fromIdx && dst <= fromIdx + 1 + owned) { fitCardBlankLines(fromIdx, cardH, lineHeightPx); return; }
+    if (owned > 0 && ed.spliceBlankLines) {
+      if (ed.spliceBlankLines(fromIdx + 1, owned, 0) && dst > fromIdx) dst -= owned;
+    }
+    // moveLineText puts the line AT index `to` after removing it, so shift when moving down
+    const to = dst > fromIdx ? dst - 1 : dst;
+    let finalIdx = fromIdx;
+    if (to !== fromIdx && ed.moveLineText(fromIdx, to)) finalIdx = to;
+    lines = String(ta.value || '').replace(/\r/g, '').split('\n');
+    finalIdx = Math.max(0, Math.min(lines.length - 1, finalIdx));
+    setTimeout(() => requestAnimationFrame(() => fitCardBlankLines(finalIdx, cardH, lineHeightPx)), 180);
+  }
+  // A card just added with "/" gets the empty lines its height needs so it never covers text below
+  document.addEventListener('bn-card-inserted', (ev) => {
+    try {
+      const ta = $('noteContentInput');
+      const want = ev && ev.detail && ev.detail.line;
+      if (!ta || !want) return;
+      const lines = String(ta.value || '').replace(/\r/g, '').split('\n');
+      const caretLine = String(ta.value || '').slice(0, ta.selectionStart || 0).split('\n').length - 1;
+      let idx = -1, best = Infinity;
+      lines.forEach((l, i) => { if (l === want && Math.abs(i - caretLine) < best) { best = Math.abs(i - caretLine); idx = i; } });
+      if (idx < 0) return;
+      const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"]`);
+      if (!card || !card.offsetHeight) return;
+      const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
+      fitCardBlankLines(idx, card.offsetHeight, lh);
+    } catch (_) {}
+  });
 
   // ---- /todo interactive checklist cards ----
   const TODO_LINE_RE = /^[ \t\u00A0]*(\/(?:todo|yapilacak|yapılacak|liste))[ \t\u00A0]+(.+)$/i;
@@ -3972,8 +4056,7 @@
           const wasDrag = dragging, dst = targetLine;
           cleanup();
           if (!wasDrag) openTodoEditModal(lineIdx);
-          else if (dst !== lineIdx) global.BN_EDITOR.moveLineText(lineIdx, dst);
-          else host.style.top = Math.round(startTop) + 'px';
+          else { host.style.top = Math.round(startTop) + 'px'; moveInlineCard(lineIdx, dst, card, lh); }
         };
         const onCancel = () => { cleanup(); host.style.top = Math.round(startTop) + 'px'; };
         window.addEventListener('pointermove', onMove, true);
@@ -4187,9 +4270,22 @@
     });
   }
 
+  // Scroll position of recently left notes (kept in memory only), restored when coming back in time
+  const noteScrollMemory = new Map();
   function loadActiveNoteIntoEditor(animate) {
     const note = global.BN_STORAGE.getActiveNote(), scroll = $('editorScroll');
+    const prevNoteId = editorNoteId;
+    const switching = !!(note && prevNoteId !== note.id);
+    if (prevNoteId && prevNoteId !== (note && note.id) && scroll) noteScrollMemory.set(prevNoteId, { top: scroll.scrollTop, at: Date.now() });
     editorNoteId = note ? note.id : null;
+    const restoreScroll = () => {
+      if (!switching || !scroll) return;
+      const mem = noteScrollMemory.get(note.id);
+      const mins = Number(global.BN_STORAGE.getState().settings.scrollMemoryMin) || 5;
+      if (!mem || Date.now() - mem.at > mins * 60000) return;
+      const go = () => { scroll.scrollTop = mem.top; };
+      requestAnimationFrame(() => { go(); requestAnimationFrame(go); setTimeout(go, 120); });
+    };
     const apply = () => {
       markWeatherStale();
       if (lockShownNoteId && (!note || note.id !== lockShownNoteId)) { relockNote(lockShownNoteId); lockShownNoteId = null; }
@@ -4210,6 +4306,7 @@
       }
       applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); if (locked && plain) renderLockCountdownPill(note.id); renderAttachmentsBar(); renderRemindersBar(); renderNoteTimelines(); renderNoteGrid();
       applyNoteProtectionUi(note);
+      restoreScroll();
     };
     if (animate && !document.body.classList.contains('anim-off')) {
       scroll.classList.add('note-switching');
@@ -6951,7 +7048,7 @@
           });
         }
         if (global.BN_STORAGE.getActiveNotes().length === 0) {
-          global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+          global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.ROOT_GROUP_ID, select: true });
         }
         const nextActive = global.BN_STORAGE.getActiveNote();
         renderSidebar();
@@ -6994,7 +7091,7 @@
         if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
       }
       if (state.mode === 'sync' && global.BN_STORAGE.getActiveNotes().length === 0) {
-        global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.PERSONAL_GROUP_ID, select: true });
+        global.BN_STORAGE.createNote({ title: '', content: '', groupId: global.BN_STORAGE.ROOT_GROUP_ID, select: true });
         renderSidebar();
         loadActiveNoteIntoEditor(false);
       }
@@ -7254,7 +7351,7 @@
     const curBgIsColor = isColorBg(curBg);
     const curBgHex = curBgIsColor ? parseColorBg(curBg) : (isColorBg(g.bgStyle) ? parseColorBg(g.bgStyle) : '#1e293b');
     const curColor = isNote ? (note.fontColor || g.fontColor) : g.fontColor, curSize = isNote ? (note.fontSize || g.fontSize) : g.fontSize;
-    const curMargin = g.marginX != null ? g.marginX : 15;
+    const curMargin = g.marginX != null ? g.marginX : 60;
     const curCardGap = g.cardGap != null ? g.cardGap : 5;
     const curCustomOp = g.customBgOpacity != null ? g.customBgOpacity : 0.5;
     const curSeason = g.seasonalMode || 'auto';
@@ -7290,7 +7387,7 @@
       }).join('')}</div><input id="settingsBgColorPicker" type="color" value="${curBgHex}" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" /></div>
       ${customBgCardHtml}
       <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
-      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="8" max="120" step="1" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="1600" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.01" value="${g.acrylicOpacity}" /></div></div>
+      <div class="setting-card"><div class="setting-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="0" max="600" step="1" value="${curMargin}" /></div><div class="setting-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="2500" step="20" value="${g.maxWidth}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.01" value="${g.acrylicOpacity}" /></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${(isNote ? ((typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers) : !!state.settings.showLineNumbers) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${(isNote ? ((typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false)) : (state.settings.wordWrap === true)) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
@@ -7615,7 +7712,7 @@
         ${profileBlock}
       </div>
       ${!connected ? `<div class="setting-card"><div><div class="setting-label">${t('accountLocalProfileTitle')}</div><div class="setting-desc">${t('accountLocalProfileDesc')}</div></div><div class="setting-row"><input id="localProfName" class="bn-input" style="flex:1;" placeholder="${t('accountLocalNamePh')}" value="${global.BN_SEARCH.escapeHtml(lp.name || '')}" /><input id="localProfEmail" class="bn-input" style="flex:1;" placeholder="${t('accountLocalEmailPh')}" value="${global.BN_SEARCH.escapeHtml(lp.email || '')}" /><button type="button" class="bn-btn sm" id="btnSaveLocalProf">${t('accountLocalSaveBtn')}</button></div></div>` : ''}
-      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div>${global.BN_BRIDGE && global.BN_BRIDGE.isAndroid ? (() => { const curH = (s.androidBgSyncHours === undefined || s.androidBgSyncHours === null) ? 1 : Number(s.androidBgSyncHours); const opts = [0, 1, 3, 6, 9, 12, 24].map((h) => `<option value="${h}" ${curH === h ? 'selected' : ''}>${h === 0 ? t('androidBgSyncOff') : t('androidBgSyncHours', { n: h })}</option>`).join(''); return `<div class="setting-row"><div><div class="setting-label">${t('androidBgSyncLabel')}</div><div class="setting-desc">${t('androidBgSyncDesc')}</div></div><select id="selAndroidBgSyncHours" class="bn-select" style="width:auto;min-width:130px;">${opts}</select></div>`; })() : ''}<div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>
+      <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('syncAfterEditLabel')}</div><div class="setting-desc">${t('syncAfterEditDesc')}</div></div><label class="toggle"><input id="chkSyncAfterEdit" type="checkbox" ${s.syncAfterEdit ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div class="setting-label">${t('debounceLabel')}</div><input id="numDebounce" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncDebounceSec}" /></div><div class="setting-row"><div><div class="setting-label">${t('periodicSyncLabel')}</div><div class="setting-desc">${t('periodicSyncDesc')}</div></div><input id="numInterval" class="bn-input mono" type="number" min="0" max="60" style="width:82px;" value="${s.syncIntervalMin}" /></div>${global.BN_BRIDGE && global.BN_BRIDGE.isAndroid ? (() => { const curH = (s.androidBgSyncHours === undefined || s.androidBgSyncHours === null) ? 1 : Number(s.androidBgSyncHours); const opts = [0, 1, 3, 6, 9, 12, 24].map((h) => `<option value="${h}" ${curH === h ? 'selected' : ''}>${h === 0 ? t('androidBgSyncOff') : t('androidBgSyncHours', { n: h })}</option>`).join(''); return `<div class="setting-row"><div><div class="setting-label">${t('androidBgSyncLabel')}</div><div class="setting-desc">${t('androidBgSyncDesc')}</div></div><select id="selAndroidBgSyncHours" class="bn-select" style="width:auto;min-width:130px;">${opts}</select></div>`; })() : ''}${(() => { const cur = Number(s.scrollMemoryMin) || 5; const opts = [1, 5, 10, 15].map((m) => `<option value="${m}" ${cur === m ? 'selected' : ''}>${t('scrollMemoryMin', { n: m })}</option>`).join(''); return `<div class="setting-row"><div><div class="setting-label">${t('scrollMemoryLabel')}</div><div class="setting-desc">${t('scrollMemoryDesc')}</div></div><select id="selScrollMemoryMin" class="bn-select" style="width:auto;min-width:130px;">${opts}</select></div>`; })()}<div class="setting-row"><div><div class="setting-label">${t('popupDurationLabel')}</div><div class="setting-desc">${t('popupDurationDesc')}</div></div><input id="numPopupSec" class="bn-input mono" type="number" min="1" max="30" style="width:82px;" value="${s.syncErrorPopupSec}" /></div><div class="setting-row" style="justify-content:flex-end;"><button type="button" class="bn-btn primary sm" id="btnManualSyncNow">${t('tooltipSync')}</button></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">🔗 ${t('joinTitle')}</div><div class="setting-desc">${t('joinSettingsDesc')}</div></div><button type="button" class="bn-btn sm" id="btnJoinSharedSettings">${t('joinShortBtn')}</button></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">🧩 ${t('pluginsTitle')}</div><div class="setting-desc">${t('pluginsSettingsDesc')}</div></div><button type="button" class="bn-btn sm" id="btnOpenPluginsFromSettings">${t('pluginsOpenBtn')}</button></div></div>`;
 
@@ -7649,6 +7746,7 @@
     $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); global.BN_STORAGE.persist(); restartPeriodicSync(); });
     if ($('selAndroidBgSyncHours')) $('selAndroidBgSyncHours').addEventListener('change', (e) => { const v = Number(e.target.value); s.androidBgSyncHours = [0, 1, 3, 6, 9, 12, 24].includes(v) ? v : 1; global.BN_STORAGE.persist(true); syncAndroidBackgroundConfig(); });
+    if ($('selScrollMemoryMin')) $('selScrollMemoryMin').addEventListener('change', (e) => { s.scrollMemoryMin = Number(e.target.value) || 5; global.BN_STORAGE.persist(); });
     $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
     $('btnManualSyncNow').addEventListener('click', () => runFullSync(true));
     $('btnOpenPluginsFromSettings').addEventListener('click', () => { closeModal('settingsModal'); openPluginsModal(); });

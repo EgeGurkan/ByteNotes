@@ -264,6 +264,78 @@
     return { title: baseTitle, content: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() };
   }
 
+  // OpenDocument Text (.odt): paragraphs and headings of content.xml become note lines
+  async function parseOdtBuffer(arrayBuffer, filename) {
+    const entries = await unzipEntries(arrayBuffer);
+    const xmlBytes = entries.get('content.xml');
+    const baseTitle = String(filename || 'Document').replace(/\.[^.]+$/, '');
+    if (!xmlBytes) throw new Error('Missing content.xml');
+    const doc = new DOMParser().parseFromString(new TextDecoder('utf-8').decode(xmlBytes), 'application/xml');
+    const all = doc.getElementsByTagName('*');
+    let textEl = null;
+    for (let i = 0; i < all.length; i++) { if (all[i].localName === 'text' && all[i].parentNode && all[i].parentNode.localName === 'body') { textEl = all[i]; break; } }
+    if (!textEl) return { title: baseTitle, content: '' };
+    const inline = (node) => {
+      let out = '';
+      node.childNodes.forEach((c) => {
+        if (c.nodeType === 3) { out += c.nodeValue; return; }
+        if (c.nodeType !== 1) return;
+        const ln = c.localName;
+        if (ln === 's') out += ' '.repeat(Math.max(1, Number(c.getAttribute('text:c') || c.getAttribute('c')) || 1));
+        else if (ln === 'tab') out += '\t';
+        else if (ln === 'line-break') out += '\n';
+        else if (ln === 'note' || ln === 'annotation') return;
+        else out += inline(c);
+      });
+      return out;
+    };
+    const lines = [];
+    const walk = (el, listDepth) => {
+      for (let i = 0; i < el.children.length; i++) {
+        const ch = el.children[i], ln = ch.localName;
+        if (ln === 'p') lines.push((listDepth > 0 ? '- ' : '') + inline(ch));
+        else if (ln === 'h') {
+          const lvl = Math.max(1, Math.min(6, Number(ch.getAttribute('text:outline-level') || ch.getAttribute('outline-level')) || 1));
+          lines.push('#'.repeat(lvl) + ' ' + inline(ch).trim());
+        } else if (ln === 'list') walk(ch, listDepth + 1);
+        else if (ln === 'list-item' || ln === 'section' || ln === 'list-header') walk(ch, listDepth);
+        else if (ln === 'table') {
+          const rows = [];
+          const collectRows = (t) => { for (let k = 0; k < t.children.length; k++) { const r = t.children[k]; if (r.localName === 'table-row') rows.push(r); else if (/^table-(header-)?rows$/.test(r.localName)) collectRows(r); } };
+          collectRows(ch);
+          const cells = rows.map((r) => Array.from(r.children).filter((c) => c.localName === 'table-cell').map((c) => Array.from(c.children).map(inline).join(' ').replace(/\|/g, '\\|').trim()));
+          if (cells.length) {
+            lines.push('| ' + cells[0].join(' | ') + ' |');
+            lines.push('| ' + cells[0].map(() => '---').join(' | ') + ' |');
+            for (let r = 1; r < cells.length; r++) lines.push('| ' + cells[r].join(' | ') + ' |');
+          }
+        }
+      }
+    };
+    walk(textEl, 0);
+    return { title: baseTitle, content: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() };
+  }
+
+  function buildOdtBytes(title, content) {
+    const paras = String(content || '').replace(/\r\n?/g, '\n').split('\n').map((line) => {
+      const h = /^(#{1,6})\s+(.*)$/.exec(line);
+      const body = (s) => escXml(s).replace(/\t/g, '<text:tab/>').replace(/ {2,}/g, (m) => ' <text:s text:c="' + (m.length - 1) + '"/>');
+      if (h) return `<text:h text:outline-level="${h[1].length}">${body(h[2])}</text:h>`;
+      return `<text:p>${body(line)}</text:p>`;
+    }).join('');
+    const ns = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2"';
+    const contentXml = `<?xml version="1.0" encoding="UTF-8"?><office:document-content ${ns}><office:body><office:text>${paras}</office:text></office:body></office:document-content>`;
+    const manifest = '<?xml version="1.0" encoding="UTF-8"?><manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">' +
+      '<manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>' +
+      '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>';
+    // "mimetype" must be the first entry and stored uncompressed (buildZipBytes always stores)
+    return buildZipBytes([
+      { name: 'mimetype', data: 'application/vnd.oasis.opendocument.text' },
+      { name: 'content.xml', data: contentXml },
+      { name: 'META-INF/manifest.xml', data: manifest }
+    ]);
+  }
+
   function parseLegacyDocBuffer(arrayBuffer, filename) {
     const bytes = new Uint8Array(arrayBuffer);
     const runs = [];
@@ -965,6 +1037,8 @@
     unzipEntries,
     buildZipBytes,
     parseDocxBuffer,
+    parseOdtBuffer,
+    buildOdtBytes,
     parseLegacyDocBuffer,
     parseXlsxBuffer,
     detectCsvDelimiter,

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -456,7 +456,7 @@ public sealed class MainForm : Form
     private static bool IsBinaryOfficeExt(string path)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext is ".docx" or ".doc" or ".xlsx" or ".xls";
+        return ext is ".docx" or ".doc" or ".odt" or ".xlsx" or ".xls";
     }
 
     private static bool IsAllowedExternalUrl(string url)
