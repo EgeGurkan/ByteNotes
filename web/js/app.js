@@ -159,7 +159,8 @@
       onChipAction: (chip) => handleInlineChip(chip),
       onSearchState: (q) => ({ loading: aiSearchPending.has(String(q || '').trim().toLowerCase()) }),
       onRenderTimelineInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTimelineCard(host, lineIdx, rawText, lineHeightPx),
-      onRenderTodoInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx)
+      onRenderTodoInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx),
+      onPlaceGridInline: (mask, lineIdx, lineHeightPx) => placeGridInline(mask, lineIdx, lineHeightPx)
     });
     if (global.BN_RICH) {
       global.BN_RICH.init({
@@ -2478,6 +2479,7 @@
             {
               label: t('gridRemove'), variant: 'danger', onClick: () => {
                 global.BN_STORAGE.updateNote(note.id, { grid: null });
+                removeGridAnchorLines(-1);
                 renderNoteGrid(); updateCanvasDates(); scheduleEditSync();
                 if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
               }
@@ -2506,6 +2508,8 @@
       }
     });
     container.classList.toggle('grid-protected', locked);
+    // A table with a "/grid" line waits hidden until it is placed there (no flash above the text)
+    container.style.visibility = (note && note.grid && gridAnchorLines().length && !container.classList.contains('grid-inline')) ? 'hidden' : '';
     if (locked) {
       container.querySelectorAll('.bn-grid-cell-input').forEach((inp) => { inp.readOnly = true; });
       ['btnGridAddRow', 'btnGridDelRow', 'btnGridAddCol', 'btnGridDelCol', 'btnGridRemove', 'btnGridAddSheet'].forEach((id) => { const b = container.querySelector('#' + id); if (b) b.disabled = true; });
@@ -2535,6 +2539,78 @@
     if (hadCustom) showMiniPopup(t('appName'), t('blankDraftResetToast'), 'info');
   }
 
+  // ---- The table sits where "/grid" was written: that line is its anchor ----
+  const GRID_ANCHOR_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i;
+  function gridAnchorLines() {
+    const ta = $('noteContentInput');
+    const out = [];
+    String(ta ? ta.value : '').replace(/\r/g, '').split('\n').forEach((l, i) => { if (GRID_ANCHOR_RE.test(l)) out.push(i); });
+    return out;
+  }
+  // Remove anchor lines (keepIdx stays; -1 removes all) together with the empty lines they reserved
+  function removeGridAnchorLines(keepIdx) {
+    const ta = $('noteContentInput');
+    if (!ta || ta.readOnly) return;
+    const idxs = gridAnchorLines().filter((i) => i !== keepIdx).sort((a, b) => b - a);
+    idxs.forEach((i) => {
+      const lines = String(ta.value || '').replace(/\r/g, '').split('\n');
+      const blanks = countBlanksAfter(lines, i);
+      const reserved = Math.min(blanks, gridFit.line === i ? gridFit.blanks : blanks);
+      if (reserved > 0 && global.BN_EDITOR.spliceBlankLines) global.BN_EDITOR.spliceBlankLines(i + 1, reserved, 0);
+      updateTimelineLineInActiveNote(i, null);
+    });
+    if (idxs.length) gridFit = { line: -1, h: 0, blanks: 0 };
+  }
+  let gridFit = { line: -1, h: 0, blanks: 0 }, gridHome = null, gridRo = null, gridPlaceRaf = 0, gridLast = null;
+  function placeGridInline(mask, lineIdx, lineHeightPx) {
+    const section = $('noteGridSection'), stage = $('editorStage'), layer = $('cmdRunLayer');
+    if (!section || !stage) return;
+    if (!gridHome) gridHome = { parent: section.parentNode, next: section.nextSibling };
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!mask || !note || !note.grid) {
+      // no anchor line: the table stays in its usual place above the text
+      if (section.classList.contains('grid-inline')) {
+        section.classList.remove('grid-inline');
+        section.style.top = ''; section.style.left = ''; section.style.width = '';
+        if (gridHome.parent) gridHome.parent.insertBefore(section, gridHome.next && gridHome.next.parentNode === gridHome.parent ? gridHome.next : $('editorBodyWrap'));
+      }
+      if (mask) mask.style.height = '0px';
+      section.style.visibility = ''; // the editor found no usable anchor (e.g. inside a code block): show it above
+      return;
+    }
+    if (section.parentNode !== stage) {
+      const keepFocus = section.contains(document.activeElement) ? document.activeElement : null;
+      stage.appendChild(section);
+      if (keepFocus) keepFocus.focus();
+    }
+    section.classList.add('grid-inline');
+    section.style.visibility = '';
+    const top =(layer ? layer.offsetTop : 0) + (parseFloat(mask.style.top) || 0);
+    section.style.top = Math.round(top) + 'px';
+    section.style.left = (layer ? layer.offsetLeft : 0) + 'px';
+    section.style.width = getNoteLineMaxWidth(stage.clientWidth) + 'px';
+    const h = section.offsetHeight;
+    mask.style.height = Math.max(22, h) + 'px';
+    gridLast = { mask, lineIdx, lh: lineHeightPx };
+    if (!gridRo && typeof ResizeObserver === 'function') {
+      // rows added / resized: re-place right away and reserve the right number of empty lines again
+      gridRo = new ResizeObserver(() => {
+        if (!section.classList.contains('grid-inline') || gridPlaceRaf) return;
+        gridPlaceRaf = 1;
+        Promise.resolve().then(() => {
+          gridPlaceRaf = 0;
+          if (gridLast && gridLast.mask && gridLast.mask.isConnected) placeGridInline(gridLast.mask, gridLast.lineIdx, gridLast.lh);
+          else if (global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+        });
+      });
+      gridRo.observe(section);
+    }
+    if (h > 0 && (Math.abs(h - gridFit.h) > 2 || gridFit.line !== lineIdx)) {
+      gridFit = { line: lineIdx, h, blanks: cardLinesNeeded(lineIdx, h + 6, lineHeightPx) };
+      Promise.resolve().then(() => fitCardBlankLines(lineIdx, h + 6, lineHeightPx));
+    }
+  }
+
   function createOrFocusGrid() {
     if (!global.BN_OFFICE) return;
     let note = global.BN_STORAGE.getActiveNote();
@@ -2549,8 +2625,20 @@
       updateCanvasDates();
       scheduleEditSync();
     }
-    const firstInput = $('noteGridSection') && $('noteGridSection').querySelector('.bn-grid-cell-input');
-    if (firstInput) { firstInput.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); firstInput.focus(); }
+    // A note has one table: it moves to the "/grid" just written (the anchor nearest the caret); older anchors go
+    const ta = $('noteContentInput');
+    const anchors = gridAnchorLines();
+    if (ta && anchors.length > 1) {
+      const caretLine = String(ta.value || '').slice(0, ta.selectionStart || 0).split('\n').length - 1;
+      let keep = anchors[0];
+      anchors.forEach((i) => { if (Math.abs(i - caretLine) < Math.abs(keep - caretLine)) keep = i; });
+      removeGridAnchorLines(keep);
+    }
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    setTimeout(() => {
+      const firstInput = $('noteGridSection') && $('noteGridSection').querySelector('.bn-grid-cell-input');
+      if (firstInput) { firstInput.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); firstInput.focus(); }
+    }, 160);
   }
 
   async function openOfficeBufferAsNote(filename, arrayBuffer, localPath, intoActiveNote) {
@@ -3421,7 +3509,7 @@
     const g = groups.find((x) => x.lineIdx === lineIdx);
     if (!g) return;
     const remaining = g.items.filter((_, idx) => idx !== itemIdx);
-    forgetCardSizeAt(lineIdx);
+    if (remaining.length) markCardRefit(lineIdx); else forgetCardSizeAt(lineIdx);
     updateTimelineLineInActiveNote(lineIdx, remaining.length ? formatTimelineLine(g.cmd, remaining) : null);
   }
   function openTimelineEditModal(lineIdx) {
@@ -3481,6 +3569,7 @@
           draft.splice(Number(btn.getAttribute('data-rm')), 1);
           if (!draft.length) {
             closeModal('confirmModal');
+            forgetCardSizeAt(lineIdx);
             updateTimelineLineInActiveNote(lineIdx, null);
           } else renderModal();
         });
@@ -3493,6 +3582,7 @@
           endStr: isoToDotDate(x.endIso)
         }));
         closeModal('confirmModal');
+        if (valid.length) markCardRefit(lineIdx); else forgetCardSizeAt(lineIdx);
         updateTimelineLineInActiveNote(lineIdx, valid.length ? formatTimelineLine(g.cmd, valid) : null);
       });
     };
@@ -3557,6 +3647,7 @@
     if (card) {
       const targetH = (savedSz && savedSz.h) ? Math.max(44, Math.min(420, Math.round(savedSz.h))) : defaultH;
       card.style.height = targetH + 'px';
+      refitCardIfPending(lineIdx, card, lh);
     }
     host.querySelectorAll('.pill-del-btn[data-tl-del-line]').forEach((btn) => {
       btn.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
@@ -3719,6 +3810,25 @@
     // Lines the card covers beyond its own line (a few px of overlap is tolerated)
     return Math.max(0, Math.ceil((cardH - provided - 3) / lh));
   }
+  // A card whose content just changed (tasks added, items edited) re-reserves its empty lines once it is drawn
+  // again at its new height. Only cards the user changed are refitted, so opening a note never edits it.
+  const pendingCardRefit = new Set();
+  function markCardRefit(lineIdx) {
+    const n = global.BN_STORAGE.getActiveNote();
+    if (n) pendingCardRefit.add(n.id + ':' + lineIdx);
+  }
+  function refitCardIfPending(lineIdx, card, lineHeightPx) {
+    const n = global.BN_STORAGE.getActiveNote();
+    const key = n ? n.id + ':' + lineIdx : '';
+    if (!key || !pendingCardRefit.has(key)) return;
+    pendingCardRefit.delete(key);
+    const sel = card.classList.contains('bn-todo-card') ? `.bn-todo-card[data-todo-card-line="${lineIdx}"]` : `.bn-timeline-card[data-tl-card-line="${lineIdx}"]`;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      // the layer may have been drawn again meanwhile: measure the card that is on screen now
+      const cur = card.isConnected ? card : document.querySelector(sel);
+      if (cur && cur.offsetHeight) fitCardBlankLines(lineIdx, cur.offsetHeight, lineHeightPx);
+    }));
+  }
   function countBlanksAfter(lines, lineIdx) {
     let blanks = 0;
     while (lineIdx + 1 + blanks < lines.length && lines[lineIdx + 1 + blanks] === '') blanks++;
@@ -3865,15 +3975,8 @@
     } catch (_) {}
     updateTimelineLineInActiveNote(lineIdx, nextLineText ? nextLineText : null);
     if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
-    if (nextLineText) {
-      setTimeout(() => {
-        const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${lineIdx}"]`);
-        if (!card || !card.offsetHeight) return;
-        const ta = $('noteContentInput');
-        const lh = ta ? (parseFloat(getComputedStyle(ta).lineHeight) || 25.5) : 25.5;
-        fitCardBlankLines(lineIdx, card.offsetHeight, lh);
-      }, 160);
-    }
+    if (nextLineText) markCardRefit(lineIdx);
+
   }
   function toggleTodoItem(lineIdx, itemIdx) {
     const note = global.BN_STORAGE.getActiveNote();
@@ -4029,6 +4132,7 @@
         card.style.minHeight = minH + 'px';
       }
     }
+    if (card) refitCardIfPending(lineIdx, card, lh);
     const delBtn = host.querySelector('.pill-del-btn[data-todo-del-line]');
     if (delBtn) {
       delBtn.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
@@ -6828,7 +6932,7 @@
     let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
     let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0, lastSwipeDoneAt = 0, lastRejectedAt = 0;
     let pendStartX = 0, pendY = 0, scrollEl = null, scrollTop0 = 0;
-    const SWIPE_EXCLUDE = '.grid-table-wrap, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .bn-tl-resize-handle, .bn-todo-card, .timeline-line-mask, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
+    const SWIPE_EXCLUDE = '.grid-table-wrap, .note-grid-section, .bn-grid-scroll, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .bn-tl-resize-handle, .bn-todo-card, .timeline-line-mask, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
     const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
     const overlayMode = () => window.innerWidth <= 768;
     const hiddenX = () => -(sbW + 20);

@@ -918,3 +918,15 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
   .bn-grid-col-resize { width: 18px; right: -9px; }
   .bn-grid-row-resize { height: 16px; bottom: -8px; }
 }
+
+/* The table placed at its "/grid" line inside the text, like the todo / timeline cards */
+.note-grid-section.grid-inline { position: absolute; z-index: 6; margin: 0; box-sizing: border-box; }
+.grid-line-mask { position: absolute; pointer-events: none; background: transparent; }
+.grid-line-mask[data-fallback-mask="1"] { background: var(--cmd-cover, var(--canvas-bg, #161b26)); }
+/* Header cells must not clip their resize edge (th/td clip their content) */
+.bn-grid-table th.bn-grid-col-hdr, .bn-grid-table th.bn-grid-row-hdr { overflow: visible; }
+@media (pointer: coarse) {
+  .bn-grid-table th.bn-grid-col-hdr, .bn-grid-table th.bn-grid-row-hdr { touch-action: none; }
+  .bn-grid-col-resize { width: 24px; right: -12px; }
+  .bn-grid-row-resize { height: 22px; bottom: -11px; }
+}

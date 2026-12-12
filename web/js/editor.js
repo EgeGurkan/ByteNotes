@@ -9,7 +9,7 @@
   const SLASH_COMMANDS = [
     { id: 'emoji', trigger: '/emoji', aliases: ['/ifade'], labelKey: 'slashEmoji', action: 'emoji' },
     { id: 'remind', trigger: '/remind', aliases: ['/hatirlat', '/hatırlat', '/hatırlatıcı', '/hatirlatici'], labelKey: 'slashRemind', action: 'remind' },
-    { id: 'grid', trigger: '/grid', aliases: ['/table', '/tablo', '/excel'], labelKey: 'slashGrid', action: 'grid' },
+    { id: 'grid', trigger: '/grid', aliases: ['/table', '/tablo', '/excel'], labelKey: 'slashGrid', insert: '/grid\n\n', cursorOffset: 0, block: true },
     { id: 'code', trigger: '/code', aliases: ['/kod'], labelKey: 'slashCode', insert: '```\n\n```', cursorOffset: -4 },
     { id: 'todo', trigger: '/todo', aliases: ['/yapilacak', '/yapılacak', '/gorev', '/görev', '/liste'], labelKey: 'slashTodo', insert: () => {
       const tr = global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr';
@@ -48,6 +48,7 @@
   const TIMELINE_ITEM_RE = /\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/;
   const TODO_LINE_RE = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i;
   const TODO_ITEM_RE = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/;
+  const GRID_LINE_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i;
 
   // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
   function evalCalc(expr) {
@@ -92,7 +93,7 @@
   }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
-  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
@@ -197,6 +198,7 @@
     onSearchState = callbacks && callbacks.onSearchState;
     onRenderTimelineInline = callbacks && callbacks.onRenderTimelineInline;
     onRenderTodoInline = callbacks && callbacks.onRenderTodoInline;
+    onPlaceGridInline = callbacks && callbacks.onPlaceGridInline;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -478,7 +480,7 @@
     const t = global.BN_I18N.t;
     const lines = String(text || '').split('\n');
     const out = [];
-    let offset = 0, fence = false;
+    let offset = 0, fence = false, gridSeen = false;
     for (let i = 0; i < lines.length && out.length < 40; i++) {
       const line = lines[i];
       const end = offset + line.length;
@@ -520,6 +522,12 @@
       if (m && TODO_ITEM_RE.test(m[1])) {
         const lineStart = end - line.length;
         out.push({ type: 'todo', lineStart, pos: end, lineIdx: i });
+        continue;
+      }
+      // "/grid" alone on its line marks where the note's table sits (only the first one counts)
+      if (!gridSeen && GRID_LINE_RE.test(line)) {
+        gridSeen = true;
+        out.push({ type: 'gridanchor', lineStart: end - line.length, pos: end, lineIdx: i });
       }
     }
     return out;
@@ -656,7 +664,7 @@
         const s = Math.max(0, ch.slashStart != null ? ch.slashStart : ch.lineStart);
         const e = Math.min(len, ch.pos);
         if (e > s) spans.push({ start: s, end: e });
-      } else if ((ch.type === 'timeline' || ch.type === 'todo') && ch.lineStart != null) {
+      } else if ((ch.type === 'timeline' || ch.type === 'todo' || ch.type === 'gridanchor') && ch.lineStart != null) {
         const s = Math.max(0, ch.lineStart);
         const e = Math.min(len, ch.pos);
         if (e > s) spans.push({ start: s, end: e });
@@ -743,6 +751,7 @@
       }
     }
     const useFallbackMask = richOn ? !richHid : !!(currentQuery && currentQuery.trim());
+    if (!chips.some((c) => c.type === 'gridanchor') && typeof onPlaceGridInline === 'function') onPlaceGridInline(null);
     if (!blocks.length && !chips.length) { if (cmdLayer.firstChild) cmdLayer.textContent = ''; return; }
     const measureSpan = (start, end) => {
       if (richOn && richEl && richMap) {
@@ -818,6 +827,19 @@
           onRenderTimelineInline(mask, ch.lineIdx, rawText, a.lh);
         }
         frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'gridanchor' && ch.lineStart != null) {
+        const { a } = measureSpan(ch.lineStart, ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'grid-line-mask';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
+        mask.style.left = '0px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.width = Math.max(200, width) + 'px';
+        mask.style.height = Math.max(22, Math.round(a.lh)) + 'px';
+        frag.appendChild(mask);
+        if (typeof onPlaceGridInline === 'function') onPlaceGridInline(mask, ch.lineIdx, a.lh);
         return;
       }
       if (ch.type === 'todo' && ch.lineStart != null) {
@@ -1285,7 +1307,7 @@
     });
   }
 
-  const LINE_START_CMDS = new Set(['todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
+  const LINE_START_CMDS = new Set(['grid', 'todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
   // True when the rich-editor line holding (node, offset) has visible text before that point
   function richHasTextBefore(rich, node, offset) {
     if (String(node.nodeValue || '').slice(0, offset).replace(/[\s ​]/g, '')) return true;
@@ -1328,7 +1350,8 @@
     if (insertion) document.execCommand('insertText', false, insertion);
     else document.execCommand('delete');
     rich.dispatchEvent(new Event('input', { bubbles: true }));
-    if (cmd.block && insertion) notifyCardInserted(insertion);
+    if (cmd.id === 'grid' && typeof onCreateGrid === 'function') onCreateGrid();
+    else if (cmd.block && insertion) notifyCardInserted(insertion);
     const caretRect =(sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect()) || rich.getBoundingClientRect();
     if (cmd.action === 'emoji' && typeof onOpenEmoji === 'function') {
       let saved = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
@@ -1447,7 +1470,8 @@
     textarea.focus();
     textarea.setSelectionRange(nextPos, nextPos);
     handleInput();
-    if (cmd.block) notifyCardInserted(insertion);
+    if (cmd.id === 'grid' && typeof onCreateGrid === 'function') onCreateGrid();
+    else if (cmd.block) notifyCardInserted(insertion);
   }
   function notifyCardInserted(insertion) {
     const first = String(insertion || '').replace(/^\n+/, '').split('\n')[0];

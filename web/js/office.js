@@ -1148,6 +1148,18 @@
       h.addEventListener('pointerdown', (ev) => startResize(ev, 'col', c));
       h.addEventListener('dblclick', (ev) => { ev.preventDefault(); setSheetSize(sheet, 'col', c, null); callbacks.onGridChanged(grid); renderGrid(container, note, callbacks); });
     });
+    // Touch screens: the thin edge is hard to hit, so dragging anywhere on a column / row header resizes it
+    const coarse = !!(global.matchMedia && global.matchMedia('(pointer: coarse)').matches);
+    if (coarse) {
+      container.querySelectorAll('.bn-grid-col-hdr').forEach((th) => {
+        const h = th.querySelector('[data-col-rs]');
+        if (h) th.addEventListener('pointerdown', (ev) => { if (ev.target === th) startResize(ev, 'col', Number(h.getAttribute('data-col-rs'))); });
+      });
+      container.querySelectorAll('.bn-grid-row-hdr').forEach((th) => {
+        const h = th.querySelector('[data-row-rs]');
+        if (h) th.addEventListener('pointerdown', (ev) => { if (ev.target === th) startResize(ev, 'row', Number(h.getAttribute('data-row-rs'))); });
+      });
+    }
     container.querySelectorAll('[data-row-rs]').forEach((h) => {
       const r = Number(h.getAttribute('data-row-rs'));
       h.addEventListener('pointerdown', (ev) => startResize(ev, 'row', r));
