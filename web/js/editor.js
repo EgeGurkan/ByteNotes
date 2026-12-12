@@ -1810,6 +1810,27 @@
     return true;
   }
 
+  // Insert/remove ONLY empty lines starting at atIdx. Refuses if any line to remove has content.
+  function spliceBlankLines(atIdx, removeCount, insertCount) {
+    if (!textarea || textarea.readOnly) return false;
+    removeCount = Math.max(0, removeCount | 0); insertCount = Math.max(0, insertCount | 0);
+    if (!removeCount && !insertCount) return false;
+    const lines = String(textarea.value || '').replace(/\r/g, '').split('\n');
+    if (atIdx < 0 || atIdx > lines.length || atIdx + removeCount > lines.length) return false;
+    for (let k = atIdx; k < atIdx + removeCount; k++) if (String(lines[k]) !== '') return false;
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && global.BN_RICH.element);
+    if (richOn && typeof global.BN_RICH.spliceBlankLines === 'function') {
+      if (global.BN_RICH.spliceBlankLines(atIdx, removeCount, insertCount)) { renderCommandButtons(); return true; }
+      return false;
+    }
+    const add = []; for (let k = 0; k < insertCount; k++) add.push('');
+    lines.splice(atIdx, removeCount, ...add);
+    textarea.value = lines.join('\n');
+    handleInput();
+    renderCommandButtons();
+    return true;
+  }
+
   // Replace or remove a logical line (works in plain mode and keeps rich mode in sync via caller)
   function replaceLineText(lineIdx, replacement) {
     if (!textarea || textarea.readOnly) return false;
@@ -1831,5 +1852,5 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

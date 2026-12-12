@@ -3549,6 +3549,7 @@
             note.timelineSizes[sizeKey] = { w: curW, h: curH };
             global.BN_STORAGE.persist();
           }
+          fitCardBlankLines(lineIdx, curH, lh);
         };
         window.addEventListener('pointermove', onMove, true);
         window.addEventListener('pointerup', onEnd, true);
@@ -3652,6 +3653,35 @@
     } catch (_) {}
     return Math.max(180, Math.floor(fallback || 600));
   }
+  // Keep exactly enough EMPTY lines under an inline card so it never covers text below.
+  // Grows by inserting empty lines; shrinks only by removing empty lines. Lines with content are never touched.
+  function fitCardBlankLines(lineIdx, cardH, lineHeightPx) {
+    try {
+      const ed = global.BN_EDITOR;
+      const ta = $('noteContentInput');
+      if (!ed || !ed.spliceBlankLines || !ta || ta.readOnly) return;
+      const lines = String(ta.value || '').replace(/\r/g, '').split('\n');
+      if (lineIdx < 0 || lineIdx >= lines.length) return;
+      const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+      let provided = lh;
+      const coords = ed.getLineCoords ? ed.getLineCoords() : null;
+      if (coords && coords[lineIdx]) {
+        const c = coords[lineIdx];
+        provided = (coords[lineIdx + 1] ? coords[lineIdx + 1].y : c.y + c.lh) - c.y;
+        if (!(provided > 0)) provided = c.lh || lh;
+      }
+      const needed = Math.max(0, Math.ceil((cardH + 4 - provided) / lh - 0.05));
+      let blanks = 0;
+      while (lineIdx + 1 + blanks < lines.length && lines[lineIdx + 1 + blanks] === '') blanks++;
+      const isLast = lineIdx + 1 + blanks >= lines.length;
+      if (needed > blanks) {
+        if (isLast) return; // nothing below the card: no text to protect
+        ed.spliceBlankLines(lineIdx + 1 + blanks, 0, needed - blanks);
+      } else if (needed < blanks && !isLast) {
+        ed.spliceBlankLines(lineIdx + 1 + needed, blanks - needed, 0);
+      }
+    } catch (_) {}
+  }
 
   // ---- /todo interactive checklist cards ----
   const TODO_LINE_RE = /^[ \t\u00A0]*(\/(?:todo|yapilacak|yapılacak|liste))[ \t\u00A0]+(.+)$/i;
@@ -3681,9 +3711,38 @@
     const escQ = (s) => String(s || '').replace(/["“”]/g, "'").replace(/[\r\n]+/g, ' ').trim();
     return (prefix || '/todo') + ' (' + sorted.map((it) => `[${it.done ? 'x' : ' '}] "${escQ(it.text)}"`).join(' ') + ')';
   }
+  function todoSizeKeyOf(items, lineIdx) {
+    return (items || []).map((x) => x.text).sort().join('|') || ('todo_' + lineIdx);
+  }
   function applyTodoLineUpdate(lineIdx, nextLineText) {
+    // Keep a resized card's size when its tasks change (the size is keyed by the task texts)
+    try {
+      const note = global.BN_STORAGE.getActiveNote();
+      const pv = note ? plainView(note) : null;
+      if (note && pv && note.todoSizes && nextLineText) {
+        const lines = String(pv.content || '').replace(/\r\n?/g, '\n').split('\n');
+        const oldP = parseTodoLine(lines[lineIdx]);
+        const newP = parseTodoLine(nextLineText);
+        if (oldP && newP) {
+          const oldKey = todoSizeKeyOf(oldP.items, lineIdx), newKey = todoSizeKeyOf(newP.items, lineIdx);
+          if (oldKey !== newKey && note.todoSizes[oldKey]) {
+            note.todoSizes[newKey] = Object.assign({}, note.todoSizes[oldKey]);
+            delete note.todoSizes[oldKey];
+          }
+        }
+      }
+    } catch (_) {}
     updateTimelineLineInActiveNote(lineIdx, nextLineText ? nextLineText : null);
     if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    if (nextLineText) {
+      setTimeout(() => {
+        const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${lineIdx}"]`);
+        if (!card || !card.offsetHeight) return;
+        const ta = $('noteContentInput');
+        const lh = ta ? (parseFloat(getComputedStyle(ta).lineHeight) || 25.5) : 25.5;
+        fitCardBlankLines(lineIdx, card.offsetHeight, lh);
+      }, 160);
+    }
   }
   function toggleTodoItem(lineIdx, itemIdx) {
     const note = global.BN_STORAGE.getActiveNote();
@@ -3780,7 +3839,7 @@
         `<span class="bn-todo-text">${esc(it.text)}</span>` +
       `</div>`
     ).join('');
-    const sizeKey = parsed.items.map((x) => x.text).sort().join('|') || ('todo_' + lineIdx);
+    const sizeKey = todoSizeKeyOf(parsed.items, lineIdx);
     const activeNote = global.BN_STORAGE.getActiveNote();
     const savedSz = activeNote && activeNote.todoSizes && activeNote.todoSizes[sizeKey];
     const maxLineW = getNoteLineMaxWidth(parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600);
@@ -3846,6 +3905,7 @@
             note.todoSizes[sizeKey] = { w: curW, h: curH };
             global.BN_STORAGE.persist();
           }
+          fitCardBlankLines(lineIdx, curH, lh);
         };
         window.addEventListener('pointermove', onMove, true);
         window.addEventListener('pointerup', onEnd, true);
@@ -5044,11 +5104,25 @@
           renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync();
           const body = host.querySelector('.modal-body');
           body.innerHTML = `<p class="setting-desc" style="margin:0 0 8px;">${esc(t('shareDone'))}</p>` +
-            `<input class="bn-input mono" readonly value="${esc(res.link)}" id="shareLinkOut" />` +
-            `<div class="setting-desc" style="margin-top:6px;">Code: <code>${esc(res.sheetId)}</code></div>`;
+            `<div style="display:flex;gap:6px;align-items:center;"><input class="bn-input mono" readonly value="${esc(res.link)}" id="shareLinkOut" style="flex:1;min-width:0;cursor:pointer;" />` +
+            `<button type="button" class="bn-btn" id="btnShareCopy" style="flex:0 0 auto;">${esc(t('shareCopyLink'))}</button></div>` +
+            `<div style="display:flex;gap:6px;align-items:center;margin-top:8px;"><input class="bn-input mono" readonly value="${esc(res.sheetId)}" id="shareCodeOut" style="flex:1;min-width:0;cursor:pointer;" />` +
+            `<button type="button" class="bn-btn" id="btnShareCopyCode" style="flex:0 0 auto;">${esc(t('shareCopyCode'))}</button></div>`;
           const foot = host.querySelector('.modal-footer');
-          foot.innerHTML = `<button type="button" class="bn-btn" id="btnShareCopy">${esc(t('shareCopyLink'))}</button><button type="button" class="bn-btn primary" id="btnShareOk">OK</button>`;
-          $('btnShareCopy').addEventListener('click', () => { const o = $('shareLinkOut'); o.select(); try { navigator.clipboard.writeText(res.link); } catch (_) { document.execCommand('copy'); } });
+          foot.innerHTML = `<button type="button" class="bn-btn primary" id="btnShareOk">OK</button>`;
+          const copyField = (inputId, btnId, value, label) => {
+            const o = $(inputId), b = $(btnId);
+            const doCopy = () => {
+              o.focus(); o.select(); o.setSelectionRange(0, value.length);
+              let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
+              try { if (navigator.clipboard) navigator.clipboard.writeText(value).catch(() => {}); } catch (_) {}
+              b.textContent = '✓ ' + t('shareCopied');
+              clearTimeout(b._bnT); b._bnT = setTimeout(() => { b.textContent = label; }, 1400);
+            };
+            o.addEventListener('click', doCopy); b.addEventListener('click', doCopy);
+          };
+          copyField('shareLinkOut', 'btnShareCopy', res.link, t('shareCopyLink'));
+          copyField('shareCodeOut', 'btnShareCopyCode', res.sheetId, t('shareCopyCode'));
           $('btnShareOk').addEventListener('click', close);
         } catch (err) {
           sendBtn.disabled = false; status.style.color = 'var(--danger)';

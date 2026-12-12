@@ -992,11 +992,30 @@
   // Move a logical line inside the rich editor while preserving all formatting on every line.
   function moveLine(fromIdx, toIdx) {
     if (!active || !el) return false;
-    const oldPlain = String(textarea ? textarea.value : '').replace(/\r\n?/g, '\n');
-    const oldLines = oldPlain.split('\n');
+    const oldLines = String(textarea ? textarea.value : '').replace(/\r\n?/g, '\n').split('\n');
     if (fromIdx < 0 || fromIdx >= oldLines.length) return false;
     const clampedTo = Math.max(0, Math.min(oldLines.length - 1, Number(toIdx) || 0));
     if (clampedTo === fromIdx) return false;
+    return rebuildLines((arr) => { const [m] = arr.splice(fromIdx, 1); arr.splice(clampedTo, 0, m); return true; });
+  }
+
+  // Insert or remove ONLY empty lines at atIdx, preserving formatting on every other line.
+  function spliceBlankLines(atIdx, removeCount, insertCount) {
+    if (!active || !el) return false;
+    const lines = String(textarea ? textarea.value : '').replace(/\r\n?/g, '\n').split('\n');
+    removeCount = Math.max(0, removeCount | 0); insertCount = Math.max(0, insertCount | 0);
+    if (atIdx < 0 || atIdx > lines.length || atIdx + removeCount > lines.length) return false;
+    for (let k = atIdx; k < atIdx + removeCount; k++) if (String(lines[k]) !== '') return false;
+    return rebuildLines((arr, blank) => {
+      const add = []; for (let k = 0; k < insertCount; k++) add.push(blank());
+      arr.splice(atIdx, removeCount, ...add);
+      return true;
+    });
+  }
+
+  function rebuildLines(op) {
+    const oldPlain = String(textarea ? textarea.value : '').replace(/\r\n?/g, '\n');
+    const oldLines = oldPlain.split('\n');
 
     const BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'BLOCKQUOTE', 'LI']);
     const KEEP_BLOCK_TAG = new Set(['H1', 'H2', 'H3', 'BLOCKQUOTE']);
@@ -1068,8 +1087,7 @@
 
     let nextHtml = null;
     if (domLines.length === oldLines.length) {
-      const [movedDom] = domLines.splice(fromIdx, 1);
-      domLines.splice(clampedTo, 0, movedDom);
+      if (!op(domLines, () => ({ tag: 'div', frag: document.createDocumentFragment(), hasContent: false }))) return false;
       const out = document.createElement('div');
       domLines.forEach((ln, idx) => {
         if (ln.tag && ln.tag !== 'div') {
@@ -1100,8 +1118,7 @@
         lineSlices.push({ text: oldLines[i], marks: marks ? marks.slice(off, off + l) : null });
         off += l + 1;
       }
-      const [movedSlice] = lineSlices.splice(fromIdx, 1);
-      lineSlices.splice(clampedTo, 0, movedSlice);
+      if (!op(lineSlices, () => ({ text: '', marks: [] }))) return false;
       const nextPlain = lineSlices.map((s) => s.text).join('\n');
       if (marks) {
         const PLAIN = { c: '', f: 0, em: 1 };
@@ -1124,7 +1141,7 @@
   }
 
   global.BN_RICH = {
-    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine,
+    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };
