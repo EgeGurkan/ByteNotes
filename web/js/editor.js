@@ -1307,7 +1307,7 @@
     });
   }
 
-  const LINE_START_CMDS = new Set(['grid', 'todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
+  const LINE_START_CMDS = new Set(['grid', 'calc', 'search', 'todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
   // True when the rich-editor line holding (node, offset) has visible text before that point
   function richHasTextBefore(rich, node, offset) {
     if (String(node.nodeValue || '').slice(0, offset).replace(/[\s ​]/g, '')) return true;
@@ -1380,7 +1380,20 @@
       onOpenWeather((text) => {
         const mark = rich.querySelector('[data-bn-wx-anchor]');
         rich.focus();
+        let textBefore = false;
         if (mark && mark.parentNode) {
+          const probe = document.createTextNode('');
+          mark.parentNode.insertBefore(probe, mark);
+          textBefore = richHasTextBefore(rich, probe, 0);
+          probe.remove();
+        }
+        if (mark && mark.parentNode && textBefore) {
+          // text before the anchor on its line: put the weather line on a new line
+          const nr = document.createRange(); nr.setStartBefore(mark); nr.collapse(true);
+          const ss = document.getSelection(); ss.removeAllRanges(); ss.addRange(nr);
+          mark.remove();
+          document.execCommand('insertText', false, '\n' + text);
+        } else if (mark && mark.parentNode) {
           const tn = document.createTextNode(text);
           mark.parentNode.replaceChild(tn, mark);
           const nr = document.createRange();
@@ -1410,8 +1423,15 @@
       closeSlashMenu(); handleInput();
       const at = before.length;
       if (typeof onOpenWeather === 'function') {
-        onOpenWeather((text) => {
-          const p = Math.min(at, textarea.value.length);
+        onOpenWeather((text0) => {
+          let p = Math.min(at, textarea.value.length);
+          // /weather only works at the start of a line: after text it goes to a new line
+          let text = text0;
+          if (p > 0 && textarea.value[p - 1] !== '\n') {
+            const head = textarea.value.slice(0, p).replace(/[ \t]+$/, '');
+            textarea.value = head + textarea.value.slice(p); p = head.length;
+            if (p > 0 && textarea.value[p - 1] !== '\n') text = '\n' + text;
+          }
           textarea.value = textarea.value.slice(0, p) + text + textarea.value.slice(p);
           textarea.focus();
           textarea.setSelectionRange(p + text.length, p + text.length);

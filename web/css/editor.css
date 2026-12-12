@@ -930,3 +930,25 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
   .bn-grid-col-resize { width: 24px; right: -12px; }
   .bn-grid-row-resize { height: 22px; bottom: -11px; }
 }
+
+/* Table placed on its "/grid" line: move by the toolbar / grip, resize by the corner (like the cards) */
+.note-grid-section.grid-inline {
+  background: color-mix(in srgb, var(--canvas-text, #e2e8f0) 6%, var(--canvas-bg, rgba(15, 23, 42, 0.45)));
+  border-color: color-mix(in srgb, var(--canvas-text, #e2e8f0) 14%, transparent);
+  backdrop-filter: none;
+}
+.note-grid-section:not(.grid-inline) .bn-grid-grip,
+.note-grid-section:not(.grid-inline) .bn-grid-size-handle { display: none; }
+.note-grid-section.grid-inline .bn-grid-toolbar { cursor: grab; }
+.note-grid-section.grid-inline .bn-grid-toolbar button { cursor: pointer; }
+.bn-grid-grip {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; flex: 0 0 18px;
+  color: var(--canvas-muted, #94a3b8); font-size: 14px; line-height: 1; user-select: none; cursor: grab; opacity: 0.75;
+}
+.bn-grid-grip:hover { opacity: 1; color: var(--accent, #3b82f6); }
+.note-grid-section .bn-grid-size-handle { right: 3px; bottom: 3px; }
+.note-grid-section.grid-inline:hover .bn-grid-size-handle, .note-grid-section.resizing .bn-grid-size-handle { opacity: 0.95; }
+.note-grid-section.dragging { opacity: 0.8; z-index: 25; cursor: grabbing; filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.35)); }
+.note-grid-section.dragging * { cursor: grabbing !important; }
+.note-grid-section.drag-armed { box-shadow: 0 0 0 2px var(--accent, #3b82f6); border-radius: 10px; }
+@media (pointer: coarse) { .note-grid-section.grid-inline .bn-grid-toolbar { touch-action: pan-y; } }

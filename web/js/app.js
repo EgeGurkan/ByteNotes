@@ -2588,7 +2588,10 @@
     const top =(layer ? layer.offsetTop : 0) + (parseFloat(mask.style.top) || 0);
     section.style.top = Math.round(top) + 'px';
     section.style.left = (layer ? layer.offsetLeft : 0) + 'px';
-    section.style.width = getNoteLineMaxWidth(stage.clientWidth) + 'px';
+    const lineMaxW = getNoteLineMaxWidth(stage.clientWidth);
+    const savedW = note.grid.view && Number(note.grid.view.w);
+    section.style.width = (!isCompactUi() && savedW > 0 ? Math.max(240, Math.min(lineMaxW, Math.round(savedW))) : lineMaxW) + 'px';
+    initGridBoxInteractions(section);
     const h = section.offsetHeight;
     mask.style.height = Math.max(22, h) + 'px';
     gridLast = { mask, lineIdx, lh: lineHeightPx };
@@ -2609,6 +2612,110 @@
       gridFit = { line: lineIdx, h, blanks: cardLinesNeeded(lineIdx, h + 6, lineHeightPx) };
       Promise.resolve().then(() => fitCardBlankLines(lineIdx, h + 6, lineHeightPx));
     }
+  }
+
+  // Move (drag the toolbar / ⠿ grip) and resize (bottom-right corner) the table like the todo / timeline cards.
+  // Right-click on the toolbar brings it back to the full line width. Touch: a short hold on the toolbar picks it up.
+  let gridBoxBound = false;
+  function saveGridView(note, patch) {
+    if (!note || !note.grid) return;
+    const v = Object.assign({}, note.grid.view || {}, patch);
+    Object.keys(v).forEach((k) => { if (v[k] == null) delete v[k]; });
+    note.grid.view = Object.keys(v).length ? v : undefined;
+    if (!note.grid.view) delete note.grid.view;
+    global.BN_STORAGE.updateNote(note.id, { grid: note.grid });
+    scheduleEditSync();
+  }
+  function initGridBoxInteractions(section) {
+    if (gridBoxBound || !section) return;
+    gridBoxBound = true;
+    const isFree = (el) => !el.closest('button, input, select, textarea, .bn-grid-tab, .bn-grid-col-resize, .bn-grid-row-resize');
+    section.addEventListener('contextmenu', (ev) => {
+      if (!section.classList.contains('grid-inline') || !ev.target.closest('.bn-grid-toolbar') || !isFree(ev.target)) return;
+      ev.preventDefault();
+      const note = global.BN_STORAGE.getActiveNote();
+      if (!note || !note.grid || editBlocked(note)) return;
+      saveGridView(note, { w: null });
+      if (global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    });
+    section.addEventListener('touchmove', (tv) => { if (section.__dragArmed && tv.cancelable) tv.preventDefault(); }, { passive: false });
+    section.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || !section.classList.contains('grid-inline')) return;
+      const note = global.BN_STORAGE.getActiveNote();
+      if (!note || !note.grid) return;
+      const sizeHandle = ev.target.closest('.bn-grid-size-handle');
+      const onToolbar = !!ev.target.closest('.bn-grid-toolbar') && isFree(ev.target);
+      if (!sizeHandle && !onToolbar) return;
+      if (note.protectEdit) { editBlocked(note); return; }
+      const lh = parseFloat(getComputedStyle($('noteContentInput')).lineHeight) || 25.5;
+      const scroll = section.querySelector('.bn-grid-scroll');
+      const startX = ev.clientX, startY = ev.clientY;
+      if (sizeHandle) {
+        ev.preventDefault(); ev.stopPropagation();
+        const startW = section.offsetWidth, startH = scroll ? scroll.offsetHeight : 200;
+        const maxW = getNoteLineMaxWidth(startW);
+        let w = startW, h = startH;
+        section.classList.add('resizing');
+        const mv = (m) => {
+          w = Math.max(240, Math.min(maxW, Math.round(startW + m.clientX - startX)));
+          h = Math.max(80, Math.min(1400, Math.round(startH + m.clientY - startY)));
+          if (!isCompactUi()) section.style.width = w + 'px';
+          if (scroll) { scroll.style.height = h + 'px'; scroll.style.maxHeight = 'none'; }
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true);
+          section.classList.remove('resizing');
+          saveGridView(note, { w: (isCompactUi() || w >= maxW - 1) ? null : w, h });
+        };
+        window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+        return;
+      }
+      // Move: same rules as the cards (lands right before the line under its top edge, keeps text uncovered)
+      const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+      if (!touch) ev.preventDefault();
+      const layer = $('cmdRunLayer');
+      const layerTop = layer ? layer.offsetTop : 0;
+      const startTop = parseFloat(section.style.top) || 0;
+      const fromIdx = gridFit.line >= 0 ? gridFit.line : (gridAnchorLines()[0] != null ? gridAnchorLines()[0] : -1);
+      if (fromIdx < 0) return;
+      let armed = !touch, dragging = false, target = fromIdx, dropLine = null, coords = null, armTimer = 0;
+      if (touch) armTimer = setTimeout(() => { armTimer = 0; armed = true; section.__dragArmed = true; section.classList.add('drag-armed'); try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {} }, 320);
+      const cleanup = () => {
+        window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true);
+        if (armTimer) { clearTimeout(armTimer); armTimer = 0; }
+        section.__dragArmed = false; section.classList.remove('drag-armed', 'dragging');
+        if (dropLine && dropLine.parentNode) dropLine.parentNode.removeChild(dropLine);
+        dropLine = null;
+      };
+      const mv = (m) => {
+        const dx = m.clientX - startX, dy = m.clientY - startY;
+        if (!armed) { if (Math.hypot(dx, dy) > 8) cleanup(); return; }
+        if (!dragging) {
+          if (Math.hypot(dx, dy) < 6) return;
+          dragging = true;
+          coords = global.BN_EDITOR.getLineCoords();
+          section.classList.add('dragging');
+          if (layer) { dropLine = document.createElement('div'); dropLine.className = 'bn-tl-drop-line'; layer.appendChild(dropLine); }
+        }
+        const cardTop = Math.max(0, startTop - layerTop + dy);
+        section.style.top = Math.round(cardTop + layerTop) + 'px';
+        if (coords && coords.length) {
+          let best = coords[0], bestDist = Infinity;
+          coords.forEach((c) => { const d = Math.abs(cardTop - c.y); if (d < bestDist) { bestDist = d; best = c; } });
+          target = best.lineIdx;
+          if (dropLine) dropLine.style.top = Math.max(0, Math.round(best.y)) + 'px';
+        }
+      };
+      const up = () => {
+        const was = dragging, dst = target;
+        cleanup();
+        if (!was) return;
+        section.style.top = Math.round(startTop) + 'px';
+        moveInlineCard(fromIdx, dst, { offsetHeight: section.offsetHeight + 6 }, lh);
+      };
+      const cancel = () => { cleanup(); section.style.top = Math.round(startTop) + 'px'; };
+      window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', cancel, true);
+    });
   }
 
   function createOrFocusGrid() {
@@ -3509,7 +3616,7 @@
     const g = groups.find((x) => x.lineIdx === lineIdx);
     if (!g) return;
     const remaining = g.items.filter((_, idx) => idx !== itemIdx);
-    if (remaining.length) markCardRefit(lineIdx); else forgetCardSizeAt(lineIdx);
+    if (remaining.length) markCardRefit(lineIdx); else { forgetCardSizeAt(lineIdx); dropCardReservedLines(lineIdx, `.bn-timeline-card[data-tl-card-line="${lineIdx}"]`); }
     updateTimelineLineInActiveNote(lineIdx, remaining.length ? formatTimelineLine(g.cmd, remaining) : null);
   }
   function openTimelineEditModal(lineIdx) {
@@ -3570,6 +3677,7 @@
           if (!draft.length) {
             closeModal('confirmModal');
             forgetCardSizeAt(lineIdx);
+            dropCardReservedLines(lineIdx, `.bn-timeline-card[data-tl-card-line="${lineIdx}"]`);
             updateTimelineLineInActiveNote(lineIdx, null);
           } else renderModal();
         });
@@ -3582,7 +3690,7 @@
           endStr: isoToDotDate(x.endIso)
         }));
         closeModal('confirmModal');
-        if (valid.length) markCardRefit(lineIdx); else forgetCardSizeAt(lineIdx);
+        if (valid.length) markCardRefit(lineIdx); else { forgetCardSizeAt(lineIdx); dropCardReservedLines(lineIdx, `.bn-timeline-card[data-tl-card-line="${lineIdx}"]`); }
         updateTimelineLineInActiveNote(lineIdx, valid.length ? formatTimelineLine(g.cmd, valid) : null);
       });
     };
@@ -3823,11 +3931,14 @@
     if (!key || !pendingCardRefit.has(key)) return;
     pendingCardRefit.delete(key);
     const sel = card.classList.contains('bn-todo-card') ? `.bn-todo-card[data-todo-card-line="${lineIdx}"]` : `.bn-timeline-card[data-tl-card-line="${lineIdx}"]`;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    // Right after this draw (the layer adds the card to the page in the same task); one frame later as a backup
+    const run = () => {
       // the layer may have been drawn again meanwhile: measure the card that is on screen now
       const cur = card.isConnected ? card : document.querySelector(sel);
-      if (cur && cur.offsetHeight) fitCardBlankLines(lineIdx, cur.offsetHeight, lineHeightPx);
-    }));
+      if (cur && cur.offsetHeight) { fitCardBlankLines(lineIdx, cur.offsetHeight, lineHeightPx); return true; }
+      return false;
+    };
+    Promise.resolve().then(() => { if (!run()) requestAnimationFrame(run); });
   }
   function countBlanksAfter(lines, lineIdx) {
     let blanks = 0;
@@ -3991,7 +4102,23 @@
   }
   function deleteTodoList(lineIdx) {
     forgetCardSizeAt(lineIdx);
+    dropCardReservedLines(lineIdx, `.bn-todo-card[data-todo-card-line="${lineIdx}"]`);
     applyTodoLineUpdate(lineIdx, '');
+  }
+  // A card that goes away also takes the empty lines it reserved for its height (never lines with text)
+  function dropCardReservedLines(lineIdx, cardSelector) {
+    try {
+      const ta = $('noteContentInput');
+      const card = document.querySelector(cardSelector);
+      if (!ta || ta.readOnly || !card || !global.BN_EDITOR.spliceBlankLines) return;
+      const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
+      const lines = String(ta.value || '').replace(/\r/g, '').split('\n');
+      const blanks = countBlanksAfter(lines, lineIdx);
+      const isLast = lineIdx + 1 + blanks >= lines.length;
+      // at the end of the note one empty line stays for the caret
+      const owned = Math.min(cardLinesNeeded(lineIdx, card.offsetHeight, lh), isLast ? Math.max(0, blanks - 1) : blanks);
+      if (owned > 0) global.BN_EDITOR.spliceBlankLines(lineIdx + 1, owned, 0);
+    } catch (_) {}
   }
   // A deleted card forgets its size, so a new card with the same items starts at the default size
   function forgetCardSizeAt(lineIdx, lineText) {

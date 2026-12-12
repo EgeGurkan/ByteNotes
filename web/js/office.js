@@ -1017,8 +1017,11 @@
       `</div>`
     ).join('') + `<button type="button" class="bn-grid-btn" id="btnGridAddSheet">${esc(t('gridAddSheet'))}</button>`;
 
+    const moveHint = esc(t('gridMoveHint') || 'Drag to move');
+    const sizeHint = esc(t('tlResizeHint') || 'Resize');
     container.innerHTML =
       `<div class="bn-grid-toolbar">` +
+      `<span class="bn-grid-grip" title="${moveHint}" aria-label="${moveHint}">⠿</span>` +
       `<div class="bn-grid-toolbar-group">` +
       `<button type="button" class="bn-grid-btn" id="btnGridAddRow">${esc(t('gridAddRow'))}</button>` +
       `<button type="button" class="bn-grid-btn" id="btnGridDelRow">${esc(t('gridDelRow'))}</button>` +
@@ -1031,7 +1034,12 @@
       `<button type="button" class="bn-grid-btn danger" id="btnGridRemove">${esc(t('gridRemove'))}</button>` +
       `</div></div>` +
       `<div class="bn-grid-scroll"><table class="bn-grid-table" style="width:${tableW}px"><colgroup>${colgroup}</colgroup><thead><tr>${colHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table></div>` +
-      `<div class="bn-grid-tabs">${tabsHtml}</div>`;
+      `<div class="bn-grid-tabs">${tabsHtml}</div>` +
+      `<div class="bn-tl-resize-handle bn-grid-size-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>`;
+    // Saved size of the table box (width / height of its scroll area), like the todo / timeline cards
+    const view = grid.view || {};
+    const scrollEl = container.querySelector('.bn-grid-scroll');
+    if (scrollEl && Number(view.h) > 0) { scrollEl.style.height = Math.round(view.h) + 'px'; scrollEl.style.maxHeight = 'none'; }
 
     const focusCell = (r, c) => {
       const inp = container.querySelector(`.bn-grid-cell-input[data-r="${r}"][data-c="${c}"]`);
