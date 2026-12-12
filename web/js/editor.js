@@ -6,11 +6,13 @@
 (function (global) {
   'use strict';
 
+  const trText = (tr, en) => ((global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr') ? tr : en);
   const SLASH_COMMANDS = [
     { id: 'emoji', trigger: '/emoji', aliases: ['/ifade'], labelKey: 'slashEmoji', action: 'emoji' },
     { id: 'remind', trigger: '/remind', aliases: ['/hatirlat', '/hatırlat', '/hatırlatıcı', '/hatirlatici'], labelKey: 'slashRemind', action: 'remind' },
     { id: 'grid', trigger: '/grid', aliases: ['/table', '/tablo', '/excel'], labelKey: 'slashGrid', insert: '/grid\n\n', cursorOffset: 0, block: true },
-    { id: 'code', trigger: '/code', aliases: ['/kod'], labelKey: 'slashCode', insert: '```\n\n```', cursorOffset: -4 },
+    // /code, /quote and /spoiler are cards (like /todo): the text is kept as one JSON string on the line
+    { id: 'code', trigger: '/code', aliases: ['/kod'], labelKey: 'slashCode', insert: () => '/code ' + JSON.stringify(trText('// kod', '// code')) + '\n\n', cursorOffset: 0, block: true },
     { id: 'todo', trigger: '/todo', aliases: ['/yapilacak', '/yapılacak', '/gorev', '/görev', '/liste'], labelKey: 'slashTodo', insert: () => {
       const tr = global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr';
       const a = tr ? 'Görev 1' : 'Task 1';
@@ -18,7 +20,8 @@
     }, cursorOffset: 0, block: true },
     { id: 'h1', trigger: '/h1', aliases: ['/baslik1', '/başlık1'], labelKey: 'slashH1', insert: '# ', cursorOffset: 0 },
     { id: 'h2', trigger: '/h2', aliases: ['/baslik2', '/başlık2'], labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },
-    { id: 'quote', trigger: '/quote', aliases: ['/alinti', '/alıntı'], labelKey: 'slashQuote', insert: '> ', cursorOffset: 0 },
+    { id: 'quote', trigger: '/quote', aliases: ['/alinti', '/alıntı'], labelKey: 'slashQuote', insert: () => '/quote ' + JSON.stringify(trText('Alıntı', 'Quote')) + '\n\n', cursorOffset: 0, block: true },
+    { id: 'spoiler', trigger: '/spoiler', aliases: ['/gizli', '/spoyler'], labelKey: 'slashSpoiler', insert: () => '/spoiler ' + JSON.stringify(trText('Gizli metin', 'Hidden text')) + '\n\n', cursorOffset: 0, block: true },
     { id: 'hr', trigger: '/hr', aliases: ['/cizgi', '/çizgi', '/ayirici', '/ayırıcı'], labelKey: 'slashHr', insert: '\n---\n', cursorOffset: 0 },
     { id: 'date', trigger: '/date', aliases: ['/tarih'], labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 },
     // Command lines: the prefix stays in the note; a ▶ button next to the line runs it (desktop app)
@@ -49,6 +52,10 @@
   const TODO_LINE_RE = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i;
   const TODO_ITEM_RE = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/;
   const GRID_LINE_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i;
+  const BLOCK_LINE_RE = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
+  const LINK_LINE_RE = /^[ \t]*(https?:\/\/[^\s<>"']+)[ \t]*$/i;
+  // <, url, > (the brackets mean: no preview card)
+  const LINK_RE_G = /(<)?(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]}])(>)?/gi;
 
   // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
   function evalCalc(expr) {
@@ -93,7 +100,7 @@
   }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
-  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null, onRenderBlockInline = null, onRenderLinkCard = null, onOpenLink = null, onLinkMenu = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
@@ -199,6 +206,10 @@
     onRenderTimelineInline = callbacks && callbacks.onRenderTimelineInline;
     onRenderTodoInline = callbacks && callbacks.onRenderTodoInline;
     onPlaceGridInline = callbacks && callbacks.onPlaceGridInline;
+    onRenderBlockInline = callbacks && callbacks.onRenderBlockInline;
+    onRenderLinkCard = callbacks && callbacks.onRenderLinkCard;
+    onOpenLink = callbacks && callbacks.onOpenLink;
+    onLinkMenu = callbacks && callbacks.onLinkMenu;
 
     textarea = document.getElementById('noteContentInput');
     mirror = document.getElementById('editorMirror');
@@ -238,7 +249,7 @@
     cmdLayer = document.createElement('div');
     cmdLayer.id = 'cmdRunLayer'; cmdLayer.className = 'cmd-run-layer'; cmdLayer.setAttribute('aria-hidden', 'false');
     editorStage.appendChild(cmdLayer);
-    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn, .bn-tl-row, .bn-todo-card, .bn-todo-row, .bn-todo-chk')) e.preventDefault(); });
+    cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn, .bn-tl-row, .bn-todo-card, .bn-todo-row, .bn-todo-chk, .bn-block-card, .link-overlay, .link-card')) e.preventDefault(); });
     // Slash commands & live pills inside formatted (rich) notes: the rich editor is created later, so listen on the stage
     editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') { checkSlashTriggerRich(); scheduleCommandButtons(); } });
     editorStage.addEventListener('keyup', (e) => { if (e.target && e.target.id === 'richEditor' && /^(Arrow|Home|End)/.test(e.key) && !slashOpen) checkSlashTriggerRich(); });
@@ -480,14 +491,39 @@
     const t = global.BN_I18N.t;
     const lines = String(text || '').split('\n');
     const out = [];
-    let offset = 0, fence = false, gridSeen = false;
-    for (let i = 0; i < lines.length && out.length < 40; i++) {
+    let offset = 0, fence = false, gridSeen = false, linkCount = 0;
+    for (let i = 0; i < lines.length && out.length < 240; i++) {
       const line = lines[i];
       const end = offset + line.length;
       offset += line.length + 1;
       if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
       if (fence) continue;
-      let m = CALC_LINE_RE.exec(line);
+      // /code, /quote, /spoiler cards: the text is one JSON string on the line
+      let m = BLOCK_LINE_RE.exec(line);
+      if (m) {
+        let body = null;
+        try { body = JSON.parse(m[2]); } catch (_) { body = null; }
+        if (typeof body === 'string') { out.push({ type: 'block', kind: m[1].toLowerCase(), lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
+      }
+      // A web address alone on its line: a one-line preview card (inside < > it stays a plain clickable link)
+      m = LINK_LINE_RE.exec(line);
+      if (m && linkCount < 200) {
+        linkCount++;
+        out.push({ type: 'linkcard', url: m[1], lineStart: end - line.length, pos: end, lineIdx: i });
+        continue;
+      }
+      if (linkCount < 200 && /https?:\/\//i.test(line) && !/^\s*\//.test(line)) {
+        LINK_RE_G.lastIndex = 0;
+        let lm;
+        while ((lm = LINK_RE_G.exec(line)) && linkCount < 200) {
+          const ls = end - line.length;
+          const angled = !!(lm[1] && lm[3]);
+          const uStart = ls + lm.index + (lm[1] ? 1 : 0);
+          out.push({ type: 'link', url: lm[2], start: uStart, end: uStart + lm[2].length, angled, lineIdx: i, lineStart: ls });
+          linkCount++;
+        }
+      }
+      m = CALC_LINE_RE.exec(line);
       if (m) {
         const v = evalCalc(m[1]);
         out.push(v == null
@@ -664,7 +700,11 @@
         const s = Math.max(0, ch.slashStart != null ? ch.slashStart : ch.lineStart);
         const e = Math.min(len, ch.pos);
         if (e > s) spans.push({ start: s, end: e });
-      } else if ((ch.type === 'timeline' || ch.type === 'todo' || ch.type === 'gridanchor') && ch.lineStart != null) {
+      } else if (ch.type === 'link' && ch.angled) {
+        // only the < > around a link without preview are hidden; the address stays visible
+        if (ch.start - 1 >= 0) spans.push({ start: ch.start - 1, end: ch.start });
+        if (ch.end + 1 <= len) spans.push({ start: ch.end, end: ch.end + 1 });
+      } else if ((ch.type === 'timeline' || ch.type === 'todo' || ch.type === 'gridanchor' || ch.type === 'block' || ch.type === 'linkcard') && ch.lineStart != null) {
         const s = Math.max(0, ch.lineStart);
         const e = Math.min(len, ch.pos);
         if (e > s) spans.push({ start: s, end: e });
@@ -827,6 +867,59 @@
           onRenderTimelineInline(mask, ch.lineIdx, rawText, a.lh);
         }
         frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'block' && ch.lineStart != null) {
+        const { a } = measureSpan(ch.lineStart, ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'timeline-line-mask block-line-mask';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
+        mask.style.left = '0px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.width = Math.max(200, width) + 'px';
+        mask.style.minHeight = Math.max(22, Math.round(a.lh)) + 'px';
+        if (typeof onRenderBlockInline === 'function') onRenderBlockInline(mask, ch.lineIdx, rawText, a.lh);
+        frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'linkcard' && ch.lineStart != null) {
+        const { a } = measureSpan(ch.lineStart, ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'link-line-mask';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
+        mask.style.left = '0px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.width = Math.max(200, width) + 'px';
+        mask.style.height = Math.max(20, Math.round(a.lh)) + 'px';
+        if (typeof onRenderLinkCard === 'function') onRenderLinkCard(mask, ch.url, ch.lineIdx, a.lh);
+        frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'link') {
+        // clickable overlay over the address (one piece per visual row when it wraps)
+        const { a, z } = measureSpan(ch.start, ch.end);
+        const pieces = [];
+        if (Math.abs(a.y - z.y) < 2) pieces.push({ x: a.x, y: a.y, w: z.x - a.x, h: a.lh });
+        else {
+          pieces.push({ x: a.x, y: a.y, w: Math.max(8, width - a.x), h: a.lh });
+          for (let yy = a.y + a.lh; yy < z.y - 1; yy += a.lh) pieces.push({ x: 0, y: yy, w: width, h: a.lh });
+          pieces.push({ x: 0, y: z.y, w: z.x, h: z.lh || a.lh });
+        }
+        pieces.forEach((p) => {
+          if (p.w < 2) return;
+          const el = document.createElement('a');
+          el.className = 'link-overlay';
+          el.href = ch.url;
+          el.title = ch.url;
+          el.setAttribute('data-url', ch.url);
+          el.style.left = Math.round(p.x) + 'px';
+          el.style.top = Math.round(p.y) + 'px';
+          el.style.width = Math.ceil(p.w) + 'px';
+          el.style.height = Math.max(14, Math.round(p.h)) + 'px';
+          el.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (typeof onOpenLink === 'function') onOpenLink(ch.url); });
+          el.addEventListener('contextmenu', (ev) => { if (typeof onLinkMenu === 'function') { ev.preventDefault(); ev.stopPropagation(); onLinkMenu(ev, { url: ch.url, lineIdx: ch.lineIdx, start: ch.start, end: ch.end, angled: ch.angled, card: false }); } });
+          frag.appendChild(el);
+        });
         return;
       }
       if (ch.type === 'gridanchor' && ch.lineStart != null) {
@@ -1307,7 +1400,7 @@
     });
   }
 
-  const LINE_START_CMDS = new Set(['grid', 'calc', 'search', 'todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
+  const LINE_START_CMDS = new Set(['grid', 'calc', 'search', 'spoiler', 'todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
   // True when the rich-editor line holding (node, offset) has visible text before that point
   function richHasTextBefore(rich, node, offset) {
     if (String(node.nodeValue || '').slice(0, offset).replace(/[\s ​]/g, '')) return true;

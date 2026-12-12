@@ -160,7 +160,11 @@
       onSearchState: (q) => ({ loading: aiSearchPending.has(String(q || '').trim().toLowerCase()) }),
       onRenderTimelineInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTimelineCard(host, lineIdx, rawText, lineHeightPx),
       onRenderTodoInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx),
-      onPlaceGridInline: (mask, lineIdx, lineHeightPx) => placeGridInline(mask, lineIdx, lineHeightPx)
+      onPlaceGridInline: (mask, lineIdx, lineHeightPx) => placeGridInline(mask, lineIdx, lineHeightPx),
+      onRenderBlockInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineBlockCard(host, lineIdx, rawText, lineHeightPx),
+      onRenderLinkCard: (mask, url, lineIdx, lh) => renderLinkCard(mask, url, lineIdx, lh),
+      onOpenLink: (url) => openLinkExternal(url),
+      onLinkMenu: (ev, info) => openLinkMenu(ev, info)
     });
     if (global.BN_RICH) {
       global.BN_RICH.init({
@@ -1501,6 +1505,12 @@
     $('btnNavForward').title = t('tooltipForward');
     $('btnSyncNow').title = t('tooltipSync');
     $('btnSettings').title = t('tooltipSettings');
+    if ($('btnMobileActionsToggle')) { $('btnMobileActionsToggle').title = t('actionsMenu'); $('btnMobileActionsToggle').setAttribute('aria-label', t('actionsMenu')); }
+    [['btnSidebarCloseMobile', 'a11yToggleSidebar', 1], ['sidebar', 'a11yNotesSidebar', 0], ['btnSearchClear', 'a11yClear', 0], ['sidebarResizer', 'a11yResizeSidebar', 1], ['btnMatchPrev', 'a11yPrevMatch', 1], ['btnMatchNext', 'a11yNextMatch', 1], ['btnMatchClose', 'a11yClearHighlight', 1], ['noteStylePopover', 'a11yStyleNote', 0], ['btnWebCookieDismiss', 'a11yDismiss', 0], ['iconPickerPopover', 'a11yChooseIcon', 0], ['noteBgPickerPopover', 'a11yChangeBg', 0], ['btnSyncPopupClose', 'a11yClose', 0]].forEach(([id, key, withTitle]) => {
+      const el = $(id); if (!el) return;
+      el.setAttribute('aria-label', t(key));
+      if (withTitle || el.hasAttribute('title')) el.title = t(key);
+    });
     $('zenRevealBtn').title = t('tooltipSidebar');
     $('btnToggleSidebar').title = t('tooltipSidebar');
     $('btnNoteStyle').title = t('tooltipNoteStyle');
@@ -4042,8 +4052,10 @@
         setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true } })), 120);
         return;
       }
-      const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"]`);
+      const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"], .bn-block-card[data-block-line="${idx}"]`);
       if (!card || !card.offsetHeight) return;
+      // a new /code, /quote or /spoiler opens its editor right away
+      if (parseBlockLine(want)) setTimeout(() => openBlockEditModal(idx), 60);
       const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
       fitCardBlankLines(idx, card.offsetHeight, lh);
     } catch (_) {}
@@ -4164,7 +4176,9 @@
     lines.forEach((l, i) => { const p = parseTodoLine(l); if (p) todoKeys.add(todoSizeKeyOf(p.items, i)); });
     parseTimelines(pv.content || '').forEach((g) => tlKeys.add(g.items.map((x) => x.label).join('|') || ('line_' + g.lineIdx)));
     let changed = false;
-    [['todoSizes', todoKeys], ['timelineSizes', tlKeys]].forEach(([field, keep]) => {
+    const blockKeys = new Set();
+    lines.forEach((l) => { const b = parseBlockLine(l); if (b) blockKeys.add(blockSizeKey(b.kind, b.text)); });
+    [['todoSizes', todoKeys], ['timelineSizes', tlKeys], ['blockSizes', blockKeys]].forEach(([field, keep]) => {
       const m = note[field];
       if (!m) return;
       Object.keys(m).forEach((k) => { if (!keep.has(k)) { delete m[k]; changed = true; } });
@@ -4457,6 +4471,319 @@
         window.addEventListener('pointercancel', onCancel, true);
       });
     }
+  }
+
+  // ---- /code, /quote, /spoiler cards: same behavior as the todo / timeline cards ----
+  const BLOCK_LINE_RE_APP = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
+  function parseBlockLine(line) {
+    const m = BLOCK_LINE_RE_APP.exec(String(line || ''));
+    if (!m) return null;
+    try { const text = JSON.parse(m[2]); return typeof text === 'string' ? { kind: m[1].toLowerCase(), text } : null; } catch (_) { return null; }
+  }
+  const formatBlockLine = (kind, text) => '/' + kind + ' ' + JSON.stringify(String(text || ''));
+  function blockSizeKey(kind, text) {
+    let h = 0; const s = String(text || '');
+    for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
+    return kind + ':' + (h >>> 0).toString(36) + ':' + s.length;
+  }
+  const blockListScroll = new Map();
+  function setBlockSize(note, key, patch) {
+    if (!note) return;
+    if (!note.blockSizes) note.blockSizes = {};
+    const v = Object.assign({}, note.blockSizes[key] || {}, patch);
+    Object.keys(v).forEach((k) => { if (v[k] == null) delete v[k]; });
+    if (Object.keys(v).length) note.blockSizes[key] = v; else delete note.blockSizes[key];
+    global.BN_STORAGE.persist();
+  }
+  function updateBlockLine(lineIdx, nextText) {
+    const note = global.BN_STORAGE.getActiveNote();
+    const pv = note ? plainView(note) : null;
+    if (!note || !pv) return;
+    const lines = String(pv.content || '').replace(/\r\n?/g, '\n').split('\n');
+    const old = parseBlockLine(lines[lineIdx]);
+    if (!old) return;
+    if (nextText == null) {
+      if (note.blockSizes) { delete note.blockSizes[blockSizeKey(old.kind, old.text)]; global.BN_STORAGE.persist(); }
+      dropCardReservedLines(lineIdx, `.bn-block-card[data-block-line="${lineIdx}"]`);
+      updateTimelineLineInActiveNote(lineIdx, null);
+    } else {
+      // the size and open state move to the new text
+      const ok = blockSizeKey(old.kind, old.text), nk = blockSizeKey(old.kind, nextText);
+      if (note.blockSizes && note.blockSizes[ok] && ok !== nk) { note.blockSizes[nk] = note.blockSizes[ok]; delete note.blockSizes[ok]; }
+      markCardRefit(lineIdx);
+      updateTimelineLineInActiveNote(lineIdx, formatBlockLine(old.kind, nextText));
+    }
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  function openBlockEditModal(lineIdx) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note || editBlocked(note)) return;
+    const pv = plainView(note);
+    const lines = String((pv && pv.content) || '').replace(/\r\n?/g, '\n').split('\n');
+    const b = parseBlockLine(lines[lineIdx]);
+    if (!b) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const icon = b.kind === 'code' ? '⌨' : b.kind === 'quote' ? '❝' : '🙈';
+    const host = $('confirmModal');
+    host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">${icon} ${esc(t('blockEditTitle_' + b.kind))}</h3><button type="button" class="icon-btn" id="btnBlockClose">✕</button></div>` +
+      `<div class="modal-body"><textarea id="blockEditText" class="bn-input bn-block-edit-text${b.kind === 'code' ? ' mono' : ''}" spellcheck="${b.kind === 'code' ? 'false' : 'true'}" rows="10">${esc(b.text)}</textarea></div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnBlockCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnBlockSave">${esc(t('save'))}</button></div></div>`;
+    openModal('confirmModal');
+    const ta = $('blockEditText');
+    setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 40);
+    // Tab inserts a tab in code; Ctrl+Enter saves
+    ta.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Tab' && b.kind === 'code') { ev.preventDefault(); const s = ta.selectionStart; ta.setRangeText('\t', s, ta.selectionEnd, 'end'); }
+      else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $('btnBlockSave').click(); }
+    });
+    const close = () => closeModal('confirmModal');
+    $('btnBlockClose').addEventListener('click', close);
+    $('btnBlockCancel').addEventListener('click', close);
+    $('btnBlockSave').addEventListener('click', () => { const v = ta.value.replace(/\r\n?/g, '\n'); close(); updateBlockLine(lineIdx, v); });
+  }
+  function renderInlineBlockCard(host, lineIdx, rawText, lineHeightPx) {
+    if (!host) return;
+    const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+    const b = parseBlockLine(lines[lineIdx]);
+    if (!b) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const note = global.BN_STORAGE.getActiveNote();
+    const key = blockSizeKey(b.kind, b.text);
+    const sz = (note && note.blockSizes && note.blockSizes[key]) || {};
+    const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
+    const compact = isCompactUi();
+    host.style.width = (!compact && sz.w ? Math.max(180, Math.min(maxW, Math.round(sz.w))) : maxW) + 'px';
+    const delLabel = esc(t('pillDelete')), sizeHint = esc(t('tlResizeHint'));
+    const open = b.kind !== 'spoiler' || !!sz.open;
+    let body = '';
+    if (b.kind === 'code') body = `<pre class="bn-block-body bn-block-code"><code>${esc(b.text)}</code></pre>`;
+    else if (b.kind === 'quote') body = `<div class="bn-block-body bn-block-quote">${esc(b.text).replace(/\n/g, '<br>')}</div>`;
+    else body = open ? `<div class="bn-block-body bn-block-spoiler-text">${esc(b.text).replace(/\n/g, '<br>')}</div>` : '';
+    const head = b.kind === 'code'
+      ? `<div class="bn-block-head"><span class="bn-block-tag">⌨ ${esc(t('blockLabel_code'))}</span><button type="button" class="bn-block-copy" title="${esc(t('blockCopy'))}">⧉ ${esc(t('blockCopy'))}</button></div>`
+      : b.kind === 'spoiler'
+        ? `<button type="button" class="bn-block-head bn-block-spoiler-toggle" aria-expanded="${open}"><span class="bn-block-chev">${open ? '▾' : '▸'}</span> ${esc(t(open ? 'spoilerHide' : 'spoilerShow'))}</button>`
+        : '';
+    host.innerHTML = `<div class="bn-block-card bn-block-${b.kind}${open ? '' : ' collapsed'}" data-block-line="${lineIdx}" title="${esc(t('blockClickToEdit'))}">` +
+      `<button type="button" class="pill-del-btn" data-block-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
+      head + body + (open ? `<div class="bn-tl-resize-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>` : '') + `</div>`;
+    const card = host.querySelector('.bn-block-card');
+    if (open && sz.h) card.style.height = Math.max(44, Math.min(1400, Math.round(sz.h))) + 'px';
+    else if (open) card.style.maxHeight = '360px'; // a long block starts at a comfortable height and scrolls inside
+    refitCardIfPending(lineIdx, card, lh);
+    const scroller = card.querySelector('.bn-block-body');
+    const scrollKey = (note ? note.id : '') + ':b' + lineIdx;
+    if (scroller) {
+      const keep = blockListScroll.get(scrollKey);
+      if (keep) requestAnimationFrame(() => { scroller.scrollTop = keep; });
+      scroller.addEventListener('scroll', () => blockListScroll.set(scrollKey, scroller.scrollTop), { passive: true });
+      scroller.addEventListener('wheel', (wv) => { if (scroller.scrollHeight > scroller.clientHeight + 1) wv.stopPropagation(); }, { passive: true });
+    }
+    card.querySelector('[data-block-del]').addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    card.querySelector('[data-block-del]').addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (!editBlocked(global.BN_STORAGE.getActiveNote())) updateBlockLine(lineIdx, null); });
+    const copyBtn = card.querySelector('.bn-block-copy');
+    if (copyBtn) {
+      copyBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      copyBtn.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const done = () => { copyBtn.textContent = '✓ ' + t('blockCopied'); setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '⧉ ' + t('blockCopy'); }, 1400); };
+        try { navigator.clipboard.writeText(b.text).then(done, done); } catch (_) { done(); }
+      });
+    }
+    const toggle = card.querySelector('.bn-block-spoiler-toggle');
+    if (toggle) {
+      toggle.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      toggle.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const n = global.BN_STORAGE.getActiveNote();
+        setBlockSize(n, key, { open: open ? null : true });
+        markCardRefit(lineIdx);
+        if (global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+      });
+    }
+    attachCardMoveResize({
+      host, card, lineIdx, lh, minH: 44,
+      onTap: () => openBlockEditModal(lineIdx),
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: full ? null : w, h }),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: null })
+    });
+  }
+  // Shared move / resize / right-click behavior for cards drawn on a text line
+  function attachCardMoveResize(o) {
+    const { host, card, lineIdx, lh } = o;
+    const maxW = () => getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
+    const handle = card.querySelector('.bn-tl-resize-handle');
+    if (handle) {
+      handle.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        const note = global.BN_STORAGE.getActiveNote();
+        if (note && note.protectEdit) { editBlocked(note); return; }
+        ev.preventDefault(); ev.stopPropagation();
+        const sx = ev.clientX, sy = ev.clientY, sw = host.getBoundingClientRect().width, sh = card.getBoundingClientRect().height, mw = maxW();
+        let w = sw, h = sh;
+        card.classList.add('resizing');
+        card.style.maxHeight = 'none';
+        const mv = (m) => {
+          w = Math.max(180, Math.min(mw, Math.round(sw + m.clientX - sx)));
+          h = Math.max(o.minH || 44, Math.min(1400, Math.round(sh + m.clientY - sy)));
+          if (!isCompactUi()) host.style.width = w + 'px';
+          card.style.height = h + 'px';
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true);
+          card.classList.remove('resizing');
+          o.onResized(w, h, isCompactUi() || w >= mw - 1);
+          fitCardBlankLines(lineIdx, h, lh);
+        };
+        window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+      });
+    }
+    card.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const note = global.BN_STORAGE.getActiveNote();
+      if (note && note.protectEdit) return;
+      host.style.width = maxW() + 'px';
+      o.onFullWidth();
+    });
+    card.addEventListener('touchmove', (tv) => { if (card.__dragArmed && tv.cancelable) tv.preventDefault(); }, { passive: false });
+    card.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0 || ev.target.closest('.pill-del-btn, .bn-tl-resize-handle, button, a')) return;
+      const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+      if (!touch) ev.preventDefault();
+      ev.stopPropagation();
+      const note = global.BN_STORAGE.getActiveNote();
+      const canDrag = !!(note && !note.protectEdit && global.BN_EDITOR && global.BN_EDITOR.moveLineText);
+      const sx = ev.clientX, sy = ev.clientY, startTop = parseFloat(host.style.top) || 0;
+      let dragging = false, target = lineIdx, dropLine = null, coords = null, armed = !touch, cancelled = false, armTimer = 0;
+      if (touch && canDrag) armTimer = setTimeout(() => { armTimer = 0; armed = true; card.__dragArmed = true; card.classList.add('drag-armed'); try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {} }, 320);
+      const layer = $('cmdRunLayer');
+      const cleanup = () => {
+        window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true);
+        if (armTimer) { clearTimeout(armTimer); armTimer = 0; }
+        card.__dragArmed = false; card.classList.remove('drag-armed'); host.classList.remove('dragging');
+        if (dropLine && dropLine.parentNode) dropLine.parentNode.removeChild(dropLine);
+        dropLine = null;
+      };
+      const mv = (m) => {
+        const dx = m.clientX - sx, dy = m.clientY - sy;
+        if (!armed) { if (Math.hypot(dx, dy) > 8) { cancelled = true; cleanup(); } return; }
+        if (!dragging) {
+          if (!canDrag || Math.hypot(dx, dy) < 6) return;
+          dragging = true; coords = global.BN_EDITOR.getLineCoords(); host.classList.add('dragging');
+          if (layer) { dropLine = document.createElement('div'); dropLine.className = 'bn-tl-drop-line'; layer.appendChild(dropLine); }
+        }
+        const top = Math.max(0, startTop + dy);
+        host.style.top = Math.round(top) + 'px';
+        if (coords && coords.length) {
+          let best = coords[0], bd = Infinity;
+          coords.forEach((c) => { const d = Math.abs(top - c.y); if (d < bd) { bd = d; best = c; } });
+          target = best.lineIdx;
+          if (dropLine) dropLine.style.top = Math.max(0, Math.round(best.y)) + 'px';
+        }
+      };
+      const up = () => {
+        const was = dragging, dst = target;
+        cleanup();
+        if (cancelled) return;
+        if (!was) { o.onTap(); return; }
+        host.style.top = Math.round(startTop) + 'px';
+        moveInlineCard(lineIdx, dst, card, lh);
+      };
+      const cancel = () => { cleanup(); host.style.top = Math.round(startTop) + 'px'; };
+      window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', cancel, true);
+    });
+  }
+
+  // ---- Links: clickable everywhere; a web address alone on its line shows a one-line preview card ----
+  // Remove preview  -> the address is wrapped in < > (stays clickable).
+  // Remove link     -> an invisible zero-width space after "://" makes it plain text (both kept in the text, so they sync).
+  const LINK_META_KEY = 'bn_link_meta_v1';
+  let linkMeta = (() => { try { return JSON.parse(localStorage.getItem(LINK_META_KEY) || '{}') || {}; } catch (_) { return {}; } })();
+  const linkMetaLoading = new Set();
+  function saveLinkMeta() {
+    const keys = Object.keys(linkMeta);
+    if (keys.length > 300) keys.sort((a, b) => (linkMeta[a].at || 0) - (linkMeta[b].at || 0)).slice(0, keys.length - 300).forEach((k) => delete linkMeta[k]);
+    try { localStorage.setItem(LINK_META_KEY, JSON.stringify(linkMeta)); } catch (_) {}
+  }
+  function decodeHtmlEntities(s) { const d = document.createElement('textarea'); d.innerHTML = String(s || ''); return d.value; }
+  async function loadLinkMeta(url) {
+    if (linkMetaLoading.has(url) || (linkMeta[url] && Date.now() - (linkMeta[url].at || 0) < 7 * 86400000)) return;
+    linkMetaLoading.add(url);
+    let meta = { at: Date.now(), title: '', icon: '' };
+    try {
+      if (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid) {
+        const res = await global.BN_BRIDGE.httpFetch(url, { method: 'GET', headers: { 'Accept': 'text/html', 'User-Agent': 'Mozilla/5.0 (compatible; ByteNotes link preview)' }, responseType: 'text' });
+        const html = String((res && res.body) || '').slice(0, 300000);
+        const pick = (re) => { const m = re.exec(html); return m ? decodeHtmlEntities(m[1]).trim() : ''; };
+        meta.title = pick(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:title["']/i) || pick(/<title[^>]*>([^<]{1,300})<\/title>/i);
+        const ic = pick(/<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i) || pick(/<link[^>]+href=["']([^"']+)["'][^>]*rel=["'][^"']*icon/i);
+        if (ic) { try { meta.icon = new URL(ic, url).href; } catch (_) {} }
+      }
+    } catch (_) {}
+    linkMeta[url] = meta;
+    linkMetaLoading.delete(url);
+    saveLinkMeta();
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  function renderLinkCard(mask, url, lineIdx, lineHeightPx) {
+    let host = '';
+    try { host = new URL(url).hostname.replace(/^www\./, ''); } catch (_) { host = url; }
+    const meta = linkMeta[url];
+    if (!meta) loadLinkMeta(url);
+    const esc = global.BN_SEARCH.escapeHtml;
+    let origin = '';
+    try { origin = new URL(url).origin; } catch (_) {}
+    const icon = (meta && meta.icon) || (origin ? origin + '/favicon.ico' : '');
+    const title = (meta && meta.title) || host;
+    const h = Math.max(20, Math.round(lineHeightPx || 22));
+    mask.innerHTML = `<a class="link-card" href="${esc(url)}" title="${esc(url)}" style="height:${h}px">` +
+      `<span class="link-card-icon">${icon ? `<img src="${esc(icon)}" alt="" referrerpolicy="no-referrer" loading="lazy" />` : ''}<span class="link-card-fallback">🔗</span></span>` +
+      `<span class="link-card-title">${esc(title)}</span>` + (title !== host ? `<span class="link-card-host">${esc(host)}</span>` : '') + `</a>`;
+    const img = mask.querySelector('img');
+    if (img) img.addEventListener('error', () => img.remove(), { once: true });
+    const a = mask.querySelector('.link-card');
+    a.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLinkExternal(url); });
+    a.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLinkMenu(ev, { url, lineIdx, card: true }); });
+  }
+  function rewriteLine(lineIdx, fn) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note || editBlocked(note)) return;
+    const pv = plainView(note);
+    const lines = String((pv && pv.content) || '').replace(/\r\n?/g, '\n').split('\n');
+    if (lineIdx < 0 || lineIdx >= lines.length) return;
+    const next = fn(lines[lineIdx]);
+    if (next == null || next === lines[lineIdx]) return;
+    updateTimelineLineInActiveNote(lineIdx, next);
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  function openLinkMenu(ev, info) {
+    closeNoteIoMenu();
+    const menu = $('contextMenu');
+    const esc = global.BN_SEARCH.escapeHtml;
+    menu.innerHTML = `<button type="button" data-lact="open">↗ ${esc(t('linkOpen'))}</button>` +
+      `<button type="button" data-lact="copy">⧉ ${esc(t('linkCopy'))}</button>` +
+      (info.card ? `<button type="button" data-lact="nopreview">🖼 ${esc(t('linkRemovePreview'))}</button>` : '') +
+      (!info.card && info.angled ? `<button type="button" data-lact="preview">🖼 ${esc(t('linkShowPreview'))}</button>` : '') +
+      `<div class="ctx-sep"></div><button type="button" class="danger" data-lact="unlink">⛓ ${esc(t('linkRemoveLink'))}</button>`;
+    menu.querySelectorAll('[data-lact]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeContextMenu();
+      const act = b.getAttribute('data-lact'), url = info.url;
+      if (act === 'open') { openLinkExternal(url); return; }
+      if (act === 'copy') { try { navigator.clipboard.writeText(url); } catch (_) {} showMiniPopup(t('appName'), t('linkCopied'), 'info'); return; }
+      const breakUrl = (u) => u.replace('://', ':​//');
+      rewriteLine(info.lineIdx, (line) => {
+        if (act === 'nopreview') return line.replace(url, '<' + url + '>');
+        if (act === 'preview') return line.replace('<' + url + '>', url);
+        if (act === 'unlink') {
+          if (line.indexOf('<' + url + '>') >= 0) return line.replace('<' + url + '>', breakUrl(url));
+          return line.replace(url, breakUrl(url));
+        }
+        return null;
+      });
+    }));
+    positionContextMenu(ev);
   }
 
   function renderNoteTimelines() {
@@ -4849,11 +5176,11 @@
     bar.innerHTML =
       `<span class="note-tag-pill origin-pill ${originCls}" title="${esc(badge.title + (note.share && note.share.error ? ' — ' + note.share.error : ''))}">${esc(badge.label)}` +
         // Desktop: #Local is the fallback and cannot be removed (swap it by adding #GoogleDrive etc.), so no ×
-        (svcTag && !(svcTag.provider === 'local' && global.BN_BRIDGE.isDesktop) ? `<button type="button" data-rm-tag="${esc(svcRaw)}" aria-label="Remove">×</button>` : '') + `</span>` +
+        (svcTag && !(svcTag.provider === 'local' && global.BN_BRIDGE.isDesktop) ? `<button type="button" data-rm-tag="${esc(svcRaw)}" aria-label="${global.BN_SEARCH.escapeHtml(t('a11yRemove'))}">×</button>` : '') + `</span>` +
       (note.fileExt ? `<span class="note-tag-pill origin-pill">${global.BN_SEARCH.escapeHtml(note.fileExt)}</span>` : '') +
       (note.protectEdit ? `<button type="button" class="note-tag-pill protect-pill" id="protectEditPill" title="${esc(t('noteProtectEditOn'))}">🔏 ${esc(t('badgeProtectEdit'))}</button>` : '') +
       (note.protectDelete ? `<button type="button" class="note-tag-pill protect-pill protect-delete-pill" id="protectDeletePill" title="${esc(t('noteProtectDeleteOn'))}">🛡️ ${esc(t('badgeProtectDelete'))}</button>` : '') +
-      tags.map((tg) => `<span class="note-tag-pill">#${global.BN_SEARCH.escapeHtml(tg)}<button type="button" data-rm-tag="${global.BN_SEARCH.escapeHtml(tg)}" aria-label="Remove">×</button></span>`).join('') +
+      tags.map((tg) => `<span class="note-tag-pill">#${global.BN_SEARCH.escapeHtml(tg)}<button type="button" data-rm-tag="${global.BN_SEARCH.escapeHtml(tg)}" aria-label="${global.BN_SEARCH.escapeHtml(t('a11yRemove'))}">×</button></span>`).join('') +
       `<span class="note-tag-add-wrap"><input id="inlineTagAddInput" class="note-tag-add-input" type="text" placeholder="${global.BN_SEARCH.escapeHtml(t('tagPlaceholder'))}" autocomplete="off" /><div id="tagSuggestMenu" class="tag-suggest-menu"></div></span>`;
 
     updateUndoButtons();
@@ -6563,6 +6890,12 @@
   }
   function closeContextMenu() { const m = $('contextMenu'); if (m) m.classList.remove('open'); }
 
+  // Locked with a password that was not entered in this session (the note is not open)
+  function lockedWithoutPassword(note) {
+    if (!note || !isNoteLocked(note)) return false;
+    const nl = NL();
+    return !(nl && (nl.getPlain(note) || (nl.hasSession && nl.hasSession(note.id))));
+  }
   function openNoteContextMenu(ev, noteId, fromTouchHold) {
     ev.preventDefault(); ev.stopPropagation(); closeNoteIoMenu(); closeIconPickerPopover(); closeNoteBgPickerPopover();
     if (!fromTouchHold && touchDragActive) return;
@@ -6594,8 +6927,8 @@
       (isNoteLocked(note) ? `<button type="button" data-cact="unlock">🔓 ${t('ctxUnlockRemove')}</button>`
         : (canLockNote(note) ? `<button type="button" data-cact="lock">🔒 ${t('ctxLockNote')}</button>` : '')) +
       `<div class="ctx-sep"></div>` +
-      `<button type="button" data-cact="protdel" class="${note.protectDelete ? 'on' : ''}">${note.protectDelete ? '🔓 ' + t('ctxUnprotectDelete') : '🛡️ ' + t('ctxProtectDelete')}</button>` +
-      `<button type="button" data-cact="protedit" class="${note.protectEdit ? 'on' : ''}">${note.protectEdit ? '✍️ ' + t('ctxUnprotectEdit') : '🔏 ' + t('ctxProtectEdit')}</button>` +
+      `<button type="button" data-cact="protdel" class="${note.protectDelete ? 'on' : ''}${note.protectDelete && lockedWithoutPassword(note) ? ' ctx-disabled' : ''}">${note.protectDelete ? '🔓 ' + t('ctxUnprotectDelete') : '🛡️ ' + t('ctxProtectDelete')}</button>` +
+      `<button type="button" data-cact="protedit" class="${note.protectEdit ? 'on' : ''}${note.protectEdit && lockedWithoutPassword(note) ? ' ctx-disabled' : ''}">${note.protectEdit ? '✍️ ' + t('ctxUnprotectEdit') : '🔏 ' + t('ctxProtectEdit')}</button>` +
       colorSwatchesHtml(note.color, 'data-ncolor');
 
     if (isScript && global.BN_BRIDGE.isDesktop) {
@@ -6680,6 +7013,8 @@
         else if (act === 'protdel' || act === 'protedit') {
           const key = act === 'protdel' ? 'protectDelete' : 'protectEdit';
           const on = !note[key];
+          // A locked note whose password was not entered this session: its protections cannot be turned off
+          if (!on && lockedWithoutPassword(note)) { showMiniPopup(t('appName'), t('unlockNoteFirst'), 'info'); return; }
           // a normal (timestamped) update, so the change wins the next sync on the other devices
           global.BN_STORAGE.updateNote(note.id, { [key]: on });
           renderSidebar();
@@ -7200,7 +7535,7 @@
     let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
     let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0, lastSwipeDoneAt = 0, lastRejectedAt = 0;
     let pendStartX = 0, pendY = 0, scrollEl = null, scrollTop0 = 0;
-    const SWIPE_EXCLUDE = '.grid-table-wrap, .note-grid-section, .bn-grid-scroll, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .bn-tl-resize-handle, .bn-todo-card, .timeline-line-mask, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
+    const SWIPE_EXCLUDE = '.bn-block-card, .link-card, .link-overlay, .grid-table-wrap, .note-grid-section, .bn-grid-scroll, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .bn-tl-resize-handle, .bn-todo-card, .timeline-line-mask, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
     const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
     const overlayMode = () => window.innerWidth <= 768;
     const hiddenX = () => -(sbW + 20);
@@ -7666,12 +8001,23 @@
       const r = sb ? sb.getBoundingClientRect() : null;
       const shown = r && r.width >= 160 && r.right > 0 && getComputedStyle(sb).visibility !== 'hidden';
       if (!shown) { popup.style.left = ''; popup.style.width = ''; popup.style.minWidth = ''; return; }
-      const w = Math.max(140, Math.round(r.width - 20));
+      // Desktop / wide windows: the sidebar's visible strip runs up to the note page (the resizer and the gap
+      // belong to it), so center between the sidebar's left edge and the page's left edge
+      let left = r.left, right = r.right;
+      const pane = $('canvasPane') || document.querySelector('.canvas-pane');
+      const pr = pane ? pane.getBoundingClientRect() : null;
+      const overlay = isCompactUi() || !!global.BN_STORAGE.getState().sidebarCollapsed;
+      if (!overlay && pr && pr.left >= r.right - 2 && pr.left <= r.right + 40) right = pr.left;
+      const span = right - left;
+      const w = Math.max(140, Math.round(span - 20));
       popup.style.minWidth = '0';
+      popup.style.boxSizing = 'border-box';
       popup.style.width = w + 'px';
-      popup.style.left = Math.round(r.left + (r.width - w) / 2) + 'px';
+      popup.style.left = Math.round(left + (span - w) / 2) + 'px';
     } catch (_) {}
   }
+  // keep it centered while it is shown and the window or the sidebar changes size
+  window.addEventListener('resize', () => { const p = $('syncPopup'); if (p && p.classList.contains('visible')) centerPopupOnSidebar(p); });
   function hideMiniPopup() { $('syncPopup').classList.remove('visible'); if (popupTimer) clearTimeout(popupTimer); }
   const modalPrevFocus = new Map();
   const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';

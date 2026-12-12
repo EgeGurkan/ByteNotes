@@ -18,6 +18,18 @@
     '- Right-click any note or group for quick actions, nesting, Archive, and Send.\n' +
     '- Drop or paste photos directly onto the canvas to position them freely.';
 
+  // Turkish first-launch welcome note (same tips)
+  const DEFAULT_WELCOME_TITLE_TR = 'Byte Notes\'a Hoş Geldin';
+  const DEFAULT_WELCOME_CONTENT_TR =
+    'Sakin, klavye odaklı bir yazı alanı.\n\n' +
+    'İpuçları:\n' +
+    '- Yumuşak bir yeni satır geçişi için Enter\'a bas.\n' +
+    '- Kod bloğu, başlık, yapılacaklar listesi ve daha fazlası için herhangi bir yere / yaz.\n' +
+    '- Kenar çubuğunun kenarını daraltarak dikey sekmelere geç.\n' +
+    '- Hızlı işlemler, iç içe gruplar, arşiv ve gönderme için bir not ya da gruba sağ tıkla.\n' +
+    '- Fotoğrafları serbestçe yerleştirmek için doğrudan sayfaya sürükle ya da yapıştır.';
+  const isWelcomeText = (title, content) => (title === DEFAULT_WELCOME_TITLE && content === DEFAULT_WELCOME_CONTENT) || (title === DEFAULT_WELCOME_TITLE_TR && content === DEFAULT_WELCOME_CONTENT_TR);
+
   function uid() {
     if (global.crypto && typeof global.crypto.randomUUID === 'function') return global.crypto.randomUUID();
     return 'bn_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9);
@@ -133,8 +145,8 @@
       notes: [
         {
           id: welcomeId,
-          title: DEFAULT_WELCOME_TITLE,
-          content: DEFAULT_WELCOME_CONTENT,
+          title: detectDefaultLanguage() === 'tr' ? DEFAULT_WELCOME_TITLE_TR : DEFAULT_WELCOME_TITLE,
+          content: detectDefaultLanguage() === 'tr' ? DEFAULT_WELCOME_CONTENT_TR : DEFAULT_WELCOME_CONTENT,
           isDefaultWelcome: true,
           groupId: ROOT_GROUP_ID,
           folder: 'Personal',
@@ -394,11 +406,13 @@
     note.versions = cleanVersions(list.concat([v]));
     return note.versions.some((x) => versionSig(x) === sig);
   }
+  function syncedNote(n) { return !!n && ((n.share && n.share.sheetId) || (!n.isLocalOnly && !n.localFilePath)); }
   function mergeNoteVersions(note, otherList) {
     if (!versionable(note)) return false;
     const before = JSON.stringify(note.versions || []);
     let merged = cleanVersions((note.versions || []).concat(Array.isArray(otherList) ? otherList : []));
-    const clearedTs = (!note.isLocalOnly && !note.localFilePath && state.settings && state.settings.versionsClearedAt)
+    // Shared notes carry isLocalOnly but travel through their shared sheet: the clear applies to them too
+    const clearedTs = (syncedNote(note) && state.settings && state.settings.versionsClearedAt)
       ? (Date.parse(state.settings.versionsClearedAt) || 0) : 0;
     if (clearedTs > 0) merged = merged.filter((x) => (Date.parse((x && x.at) || 0) || 0) > clearedTs);
     if (isEnvelopeText(note.content)) merged = merged.filter((x) => isEnvelopeText(x.content));
@@ -410,7 +424,7 @@
     if (!cut) return 0;
     let pruned = 0;
     (state.notes || []).forEach((n) => {
-      if (!n || n.isLocalOnly || n.localFilePath || !Array.isArray(n.versions) || !n.versions.length) return;
+      if (!n || !syncedNote(n) || !Array.isArray(n.versions) || !n.versions.length) return;
       const next = n.versions.filter((v) => (Date.parse((v && v.at) || 0) || 0) > cut);
       if (next.length !== n.versions.length) {
         pruned += n.versions.length - next.length;
@@ -1452,7 +1466,7 @@
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, isBlankCanvas, getBlankDraftStyle, hasBlankDraftCustomizations, updateBlankDraftStyle, resetBlankDraftStyle, consumeBlankDraftStyle, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, isBlankCanvas, getBlankDraftStyle, hasBlankDraftCustomizations, updateBlankDraftStyle, resetBlankDraftStyle, consumeBlankDraftStyle, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, DEFAULT_WELCOME_TITLE_TR, DEFAULT_WELCOME_CONTENT_TR, isWelcomeText, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,

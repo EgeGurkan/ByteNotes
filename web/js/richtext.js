@@ -766,7 +766,7 @@
       : b[0] === 'swatches' ? '<span class="rfb-swatches"></span>'
       : `<button type="button" data-fmt="${b[0]}" class="${b[0] === 'sizepick' ? 'rfb-size-btn' : ''}" data-i18n-title="${b[2]}" title="${escHtml(T(b[2], b[0]))}" tabindex="-1">${b[1]}</button>`).join('') +
       '<input type="color" class="rfb-color-input" tabindex="-1" aria-hidden="true" value="#ef4444" />' +
-      `<div class="rfb-size-pop" role="menu"><div class="rfb-size-manual"><input type="number" class="rfb-size-input" min="8" max="72" step="1" value="16" aria-label="Font size" /><button type="button" class="rfb-size-ok">✓</button></div>` +
+      `<div class="rfb-size-pop" role="menu"><div class="rfb-size-manual"><input type="number" class="rfb-size-input" min="8" max="72" step="1" value="16" aria-label="${(global.BN_I18N && global.BN_I18N.t) ? global.BN_I18N.t('a11yFontSize') : 'Font Size'}" /><button type="button" class="rfb-size-ok">✓</button></div>` +
       `<div class="rfb-size-grid">${SIZE_PRESETS.map((sz) => `<button type="button" data-rfb-sz="${sz}">${sz}</button>`).join('')}</div></div>`;
     renderSwatches();
     sizePop = bar.querySelector('.rfb-size-pop');

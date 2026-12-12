@@ -995,7 +995,7 @@
     );
     const isUnmodifiedDefaultWelcome = (n) => !!(
       n && !n.isLocalOnly && hasNoExtras(n) &&
-      n.title === welcomeTitle && n.content === welcomeContent
+      ((n.title === welcomeTitle && n.content === welcomeContent) || (global.BN_STORAGE.isWelcomeText && global.BN_STORAGE.isWelcomeText(n.title, n.content)))
     );
     const isUntouchedStartupNote = (n) => !!(
       n && !n.isLocalOnly && hasNoExtras(n) && (
