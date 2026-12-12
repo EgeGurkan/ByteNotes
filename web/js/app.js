@@ -4698,7 +4698,7 @@
   // ---- Links: clickable everywhere; a web address alone on its line shows a one-line preview card ----
   // Remove preview  -> the address is wrapped in < > (stays clickable).
   // Remove link     -> an invisible zero-width space after "://" makes it plain text (both kept in the text, so they sync).
-  const LINK_META_KEY = 'bn_link_meta_v1';
+  const LINK_META_KEY = 'bn_link_meta_v2'; // v2: tab titles
   let linkMeta = (() => { try { return JSON.parse(localStorage.getItem(LINK_META_KEY) || '{}') || {}; } catch (_) { return {}; } })();
   const linkMetaLoading = new Set();
   function saveLinkMeta() {
@@ -4711,14 +4711,38 @@
     if (linkMetaLoading.has(url) || (linkMeta[url] && Date.now() - (linkMeta[url].at || 0) < 7 * 86400000)) return;
     linkMetaLoading.add(url);
     let meta = { at: Date.now(), title: '', icon: '' };
+    // The preview shows the page's own tab title (its <title>, e.g. "Video name - YouTube")
+    const clean = (s) => decodeHtmlEntities(String(s || '')).replace(/\s+/g, ' ').trim();
+    const generic = (s) => /^(before you continue|devam etmeden önce|youtube|just a moment|attention required|access denied|404|error)\b/i.test(s || '');
     try {
       if (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid) {
-        const res = await global.BN_BRIDGE.httpFetch(url, { method: 'GET', headers: { 'Accept': 'text/html', 'User-Agent': 'Mozilla/5.0 (compatible; ByteNotes link preview)' }, responseType: 'text' });
-        const html = String((res && res.body) || '').slice(0, 300000);
-        const pick = (re) => { const m = re.exec(html); return m ? decodeHtmlEntities(m[1]).trim() : ''; };
-        meta.title = pick(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:title["']/i) || pick(/<title[^>]*>([^<]{1,300})<\/title>/i);
-        const ic = pick(/<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i) || pick(/<link[^>]+href=["']([^"']+)["'][^>]*rel=["'][^"']*icon/i);
-        if (ic) { try { meta.icon = new URL(ic, url).href; } catch (_) {} }
+        const get = (u, accept) => global.BN_BRIDGE.httpFetch(u, { method: 'GET', headers: { 'Accept': accept || 'text/html', 'Accept-Language': (global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR,tr;q=0.9,en;q=0.8' : 'en-US,en;q=0.9'), 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' }, responseType: 'text' });
+        // YouTube shows a consent page to apps; its oEmbed answer has the real video title
+        let host = '';
+        try { host = new URL(url).hostname.replace(/^www\.|^m\./, ''); } catch (_) {}
+        if (/(^|\.)youtube\.com$|^youtu\.be$/i.test(host)) {
+          try {
+            const r = await get('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(url), 'application/json');
+            const j = JSON.parse((r && r.body) || '{}');
+            if (j && j.title) meta.title = clean(j.title) + ' - YouTube';
+          } catch (_) {}
+          meta.icon = 'https://www.youtube.com/favicon.ico';
+        }
+        if (!meta.title) {
+          const res = await get(url);
+          const html = String((res && res.body) || '').slice(0, 400000);
+          const pick = (re) => { const m = re.exec(html); return m ? clean(m[1]) : ''; };
+          const tabTitle = pick(/<title[^>]*>([\s\S]{1,400}?)<\/title>/i);
+          const og = pick(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:title["']/i);
+          const site = pick(/<meta[^>]+property=["']og:site_name["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:site_name["']/i);
+          if (tabTitle && !generic(tabTitle)) meta.title = tabTitle;
+          else if (og) meta.title = site && og.indexOf(site) < 0 ? og + ' - ' + site : og;
+          else meta.title = tabTitle;
+          if (!meta.icon) {
+            const ic = pick(/<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i) || pick(/<link[^>]+href=["']([^"']+)["'][^>]*rel=["'][^"']*icon/i);
+            if (ic) { try { meta.icon = new URL(ic, url).href; } catch (_) {} }
+          }
+        }
       }
     } catch (_) {}
     linkMeta[url] = meta;
