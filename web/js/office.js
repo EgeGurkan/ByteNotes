@@ -418,7 +418,7 @@
   }
 
   function normalizeSheetRows(rows) {
-    const minRows = 8, minCols = 5;
+    const minRows = 5, minCols = 5; // a new table is 5 x 5
     const rCount = Math.max(minRows, Math.min(5000, rows.length));
     let cCount = minCols;
     for (let r = 0; r < rows.length; r++) {
@@ -1035,7 +1035,13 @@
       `</div></div>` +
       `<div class="bn-grid-scroll"><table class="bn-grid-table" style="width:${tableW}px"><colgroup>${colgroup}</colgroup><thead><tr>${colHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table></div>` +
       `<div class="bn-grid-tabs">${tabsHtml}</div>` +
-      `<div class="bn-tl-resize-handle bn-grid-size-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>`;
+      `<div class="bn-tl-resize-handle bn-grid-size-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>` +
+      `<button type="button" class="pill-del-btn bn-grid-del-x" title="${esc(t('pillDelete') || 'Delete')}" aria-label="${esc(t('pillDelete') || 'Delete')}">×</button>`;
+    const delX = container.querySelector('.bn-grid-del-x');
+    if (delX) {
+      delX.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
+      delX.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (callbacks.onRemoveGridNow) callbacks.onRemoveGridNow(); });
+    }
     // Saved size of the table box (width / height of its scroll area), like the todo / timeline cards
     const view = grid.view || {};
     const scrollEl = container.querySelector('.bn-grid-scroll');

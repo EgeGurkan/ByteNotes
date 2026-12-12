@@ -952,3 +952,25 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 .note-grid-section.dragging * { cursor: grabbing !important; }
 .note-grid-section.drag-armed { box-shadow: 0 0 0 2px var(--accent, #3b82f6); border-radius: 10px; }
 @media (pointer: coarse) { .note-grid-section.grid-inline .bn-grid-toolbar { touch-action: pan-y; } }
+/* Undo / redo of the note: right end of the tag row; fades to 25 % five seconds after the last change */
+.note-undo-wrap {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 4px;
+  opacity: 1; transition: opacity 600ms ease;
+}
+.note-undo-wrap.faded { opacity: 0.25; }
+.note-undo-wrap:hover, .note-undo-wrap:focus-within { opacity: 1; transition-duration: 160ms; }
+.note-undo-btn {
+  width: 26px; height: 22px; padding: 0; border-radius: 7px;
+  border: 1px solid var(--canvas-border); background: rgba(128, 128, 128, 0.1);
+  color: var(--canvas-text); font: 600 14px/1 system-ui, sans-serif; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.note-undo-btn:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.note-undo-btn:disabled { opacity: 0.35; cursor: default; }
+@media (pointer: coarse) { .note-undo-btn { width: 32px; height: 26px; } }
+/* Table placed in the text: the × sits outside its top-right corner like the cards; the old button is for file tables */
+.note-grid-section .bn-grid-del-x { top: -7px; right: -7px; }
+.note-grid-section:not(.grid-inline) .bn-grid-del-x { display: none; }
+.note-grid-section.grid-inline #btnGridRemove { display: none; }
+.note-grid-section.grid-inline:hover .bn-grid-del-x, .note-grid-section.grid-inline:focus-within .bn-grid-del-x { opacity: 1; transform: scale(1); }

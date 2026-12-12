@@ -2467,8 +2467,18 @@
         saveLocalFileSmart(note, true);
         scheduleEditSync();
         if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
+        noteHistoryRecordSoon(note.id);
       },
       onExport: (fmt) => exportSingleNote(note, fmt),
+      // The × on a table placed in the text: removes it right away, like the todo / timeline cards
+      onRemoveGridNow: () => {
+        if (!note || editBlocked(real)) return;
+        global.BN_STORAGE.updateNote(note.id, { grid: null });
+        removeGridAnchorLines(-1); // the "/grid" line and the empty lines it reserved
+        renderNoteGrid(); updateCanvasDates(); scheduleEditSync();
+        if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
+        noteHistoryRecordSoon(note.id);
+      },
       onRemoveGrid: () => {
         if (!note || editBlocked(real)) return;
         openConfirmDialog({
@@ -2590,7 +2600,20 @@
     section.style.left = (layer ? layer.offsetLeft : 0) + 'px';
     const lineMaxW = getNoteLineMaxWidth(stage.clientWidth);
     const savedW = note.grid.view && Number(note.grid.view.w);
-    section.style.width = (!isCompactUi() && savedW > 0 ? Math.max(240, Math.min(lineMaxW, Math.round(savedW))) : lineMaxW) + 'px';
+    // While the corner is dragged the drag owns the width (re-placing here made it jump column by column)
+    if (!section.classList.contains('resizing')) {
+      let w = lineMaxW;
+      if (!isCompactUi()) {
+        if (savedW > 0) w = Math.max(240, Math.min(lineMaxW, Math.round(savedW)));
+        else {
+          // not resized yet: the box is as wide as its columns (a new 5-column table starts at that size)
+          const tbl = section.querySelector('.bn-grid-table');
+          const tw = tbl ? (parseFloat(tbl.style.width) || tbl.offsetWidth) : 0;
+          if (tw > 0) w = Math.max(240, Math.min(lineMaxW, Math.ceil(tw + 20)));
+        }
+      }
+      section.style.width = w + 'px';
+    }
     initGridBoxInteractions(section);
     const h = section.offsetHeight;
     mask.style.height = Math.max(22, h) + 'px';
@@ -2635,8 +2658,10 @@
       ev.preventDefault();
       const note = global.BN_STORAGE.getActiveNote();
       if (!note || !note.grid || editBlocked(note)) return;
-      saveGridView(note, { w: null });
-      if (global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+      saveGridView(note, { w: 100000 }); // full line width
+      // apply right away (no wait for the next redraw of the text layer)
+      if (gridLast && gridLast.mask && gridLast.mask.isConnected) placeGridInline(gridLast.mask, gridLast.lineIdx, gridLast.lh);
+      else if (global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
     });
     section.addEventListener('touchmove', (tv) => { if (section.__dragArmed && tv.cancelable) tv.preventDefault(); }, { passive: false });
     section.addEventListener('pointerdown', (ev) => {
@@ -2665,7 +2690,8 @@
         const up = () => {
           window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true);
           section.classList.remove('resizing');
-          saveGridView(note, { w: (isCompactUi() || w >= maxW - 1) ? null : w, h });
+          // full line width is stored as a very large width, so it follows the window; a phone keeps its own width
+          saveGridView(note, isCompactUi() ? { h } : { w: w >= maxW - 1 ? 100000 : w, h });
         };
         window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
         return;
@@ -3973,7 +3999,13 @@
     const ed = global.BN_EDITOR;
     const ta = $('noteContentInput');
     if (!ed || !ta || ta.readOnly || !ed.moveLineText) return;
-    const cardH = cardEl ? (cardEl.offsetHeight || 0) : 0;
+    // The card may have been drawn again during the drag (its old element is then gone and measures 0):
+    // measure the card that is on screen now for this line
+    let cardH = cardEl ? (cardEl.offsetHeight || 0) : 0;
+    if (!cardH || (cardEl && cardEl.nodeType === 1 && !cardEl.isConnected)) {
+      const live = document.querySelector(`.bn-todo-card[data-todo-card-line="${fromIdx}"], .bn-timeline-card[data-tl-card-line="${fromIdx}"]`);
+      if (live && live.offsetHeight) cardH = live.offsetHeight;
+    }
     let lines = String(ta.value || '').replace(/\r/g, '').split('\n');
     if (fromIdx < 0 || fromIdx >= lines.length) return;
     let dst = Math.max(0, Math.min(lines.length, beforeIdx | 0));
@@ -4002,10 +4034,12 @@
       let idx = -1, best = Infinity;
       lines.forEach((l, i) => { if (l === want && Math.abs(i - caretLine) < best) { best = Math.abs(i - caretLine); idx = i; } });
       if (idx < 0) return;
-      // A brand-new card never reuses the size of an earlier card with the same items
-      if (forgetCardSizeAt(idx, want)) {
+      // A brand-new card never reuses the size of an earlier card: drop its own key and every size left by
+      // cards that are gone (otherwise the new card would adopt one of them), then fit once it is redrawn
+      const pruned = pruneOrphanCardSizes();
+      if ((forgetCardSizeAt(idx, want) || pruned) && !(ev.detail && ev.detail.again)) {
         if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
-        setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want } })), 120);
+        setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true } })), 120);
         return;
       }
       const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"]`);
@@ -4119,6 +4153,24 @@
       const owned = Math.min(cardLinesNeeded(lineIdx, card.offsetHeight, lh), isLast ? Math.max(0, blanks - 1) : blanks);
       if (owned > 0) global.BN_EDITOR.spliceBlankLines(lineIdx + 1, owned, 0);
     } catch (_) {}
+  }
+  // Remove saved card sizes whose card no longer exists in the active note
+  function pruneOrphanCardSizes() {
+    const note = global.BN_STORAGE.getActiveNote();
+    const pv = note ? plainView(note) : null;
+    if (!note || !pv) return false;
+    const lines = String(pv.content || '').replace(/\r\n?/g, '\n').split('\n');
+    const todoKeys = new Set(), tlKeys = new Set();
+    lines.forEach((l, i) => { const p = parseTodoLine(l); if (p) todoKeys.add(todoSizeKeyOf(p.items, i)); });
+    parseTimelines(pv.content || '').forEach((g) => tlKeys.add(g.items.map((x) => x.label).join('|') || ('line_' + g.lineIdx)));
+    let changed = false;
+    [['todoSizes', todoKeys], ['timelineSizes', tlKeys]].forEach(([field, keep]) => {
+      const m = note[field];
+      if (!m) return;
+      Object.keys(m).forEach((k) => { if (!keep.has(k)) { delete m[k]; changed = true; } });
+    });
+    if (changed) global.BN_STORAGE.persist();
+    return changed;
   }
   // A deleted card forgets its size, so a new card with the same items starts at the default size
   function forgetCardSizeAt(lineIdx, lineText) {
@@ -4654,6 +4706,7 @@
       }
       applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); if (locked && plain) renderLockCountdownPill(note.id); renderAttachmentsBar(); renderRemindersBar(); renderNoteTimelines(); renderNoteGrid();
       applyNoteProtectionUi(note);
+      if (note && !noteHistoryApplying) { noteHistoryBase(note); if (switching) updateUndoButtons(false); }
       restoreScroll();
     };
     if (animate && !document.body.classList.contains('anim-off')) {
@@ -4803,6 +4856,7 @@
       tags.map((tg) => `<span class="note-tag-pill">#${global.BN_SEARCH.escapeHtml(tg)}<button type="button" data-rm-tag="${global.BN_SEARCH.escapeHtml(tg)}" aria-label="Remove">×</button></span>`).join('') +
       `<span class="note-tag-add-wrap"><input id="inlineTagAddInput" class="note-tag-add-input" type="text" placeholder="${global.BN_SEARCH.escapeHtml(t('tagPlaceholder'))}" autocomplete="off" /><div id="tagSuggestMenu" class="tag-suggest-menu"></div></span>`;
 
+    updateUndoButtons();
     const protPill = bar.querySelector('#protectEditPill');
     if (protPill) protPill.addEventListener('click', () => showMiniPopup(t('appName'), t('noteProtectEditOn'), 'info'));
     const protDelPill = bar.querySelector('#protectDeletePill');
@@ -5697,6 +5751,92 @@
     return back;
   }
 
+  // ---- Undo / redo of the open note (text, formatting, cards and the table) ----
+  // Steps are taken 0.7 s after the last change; the ↶ ↷ buttons sit at the right end of the tag row, show up after a
+  // change and fade to 25 % after 5 s (full again on hover). Kept in memory for the notes visited in this session.
+  const noteHistory = new Map(); // noteId -> { stack: [snap], idx }
+  let noteHistoryTimer = 0, noteHistoryApplying = false, noteHistoryFadeTimer = 0, undoFaded = true;
+  const NOTE_HISTORY_MAX = 100;
+  function noteSnap(note) {
+    return { content: note.content || '', richHtml: note.richHtml || null, richFor: note.richFor || '', grid: note.grid ? JSON.stringify(note.grid) : '' };
+  }
+  const sameSnap = (a, b) => !!a && !!b && a.content === b.content && a.richHtml === b.richHtml && a.grid === b.grid;
+  function noteHistoryBase(note) {
+    if (!note || isNoteLocked(note) || noteHistory.has(note.id)) return;
+    noteHistory.set(note.id, { stack: [noteSnap(note)], idx: 0 });
+  }
+  function noteHistoryRecordSoon(noteId) {
+    if (noteHistoryApplying || !noteId) return;
+    if (noteHistoryTimer) clearTimeout(noteHistoryTimer);
+    noteHistoryTimer = setTimeout(() => { noteHistoryTimer = 0; noteHistoryRecord(noteId); }, 700);
+  }
+  function noteHistoryRecord(noteId) {
+    const note = global.BN_STORAGE.getNoteById(noteId);
+    if (!note || isNoteLocked(note)) return;
+    let h = noteHistory.get(noteId);
+    // a note started from the blank canvas: its first step can be undone back to empty
+    if (!h) { h = { stack: [{ content: '', richHtml: null, richFor: '', grid: '' }], idx: 0 }; noteHistory.set(noteId, h); }
+    const s = noteSnap(note);
+    if (sameSnap(h.stack[h.idx], s)) return;
+    h.stack.splice(h.idx + 1);
+    h.stack.push(s);
+    if (h.stack.length > NOTE_HISTORY_MAX) h.stack.shift();
+    h.idx = h.stack.length - 1;
+    updateUndoButtons(true);
+  }
+  function noteHistoryStep(dir) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note || editBlocked(note)) return;
+    if (noteHistoryTimer) { clearTimeout(noteHistoryTimer); noteHistoryTimer = 0; noteHistoryRecord(note.id); }
+    const h = noteHistory.get(note.id);
+    if (!h) return;
+    const next = h.idx + dir;
+    if (next < 0 || next >= h.stack.length) return;
+    h.idx = next;
+    const s = h.stack[next];
+    noteHistoryApplying = true;
+    const sc = $('editorScroll'), keepTop = sc ? sc.scrollTop : 0;
+    try {
+      global.BN_STORAGE.updateNote(note.id, { content: s.content, richHtml: s.richHtml, richFor: s.richFor, grid: s.grid ? JSON.parse(s.grid) : null });
+      loadActiveNoteIntoEditor(false);
+      if (sc) requestAnimationFrame(() => { sc.scrollTop = keepTop; });
+      saveLocalFileSmart(note, true);
+      scheduleEditSync();
+    } finally {
+      setTimeout(() => { noteHistoryApplying = false; }, 0);
+    }
+    updateUndoButtons(true);
+  }
+  function updateUndoButtons(changed) {
+    const bar = $('noteTagBar'), note = global.BN_STORAGE.getActiveNote();
+    if (!bar) return;
+    let wrap = bar.querySelector('.note-undo-wrap');
+    const h = note ? noteHistory.get(note.id) : null;
+    const canUndo = !!(h && h.idx > 0), canRedo = !!(h && h.idx < h.stack.length - 1);
+    if (!canUndo && !canRedo) { if (wrap) wrap.remove(); return; }
+    if (!wrap) {
+      wrap = document.createElement('span');
+      wrap.className = 'note-undo-wrap';
+      wrap.innerHTML = `<button type="button" class="note-undo-btn" data-hist="-1" title="${global.BN_SEARCH.escapeHtml(t('noteUndo'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('noteUndo'))}">↶</button>` +
+        `<button type="button" class="note-undo-btn" data-hist="1" title="${global.BN_SEARCH.escapeHtml(t('noteRedo'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('noteRedo'))}">↷</button>`;
+      wrap.querySelectorAll('[data-hist]').forEach((b) => {
+        b.addEventListener('mousedown', (ev) => ev.preventDefault()); // keep the caret where it is
+        b.addEventListener('click', () => noteHistoryStep(Number(b.getAttribute('data-hist'))));
+      });
+      bar.appendChild(wrap);
+    }
+    wrap.querySelector('[data-hist="-1"]').disabled = !canUndo;
+    wrap.querySelector('[data-hist="1"]').disabled = !canRedo;
+    // changed: fully visible, fades after 5 s; false: shown faded (note just opened); undefined: keep as it was
+    if (changed === true) {
+      undoFaded = false;
+      if (noteHistoryFadeTimer) clearTimeout(noteHistoryFadeTimer);
+      noteHistoryFadeTimer = setTimeout(() => { undoFaded = true; const w = $('noteTagBar') && $('noteTagBar').querySelector('.note-undo-wrap'); if (w) w.classList.add('faded'); }, 5000);
+    } else if (changed === false) {
+      undoFaded = true;
+    }
+    wrap.classList.toggle('faded', undoFaded);
+  }
   function handleContentEdit(newValue, richHtml) {
     lastUserTypeAt = Date.now();
     if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
@@ -5738,6 +5878,7 @@
     updateCanvasDates();
     saveLocalFileSmart(note, true);
     scheduleEditSync();
+    noteHistoryRecordSoon(note.id);
     scheduleLivePreviews();
   }
 
