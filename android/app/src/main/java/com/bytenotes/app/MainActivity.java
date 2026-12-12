@@ -78,6 +78,20 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 public class MainActivity extends AppCompatActivity {
+    private static byte[] readStreamLimited(java.io.InputStream in, int max) throws java.io.IOException {
+        if (in == null) return new byte[0];
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        try {
+            int n;
+            while (bo.size() < max && (n = in.read(buf, 0, Math.min(buf.length, max - bo.size()))) > 0) bo.write(buf, 0, n);
+        } finally {
+            try { in.close(); } catch (Exception ignored) {}
+        }
+        return bo.toByteArray();
+    }
+
+
 
     private static final String OAUTH_PREFS = "bn_oauth_private";
     private static final String UI_PREFS = "bn_ui_prefs";
@@ -996,7 +1010,10 @@ public class MainActivity extends AppCompatActivity {
                             }
 
                             status = conn.getResponseCode();
-                            rawBytes = readStreamAllBytes(status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream());
+                            int maxBytes = req.optInt("maxBytes", 0);
+                            java.io.InputStream rs = status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream();
+                            // link previews only need the start of a page (title, icon)
+                            rawBytes = maxBytes > 0 ? readStreamLimited(rs, maxBytes) : readStreamAllBytes(rs);
                             break;
                         } catch (UnknownHostException uhe) {
                             if (attempt >= 2) throw uhe;

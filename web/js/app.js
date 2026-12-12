@@ -4565,7 +4565,7 @@
       : b.kind === 'spoiler'
         ? `<button type="button" class="bn-block-head bn-block-spoiler-toggle" aria-expanded="${open}"><span class="bn-block-chev">${open ? '▾' : '▸'}</span> ${esc(t(open ? 'spoilerHide' : 'spoilerShow'))}</button>`
         : '';
-    host.innerHTML = `<div class="bn-block-card bn-block-${b.kind}${open ? '' : ' collapsed'}" data-block-line="${lineIdx}" title="${esc(t('blockClickToEdit'))}">` +
+    host.innerHTML = `<div class="bn-block-card bn-card-${b.kind}${open ? '' : ' collapsed'}" data-block-line="${lineIdx}" title="${esc(t('blockClickToEdit'))}">` +
       `<button type="button" class="pill-del-btn" data-block-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
       head + body + (open ? `<div class="bn-tl-resize-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>` : '') + `</div>`;
     const card = host.querySelector('.bn-block-card');
@@ -4708,7 +4708,8 @@
   }
   function decodeHtmlEntities(s) { const d = document.createElement('textarea'); d.innerHTML = String(s || ''); return d.value; }
   async function loadLinkMeta(url) {
-    if (linkMetaLoading.has(url) || (linkMeta[url] && Date.now() - (linkMeta[url].at || 0) < 7 * 86400000)) return;
+    // a found title is kept for 7 days; a failed try is repeated after 10 minutes
+    if (linkMetaLoading.has(url) || (linkMeta[url] && Date.now() - (linkMeta[url].at || 0) < (linkMeta[url].title ? 7 * 86400000 : 600000))) return;
     linkMetaLoading.add(url);
     let meta = { at: Date.now(), title: '', icon: '' };
     // The preview shows the page's own tab title (its <title>, e.g. "Video name - YouTube")
@@ -4716,7 +4717,7 @@
     const generic = (s) => /^(before you continue|devam etmeden önce|youtube|just a moment|attention required|access denied|404|error)\b/i.test(s || '');
     try {
       if (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid) {
-        const get = (u, accept) => global.BN_BRIDGE.httpFetch(u, { method: 'GET', headers: { 'Accept': accept || 'text/html', 'Accept-Language': (global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR,tr;q=0.9,en;q=0.8' : 'en-US,en;q=0.9'), 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' }, responseType: 'text' });
+        const get = (u, accept) => global.BN_BRIDGE.httpFetch(u, { method: 'GET', headers: { 'Accept': accept || 'text/html', 'Accept-Language': (global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR,tr;q=0.9,en;q=0.8' : 'en-US,en;q=0.9'), 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' }, responseType: 'text', maxBytes: 400000 });
         // YouTube shows a consent page to apps; its oEmbed answer has the real video title
         let host = '';
         try { host = new URL(url).hostname.replace(/^www\.|^m\./, ''); } catch (_) {}
@@ -4728,20 +4729,32 @@
           } catch (_) {}
           meta.icon = 'https://www.youtube.com/favicon.ico';
         }
-        if (!meta.title) {
-          const res = await get(url);
-          const html = String((res && res.body) || '').slice(0, 400000);
+        // Normal browser request first; when that gives only a generic title (single-page apps such as Spotify,
+        // consent or bot-check pages), ask again as a link-preview crawler: such sites answer those with the
+        // same title the browser tab shows (e.g. "Song - song and lyrics by Artist | Spotify")
+        const readMeta = (html) => {
           const pick = (re) => { const m = re.exec(html); return m ? clean(m[1]) : ''; };
-          const tabTitle = pick(/<title[^>]*>([\s\S]{1,400}?)<\/title>/i);
+          const tab = pick(/<title[^>]*>([\s\S]{1,400}?)<\/title>/i);
           const og = pick(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:title["']/i);
           const site = pick(/<meta[^>]+property=["']og:site_name["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:site_name["']/i);
-          if (tabTitle && !generic(tabTitle)) meta.title = tabTitle;
-          else if (og) meta.title = site && og.indexOf(site) < 0 ? og + ' - ' + site : og;
-          else meta.title = tabTitle;
-          if (!meta.icon) {
-            const ic = pick(/<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i) || pick(/<link[^>]+href=["']([^"']+)["'][^>]*rel=["'][^"']*icon/i);
-            if (ic) { try { meta.icon = new URL(ic, url).href; } catch (_) {} }
+          const ic = pick(/<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i) || pick(/<link[^>]+href=["']([^"']+)["'][^>]*rel=["'][^"']*icon/i);
+          const weak = !tab || generic(tab) || /web player|güvenlik|security check|loading/i.test(tab) || (site && tab.toLowerCase() === site.toLowerCase()) || (og && tab.indexOf(og) < 0 && tab.length < 25);
+          let title = tab;
+          if (weak && og) title = site && og.indexOf(site) < 0 ? og + ' - ' + site : og;
+          return { title, weak: weak && !og, icon: ic };
+        };
+        if (!meta.title) {
+          const res = await get(url);
+          let m1 = readMeta(String((res && res.body) || ''));
+          if (m1.weak) {
+            try {
+              const r2 = await global.BN_BRIDGE.httpFetch(url, { method: 'GET', maxBytes: 400000, headers: { 'Accept': 'text/html', 'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' }, responseType: 'text' });
+              const m2 = readMeta(String((r2 && r2.body) || ''));
+              if (m2.title && !m2.weak) m1 = { title: m2.title, weak: false, icon: m1.icon || m2.icon };
+            } catch (_) {}
           }
+          meta.title = m1.title;
+          if (!meta.icon && m1.icon) { try { meta.icon = new URL(m1.icon, url).href; } catch (_) {} }
         }
       }
     } catch (_) {}

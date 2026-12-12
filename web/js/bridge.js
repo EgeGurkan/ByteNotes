@@ -530,7 +530,8 @@
         headers: opts.headers || {},
         body: opts.body || null,
         bodyBase64: opts.bodyBase64 || null,
-        responseType: opts.responseType || 'text'
+        responseType: opts.responseType || 'text',
+        maxBytes: opts.maxBytes || 0
       });
     }
     if (isDesktop) {
@@ -540,7 +541,8 @@
         headers: opts.headers || {},
         body: opts.body || null,
         bodyBase64: opts.bodyBase64 || null,
-        responseType: opts.responseType || 'text'
+        responseType: opts.responseType || 'text',
+        maxBytes: opts.maxBytes || 0
       });
     }
     let fetchBody = opts.body || undefined;

@@ -1469,7 +1469,18 @@ public sealed class MainForm : Form
                     }
                     else
                     {
-                        var respBody = await resp.Content.ReadAsStringAsync();
+                        string respBody;
+                        var maxBytes = payload.TryGetProperty("maxBytes", out var mbp) && mbp.ValueKind == JsonValueKind.Number ? mbp.GetInt32() : 0;
+                        if (maxBytes > 0)
+                        {
+                            // link previews only need the start of a page (title, icon)
+                            await using var rs = await resp.Content.ReadAsStreamAsync();
+                            var buf = new byte[maxBytes];
+                            int total = 0, n;
+                            while (total < maxBytes && (n = await rs.ReadAsync(buf.AsMemory(total, maxBytes - total))) > 0) total += n;
+                            respBody = Encoding.UTF8.GetString(buf, 0, total);
+                        }
+                        else respBody = await resp.Content.ReadAsStringAsync();
                         SendBridgeReply(id, true, new { status = (int)resp.StatusCode, ok = resp.IsSuccessStatusCode, body = respBody });
                     }
                     break;
