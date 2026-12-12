@@ -32,7 +32,9 @@
   const isColorBg = (bg) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isColorBg && global.BN_BACKGROUNDS.isColorBg(bg));
   const parseColorBg = (bg, fb) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.parseColorBg) ? global.BN_BACKGROUNDS.parseColorBg(bg, fb) : (fb || '#1e293b');
   const isLightHexColor = (hex) => !!(global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isLightHexColor && global.BN_BACKGROUNDS.isLightHexColor(hex));
-  const OFFICE_EXTS = ['.docx', '.doc', '.odt', '.xlsx', '.xls', '.csv', '.tsv'];
+  const OFFICE_EXTS = ['.docx', '.doc', '.odt', '.pptx', '.xlsx', '.xls', '.csv', '.tsv'];
+  // Opened for viewing only: Byte Notes cannot write these formats back, so edits never overwrite the file
+  const READ_ONLY_FILE_EXTS = ['.doc', '.xls', '.pptx'];
   const EMAIL_PROVIDERS = [
     { id: 'gmail', labelKey: 'emailProviderGmail', url: 'https://mail.google.com/mail/?view=cm&fs=1&to={to}&su={subject}&body={body}' },
     { id: 'outlook', labelKey: 'emailProviderOutlook', url: 'https://outlook.live.com/mail/0/deeplink/compose?to={to}&subject={subject}&body={body}' },
@@ -44,7 +46,7 @@
     { id: 'custom', labelKey: 'emailProviderCustom', url: '' }
   ];
   // Row 1: text formats, Row 2: scripts (rendered as a 4-column grid)
-  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.xml', '.md', '.bat', '.cmd', '.ps1', '.reg', '.ini', '.inf', '.log', '.rtf', '.csv', '.css', '.ics', '.htm', '.html', '.js', '.mjs', '.php', '.odt'];
+  const DEFAULT_EDITOR_EXTS = ['.txt', '.json', '.xml', '.md', '.bat', '.cmd', '.ps1', '.reg', '.ini', '.inf', '.log', '.rtf', '.csv', '.css', '.ics', '.htm', '.html', '.js', '.mjs', '.php', '.odt', '.docx', '.xlsx', '.pptx'];
   const WEB_COOKIE_DISMISSED_KEY = 'bytenotes_web_cookie_dismissed';
 
   let searchQuery = '', editSyncTimer = null, localFileSaveTimer = null, periodicSyncTimer = null, popupTimer = null;
@@ -905,6 +907,7 @@
             if (ext === '.xlsx') n.grid = await global.BN_OFFICE.parseXlsxBuffer(bytes.buffer);
             else if (ext === '.docx') { const d = await global.BN_OFFICE.parseDocxBuffer(bytes.buffer, n.title); n.content = d.content || ''; }
             else if (ext === '.odt') { const d = await global.BN_OFFICE.parseOdtBuffer(bytes.buffer, n.title); n.content = d.content || ''; }
+            else if (ext === '.pptx') { const d = await global.BN_OFFICE.parsePptxBuffer(bytes.buffer, n.title, t('pptxSlide')); n.content = d.content || ''; }
           } else if (typeof res.content === 'string') {
             n.content = res.content;
           }
@@ -934,6 +937,7 @@
         if (ext === '.xlsx') note.grid = await global.BN_OFFICE.parseXlsxBuffer(bytes.buffer);
         else if (ext === '.docx') { const d = await global.BN_OFFICE.parseDocxBuffer(bytes.buffer, note.title); note.content = d.content || ''; }
         else if (ext === '.odt') { const d = await global.BN_OFFICE.parseOdtBuffer(bytes.buffer, note.title); note.content = d.content || ''; }
+        else if (ext === '.pptx') { const d = await global.BN_OFFICE.parsePptxBuffer(bytes.buffer, note.title, t('pptxSlide')); note.content = d.content || ''; }
       } else if (typeof res.content === 'string' && res.content !== note.content) {
         note.content = res.content;
       }
@@ -1248,7 +1252,7 @@
     '.webm', '.wmv', '.flv', '.iso', '.img', '.bin', '.dat', '.db', '.sqlite', '.sqlite3', '.psd',
     '.ai', '.fig', '.sketch', '.ttf', '.otf', '.woff', '.woff2', '.apk', '.ipa', '.jar', '.class',
     '.pyc', '.o', '.obj', '.lib', '.so', '.dylib', '.ico', '.bmp', '.jpg', '.jpeg', '.png', '.jxl',
-    '.heic', '.heif', '.webp', '.gif', '.tif', '.tiff', '.avif', '.pptx', '.ppt', '.ods', '.odp', '.epub'
+    '.heic', '.heif', '.webp', '.gif', '.tif', '.tiff', '.avif', '.ppt', '.ods', '.odp', '.epub'
   ]);
 
   async function isSupportedNoteFile(file) {
@@ -2556,13 +2560,18 @@
     let parsedTitle = filename || baseTitle;
     let content = '';
     let grid = null;
-    let legacyWarn = false;
+    let legacyWarn = false, viewOnlyNote = false;
 
     try {
       if (ext === '.docx') {
         const res = await global.BN_OFFICE.parseDocxBuffer(arrayBuffer, filename);
         parsedTitle = localPath ? filename : (res.title || baseTitle);
         content = res.content || '';
+      } else if (ext === '.pptx') {
+        const res = await global.BN_OFFICE.parsePptxBuffer(arrayBuffer, filename, t('pptxSlide'));
+        parsedTitle = localPath ? filename : (res.title || baseTitle);
+        content = res.content || '';
+        viewOnlyNote = !!localPath;
       } else if (ext === '.odt') {
         const res = await global.BN_OFFICE.parseOdtBuffer(arrayBuffer, filename);
         parsedTitle = localPath ? filename : (res.title || baseTitle);
@@ -2605,7 +2614,8 @@
         global.BN_STORAGE.createNote({ title: parsedTitle, content, grid, groupId: global.BN_STORAGE.ROOT_GROUP_ID, isLocalOnly: true, fileExt: ext, dirty: false, select: true });
       }
       renderSidebar(); renderActiveWorkspace(true); scheduleEditSync();
-      if (legacyWarn) showMiniPopup(t('appName'), t('officeLegacyDocNote'), 'info');
+      if (viewOnlyNote) showMiniPopup(t('appName'), t('officeViewOnlyNote'), 'info');
+      else if (legacyWarn) showMiniPopup(t('appName'), t('officeLegacyDocNote'), 'info');
       else if (intoActiveNote) showMiniPopup(t('appName'), t('ioImportedToast'), 'info');
     } catch (err) {
       showMiniPopup(t('appName'), t('officeOpenError', { err: err.message || String(err) }), 'error');
@@ -2625,14 +2635,20 @@
     }
     const run = () => {
       const ext = getFileExtLower(note.localFilePath);
+      // Binary formats Byte Notes can only read: never write plain text over the original file
+      if (READ_ONLY_FILE_EXTS.includes(ext)) {
+        if (!archiveHintShownFor['ro_' + note.id]) { archiveHintShownFor['ro_' + note.id] = true; showMiniPopup(t('appName'), t('officeViewOnlyNote'), 'info'); }
+        return Promise.resolve();
+      }
       if (ext === '.xlsx' && note.grid && global.BN_OFFICE) {
         const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildXlsxBytes(note.grid));
         return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
       } else if (ext === '.docx' && global.BN_OFFICE) {
-        const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildDocxBytes(note.title, note.content, note.grid));
+        // Saving back into the opened file: no title line (it would stack up on every save and reopen)
+        const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildDocxBytes('', note.content, note.grid));
         return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
       } else if (ext === '.odt' && global.BN_OFFICE) {
-        const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildOdtBytes(note.title, note.content));
+        const b64 = global.BN_OFFICE.uint8ToBase64(global.BN_OFFICE.buildOdtBytes('', note.content));
         return global.BN_BRIDGE.saveLocalFileBase64(note.localFilePath, b64).catch(() => {});
       } else if ((ext === '.csv' || ext === '.tsv') && note.grid && global.BN_OFFICE) {
         return global.BN_BRIDGE.saveLocalFile(note.localFilePath, global.BN_OFFICE.buildCsvText(note.grid)).catch(() => {});
@@ -3405,6 +3421,7 @@
     const g = groups.find((x) => x.lineIdx === lineIdx);
     if (!g) return;
     const remaining = g.items.filter((_, idx) => idx !== itemIdx);
+    forgetCardSizeAt(lineIdx);
     updateTimelineLineInActiveNote(lineIdx, remaining.length ? formatTimelineLine(g.cmd, remaining) : null);
   }
   function openTimelineEditModal(lineIdx) {
@@ -3760,6 +3777,12 @@
       let idx = -1, best = Infinity;
       lines.forEach((l, i) => { if (l === want && Math.abs(i - caretLine) < best) { best = Math.abs(i - caretLine); idx = i; } });
       if (idx < 0) return;
+      // A brand-new card never reuses the size of an earlier card with the same items
+      if (forgetCardSizeAt(idx, want)) {
+        if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+        setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want } })), 120);
+        return;
+      }
       const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"]`);
       if (!card || !card.offsetHeight) return;
       const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
@@ -3840,7 +3863,33 @@
     applyTodoLineUpdate(lineIdx, formatTodoLine(parsed.prefix, parsed.items));
   }
   function deleteTodoList(lineIdx) {
+    forgetCardSizeAt(lineIdx);
     applyTodoLineUpdate(lineIdx, '');
+  }
+  // A deleted card forgets its size, so a new card with the same items starts at the default size
+  function forgetCardSizeAt(lineIdx, lineText) {
+    try {
+      const note = global.BN_STORAGE.getActiveNote();
+      if (!note) return false;
+      let line = lineText;
+      if (line == null) {
+        const pv = plainView(note);
+        line = pv ? String(pv.content || '').replace(/\r\n?/g, '\n').split('\n')[lineIdx] : '';
+      }
+      let changed = false;
+      const todo = parseTodoLine(line);
+      if (todo && note.todoSizes) {
+        const k = todoSizeKeyOf(todo.items, lineIdx);
+        if (note.todoSizes[k]) { delete note.todoSizes[k]; changed = true; }
+      }
+      const tl = parseTimelines(line || '')[0];
+      if (tl && note.timelineSizes) {
+        const k = tl.items.map((x) => x.label).join('|') || ('line_' + lineIdx);
+        if (note.timelineSizes[k]) { delete note.timelineSizes[k]; changed = true; }
+      }
+      if (changed) global.BN_STORAGE.persist();
+      return changed;
+    } catch (_) { return false; }
   }
   function openTodoEditModal(lineIdx) {
     const note = global.BN_STORAGE.getActiveNote();
@@ -4276,15 +4325,22 @@
     const note = global.BN_STORAGE.getActiveNote(), scroll = $('editorScroll');
     const prevNoteId = editorNoteId;
     const switching = !!(note && prevNoteId !== note.id);
-    if (prevNoteId && prevNoteId !== (note && note.id) && scroll) noteScrollMemory.set(prevNoteId, { top: scroll.scrollTop, at: Date.now() });
+    if (prevNoteId && prevNoteId !== (note && note.id) && scroll) {
+      const nowMs = Date.now();
+      noteScrollMemory.set(prevNoteId, { top: scroll.scrollTop, at: nowMs });
+      if (noteScrollMemory.size > 40) noteScrollMemory.forEach((v, k) => { if (nowMs - v.at > 15 * 60000) noteScrollMemory.delete(k); });
+    }
     editorNoteId = note ? note.id : null;
     const restoreScroll = () => {
       if (!switching || !scroll) return;
       const mem = noteScrollMemory.get(note.id);
       const mins = Number(global.BN_STORAGE.getState().settings.scrollMemoryMin) || 5;
-      if (!mem || Date.now() - mem.at > mins * 60000) return;
-      const go = () => { scroll.scrollTop = mem.top; };
-      requestAnimationFrame(() => { go(); requestAnimationFrame(go); setTimeout(go, 120); });
+      if (!mem || mem.top < 4 || Date.now() - mem.at > mins * 60000) return;
+      // One jump in the next frame; a single retry only if late layout (images, cards) cut it short
+      requestAnimationFrame(() => {
+        scroll.scrollTop = mem.top;
+        if (Math.abs(scroll.scrollTop - mem.top) > 2) setTimeout(() => { if (editorNoteId === note.id) scroll.scrollTop = mem.top; }, 150);
+      });
     };
     const apply = () => {
       markWeatherStale();
@@ -7161,6 +7217,7 @@
     const secs = Math.max(0.8, baseSecs / 2);
     $('syncPopupTitle').textContent = String(title || t('appName')); $('syncPopupMsg').textContent = msg;
     popup.classList.toggle('info', variant === 'info');
+    centerPopupOnSidebar(popup);
     // Restart from hidden so the new text is painted in a fresh frame (Android WebView could keep the
     // old, blank frame of the box when a second popup arrived while the first one was still open)
     popup.classList.remove('visible'); void popup.offsetWidth; popup.classList.add('visible');
@@ -7169,6 +7226,19 @@
     if (popupTimer) clearTimeout(popupTimer); popupTimer = setTimeout(hideMiniPopup, secs * 1000);
   }
 
+  // The popup sits centered under the sidebar as it is right now (its real width, also after the user resized it)
+  function centerPopupOnSidebar(popup) {
+    try {
+      const sb = document.querySelector('.sidebar, #sidebar');
+      const r = sb ? sb.getBoundingClientRect() : null;
+      const shown = r && r.width >= 160 && r.right > 0 && getComputedStyle(sb).visibility !== 'hidden';
+      if (!shown) { popup.style.left = ''; popup.style.width = ''; popup.style.minWidth = ''; return; }
+      const w = Math.max(140, Math.round(r.width - 20));
+      popup.style.minWidth = '0';
+      popup.style.width = w + 'px';
+      popup.style.left = Math.round(r.left + (r.width - w) / 2) + 'px';
+    } catch (_) {}
+  }
   function hideMiniPopup() { $('syncPopup').classList.remove('visible'); if (popupTimer) clearTimeout(popupTimer); }
   const modalPrevFocus = new Map();
   const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';

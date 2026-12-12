@@ -316,6 +316,61 @@
     return { title: baseTitle, content: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() };
   }
 
+  // PowerPoint (.pptx), view only: the text of every slide in slide order ("## Slide N" headings)
+  async function parsePptxBuffer(arrayBuffer, filename, slideLabel) {
+    const entries = await unzipEntries(arrayBuffer);
+    const baseTitle = String(filename || 'Presentation').replace(/\.[^.]+$/, '');
+    const dec = new TextDecoder('utf-8');
+    // Slide order comes from presentation.xml (sldIdLst -> rels); fall back to the file numbers
+    let order = [];
+    try {
+      const pres = entries.get('ppt/presentation.xml'), rels = entries.get('ppt/_rels/presentation.xml.rels');
+      if (pres && rels) {
+        const relDoc = new DOMParser().parseFromString(dec.decode(rels), 'application/xml');
+        const target = {};
+        Array.from(relDoc.getElementsByTagName('*')).forEach((r) => { if (r.localName === 'Relationship') target[r.getAttribute('Id')] = r.getAttribute('Target'); });
+        const presDoc = new DOMParser().parseFromString(dec.decode(pres), 'application/xml');
+        Array.from(presDoc.getElementsByTagName('*')).forEach((el) => {
+          if (el.localName !== 'sldId') return;
+          const rid = el.getAttribute('r:id') || el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+          const tg = rid && target[rid];
+          if (tg) order.push('ppt/' + tg.replace(/^\/?ppt\//, '').replace(/^\.\.\//, ''));
+        });
+      }
+    } catch (_) { order = []; }
+    if (!order.length) {
+      order = Array.from(entries.keys()).filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+        .sort((a, b) => Number(a.match(/(\d+)\.xml$/)[1]) - Number(b.match(/(\d+)\.xml$/)[1]));
+    }
+    const label = slideLabel || 'Slide';
+    const out = [];
+    order.forEach((path, idx) => {
+      const bytes = entries.get(path);
+      if (!bytes) return;
+      const doc = new DOMParser().parseFromString(dec.decode(bytes), 'application/xml');
+      const paras = [];
+      Array.from(doc.getElementsByTagName('*')).forEach((p) => {
+        if (p.localName !== 'p' || !p.namespaceURI || p.namespaceURI.indexOf('drawingml') < 0) return;
+        let txt = '';
+        const walk = (n) => {
+          for (let i = 0; i < n.children.length; i++) {
+            const c = n.children[i];
+            if (c.localName === 't') txt += c.textContent || '';
+            else if (c.localName === 'br') txt += '\n';
+            else if (c.localName !== 'p') walk(c);
+          }
+        };
+        walk(p);
+        const lvl = (() => { const pPr = childByLocal(p, 'pPr'); return pPr ? Number(pPr.getAttribute('lvl')) || 0 : 0; })();
+        if (txt.trim()) paras.push((lvl > 0 ? '  '.repeat(lvl) + '- ' : '') + txt.trim());
+      });
+      out.push('## ' + label + ' ' + (idx + 1));
+      out.push(paras.length ? paras.join('\n') : '');
+      out.push('');
+    });
+    return { title: baseTitle, content: out.join('\n').replace(/\n{3,}/g, '\n\n').trim() };
+  }
+
   function buildOdtBytes(title, content) {
     const paras = String(content || '').replace(/\r\n?/g, '\n').split('\n').map((line) => {
       const h = /^(#{1,6})\s+(.*)$/.exec(line);
@@ -1038,6 +1093,7 @@
     buildZipBytes,
     parseDocxBuffer,
     parseOdtBuffer,
+    parsePptxBuffer,
     buildOdtBytes,
     parseLegacyDocBuffer,
     parseXlsxBuffer,
