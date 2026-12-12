@@ -441,6 +441,10 @@
     };
   }
 
+  // Excel column width (characters of the default font, Calibri 11: 7 px per char + 5 px padding) <-> pixels
+  function excelWidthToPx(w) { return Math.max(1, Math.round(Number(w) * 7 + 5)); }
+  function pxToExcelWidth(px) { return Math.max(0.5, Math.round(((Number(px) - 5) / 7) * 100) / 100); }
+
   async function parseXlsxBuffer(arrayBuffer) {
     const entries = await unzipEntries(arrayBuffer);
     const dec = new TextDecoder('utf-8');
@@ -545,7 +549,42 @@
           rawRows[rIdx][cIdx] = val;
         }
       }
-      sheets.push({ name: spec.name, rows: normalizeSheetRows(rawRows) });
+      const rows = normalizeSheetRows(rawRows);
+      const sheetObj = { name: spec.name, rows };
+      // Sizes exactly as in the file: <cols><col min max width> (characters) and <row ht> (points),
+      // with <sheetFormatPr> defaults for the rest (Excel's own default: 8.43 chars = 64 px, 15 pt = 20 px)
+      try {
+        let defColPx = 64, defRowPx = 20;
+        const colPx = [], rowPx = [];
+        for (let i = 0; i < all.length; i++) {
+          const el = all[i];
+          if (el.localName === 'sheetFormatPr') {
+            const dcw = parseFloat(el.getAttribute('defaultColWidth'));
+            const bcw = parseFloat(el.getAttribute('baseColWidth'));
+            if (dcw > 0) defColPx = excelWidthToPx(dcw);
+            else if (bcw > 0) defColPx = excelWidthToPx(bcw + 0.71);
+            const drh = parseFloat(el.getAttribute('defaultRowHeight'));
+            if (drh > 0) defRowPx = Math.round(drh * 96 / 72);
+          } else if (el.localName === 'col') {
+            const min = Math.max(1, parseInt(el.getAttribute('min'), 10) || 1);
+            const max = Math.min(100, parseInt(el.getAttribute('max'), 10) || min);
+            const hidden = el.getAttribute('hidden') === '1' || el.getAttribute('hidden') === 'true';
+            const w = parseFloat(el.getAttribute('width'));
+            for (let c = min; c <= max; c++) if (w > 0 || hidden) colPx[c - 1] = hidden ? 28 : excelWidthToPx(w);
+          } else if (el.localName === 'row') {
+            const r = parseInt(el.getAttribute('r'), 10);
+            const ht = parseFloat(el.getAttribute('ht'));
+            if (r > 0 && r <= 5000 && ht > 0) rowPx[r - 1] = Math.round(ht * 96 / 72);
+          }
+        }
+        const colCount = rows[0] ? rows[0].length : 0;
+        const cw = [], rh = [];
+        for (let c = 0; c < colCount; c++) cw.push(colPx[c] || defColPx);
+        for (let r = 0; r < rows.length; r++) rh.push(rowPx[r] || defRowPx);
+        sheetObj.colWidths = cw;
+        sheetObj.rowHeights = rh;
+      } catch (_) {}
+      sheets.push(sheetObj);
     }
     return { activeSheet: 0, sheets: sheets.length ? sheets : createDefaultGrid().sheets };
   }
@@ -684,10 +723,26 @@
             cellsXml += `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escXml(val)}</t></is></c>`;
           }
         }
-        if (cellsXml) rowsXml += `<row r="${r + 1}">${cellsXml}</row>`;
+        const rh = Array.isArray(sh.rowHeights) ? Number(sh.rowHeights[r]) : 0;
+        const htAttr = rh > 0 ? ` ht="${Math.round(rh * 72 / 96 * 100) / 100}" customHeight="1"` : '';
+        if (cellsXml || htAttr) rowsXml += `<row r="${r + 1}"${htAttr}>${cellsXml}</row>`;
+      }
+      // Rows past the last filled one that still have their own height
+      if (Array.isArray(sh.rowHeights)) {
+        for (let r = trimmed.length; r < Math.min(sh.rowHeights.length, 5000); r++) {
+          const rh = Number(sh.rowHeights[r]);
+          if (rh > 0 && rh !== 20) rowsXml += `<row r="${r + 1}" ht="${Math.round(rh * 72 / 96 * 100) / 100}" customHeight="1"/>`;
+        }
+      }
+      let colsXml = '';
+      if (Array.isArray(sh.colWidths)) {
+        sh.colWidths.forEach((px, c) => {
+          if (Number(px) > 0) colsXml += `<col min="${c + 1}" max="${c + 1}" width="${pxToExcelWidth(px)}" customWidth="1"/>`;
+        });
       }
       const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`;
+        `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+        `<sheetFormatPr defaultRowHeight="15"/>${colsXml ? `<cols>${colsXml}</cols>` : ''}<sheetData>${rowsXml}</sheetData></worksheet>`;
       entries.push({ name: `xl/worksheets/sheet${i + 1}.xml`, data: wsXml });
     });
 
@@ -896,6 +951,22 @@
   // ------------------------------------------------------------------------
   // Interactive Spreadsheet Grid Renderer
   // ------------------------------------------------------------------------
+  const GRID_DEFAULT_COL_W = 96, GRID_DEFAULT_ROW_H = 28, GRID_HDR_W = 38;
+  function clampSize(v, fallback, min, max) {
+    const n = Number(v);
+    if (!isFinite(n) || n <= 0) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+  // null = back to the default size
+  function setSheetSize(sheet, kind, idx, px) {
+    const key = kind === 'col' ? 'colWidths' : 'rowHeights';
+    if (!Array.isArray(sheet[key])) sheet[key] = [];
+    const arr = sheet[key];
+    while (arr.length <= idx) arr.push(null);
+    arr[idx] = px == null ? null : Math.round(px);
+    while (arr.length && arr[arr.length - 1] == null) arr.pop();
+    if (!arr.length) delete sheet[key];
+  }
   function renderGrid(container, note, callbacks) {
     if (!container) return;
     if (!note || !note.grid || !Array.isArray(note.grid.sheets) || !note.grid.sheets.length) {
@@ -914,18 +985,29 @@
     const rowCount = sheet.rows.length;
     const colCount = sheet.rows[0].length;
 
+    // Column widths / row heights (px) live on the sheet; missing entries use the default size
+    const colW = (c) => clampSize(sheet.colWidths && sheet.colWidths[c], GRID_DEFAULT_COL_W, 28, 900);
+    const rowH = (r) => clampSize(sheet.rowHeights && sheet.rowHeights[r], GRID_DEFAULT_ROW_H, 18, 400);
+    const rsTitle = esc(t('gridResizeHint') || 'Drag to resize, double-click to reset');
+    let colgroup = `<col style="width:${GRID_HDR_W}px">`;
+    let tableW = GRID_HDR_W;
     let colHdrs = '<th class="bn-grid-corner">#</th>';
-    for (let c = 0; c < colCount; c++) colHdrs += `<th class="bn-grid-col-hdr">${colLetter(c)}</th>`;
+    for (let c = 0; c < colCount; c++) {
+      colgroup += `<col data-col="${c}" style="width:${colW(c)}px">`;
+      tableW += colW(c);
+      colHdrs += `<th class="bn-grid-col-hdr">${colLetter(c)}<span class="bn-grid-col-resize" data-col-rs="${c}" title="${rsTitle}"></span></th>`;
+    }
 
     let bodyHtml = '';
     for (let r = 0; r < rowCount; r++) {
-      let tds = `<th class="bn-grid-row-hdr">${r + 1}</th>`;
+      const h = rowH(r), hs = h !== GRID_DEFAULT_ROW_H ? ` style="height:${h}px"` : '';
+      let tds = `<th class="bn-grid-row-hdr"${hs}>${r + 1}<span class="bn-grid-row-resize" data-row-rs="${r}" title="${rsTitle}"></span></th>`;
       for (let c = 0; c < colCount; c++) {
         const raw = sheet.rows[r][c] || '';
         const disp = raw.startsWith('=') ? evalCellDisplay(raw, sheet.rows) : raw;
-        tds += `<td><input type="text" class="bn-grid-cell-input" data-r="${r}" data-c="${c}" value="${esc(disp)}" /></td>`;
+        tds += `<td><input type="text" class="bn-grid-cell-input" data-r="${r}" data-c="${c}" value="${esc(disp)}"${hs} /></td>`;
       }
-      bodyHtml += `<tr>${tds}</tr>`;
+      bodyHtml += `<tr data-row="${r}">${tds}</tr>`;
     }
 
     const tabsHtml = grid.sheets.map((sh, i) =>
@@ -948,7 +1030,7 @@
       `<button type="button" class="bn-grid-btn" id="btnGridExportCsv">${esc(t('ioExportCsv'))}</button>` +
       `<button type="button" class="bn-grid-btn danger" id="btnGridRemove">${esc(t('gridRemove'))}</button>` +
       `</div></div>` +
-      `<div class="bn-grid-scroll"><table class="bn-grid-table"><thead><tr>${colHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table></div>` +
+      `<div class="bn-grid-scroll"><table class="bn-grid-table" style="width:${tableW}px"><colgroup>${colgroup}</colgroup><thead><tr>${colHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table></div>` +
       `<div class="bn-grid-tabs">${tabsHtml}</div>`;
 
     const focusCell = (r, c) => {
@@ -1030,6 +1112,48 @@
       });
     });
 
+    // Drag a header edge to resize a column / row; double-click it to go back to the default size
+    const tableEl = container.querySelector('.bn-grid-table');
+    const startResize = (ev, kind, idx) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault(); ev.stopPropagation();
+      const start = kind === 'col' ? ev.clientX : ev.clientY;
+      const base = kind === 'col' ? colW(idx) : rowH(idx);
+      const colEl = kind === 'col' ? container.querySelector(`col[data-col="${idx}"]`) : null;
+      const rowEls = kind === 'row' ? Array.from(container.querySelectorAll(`tr[data-row="${idx}"] th, tr[data-row="${idx}"] .bn-grid-cell-input`)) : [];
+      const baseTableW = tableEl ? tableEl.offsetWidth : 0;
+      let cur = base;
+      document.body.classList.add(kind === 'col' ? 'bn-grid-resizing-col' : 'bn-grid-resizing-row');
+      const onMove = (mv) => {
+        const d = (kind === 'col' ? mv.clientX : mv.clientY) - start;
+        cur = kind === 'col' ? clampSize(base + d, base, 28, 900) : clampSize(base + d, base, 18, 400);
+        if (colEl) { colEl.style.width = cur + 'px'; if (tableEl) tableEl.style.width = (baseTableW + cur - base) + 'px'; }
+        rowEls.forEach((el) => { el.style.height = cur + 'px'; });
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onUp, true);
+        document.body.classList.remove('bn-grid-resizing-col', 'bn-grid-resizing-row');
+        if (cur === base) return;
+        setSheetSize(sheet, kind, idx, cur);
+        callbacks.onGridChanged(grid);
+      };
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onUp, true);
+    };
+    container.querySelectorAll('[data-col-rs]').forEach((h) => {
+      const c = Number(h.getAttribute('data-col-rs'));
+      h.addEventListener('pointerdown', (ev) => startResize(ev, 'col', c));
+      h.addEventListener('dblclick', (ev) => { ev.preventDefault(); setSheetSize(sheet, 'col', c, null); callbacks.onGridChanged(grid); renderGrid(container, note, callbacks); });
+    });
+    container.querySelectorAll('[data-row-rs]').forEach((h) => {
+      const r = Number(h.getAttribute('data-row-rs'));
+      h.addEventListener('pointerdown', (ev) => startResize(ev, 'row', r));
+      h.addEventListener('dblclick', (ev) => { ev.preventDefault(); setSheetSize(sheet, 'row', r, null); callbacks.onGridChanged(grid); renderGrid(container, note, callbacks); });
+    });
+
     const q = (id) => container.querySelector('#' + id);
     q('btnGridAddRow').addEventListener('click', () => {
       sheet.rows.push(new Array(colCount).fill(''));
@@ -1038,6 +1162,7 @@
     q('btnGridDelRow').addEventListener('click', () => {
       if (sheet.rows.length <= 1) return;
       sheet.rows.pop();
+      if (Array.isArray(sheet.rowHeights) && sheet.rowHeights.length > sheet.rows.length) sheet.rowHeights.length = sheet.rows.length;
       callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
     });
     q('btnGridAddCol').addEventListener('click', () => {
@@ -1047,6 +1172,7 @@
     q('btnGridDelCol').addEventListener('click', () => {
       if (colCount <= 1) return;
       sheet.rows.forEach((r) => r.pop());
+      if (Array.isArray(sheet.colWidths) && sheet.colWidths.length > colCount - 1) sheet.colWidths.length = colCount - 1;
       callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
     });
     q('btnGridExportXlsx').addEventListener('click', () => callbacks.onExport('xlsx'));

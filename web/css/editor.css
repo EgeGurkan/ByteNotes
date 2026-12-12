@@ -344,11 +344,11 @@ body.anim-subtle .newline-soft-glow { display: none; }
   background: rgba(128, 128, 128, 0.04);
 }
 .bn-grid-table {
-  border-collapse: collapse; table-layout: fixed; min-width: 100%;
+  border-collapse: collapse; table-layout: fixed;
   font-family: var(--canvas-font); font-size: 12.5px;
 }
 .bn-grid-table th, .bn-grid-table td {
-  border: 1px solid var(--canvas-border); padding: 0; min-width: 96px; height: 28px;
+  border: 1px solid var(--canvas-border); padding: 0; min-width: 0; height: 28px; overflow: hidden;
 }
 .bn-grid-corner {
   position: sticky; top: 0; left: 0; z-index: 4;
@@ -889,3 +889,32 @@ input::-webkit-credentials-auto-fill-button { display: none !important; }
 
 .bn-modal-3btn-footer .bn-btn.bn-btn-add { font-size: 14.5px; font-weight: 600; min-height: 40px; }
 .bn-todo-list, .bn-todo-row { touch-action: none; }
+
+/* Touch screens: a finger on a todo card scrolls (its list or the note); a short hold picks the card up to move it */
+@media (pointer: coarse) {
+  .timeline-line-mask.todo-line-mask, .bn-todo-card, .bn-todo-list, .bn-todo-row { touch-action: pan-y; }
+  .bn-todo-card.drag-armed { touch-action: none; box-shadow: 0 0 0 2px var(--accent, #3b82f6); }
+}
+.bn-todo-list { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+
+/* /grid and Excel: drag a header edge to resize a column or a row */
+.bn-grid-col-hdr, .bn-grid-row-hdr { position: sticky; }
+.bn-grid-col-hdr { overflow: visible; }
+.bn-grid-col-resize {
+  position: absolute; top: 0; right: -4px; width: 8px; height: 100%; z-index: 5;
+  cursor: col-resize; touch-action: none;
+}
+.bn-grid-row-resize {
+  position: absolute; left: 0; bottom: -4px; width: 100%; height: 8px; z-index: 5;
+  cursor: row-resize; touch-action: none;
+}
+.bn-grid-col-resize:hover, .bn-grid-row-resize:hover,
+body.bn-grid-resizing-col .bn-grid-col-resize:active, body.bn-grid-resizing-row .bn-grid-row-resize:active {
+  background: color-mix(in srgb, var(--accent, #3b82f6) 55%, transparent);
+}
+body.bn-grid-resizing-col, body.bn-grid-resizing-col * { cursor: col-resize !important; user-select: none !important; }
+body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !important; user-select: none !important; }
+@media (pointer: coarse) {
+  .bn-grid-col-resize { width: 18px; right: -9px; }
+  .bn-grid-row-resize { height: 16px; bottom: -8px; }
+}

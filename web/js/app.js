@@ -3538,7 +3538,11 @@
     }).join('');
     const sizeKey = g.items.map((x) => x.label).join('|') || ('line_' + g.lineIdx);
     const activeNote = global.BN_STORAGE.getActiveNote();
-    const savedSz = activeNote && activeNote.timelineSizes && activeNote.timelineSizes[sizeKey];
+    let savedSz = activeNote && activeNote.timelineSizes && activeNote.timelineSizes[sizeKey];
+    if (!savedSz && activeNote && activeNote.timelineSizes) {
+      const used = new Set(groups.filter((x) => x.lineIdx !== lineIdx).map((x) => x.items.map((y) => y.label).join('|')));
+      savedSz = adoptCardSize(activeNote.timelineSizes, sizeKey, used);
+    }
     const maxStageW = getNoteLineMaxWidth(parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600);
     if (savedSz && savedSz.w) {
       host.style.width = Math.max(180, Math.min(maxStageW, Math.round(savedSz.w))) + 'px';
@@ -3818,6 +3822,26 @@
     const escQ = (s) => String(s || '').replace(/["“”]/g, "'").replace(/[\r\n]+/g, ' ').trim();
     return (prefix || '/todo') + ' (' + sorted.map((it) => `[${it.done ? 'x' : ' '}] "${escQ(it.text)}"`).join(' ') + ')';
   }
+  // Items changed outside this view (desktop widget, another device): find the saved size of the same card by
+  // the items it shares with an old size key that no other card of this note uses, and move it to the new key.
+  function adoptCardSize(sizes, newKey, usedKeys) {
+    if (!sizes || !newKey || sizes[newKey]) return sizes ? sizes[newKey] : null;
+    const want = new Set(newKey.split('|').filter(Boolean));
+    if (!want.size) return null;
+    let best = null, bestScore = 0;
+    Object.keys(sizes).forEach((k) => {
+      if (usedKeys.has(k)) return;
+      const have = k.split('|').filter(Boolean);
+      const common = have.filter((x) => want.has(x)).length;
+      const score = common / Math.max(want.size, have.length);
+      if (common > 0 && score > bestScore) { bestScore = score; best = k; }
+    });
+    if (!best || bestScore < 0.34) return null;
+    sizes[newKey] = sizes[best];
+    delete sizes[best];
+    try { global.BN_STORAGE.persist(); } catch (_) {}
+    return sizes[newKey];
+  }
   function todoSizeKeyOf(items, lineIdx) {
     return (items || []).map((x) => x.text).sort().join('|') || ('todo_' + lineIdx);
   }
@@ -3956,6 +3980,7 @@
       applyTodoLineUpdate(lineIdx, formatTodoLine(parsed.prefix, valid));
     });
   }
+  const todoListScroll = new Map();
   function renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx) {
     if (!host) return;
     const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
@@ -3974,7 +3999,12 @@
     ).join('');
     const sizeKey = todoSizeKeyOf(parsed.items, lineIdx);
     const activeNote = global.BN_STORAGE.getActiveNote();
-    const savedSz = activeNote && activeNote.todoSizes && activeNote.todoSizes[sizeKey];
+    let savedSz = activeNote && activeNote.todoSizes && activeNote.todoSizes[sizeKey];
+    if (!savedSz && activeNote && activeNote.todoSizes) {
+      const used = new Set();
+      lines.forEach((l, i) => { if (i !== lineIdx) { const p = parseTodoLine(l); if (p) used.add(todoSizeKeyOf(p.items, i)); } });
+      savedSz = adoptCardSize(activeNote.todoSizes, sizeKey, used);
+    }
     const maxLineW = getNoteLineMaxWidth(parseFloat(host.style.width) || (host.parentElement && host.parentElement.clientWidth) || 600);
     const mobileFull = isCompactUi();
     if (!mobileFull && savedSz && savedSz.w) {
@@ -3987,8 +4017,10 @@
       `<div class="bn-todo-list">${rows}</div><div class="bn-tl-resize-handle" title="${resizeHint}" aria-label="${resizeHint}"></div></div>`;
     const card = host.querySelector('.bn-todo-card');
     const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
-    const minH = Math.max(40, parsed.items.length * 28 + 16);
-    const defaultH = Math.max(minH, Math.round(parsed.items.length * lh + 16));
+    // A resized card can be shorter than its list (down to ~3 tasks): the rest scrolls inside the card
+    const fullH = Math.max(40, parsed.items.length * 28 + 16);
+    const minH = Math.min(fullH, Math.max(40, Math.min(parsed.items.length, 3) * 28 + 16));
+    const defaultH = Math.max(fullH, Math.round(parsed.items.length * lh + 16));
     if (card) {
       if (!mobileFull && savedSz && savedSz.h) {
         card.style.height = Math.max(minH, Math.min(520, Math.round(savedSz.h))) + 'px';
@@ -4046,6 +4078,17 @@
       });
     }
     if (card) {
+      // Once a hold picked the card up, the finger moves the card instead of scrolling the page
+      card.addEventListener('touchmove', (tv) => { if (card.__dragArmed && tv.cancelable) tv.preventDefault(); }, { passive: false });
+      // The list keeps its own scroll position when the card is drawn again (typing, sync, ticking a task)
+      const list = card.querySelector('.bn-todo-list');
+      const scrollKey = (activeNote ? activeNote.id : '') + ':' + lineIdx;
+      if (list) {
+        const keep = todoListScroll.get(scrollKey);
+        if (keep) requestAnimationFrame(() => { list.scrollTop = keep; });
+        list.addEventListener('scroll', () => { todoListScroll.set(scrollKey, list.scrollTop); }, { passive: true });
+        list.addEventListener('wheel', (wv) => { if (list.scrollHeight > list.clientHeight + 1) wv.stopPropagation(); }, { passive: true });
+      }
       card.addEventListener('contextmenu', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
@@ -4061,23 +4104,40 @@
       });
       card.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0 || ev.target.closest('.pill-del-btn, .bn-tl-resize-handle, .bn-todo-chk')) return;
-        ev.preventDefault(); ev.stopPropagation();
+        // Touch: a moving finger scrolls (the list or the note); a short still hold picks the card up
+        const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+        if (!touch) ev.preventDefault();
+        ev.stopPropagation();
         const note = global.BN_STORAGE.getActiveNote();
         const canDrag = !!(note && !note.protectEdit && global.BN_EDITOR && global.BN_EDITOR.getLineCoords && global.BN_EDITOR.moveLineText);
         const startX = ev.clientX, startY = ev.clientY;
         const startTop = parseFloat(host.style.top) || 0;
         let dragging = false, targetLine = lineIdx, dropLine = null, lineCoords = null;
+        let armed = !touch, scrolled = false, armTimer = 0;
+        if (touch && canDrag) {
+          armTimer = setTimeout(() => {
+            armTimer = 0; armed = true; card.__dragArmed = true; card.classList.add('drag-armed');
+            try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {}
+          }, 320);
+        }
         const cmdLayer = $('cmdRunLayer');
         const cleanup = () => {
           window.removeEventListener('pointermove', onMove, true);
           window.removeEventListener('pointerup', onUp, true);
           window.removeEventListener('pointercancel', onCancel, true);
+          if (armTimer) { clearTimeout(armTimer); armTimer = 0; }
+          card.__dragArmed = false; card.classList.remove('drag-armed');
           host.classList.remove('dragging');
           if (dropLine && dropLine.parentNode) dropLine.parentNode.removeChild(dropLine);
           dropLine = null;
         };
         const onMove = (mv) => {
           const dy = mv.clientY - startY, dx = mv.clientX - startX;
+          if (!armed) {
+            // moved before the hold finished: this is a scroll, leave it to the browser
+            if (Math.hypot(dx, dy) > 8) { scrolled = true; cleanup(); }
+            return;
+          }
           if (!dragging) {
             if (!canDrag || Math.hypot(dx, dy) < 6) return;
             dragging = true;
@@ -4104,6 +4164,7 @@
         const onUp = () => {
           const wasDrag = dragging, dst = targetLine;
           cleanup();
+          if (scrolled) return;
           if (!wasDrag) openTodoEditModal(lineIdx);
           else { host.style.top = Math.round(startTop) + 'px'; moveInlineCard(lineIdx, dst, card, lh); }
         };

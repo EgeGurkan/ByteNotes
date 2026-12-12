@@ -724,6 +724,7 @@ body.is-desktop .desktop-resize-grip { display: block; }
     top: 0; left: 0; bottom: 0; z-index: 300 !important;
     width: 276px !important; min-width: 276px !important;
     border-radius: 0 14px 14px 0;
+    border: none; /* same box as the opened sidebar, so a swipe shows it exactly where it ends up */
     /* Keep visibility:visible and move purely via GPU transform so Android WebView never evicts/flashes sibling canvas layers */
     visibility: visible !important;
     transform: translate3d(calc(-100% - 24px), 0, 0);
@@ -769,7 +770,10 @@ body.is-desktop .desktop-resize-grip { display: block; }
   #btnToggleSidebar { display: none !important; }
   #btnSidebarCloseMobile.sidebar-non-desktop-toggle { display: inline-flex; }
   /* Opened phone sidebar: the toggle stays on the exact spot of the floating button, not next to the other icons */
-  .app-shell:not(.sidebar-collapsed) #btnSidebarCloseMobile.sidebar-non-desktop-toggle { position: relative; left: -2px; top: -3px; }
+  .app-shell:not(.sidebar-collapsed) #btnSidebarCloseMobile.sidebar-non-desktop-toggle,
+  body.sidebar-swiping #btnSidebarCloseMobile.sidebar-non-desktop-toggle { position: relative; left: -2px; top: -3px; }
+  /* The opened phone sidebar keeps the same rounded right edge it has while sliding */
+  .sidebar { border-radius: 0 14px 14px 0; }
   .canvas-topbar { height: calc(46px + var(--safe-top)); padding: var(--safe-top) 12px 0 12px; }
   .canvas-topbar-left { min-width: 30px; } /* room for the floating sidebar toggle */
   .zen-reveal-btn {
