@@ -16,6 +16,18 @@
     <SatelliteResourceLanguages>en;tr</SatelliteResourceLanguages>
   </PropertyGroup>
 
+  <!-- File / product version = app version (versionName in android/app/build.gradle), e.g. 3.7.59 -->
+  <PropertyGroup Condition="Exists('$(MSBuildThisFileDirectory)..\android\app\build.gradle')">
+    <BnAppVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\android\app\build.gradle')), '(?&lt;=versionName\s+")[0-9]+(\.[0-9]+){1,3}').Value)</BnAppVersion>
+    <Version Condition="'$(BnAppVersion)' != ''">$(BnAppVersion)</Version>
+    <FileVersion Condition="'$(BnAppVersion)' != ''">$(BnAppVersion)</FileVersion>
+    <InformationalVersion Condition="'$(BnAppVersion)' != ''">$(BnAppVersion)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Company>Byte Notes</Company>
+    <Product>Byte Notes</Product>
+    <AssemblyTitle>Byte Notes</AssemblyTitle>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>

@@ -1684,6 +1684,30 @@
     }
   }
 
+  // One place for a language switch (first-launch window and Settings): saves it, redraws the sidebar and
+  // the open note, and turns the untouched welcome note into the chosen language
+  function applyLanguageChange(lang) {
+    const S = global.BN_STORAGE, st = S.getState();
+    const next = lang === 'tr' ? 'tr' : 'en';
+    st.settings.language = next;
+    st.settings.updatedAt = new Date().toISOString();
+    global.BN_I18N.setLanguage(next);
+    const title = next === 'tr' ? S.DEFAULT_WELCOME_TITLE_TR : S.DEFAULT_WELCOME_TITLE;
+    const content = next === 'tr' ? S.DEFAULT_WELCOME_CONTENT_TR : S.DEFAULT_WELCOME_CONTENT;
+    (st.notes || []).forEach((n) => {
+      if (!n.deleted && S.isWelcomeText && S.isWelcomeText(n.title, n.content) && (n.title !== title || n.content !== content)) {
+        // Same note, other language: no new version, no "modified" date change
+        n.title = title; n.content = content; n.richHtml = null; n.richFor = '';
+      }
+    });
+    S.notifyCloudDirty();
+    S.persist(true);
+    applyStaticLocale();
+    renderSidebar();
+    if (!S.getActiveCompareJob() && st.activeView !== 'calendar') loadActiveNoteIntoEditor(false);
+    else renderActiveWorkspace(false);
+  }
+
   function applyStaticLocale() {
     $('sidebarSearchInput').placeholder = t('searchPlaceholder');
     $('noteTitleInput').placeholder = t('untitled');
@@ -8356,7 +8380,8 @@
       if (!dlg.hasAttribute('tabindex')) dlg.setAttribute('tabindex', '-1');
       if (!modal.contains(document.activeElement)) {
         const list = modalFocusables(modal);
-        (list[0] || dlg).focus({ preventScroll: true });
+        // First-launch window: the dialog itself takes focus, so the EN/TR switch shows no focus ring
+        (id === 'onboardingModal' ? dlg : (list[0] || dlg)).focus({ preventScroll: true });
       }
     }
   }
@@ -8391,7 +8416,7 @@
     if (step === 'choose') {
       const webWarnHtml = isPureWebMode ? `<div class="ob-web-warn">⚠ ${global.BN_SEARCH.escapeHtml(t('obWebCookieWarn'))}</div>` : '';
       host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><div><h2 class="modal-title">${t('obTitle')}</h2><p class="modal-subtitle">${t('obSubtitle')}</p></div><div class="segmented"><button type="button" class="${state.settings.language === 'en' ? 'active' : ''}" data-ob-lang="en">EN</button><button type="button" class="${state.settings.language === 'tr' ? 'active' : ''}" data-ob-lang="tr">TR</button></div></div><div class="modal-body">${webWarnHtml}<div class="mode-cards"><button type="button" class="mode-card" id="obPickLocal"><div class="mode-card-title">💾 ${t('obLocalTitle')}</div><div class="mode-card-desc">${t('obLocalDesc')}</div></button><button type="button" class="mode-card" id="obPickSync"><div class="mode-card-title">☁️ ${t('obSyncTitle')}</div><div class="mode-card-desc">${t('obSyncDesc')}</div></button></div></div></div>`;
-      host.querySelectorAll('[data-ob-lang]').forEach((b) => b.addEventListener('click', () => { state.settings.language = b.getAttribute('data-ob-lang'); global.BN_I18N.setLanguage(state.settings.language); applyStaticLocale(); openOnboardingModal('choose'); }));
+      host.querySelectorAll('[data-ob-lang]').forEach((b) => b.addEventListener('click', () => { applyLanguageChange(b.getAttribute('data-ob-lang')); openOnboardingModal('choose'); }));
       $('obPickLocal').addEventListener('click', () => {
         pendingOnboardingLocalImport = true;
         pendingImportService = '';
@@ -8732,7 +8757,7 @@
     bindShortcutSettingsCard(body, () => { const y = body.scrollTop; renderSettingsGeneral(body); body.scrollTop = y; });
     bindAiSearchSettingsCard();
     body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
-    body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { s.language = b.getAttribute('data-lang-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_I18N.setLanguage(s.language); global.BN_STORAGE.persist(); applyStaticLocale(); renderSidebar(); renderInlineTagBar(); renderSettingsModal(true); }));
+    body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { applyLanguageChange(b.getAttribute('data-lang-pick')); renderInlineTagBar(); renderSettingsModal(true); }));
     body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
     if ($('chkAlwaysTop')) $('chkAlwaysTop').addEventListener('change', (e) => { s.alwaysOnTop = e.target.checked; global.BN_STORAGE.persist(); global.BN_BRIDGE.setAlwaysOnTop(s.alwaysOnTop); });
     if ($('emailProviderSelect')) $('emailProviderSelect').addEventListener('change', (e) => { s.email.provider = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); });
