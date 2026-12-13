@@ -509,13 +509,25 @@
     const teleEl = $('canvasTelemetry');
     // Touching the label must not take the focus from the note: on phones that closed the keyboard and the
     // menu stayed where the label had been
-    const keepEditorFocus = (ev) => { if (ev.target.closest && ev.target.closest('.tele-enc')) ev.preventDefault(); };
-    if (teleEl) { teleEl.addEventListener('pointerdown', keepEditorFocus); teleEl.addEventListener('mousedown', keepEditorFocus); teleEl.addEventListener('touchstart', keepEditorFocus, { passive: false }); }
-    if (teleEl) teleEl.addEventListener('click', (ev) => {
-      if (!ev.target.closest('.tele-enc')) return;
-      ev.preventDefault(); ev.stopPropagation();
-      openEncodingMenu(ev);
-    });
+    // (mouse: mousedown is cancelled; touch: the menu opens on pointerup and the follow-up mouse/click events are
+    // cancelled, so neither takes the focus from the note — cancelling touchstart would drop the tap entirely)
+    let encOpenedAt = 0;
+    const onEnc = (ev) => ev.target && ev.target.closest && ev.target.closest('.tele-enc');
+    if (teleEl) {
+      teleEl.addEventListener('mousedown', (ev) => { if (onEnc(ev)) ev.preventDefault(); });
+      teleEl.addEventListener('pointerup', (ev) => {
+        if (!onEnc(ev) || ev.pointerType === 'mouse') return;
+        ev.preventDefault();
+        encOpenedAt = Date.now();
+        openEncodingMenu(ev);
+      });
+      teleEl.addEventListener('click', (ev) => {
+        if (!onEnc(ev)) return;
+        ev.preventDefault(); ev.stopPropagation();
+        if (Date.now() - encOpenedAt < 700) return; // already opened by the tap
+        openEncodingMenu(ev);
+      });
+    }
     clearBtn.addEventListener('click', () => {
       searchInput.value = ''; searchQuery = ''; clearBtn.classList.remove('visible');
       renderSidebar(); global.BN_EDITOR.setSearchHighlight(''); refreshViewSearchHighlights();
