@@ -146,6 +146,21 @@
   function lineSimilarity(a, b, opts) {
     const x = normLine(a, opts).trim(), y = normLine(b, opts).trim();
     if (x === y) return 1;
+    // Items with a different identity attribute (name="A" vs name="B") are different items, never pairs
+    const idOf = (s) => { const mm = s.match(/\b(name|id|key|guid|uid)\s*=\s*(["'])(.*?)\2/i); return mm ? mm[1].toLowerCase() + '=' + mm[3] : null; };
+    const ix = idOf(x), iy = idOf(y);
+    if (ix && iy && ix !== iy && ix.split('=')[0] === iy.split('=')[0]) return 0;
+    // Same line skeleton with only ONE value changed (e.g. <GUID>{AAA…}</GUID> -> <GUID>{BBB…}</GUID>,
+    // enabled="yes" -> enabled="no", build 9807 -> 9711): the same field edited, so the lines pair.
+    // Not when that value is the line's identity (name="…", id="…", key="…"): that is another item.
+    let pre = 0;
+    while (pre < x.length && pre < y.length && x[pre] === y[pre]) pre++;
+    let suf = 0;
+    while (suf < x.length - pre && suf < y.length - pre && x[x.length - 1 - suf] === y[y.length - 1 - suf]) suf++;
+    const midX = x.slice(pre, x.length - suf), midY = y.slice(pre, y.length - suf);
+    const oneSlot = (s) => !/[\s<>"'=:;,(){}\[\]]/.test(s);
+    const identity = /\b(name|id|key|guid|uid|path|file|title)\s*=\s*["']?[^"']*$/i.test(x.slice(0, pre));
+    if (pre + suf >= 4 && oneSlot(midX) && oneSlot(midY) && !identity && /[^\p{L}\p{N}_\s]/u.test(x.slice(0, pre) + x.slice(x.length - suf))) return 0.9;
     const words = (s) => s.match(/[\p{L}\p{N}_]+/gu) || [];
     const wa = words(x), wb = words(y);
     const len = (arr) => arr.reduce((s, w) => s + w.length, 0);
