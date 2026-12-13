@@ -285,6 +285,7 @@ internal sealed class WidgetEditor : RichTextBox
 {
     private const int WM_PAINT = 0x000F;
     public event Action<FontStyle>? FormatShortcutPressed;
+    public event Action? UndoRedoDone;
     public string LineRuleStyle = "none"; // "none" | "line" | "dots"
     public Color RuleColor = Color.FromArgb(64, 154, 164, 178);
 
@@ -350,6 +351,16 @@ internal sealed class WidgetEditor : RichTextBox
             if (e.KeyCode == Keys.I) { e.Handled = true; e.SuppressKeyPress = true; FormatShortcutPressed?.Invoke(FontStyle.Italic); return; }
             if (e.KeyCode == Keys.U) { e.Handled = true; e.SuppressKeyPress = true; FormatShortcutPressed?.Invoke(FontStyle.Underline); return; }
             if (e.Shift && e.KeyCode == Keys.X) { e.Handled = true; e.SuppressKeyPress = true; FormatShortcutPressed?.Invoke(FontStyle.Strikeout); return; }
+            // Undo / redo: an undone or redone FORMAT change does not change the text, so without this the widget
+            // never told the app and the note kept the old formatting
+            bool undo = e.KeyCode == Keys.Z && !e.Shift;
+            bool redo = e.KeyCode == Keys.Y || (e.KeyCode == Keys.Z && e.Shift);
+            if (undo || redo)
+            {
+                e.Handled = true; e.SuppressKeyPress = true;
+                if (undo ? CanUndo : CanRedo) { if (undo) Undo(); else Redo(); UndoRedoDone?.Invoke(); }
+                return;
+            }
         }
         base.OnKeyDown(e);
     }
@@ -3583,6 +3594,8 @@ internal sealed class NoteWidgetForm : Form
         _view.MouseWheel += (_, e) => { if (!IsShowingLockedView && !_lockAnimActive) ScrollBy(-e.Delta); };
         _editor.ContextMenuStrip = _menu;
         _editor.FormatShortcutPressed += st => { ToggleSelectionStyle(st); UpdateFormatBar(); };
+        // After Ctrl+Z / Ctrl+Y the note (text AND formatting) is sent to the app like any other edit
+        _editor.UndoRedoDone += () => { if (!_readOnly && !_missing) { MarkFormatDirty(); UpdateFormatBar(); } };
         _editor.MouseWheel += (_, e) => { ScrollBy(-e.Delta); HideFormatBar(); _slashMenu.HideNoActivate(); };
         _editor.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) HideFormatBar(); };
         _editor.ContentsResized += (_, _) => LayoutEditor();
