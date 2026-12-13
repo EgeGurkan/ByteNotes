@@ -976,7 +976,9 @@ public sealed class MainForm : Form
                 // WebView2 reports "Writing direction" as name "other": it is found by its label too
                 bool writingDir = n == "writingdirection" || lbl.Contains("yazma yönü") || lbl.Contains("writing direction");
                 bool emptySub = items[i].Kind == CoreWebView2ContextMenuItemKind.Submenu && items[i].Children.Count == 0;
-                if (n == "inspectelement" || writingDir || emptySub || (voice != null && IsVoice(items[i]))) items.RemoveAt(i);
+                // "More tools" only held voice typing (now at the top) and an empty share entry
+                bool moreTools = n == "moretools" || lbl.Contains("diğer araçlar") || lbl.Contains("more tools");
+                if (n == "inspectelement" || writingDir || moreTools || emptySub || (voice != null && IsVoice(items[i]))) items.RemoveAt(i);
             }
             if (voice != null)
             {
