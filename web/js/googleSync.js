@@ -1789,8 +1789,27 @@
       state.google.sharedDetached = {};
     }    // 2. Each shared note: newer side wins
     if (!state.google.shareScopeGranted) return { updated, errors, needsScope };
+    let customFolderId = '';
+    const customFolder = async () => customFolderId || (customFolderId = await ensureCustomizationFolder(await ensureByteNotesFolder()));
     for (const n of state.notes.filter(isSharedNote)) {
       try {
+        // A custom background set on this device: upload it like a normal note's (shared notes live outside the
+        // personal sheet, so the general upload step never saw them and other devices got no picture)
+        let bgUploaded = false;
+        if (n.customBgDataUrl && !n.customBgDriveId) {
+          const mimeM = /^data:([^;]+);base64,/.exec(n.customBgDataUrl);
+          const mime = n.customBgMime || (mimeM ? mimeM[1] : 'image/jpeg');
+          const item = { id: 'bg_' + n.id, name: `bg_${n.id}.${mime.includes('png') ? 'png' : 'jpg'}`, mimeType: mime, dataUrl: n.customBgDataUrl, driveFileId: '' };
+          const fid = await uploadMediaItemToDrive(item, await customFolder());
+          if (fid) {
+            n.customBgDriveId = fid; n.customBgMime = mime; bgUploaded = true;
+            // the other person of the shared note may read the picture too (one named account, never public)
+            const other = n.share.role === 'owner' ? (n.share.invited || []) : (n.share.owner ? [n.share.owner] : []);
+            for (const addr of other) {
+              try { await apiRequest(`${apiHost()}/drive/v3/files/${fid}/permissions?sendNotificationEmail=false`, { method: 'POST', body: { role: 'reader', type: 'user', emailAddress: addr } }); } catch (_) {}
+            }
+          }
+        }
         const remote = await readSharedRow(n.share.sheetId);
         const lt = Date.parse(n.updatedAt || 0) || 0;
         const rt = remote ? (Date.parse(remote.updatedAt || 0) || 0) : -1;
@@ -1804,8 +1823,18 @@
           else if (differs && lt > rt && n.share.seen && n.share.seen !== (remote.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(remote));
           versionsChanged = JSON.stringify(S_.cleanVersions(remote.versions)) !== JSON.stringify(n.versions || []);
         }
-        if (remote && rt > lt) { adoptSharedFields(n, remote); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id); }
-        else if (!remote || lt > rt) { await writeSharedRow(n.share.sheetId, n); }
+        if (remote && rt > lt) {
+          const mine = bgUploaded ? { id: n.customBgDriveId, mime: n.customBgMime, data: n.customBgDataUrl } : null;
+          adoptSharedFields(n, remote); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id);
+          // the newer row has no picture yet: keep the one just uploaded and publish it
+          if (mine && !remote.customBgDriveId) { n.customBgDriveId = mine.id; n.customBgMime = mine.mime; n.customBgDataUrl = mine.data; await writeSharedRow(n.share.sheetId, n); }
+        }
+        else if (!remote || lt > rt || bgUploaded) { await writeSharedRow(n.share.sheetId, n); }
+        // The picture itself comes from Drive (also after joining / on a fresh start)
+        if (n.customBgDriveId && !n.customBgDataUrl) {
+          await downloadMissingMedia(n);
+          if (n.customBgDataUrl && !updated.includes(n.id)) updated.push(n.id);
+        }
         // Same text on both sides, but this device has versions the shared row lacks (only once: the cell keeps what fits)
         const cellBody = (x) => { const c = versionsCell(x, false); return c ? JSON.stringify(JSON.parse(c).v) : ''; };
         if (remote && rt >= lt && versionsChanged && cellBody(n) !== cellBody(remote)) await writeSharedRow(n.share.sheetId, n);
