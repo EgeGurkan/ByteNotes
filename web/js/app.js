@@ -6700,7 +6700,7 @@
           `<span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`;
       }).join('')}</div>` +
       `<input id="nspBgColorPicker" type="color" value="${curBgHex}" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" />` +
-      (curBg === 'custom' ? `<div style="display:flex;align-items:center;gap:6px;margin-top:6px;"><button type="button" class="bn-btn sm" id="nspPickCustomImg" style="flex:1;">${t('customBgPickBtn')}</button><input id="nspCustomOpRange" type="range" min="0.05" max="1" step="0.01" value="${noteCustomOp}" style="width:90px;" /></div>` : '') +
+      (curBg === 'custom' ? `<div style="display:flex;align-items:center;gap:6px;margin-top:6px;"><button type="button" class="bn-btn sm" id="nspPickCustomImg" style="flex:1;">${t('customBgPickBtn')}</button><input id="nspCustomOpRange" type="range" min="0.05" max="1" step="0.01" value="${noteCustomOp}" style="width:90px;" /><span id="nspCustomOpVal" class="mono" style="min-width:36px;text-align:right;font-size:12px;opacity:.85;">${Math.round(Number(noteCustomOp) * 100)}%</span></div>` : '') +
       `</div>` +
       `<div><div class="nsp-section-lbl">${t('fontFamilyLabel')}</div>` +
       `<select id="nspFontSelect" class="bn-select" style="width:100%;font-family:${esc(curFont)};">` +
@@ -6782,6 +6782,7 @@
     if ($('nspCustomOpRange')) {
       $('nspCustomOpRange').addEventListener('input', (ev) => {
         const op = Math.round(Number(ev.target.value) * 100) / 100;
+        if ($('nspCustomOpVal')) $('nspCustomOpVal').textContent = Math.round(op * 100) + '%';
         if (realNote) {
           global.BN_STORAGE.updateNote(realNote.id, { customBgOpacity: op });
           applyCanvasStyle();
@@ -6889,6 +6890,7 @@
         ? `<div style="display:flex;align-items:center;gap:6px;margin-top:2px;">` +
           `<button type="button" class="bn-btn sm" id="nbpPickCustomImg" style="flex:1;">${t('customBgPickBtn')}</button>` +
           `<input id="nbpCustomOpRange" type="range" min="0.05" max="1" step="0.01" value="${noteCustomOp}" style="width:76px;" />` +
+          `<span id="nbpCustomOpVal" class="mono" style="min-width:36px;text-align:right;font-size:12px;opacity:.85;">${Math.round(Number(noteCustomOp) * 100)}%</span>` +
           (note.customBgDataUrl ? `<button type="button" class="bn-btn sm" id="nbpClearCustomImg" title="${t('customBgClearBtn')}">✕</button>` : '') +
           `</div>`
         : '');
@@ -6958,6 +6960,7 @@
     if ($('nbpCustomOpRange')) {
       $('nbpCustomOpRange').addEventListener('input', (ev) => {
         const op = Math.round(Number(ev.target.value) * 100) / 100;
+        if ($('nbpCustomOpVal')) $('nbpCustomOpVal').textContent = Math.round(op * 100) + '%';
         if (realNote) {
           global.BN_STORAGE.updateNote(realNote.id, { customBgOpacity: op });
           const active = global.BN_STORAGE.getActiveNote();

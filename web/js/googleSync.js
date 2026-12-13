@@ -1938,6 +1938,15 @@
         // which every invited account can read (a Drive file of one account is not visible to the others)
         const bgUploaded = await pushSharedBg(n);
         const remote = await readSharedRow(n.share.sheetId);
+        // The row names a picture this device has not taken, although the note's text is not newer: the owner's
+        // device moved an older app version's picture (a Drive file only that account can read) into the shared
+        // sheet without changing the note's time. Take the key first, so the picture is fetched below and this
+        // device's next write of the row cannot drop it.
+        if (remote && !bgUploaded && remote.customBgSheetKey && remote.customBgSheetKey !== (n.customBgSheetKey || '')) {
+          n.customBgSheetKey = remote.customBgSheetKey; n.customBgDataUrl = null; n.customBgDriveId = ''; n.share.bgHave = '';
+          if (remote.customBgOpacity != null) n.customBgOpacity = remote.customBgOpacity;
+          if (!n.bgStyle && remote.bgStyle) n.bgStyle = remote.bgStyle;
+        }
         const lt = Date.parse(n.updatedAt || 0) || 0;
         const rt = remote ? (Date.parse(remote.updatedAt || 0) || 0) : -1;
         // Version history travels in the shared row too; the side a sync replaces is kept as a version
