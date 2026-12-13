@@ -927,6 +927,7 @@
   }
 
   const PROTECTED_EDIT_KEYS = ['title', 'content', 'richHtml', 'richFor', 'media', 'attachments', 'grid'];
+  const GRID_ANCHOR_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/im;
   function updateNote(id, patch, opts) {
     const note = getNoteById(id);
     if (!note || !patch || typeof patch !== 'object') return note || null;
@@ -938,6 +939,12 @@
     if (note.protectEdit && !(opts && opts.ignoreProtect)) {
       PROTECTED_EDIT_KEYS.forEach((k) => { delete cleanPatch[k]; });
       if (!Object.keys(cleanPatch).length) return note;
+    }
+    // The "/grid" line IS the table card: when an edit removes it (in the editor, a desktop / Android widget or
+    // another device) the table goes with it, like the card's ×. Before, the table jumped to the top of the note.
+    if (note.grid && typeof cleanPatch.content === 'string' && !Object.prototype.hasOwnProperty.call(cleanPatch, 'grid') &&
+        GRID_ANCHOR_RE.test(String(note.content || '')) && !GRID_ANCHOR_RE.test(cleanPatch.content)) {
+      cleanPatch.grid = null;
     }
     let changed = !!(opts && opts.forceChange);
     if (!changed) {

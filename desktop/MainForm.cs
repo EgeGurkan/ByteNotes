@@ -324,6 +324,7 @@ public sealed class MainForm : Form
 
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+        _webView.CoreWebView2.ContextMenuRequested += OnContextMenuRequested;
         _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
         _webView.ZoomFactorChanged += (_, _) =>
         {
@@ -375,6 +376,9 @@ public sealed class MainForm : Form
             _widgets.NeedSync += RequestWidgetSync;
             _widgets.EditNote += (widgetId, noteId, content, runs, styles) => { if (_webReady) DispatchToWeb("widgetEditNote", new { widgetId, noteId, content, runs, styles }); };
             _widgets.RenameNote += (noteId, title) => { if (_webReady) DispatchToWeb("widgetRenameNote", new { noteId, title }); };
+            // "/remind" and "/search" in a widget: the app opens that note and does it there (same code as in the note)
+            _widgets.RemindNote += noteId => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetRemindNote", new { noteId }); };
+            _widgets.SearchNote += (noteId, query) => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetSearchNote", new { noteId, query }); };
             _widgets.UnlockRequested += (widgetId, noteId, password, minutes) => { if (_webReady) DispatchToWeb("widgetUnlockRequest", new { widgetId, noteId, password, minutes }); };
             _widgets.WidgetRelocked += widgetId => { if (_webReady) DispatchToWeb("widgetRelocked", new { widgetId }); };
             _widgets.ShowAll();
@@ -934,6 +938,62 @@ public sealed class MainForm : Form
             catch { }
         }
         NativeMethods.SHChangeNotify(NativeMethods.SHCNE_ASSOCCHANGED, NativeMethods.SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    // Right-click menu of the note text: no "Inspect" and no "Writing direction"; voice typing sits at the very
+    // top, right above "Emoji", instead of in its own sub menu
+    private void OnContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs e)
+    {
+        try
+        {
+            var items = e.MenuItems;
+            static bool IsVoice(CoreWebView2ContextMenuItem it)
+            {
+                var n = (it.Name ?? "").ToLowerInvariant();
+                var l = (it.Label ?? "").Replace("&", "").ToLowerInvariant();
+                return n.Contains("voice") || n.Contains("dictat") || l.Contains("voice") || l.Contains("sesle") || l.Contains("sesli") || l.Contains("dikte");
+            }
+            CoreWebView2ContextMenuItem? FindVoice(IList<CoreWebView2ContextMenuItem> list, out IList<CoreWebView2ContextMenuItem>? owner)
+            {
+                owner = null;
+                foreach (var it in list)
+                {
+                    if (IsVoice(it) && it.Kind != CoreWebView2ContextMenuItemKind.Submenu) { owner = list; return it; }
+                    if (it.Kind == CoreWebView2ContextMenuItemKind.Submenu)
+                    {
+                        var hit = FindVoice(it.Children, out owner);
+                        if (hit != null) return hit;
+                    }
+                }
+                return null;
+            }
+            var voice = FindVoice(items, out var voiceOwner);
+            if (voice != null && voiceOwner != null) voiceOwner.Remove(voice);
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                var n = (items[i].Name ?? "").ToLowerInvariant();
+                var lbl = (items[i].Label ?? "").Replace("&", "").ToLowerInvariant();
+                // WebView2 reports "Writing direction" as name "other": it is found by its label too
+                bool writingDir = n == "writingdirection" || lbl.Contains("yazma yönü") || lbl.Contains("writing direction");
+                bool emptySub = items[i].Kind == CoreWebView2ContextMenuItemKind.Submenu && items[i].Children.Count == 0;
+                if (n == "inspectelement" || writingDir || emptySub || (voice != null && IsVoice(items[i]))) items.RemoveAt(i);
+            }
+            if (voice != null)
+            {
+                int emojiAt = -1;
+                for (int i = 0; i < items.Count; i++) if (string.Equals(items[i].Name, "emoji", StringComparison.OrdinalIgnoreCase)) { emojiAt = i; break; }
+                items.Insert(emojiAt >= 0 ? emojiAt : 0, voice); // no emoji entry: voice typing goes first
+            }
+            // no separator at the start / end and never two in a row
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                bool sep = items[i].Kind == CoreWebView2ContextMenuItemKind.Separator;
+                bool edge = i == 0 || i == items.Count - 1;
+                bool dbl = i > 0 && items[i - 1].Kind == CoreWebView2ContextMenuItemKind.Separator;
+                if (sep && (edge || dbl)) items.RemoveAt(i);
+            }
+        }
+        catch { }
     }
 
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)

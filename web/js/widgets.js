@@ -93,8 +93,24 @@
       widgetUnlockTitle: t('widgetUnlockTitle'), widgetUnlockDesc: t('widgetUnlockDesc'),
       lockPw: t('lockPw'), lockOpenBtn: t('lockOpenBtn'), lockWrong: t('lockWrong'),
       lockDurationLabel: t('lockDurationLabel'), lockDurUnlimited: t('lockDurUnlimited'), lockRelockNow: t('lockRelockNow'),
+      // "/" menu and cards: the same words as in the note
+      slashEmoji: t('slashEmoji'), slashRemind: t('slashRemind'), slashGrid: t('slashGrid'), slashCode: t('slashCode'), slashTodo: t('slashTodo'),
+      slashH1: t('slashH1'), slashH2: t('slashH2'), slashQuote: t('slashQuote'), slashSpoiler: t('slashSpoiler'), slashHr: t('slashHr'),
+      slashDate: t('slashDate'), slashTime: t('slashTime'), slashCmd: t('slashCmd'), slashPs1: t('slashPs1'), slashBat: t('slashBat'),
+      slashRun: t('slashRun'), slashReg: t('slashReg'), slashTimeline: t('slashTimeline'), slashCalc: t('slashCalc'),
+      slashWeather: t('slashWeather'), slashSearch: t('slashSearch'),
+      blockEditTitle_code: t('blockEditTitle_code'), blockEditTitle_quote: t('blockEditTitle_quote'), blockEditTitle_spoiler: t('blockEditTitle_spoiler'),
+      spoilerShow: t('spoilerShow'), spoilerHide: t('spoilerHide'),
       lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
     };
+  }
+
+  // First sheet of a note's /grid table for the widget's table card (at most 12 rows × 8 columns)
+  function gridRowsOf(n, gridOnly) {
+    if (gridOnly || !n || !n.grid || !Array.isArray(n.grid.sheets) || !n.grid.sheets.length) return null;
+    const sh = n.grid.sheets[Math.min(Number(n.grid.activeSheet) || 0, n.grid.sheets.length - 1)] || n.grid.sheets[0];
+    const rows = Array.isArray(sh.rows) ? sh.rows : [];
+    return rows.slice(0, 12).map((r) => (Array.isArray(r) ? r : []).slice(0, 8).map((c) => String(c == null ? '' : c)));
   }
 
   function boundNoteIds() {
@@ -260,7 +276,8 @@
         showLineNumbers: typeof n.showLineNumbers === 'boolean' ? n.showLineNumbers : null,
         lineRuleStyle: (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots') ? n.lineRuleStyle : '',
         unlockExpiresAtMs: unlockedPlain ? unlockExpiresAtMs : 0
-      }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {}, reminders.length ? { reminders } : {});
+      }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {}, reminders.length ? { reminders } : {},
+      gridRowsOf(n, gridOnly) ? { grid: gridRowsOf(n, gridOnly) } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
   }
@@ -356,6 +373,8 @@
         if (!p || !p.noteId || typeof p.content !== 'string' || !ctx.editNote) return;
         if (ctx.editNote(p.noteId, p.content, p.runs, p.styles, p.widgetId)) syncNow(false);
       });
+      global.BN_BRIDGE.onHostEvent('widgetRemindNote', (p) => { if (p && p.noteId && ctx.remindNote) ctx.remindNote(p.noteId); });
+      global.BN_BRIDGE.onHostEvent('widgetSearchNote', (p) => { if (p && p.noteId && ctx.searchNote) ctx.searchNote(p.noteId, String(p.query || '')); });
       global.BN_BRIDGE.onHostEvent('widgetRenameNote', (p) => {
         if (!p || !p.noteId || typeof p.title !== 'string' || !ctx.renameNote) return;
         if (ctx.renameNote(p.noteId, p.title)) syncNow(false);

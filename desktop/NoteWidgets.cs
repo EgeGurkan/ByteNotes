@@ -41,7 +41,7 @@ internal sealed class WidgetTheme
     public Color SeasonalFore = Color.FromArgb(0xED, 0xF4, 0xFC);
     public Color SeasonalMuted = Color.FromArgb(0x8F, 0xA8, 0xC8);
     public Color SeasonalBorder = Color.FromArgb(0x24, 0x3A, 0x57);
-    public string LOpen = "Open Note", LChange = "Change Note…", LNew = "New Note", LOnTop = "Always on Top", LClose = "Remove Widget",
+    public string LOpen = "Open Note", LChange = "Change Note", LNew = "New Note", LOnTop = "Always on Top", LClose = "Remove Widget",
         LMissing = "This note was deleted or is not available.", LUntitled = "Untitled",
         LRename = "Rename Title", LShowTitle = "Show Title", LResetCustomize = "Reset to App Theme",
         LLineNumbers = "Line Numbers", LLineRuleOff = "Off", LLineRuleLine = "Line", LLineRuleDots = "Dots",
@@ -54,6 +54,9 @@ internal sealed class WidgetTheme
         LWidgetUnlockTitle = "Unlock Encrypted Note", LWidgetUnlockDesc = "Enter password and choose how long to show it:",
         LLockPw = "Password", LLockOpenBtn = "Unlock", LLockWrong = "Wrong password.", LLockDurationLabel = "Auto-Lock Duration", LLockDurUnlimited = "Until Closed", LLockRelockNow = "Lock now",
         Lang = "en";
+    // Every label the app sends (slash menu names, card names, dialog titles …): one source for app and widget
+    public Dictionary<string, string> Labels = new(StringComparer.Ordinal);
+    public string T(string key, string fallback) => Labels.TryGetValue(key, out var v) && !string.IsNullOrEmpty(v) ? v : fallback;
 
     private static Color Hex(JsonElement o, string key, Color fallback)
     {
@@ -202,6 +205,8 @@ internal sealed class WidgetTheme
         if (payload.TryGetProperty("labels", out var lb) && lb.ValueKind == JsonValueKind.Object)
         {
             string L(string k, string fb) => lb.TryGetProperty(k, out var v) && v.GetString() is string s && s.Length > 0 ? s : fb;
+            t.Labels = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var p in lb.EnumerateObject()) if (p.Value.ValueKind == JsonValueKind.String) t.Labels[p.Name] = p.Value.GetString() ?? "";
             t.LOpen = L("open", t.LOpen); t.LChange = L("change", t.LChange); t.LNew = L("newNote", t.LNew); t.LOnTop = L("onTop", t.LOnTop);
             t.LClose = L("close", t.LClose); t.LMissing = L("missing", t.LMissing); t.LUntitled = L("untitled", t.LUntitled);
             t.LRename = L("rename", t.LRename); t.LShowTitle = L("showTitle", t.LShowTitle); t.LResetCustomize = L("resetCustomize", t.LResetCustomize);
@@ -239,6 +244,8 @@ internal sealed class WidgetNoteFormat
     public float Scale = 1f;
     public bool? ShowLineNumbers;
     public string? LineRuleStyle;
+    // First sheet of the note's /grid table (preview card in the widget)
+    public List<string[]> GridRows = new();
     public bool HasRuns => Colors.Count > 0 || Styles.Count > 0;
     public string Sig => Scale + "|" + string.Join(",", Families) + "|" + string.Join(";", Colors.Select(r => r.start + "," + r.len + "," + r.color)) + "|" + string.Join(";", Styles.Select(r => r.start + "," + r.len + "," + r.flags + "," + r.em));
 
@@ -1921,7 +1928,7 @@ internal sealed class WidgetTodoDialog : Form
         ShowInTaskbar = false;
         TopMost = true;
         DoubleBuffered = true;
-        KeyPreview = true;
+        KeyPreview = true; Shown += (_, _) => { Activate(); BringToFront(); };
         BackColor = theme.Back;
         ForeColor = theme.Fore;
         ClientSize = new Size(444, 360);
@@ -2359,7 +2366,7 @@ internal sealed class WidgetTimelineEditDialog : Form
         ShowInTaskbar = false;
         TopMost = true;
         DoubleBuffered = true;
-        KeyPreview = true;
+        KeyPreview = true; Shown += (_, _) => { Activate(); BringToFront(); };
         BackColor = theme.Back;
         ForeColor = theme.Fore;
         ClientSize = new Size(444, 386);
@@ -3160,14 +3167,247 @@ internal sealed class WidgetWeatherLocationDialog : Form
     }
 }
 
+/// <summary>
+/// Card over a "/code", "/quote", "/spoiler" or "/grid" line in a desktop widget, like the cards in the app:
+/// click to edit (grid: opens the note), spoiler: click to show / hide, × on hover removes the card line.
+/// </summary>
+internal sealed class WidgetBlockCard : Control
+{
+    private readonly WidgetTheme _theme;
+    private readonly Color _cover;
+    private readonly bool _canEdit;
+    private bool _hover, _hoverDel;
+    public string Kind { get; }
+    public string BodyText { get; }
+    public bool Open { get; }
+    public List<string[]> Rows { get; }
+    public event Action<Point>? Clicked;
+    public event Action? DeleteRequested;
+
+    public WidgetBlockCard(string kind, string text, bool open, List<string[]> rows, WidgetTheme theme, Color cover, bool canEdit)
+    {
+        Kind = kind; BodyText = text ?? ""; Open = open; Rows = rows ?? new List<string[]>();
+        _theme = theme; _cover = cover; _canEdit = canEdit;
+        BackColor = cover;
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    private RectangleF DelRect => new(Width - 16.5f, 3f, 13.5f, 13.5f);
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _hoverDel = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool d = _canEdit && DelRect.Contains(e.Location);
+        if (d != _hoverDel) { _hoverDel = d; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left) return;
+        if (_canEdit && DelRect.Contains(e.Location)) { DeleteRequested?.Invoke(); return; }
+        Clicked?.Invoke(e.Location);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
+        var card = new RectangleF(0.5f, 0.5f, Math.Max(10, Width - 1.5f), Math.Max(10, Height - 1.5f));
+        var fill = _theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42);
+        if (Kind == "code") fill = _theme.Dark ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(18, 15, 23, 42);
+        using (var path = WidgetDrawUtil.RoundedRect(card, 8f))
+        using (var br = new SolidBrush(fill))
+        using (var pen = new Pen(_hover ? _theme.Accent : Color.FromArgb(_theme.Dark ? 70 : 55, _theme.Border), 1f))
+        {
+            g.FillPath(br, path);
+            g.DrawPath(pen, path);
+        }
+        var inner = new Rectangle(10, 5, Math.Max(10, Width - 34), Math.Max(10, Height - 10));
+        var flags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.TextBoxControl;
+        if (Kind == "code")
+        {
+            using var mono = new Font("Consolas", 9.5f);
+            TextRenderer.DrawText(g, BodyText, mono, inner, _theme.Fore, flags);
+        }
+        else if (Kind == "quote")
+        {
+            using (var bar = new SolidBrush(Color.FromArgb(150, _theme.Muted))) g.FillRectangle(bar, 8, 6, 2.5f, Math.Max(6, Height - 12));
+            using var it = new Font("Segoe UI", 9.5f, FontStyle.Italic);
+            TextRenderer.DrawText(g, BodyText, it, new Rectangle(inner.X + 6, inner.Y, inner.Width - 6, inner.Height), _theme.Fore, flags);
+        }
+        else if (Kind == "spoiler")
+        {
+            using var hf = new Font("Segoe UI Semibold", 9.5f);
+            var head = (Open ? "▾ " : "▸ ") + (Open ? _theme.T("spoilerHide", "Hide Spoiler") : _theme.T("spoilerShow", "Show Spoiler"));
+            TextRenderer.DrawText(g, head, hf, new Rectangle(inner.X, inner.Y, inner.Width, 20), _theme.Accent, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            if (Open)
+            {
+                using var bf = new Font("Segoe UI", 9.5f);
+                TextRenderer.DrawText(g, BodyText, bf, new Rectangle(inner.X, inner.Y + 22, inner.Width, Math.Max(10, inner.Height - 22)), _theme.Fore, flags);
+            }
+        }
+        else if (Kind == "grid")
+        {
+            DrawGrid(g, inner);
+        }
+        if (_canEdit && _hover)
+        {
+            var dr = DelRect;
+            using var dbr = new SolidBrush(_hoverDel ? Color.FromArgb(239, 68, 68) : Color.FromArgb(140, _theme.Muted));
+            g.FillEllipse(dbr, dr);
+            using var xpen = new Pen(Color.White, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(xpen, dr.X + 4f, dr.Y + 4f, dr.Right - 4f, dr.Bottom - 4f);
+            g.DrawLine(xpen, dr.Right - 4f, dr.Y + 4f, dr.X + 4f, dr.Bottom - 4f);
+        }
+    }
+
+    private void DrawGrid(Graphics g, Rectangle r)
+    {
+        int rows = Math.Max(1, Rows.Count), cols = Math.Max(1, Rows.Count == 0 ? 1 : Rows.Max(x => x.Length));
+        const int rowH = 20;
+        int colW = Math.Max(36, (r.Width + 18) / Math.Max(1, cols));
+        using var pen = new Pen(Color.FromArgb(_theme.Dark ? 70 : 60, _theme.Border), 1f);
+        using var f = new Font("Segoe UI", 8.75f);
+        for (int ri = 0; ri < rows; ri++)
+        {
+            int y = r.Y + ri * rowH;
+            if (y + rowH > Height - 3) break;
+            for (int ci = 0; ci < cols; ci++)
+            {
+                int x = r.X - 4 + ci * colW;
+                if (x + 12 > Width - 3) break;
+                var cell = new Rectangle(x, y, Math.Min(colW, Width - 3 - x), rowH);
+                g.DrawRectangle(pen, cell);
+                var txt = ri < Rows.Count && ci < Rows[ri].Length ? Rows[ri][ci] : "";
+                if (!string.IsNullOrEmpty(txt))
+                    TextRenderer.DrawText(g, txt, f, Rectangle.Inflate(cell, -3, 0), _theme.Fore, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+        }
+    }
+}
+
+/// <summary>"= result" of a /calc line at the end of the line (click copies it), like the app's chip.</summary>
+internal sealed class WidgetCalcChip : Control
+{
+    private readonly WidgetTheme _theme;
+    public WidgetCalcChip(string text, WidgetTheme theme, Color cover)
+    {
+        Text = text; _theme = theme; BackColor = cover; Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.Clear(BackColor);
+        using (var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 1.5f, Width - 1.5f, Height - 3f), 6f))
+        using (var br = new SolidBrush(Color.FromArgb(40, _theme.Accent)))
+            e.Graphics.FillPath(br, path);
+        using var f = new Font("Segoe UI Semibold", 9f);
+        TextRenderer.DrawText(e.Graphics, Text, f, ClientRectangle, _theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        try { Clipboard.SetText(Text.TrimStart('=', ' ')); } catch { }
+    }
+}
+
+/// <summary>Themed editor for the text of a /code, /quote or /spoiler card (Ctrl+Enter saves, Esc cancels).</summary>
+internal sealed class WidgetTextEditDialog : Form
+{
+    private readonly WidgetTheme _theme;
+    private readonly string _title;
+    private readonly TextBox _box;
+    private Point _dragStart;
+    private bool _dragging;
+    public string ResultText { get; private set; } = "";
+
+    public WidgetTextEditDialog(WidgetTheme theme, string title, string text, bool mono)
+    {
+        _theme = theme; _title = title; Text = title;
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterScreen;
+        ShowInTaskbar = false; TopMost = true; DoubleBuffered = true; KeyPreview = true;
+        BackColor = theme.Back; ForeColor = theme.Fore;
+        ClientSize = new Size(460, 320);
+        var closeBtn = new WidgetDialogButton("✕", false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40, 10) };
+        closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        var inputBg = theme.Dark ? WidgetDrawUtil.Mix(theme.Back, Color.Black, 0.25) : Color.White;
+        _box = new TextBox
+        {
+            Multiline = true, AcceptsReturn = true, AcceptsTab = mono, ScrollBars = ScrollBars.Vertical, WordWrap = !mono,
+            BorderStyle = BorderStyle.FixedSingle, BackColor = inputBg, ForeColor = theme.Fore,
+            Font = mono ? new Font("Consolas", 10f) : new Font("Segoe UI", 10f),
+            Location = new Point(16, 58), Size = new Size(ClientSize.Width - 32, ClientSize.Height - 120),
+            Text = (text ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n")
+        };
+        int bw = 110, btnY = ClientSize.Height - 46;
+        var cancelBtn = new WidgetDialogButton(theme.LCancel, false, theme) { Size = new Size(bw, 32), Location = new Point(ClientSize.Width - 16 - bw * 2 - 8, btnY) };
+        cancelBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
+        var saveBtn = new WidgetDialogButton(theme.LSave, true, theme) { Size = new Size(bw, 32), Location = new Point(ClientSize.Width - 16 - bw, btnY) };
+        saveBtn.Click += (_, _) => SaveAndClose();
+        Controls.AddRange(new Control[] { closeBtn, _box, cancelBtn, saveBtn });
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            else if (e.KeyCode == Keys.Enter && e.Control) { e.SuppressKeyPress = true; SaveAndClose(); }
+        };
+        // opened right after a slash command in the (non-activating) widget: take the keyboard so typing goes here
+        Shown += (_, _) => { Activate(); BringToFront(); _box.Focus(); _box.SelectAll(); };
+        MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Y < 46) { _dragging = true; _dragStart = e.Location; } };
+        MouseMove += (_, e) => { if (_dragging) Location = new Point(Left + e.X - _dragStart.X, Top + e.Y - _dragStart.Y); };
+        MouseUp += (_, _) => _dragging = false;
+    }
+
+    private void SaveAndClose()
+    {
+        ResultText = (_box.Text ?? "").Replace("\r\n", "\n");
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try
+        {
+            int round = NativeMethods.DWMWCP_ROUND;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            int dark = _theme.Dark ? 1 : 0;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        }
+        catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(_theme.Back);
+        using (var bp = new Pen(_theme.Border, 1f)) g.DrawRectangle(bp, 0, 0, Width - 1, Height - 1);
+        using (var hp = new Pen(_theme.Border, 1f)) g.DrawLine(hp, 1, 46, Width - 2, 46);
+        using var hf = new Font("Segoe UI Semibold", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        TextRenderer.DrawText(g, _title, hf, new Rectangle(16, 11, Width - 64, 26), _theme.Fore,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+}
+
+/// <summary>One entry of the widget's "/" menu. Same ids, order, aliases and labels as the app's slash menu.</summary>
 internal sealed class WidgetSlashItem
 {
+    public string Id = "";
     public string Trigger = "";
     public string[] Aliases = Array.Empty<string>();
     public string LabelEn = "";
     public string LabelTr = "";
+    public string LabelKey = "";
     public Func<bool, string> BuildInsert = _ => "";
     public int CursorOffset;
+    public bool LineStart;   // goes to a new line when written after text
+    public string Action = ""; // "", "emoji", "remind", "weather"
 }
 
 /// <summary>Theme-matched floating "/" slash command popup for desktop widgets (strictly non-activating via SetWindowPos + MA_NOACTIVATE).</summary>
@@ -3360,7 +3600,7 @@ internal sealed class WidgetSlashMenu : Form
             var trigCol = sel ? _theme.Accent : WidgetDrawUtil.Mix(_theme.Fore, _theme.Accent, 0.45);
             TextRenderer.DrawText(g, it.Trigger, tf, new Rectangle(rowRect.X + 8, rowRect.Y, 92, rowRect.Height), trigCol,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-            string desc = tr ? it.LabelTr : it.LabelEn;
+            string desc = _theme.T(it.LabelKey, tr ? it.LabelTr : it.LabelEn);
             TextRenderer.DrawText(g, desc, lf, new Rectangle(rowRect.X + 102, rowRect.Y, rowRect.Width - 108, rowRect.Height), sel ? _theme.Fore : _theme.Muted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         }
@@ -3398,6 +3638,8 @@ internal sealed class NoteWidgetForm : Form
     private bool IsShowingLockedView => _isLocked && !_tempUnlocked && !_lockAnimActive;
     private int _scroll, _titleH, _attH, _remH, _tlH, _contentH, _gutterW;
     private List<(string name, string kind)> _attachments = new();
+    private List<string[]> _gridRows = new();
+    private readonly HashSet<string> _spoilerOpen = new(StringComparer.Ordinal);
     private readonly List<Rectangle> _attRects = new();
     private List<(string icon, string text, string when, bool urgent)> _reminders = new();
     private readonly List<Rectangle> _remRects = new();
@@ -3613,6 +3855,23 @@ internal sealed class NoteWidgetForm : Form
         _editor.KeyDown += (_, e) =>
         {
             if (_isLocked && _tempUnlocked && !e.Control && !e.Alt) _lastTypingUtc = DateTime.UtcNow;
+            // Enter at the end of a "/search question" line runs the AI search like in the app (the answer is
+            // written under the line by the app)
+            if (e.KeyCode == Keys.Enter && !e.Control && !e.Alt && !e.Shift && !_slashMenu.IsShown && !_readOnly && !_missing && _editor.SelectionLength == 0)
+            {
+                var all = (_editor.Text ?? "").Replace("\r\n", "\n");
+                int caretPos = Math.Min(_editor.SelectionStart, all.Length);
+                int ls = all.LastIndexOf('\n', Math.Max(0, caretPos - 1)); ls = ls < 0 ? 0 : ls + 1;
+                int le = all.IndexOf('\n', caretPos); if (le < 0) le = all.Length;
+                var sm = SearchLineRx.Match(all.Substring(ls, le - ls));
+                if (sm.Success && all.Substring(caretPos, le - caretPos).Trim().Length == 0)
+                {
+                    e.Handled = true; e.SuppressKeyPress = true;
+                    FlushEdit();
+                    SearchRequested?.Invoke(this, sm.Groups[1].Value.Trim());
+                    return;
+                }
+            }
             if (_slashMenu.IsShown && !_missing)
             {
                 if (e.KeyCode == Keys.Down) { e.Handled = true; e.SuppressKeyPress = true; _slashMenu.MoveSelection(1); return; }
@@ -3690,45 +3949,49 @@ internal sealed class NoteWidgetForm : Form
         _bgPicker.Configure(_theme, Record.BgStyleOverride ?? _theme.BgStyle);
     }
 
+    // Same commands, order, aliases and inserted text as the app's "/" menu (web/js/editor.js SLASH_COMMANDS).
+    // Labels come from the app (labels.slash*), so a renamed command reads the same in both places.
+    private static string JsonStr(string s) => System.Text.Json.JsonSerializer.Serialize(s, new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
     private static readonly WidgetSlashItem[] SlashItems = new[]
     {
-        new WidgetSlashItem { Trigger = "/cmd", LabelEn = "Command line", LabelTr = "Komut satırı", BuildInsert = _ => "/cmd " },
-        new WidgetSlashItem { Trigger = "/ps1", Aliases = new[] { "/powershell" }, LabelEn = "PowerShell", LabelTr = "PowerShell", BuildInsert = _ => "/ps1 " },
-        new WidgetSlashItem { Trigger = "/bat", LabelEn = "Batch script", LabelTr = "Batch betiği", BuildInsert = _ => "/bat " },
-        new WidgetSlashItem { Trigger = "/run", Aliases = new[] { "/calistir" }, LabelEn = "Run app/URL", LabelTr = "Çalıştır", BuildInsert = _ => "/run " },
-        new WidgetSlashItem { Trigger = "/reg", Aliases = new[] { "/registry" }, LabelEn = "Registry (.reg)", LabelTr = "Kayıt defteri", BuildInsert = _ => "/reg " },
+        new WidgetSlashItem { Id = "emoji", Trigger = "/emoji", Aliases = new[] { "/ifade" }, LabelKey = "slashEmoji", LabelEn = "Emoji Picker", LabelTr = "Emoji Seçici", Action = "emoji" },
+        new WidgetSlashItem { Id = "remind", Trigger = "/remind", Aliases = new[] { "/hatirlat", "/hatırlat", "/hatırlatıcı", "/hatirlatici" }, LabelKey = "slashRemind", LabelEn = "Set Reminder", LabelTr = "Hatırlatıcı Kur", Action = "remind" },
+        new WidgetSlashItem { Id = "grid", Trigger = "/grid", Aliases = new[] { "/table", "/tablo", "/excel" }, LabelKey = "slashGrid", LabelEn = "Spreadsheet Grid", LabelTr = "Excel / Grid Tablosu", BuildInsert = _ => "/grid\n\n", LineStart = true },
+        new WidgetSlashItem { Id = "code", Trigger = "/code", Aliases = new[] { "/kod" }, LabelKey = "slashCode", LabelEn = "Code Block", LabelTr = "Kod Bloğu", BuildInsert = tr => "/code " + JsonStr(tr ? "// kod" : "// code") + "\n\n", LineStart = true },
+        new WidgetSlashItem { Id = "todo", Trigger = "/todo", Aliases = new[] { "/yapilacak", "/yapılacak", "/gorev", "/görev", "/liste" }, LabelKey = "slashTodo", LabelEn = "To-Do Item", LabelTr = "Yapılacak Maddesi", BuildInsert = tr => tr ? "/todo ([ ] \"Görev 1\")\n\n" : "/todo ([ ] \"Task 1\")\n\n", LineStart = true },
+        new WidgetSlashItem { Id = "h1", Trigger = "/h1", Aliases = new[] { "/baslik1", "/başlık1" }, LabelKey = "slashH1", LabelEn = "Heading 1", LabelTr = "Başlık 1", BuildInsert = _ => "# ", LineStart = true },
+        new WidgetSlashItem { Id = "h2", Trigger = "/h2", Aliases = new[] { "/baslik2", "/başlık2" }, LabelKey = "slashH2", LabelEn = "Heading 2", LabelTr = "Başlık 2", BuildInsert = _ => "## ", LineStart = true },
+        new WidgetSlashItem { Id = "quote", Trigger = "/quote", Aliases = new[] { "/alinti", "/alıntı" }, LabelKey = "slashQuote", LabelEn = "Blockquote", LabelTr = "Alıntı", BuildInsert = tr => "/quote " + JsonStr(tr ? "Alıntı" : "Quote") + "\n\n", LineStart = true },
+        new WidgetSlashItem { Id = "spoiler", Trigger = "/spoiler", Aliases = new[] { "/gizli", "/spoyler" }, LabelKey = "slashSpoiler", LabelEn = "Spoiler (Hidden Text)", LabelTr = "Spoiler (Gizli Metin)", BuildInsert = tr => "/spoiler " + JsonStr(tr ? "Gizli metin" : "Hidden text") + "\n\n", LineStart = true },
+        new WidgetSlashItem { Id = "hr", Trigger = "/hr", Aliases = new[] { "/cizgi", "/çizgi", "/ayirici", "/ayırıcı" }, LabelKey = "slashHr", LabelEn = "Divider", LabelTr = "Ayırıcı Çizgi", BuildInsert = _ => "\n---\n" },
+        new WidgetSlashItem { Id = "date", Trigger = "/date", Aliases = new[] { "/tarih" }, LabelKey = "slashDate", LabelEn = "Current Date", LabelTr = "Bugünün Tarihi", BuildInsert = _ => DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
+        new WidgetSlashItem { Id = "time", Trigger = "/time", Aliases = new[] { "/saat" }, LabelKey = "slashTime", LabelEn = "Current Time", LabelTr = "Şu Anki Saat", BuildInsert = _ => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) },
+        new WidgetSlashItem { Id = "cmd", Trigger = "/cmd", LabelKey = "slashCmd", LabelEn = "Command", LabelTr = "Komut", BuildInsert = _ => "/cmd ", LineStart = true },
+        new WidgetSlashItem { Id = "ps1", Trigger = "/ps1", Aliases = new[] { "/powershell" }, LabelKey = "slashPs1", LabelEn = "PowerShell Command", LabelTr = "PowerShell Komutu", BuildInsert = _ => "/ps1 ", LineStart = true },
+        new WidgetSlashItem { Id = "bat", Trigger = "/bat", LabelKey = "slashBat", LabelEn = "Batch Script", LabelTr = "Batch Betiği", BuildInsert = _ => "/bat ", LineStart = true },
+        new WidgetSlashItem { Id = "run", Trigger = "/run", Aliases = new[] { "/calistir", "/çalıştır" }, LabelKey = "slashRun", LabelEn = "Run", LabelTr = "Çalıştır", BuildInsert = _ => "/run ", LineStart = true },
+        new WidgetSlashItem { Id = "reg", Trigger = "/reg", Aliases = new[] { "/registry" }, LabelKey = "slashReg", LabelEn = "Registry (.reg)", LabelTr = "Kayıt Defteri (.reg)", BuildInsert = _ => "/reg ", LineStart = true },
         new WidgetSlashItem
         {
-            Trigger = "/timeline", Aliases = new[] { "/zamançizelgesi", "/zamancizelgesi" },
-            LabelEn = "Timeline", LabelTr = "Zaman çizelgesi",
+            Id = "timeline", Trigger = "/timeline", Aliases = new[] { "/zamançizelgesi", "/zamancizelgesi" }, LabelKey = "slashTimeline", LabelEn = "Timeline", LabelTr = "Zaman Çizelgesi", LineStart = true,
             BuildInsert = tr =>
             {
                 var now = DateTime.Today;
                 var end = now.AddMonths(1);
-                var lbl = tr ? "İş" : "Task";
-                var cmd = tr ? "/zamançizelgesi" : "/timeline";
-                return $"{cmd} (\"{lbl}\" \"{now:dd.MM.yyyy}\" \"{end:dd.MM.yyyy}\")";
+                return $"/timeline (\"{(tr ? "İş" : "Task")}\" \"{now:dd.MM.yyyy}\" \"{end:dd.MM.yyyy}\")\n\n";
             }
         },
-        new WidgetSlashItem { Trigger = "/weather", Aliases = new[] { "/hava" }, LabelEn = "Weather", LabelTr = "Hava durumu", BuildInsert = _ => "/weather Istanbul @41.0082,28.9784" },
-        new WidgetSlashItem { Trigger = "/calc", Aliases = new[] { "/hesap" }, LabelEn = "Calculator", LabelTr = "Hesap makinesi", BuildInsert = _ => "/calc " },
-        new WidgetSlashItem
-        {
-            Trigger = "/todo", Aliases = new[] { "/yapilacak", "/yapılacak", "/gorev", "/görev", "/liste" },
-            LabelEn = "Todo List", LabelTr = "Yapılacaklar Listesi",
-            BuildInsert = tr => tr ? "/todo ([ ] \"Görev 1\")\n\n" : "/todo ([ ] \"Task 1\")\n\n"
-        },
-        new WidgetSlashItem { Trigger = "/code", LabelEn = "Code block", LabelTr = "Kod bloğu", BuildInsert = _ => "```\n\n```", CursorOffset = -4 },
-        new WidgetSlashItem { Trigger = "/h1", LabelEn = "Heading 1", LabelTr = "Başlık 1", BuildInsert = _ => "# " },
-        new WidgetSlashItem { Trigger = "/h2", LabelEn = "Heading 2", LabelTr = "Başlık 2", BuildInsert = _ => "## " },
-        new WidgetSlashItem { Trigger = "/quote", LabelEn = "Quote", LabelTr = "Alıntı", BuildInsert = _ => "> " },
-        new WidgetSlashItem { Trigger = "/hr", LabelEn = "Divider", LabelTr = "Ayırıcı çizgi", BuildInsert = _ => "\n---\n" },
-        new WidgetSlashItem { Trigger = "/date", LabelEn = "Today's date", LabelTr = "Bugünün tarihi", BuildInsert = _ => DateTime.Today.ToString("yyyy-MM-dd") }
+        new WidgetSlashItem { Id = "calc", Trigger = "/calc", Aliases = new[] { "/hesap" }, LabelKey = "slashCalc", LabelEn = "Calculator", LabelTr = "Hesap Makinesi", BuildInsert = _ => "/calc ", LineStart = true },
+        new WidgetSlashItem { Id = "weather", Trigger = "/weather", Aliases = new[] { "/hava" }, LabelKey = "slashWeather", LabelEn = "Weather", LabelTr = "Hava Durumu", Action = "weather" },
+        new WidgetSlashItem { Id = "search", Trigger = "/search", Aliases = new[] { "/ara" }, LabelKey = "slashSearch", LabelEn = "AI Search", LabelTr = "Yapay Zekâ Arama", BuildInsert = _ => "/search ", LineStart = true }
     };
 
     private void CheckSlashTrigger()
     {
-        if (_settingText || _readOnly || _missing || !_editor.Focused) { _slashMenu.HideNoActivate(); return; }
+        // A programmatic text update (e.g. a sync from the app arriving while the user types "/ko") must not close the
+        // open "/" menu, otherwise the next Enter becomes a new line instead of picking the command
+        if (_settingText) return;
+        if (_readOnly || _missing || !_editor.Focused) { _slashMenu.HideNoActivate(); return; }
         int caret = _editor.SelectionStart;
         if (_editor.SelectionLength > 0 || caret <= 0) { _slashMenu.HideNoActivate(); return; }
         var text = (_editor.Text ?? "").Replace("\r\n", "\n");
@@ -3781,7 +4044,30 @@ internal sealed class NoteWidgetForm : Form
             _editor.Focus();
             return;
         }
+        if (item.Action == "emoji" || item.Action == "remind")
+        {
+            // the "/emoji" or "/remind" text goes away, then the same thing as in the app happens
+            _editor.Select(start, Math.Max(0, caret - start));
+            _editor.SelectedText = "";
+            _slashStart = -1;
+            _editor.Focus();
+            if (item.Action == "emoji") OpenSystemEmojiPanel();
+            else { FlushEdit(); RemindRequested?.Invoke(this); }
+            return;
+        }
         string ins = item.BuildInsert(_theme.Lang == "tr");
+        var all = (_editor.Text ?? "").Replace("\r\n", "\n");
+        // Line commands only work at the start of a line: written after text, they go to a new line (like the app)
+        if (item.LineStart && start > 0 && start <= all.Length)
+        {
+            int ls = all.LastIndexOf('\n', Math.Max(0, start - 1));
+            ls = ls < 0 ? 0 : ls + 1;
+            if (all.Substring(ls, start - ls).Trim().Length > 0)
+            {
+                while (start > ls && (all[start - 1] == ' ' || all[start - 1] == '\t')) start--;
+                ins = "\n" + ins;
+            }
+        }
         _editor.Select(start, Math.Max(0, caret - start));
         _editor.SelectedText = ins;
         if (item.CursorOffset != 0)
@@ -3791,6 +4077,110 @@ internal sealed class NoteWidgetForm : Form
         }
         _slashStart = -1;
         _editor.Focus();
+        // A new card opens its editor right away, like in the app
+        var firstLine = ins.TrimStart('\n').Split('\n')[0];
+        int lineIdx = (_editor.Text ?? "").Replace("\r\n", "\n").Substring(0, Math.Min(start + (ins.StartsWith('\n') ? 1 : 0), _editor.TextLength)).Count(ch => ch == '\n');
+        FlushEdit();
+        LayoutAll();
+        if (item.Id == "todo") BeginInvoke(new Action(() => OpenTodoEditDialog(lineIdx)));
+        else if (item.Id == "timeline") BeginInvoke(new Action(() => OpenTimelineEditDialog(lineIdx)));
+        else if (item.Id == "code" || item.Id == "quote" || item.Id == "spoiler") BeginInvoke(new Action(() => OpenBlockEditDialog(lineIdx)));
+    }
+
+    public event Action<NoteWidgetForm>? RemindRequested;
+    public event Action<NoteWidgetForm, string>? SearchRequested;
+
+    // Windows' own emoji panel (Win + .) at the caret of the widget
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    private void OpenSystemEmojiPanel()
+    {
+        try
+        {
+            const byte VK_LWIN = 0x5B, VK_OEM_PERIOD = 0xBE; const uint KEYUP = 0x0002;
+            keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
+            keybd_event(VK_OEM_PERIOD, 0, 0, UIntPtr.Zero);
+            keybd_event(VK_OEM_PERIOD, 0, KEYUP, UIntPtr.Zero);
+            keybd_event(VK_LWIN, 0, KEYUP, UIntPtr.Zero);
+        }
+        catch { }
+    }
+
+    // ---- /code, /quote, /spoiler and /grid cards ----
+    private static readonly Regex BlockLineRx = new(@"^[ \t]*/(code|quote|spoiler)[ \t]+("".*"")[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex GridLineRx = new(@"^[ \t]*/(?:grid|table|tablo|excel)[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CalcLineRx = new(@"^[ \t]*/(?:calc|hesap)[ \t]+(.+?)[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SearchLineRx = new(@"^[ \t]*/(?:search|ara)[ \t]+(.+?)[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string? ParseJsonString(string s)
+    {
+        try { return System.Text.Json.JsonSerializer.Deserialize<string>(s); } catch { return null; }
+    }
+
+    private List<(string kind, string text, int lineIdx, int lineStart, int lineLen, int blanks)> ParseWidgetBlocks()
+    {
+        var list = new List<(string, string, int, int, int, int)>();
+        var lines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
+        int off = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string kind = "", text = "";
+            var bm = BlockLineRx.Match(lines[i]);
+            if (bm.Success && ParseJsonString(bm.Groups[2].Value) is string bt) { kind = bm.Groups[1].Value.ToLowerInvariant(); text = bt; }
+            else if (GridLineRx.IsMatch(lines[i])) kind = "grid";
+            if (kind.Length > 0)
+            {
+                int blanks = 0;
+                for (int j = i + 1; j < lines.Length && lines[j].Trim().Length == 0 && blanks < 24; j++) blanks++;
+                list.Add((kind, text, i, off, lines[i].Length, blanks));
+            }
+            off += lines[i].Length + 1;
+        }
+        return list;
+    }
+
+    private void OpenBlockEditDialog(int lineIdx)
+    {
+        if (_readOnly || _missing) return;
+        var lines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
+        if (lineIdx < 0 || lineIdx >= lines.Length) return;
+        var m = BlockLineRx.Match(lines[lineIdx]);
+        if (!m.Success || ParseJsonString(m.Groups[2].Value) is not string cur) return;
+        var kind = m.Groups[1].Value.ToLowerInvariant();
+        var title = _theme.T("blockEditTitle_" + kind, kind == "code" ? "Edit Code" : kind == "quote" ? "Edit Quote" : "Edit Spoiler");
+        using var dlg = new WidgetTextEditDialog(_theme, title, cur, kind == "code");
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (dlg.ResultText.Trim().Length == 0) { ReplaceWidgetTodoLine(lineIdx, ""); return; }
+        // the open state of a spoiler follows its text
+        if (kind == "spoiler" && _spoilerOpen.Remove(cur)) _spoilerOpen.Add(dlg.ResultText);
+        ReplaceWidgetTodoLine(lineIdx, "/" + kind + " " + JsonStr(dlg.ResultText));
+    }
+
+    // Simple arithmetic for /calc (+ - * / % ^ and parentheses), same rules as the app's calculator
+    private static string? EvalCalc(string expr)
+    {
+        var s = (expr ?? "").Replace(" ", "").Replace(',', '.').Replace('×', '*').Replace('÷', '/');
+        if (s.Length == 0 || !Regex.IsMatch(s, @"^[0-9.+\-*/%^()]+$")) return null;
+        int p = 0;
+        double Expr() { var v = Term(); while (p < s.Length && (s[p] == '+' || s[p] == '-')) { var op = s[p++]; var r = Term(); v = op == '+' ? v + r : v - r; } return v; }
+        double Term() { var v = Pow(); while (p < s.Length && (s[p] == '*' || s[p] == '/' || s[p] == '%')) { var op = s[p++]; var r = Pow(); v = op == '*' ? v * r : op == '/' ? v / r : v % r; } return v; }
+        double Pow() { var v = Unary(); if (p < s.Length && s[p] == '^') { p++; v = Math.Pow(v, Pow()); } return v; }
+        double Unary() { if (p < s.Length && s[p] == '-') { p++; return -Unary(); } if (p < s.Length && s[p] == '+') { p++; return Unary(); } return Atom(); }
+        double Atom()
+        {
+            if (p < s.Length && s[p] == '(') { p++; var v = Expr(); if (p < s.Length && s[p] == ')') p++; else throw new FormatException(); return v; }
+            int st = p; while (p < s.Length && (char.IsDigit(s[p]) || s[p] == '.')) p++;
+            if (st == p) throw new FormatException();
+            return double.Parse(s.Substring(st, p - st), CultureInfo.InvariantCulture);
+        }
+        try
+        {
+            var v = Expr();
+            if (p != s.Length || double.IsNaN(v) || double.IsInfinity(v)) return null;
+            var r = Math.Round(v, 10);
+            return r.ToString(Math.Abs(r) >= 1e15 ? "G15" : "0.##########", CultureInfo.InvariantCulture);
+        }
+        catch { return null; }
     }
 
     private static readonly System.Text.RegularExpressions.Regex CmdLineRx =
@@ -4458,6 +4848,83 @@ internal sealed class NoteWidgetForm : Form
             catch { }
         }
 
+        // 2c. /code, /quote, /spoiler and /grid cards over their line and the empty lines reserved under it
+        foreach (var bl in ParseWidgetBlocks())
+        {
+            try
+            {
+                var p1 = _editor.GetPositionFromCharIndex(Math.Min(bl.lineStart, Math.Max(0, _editor.TextLength - 1)));
+                int linePitch = Math.Max(18, _editor.Font.Height);
+                int x = _editor.Left + Math.Max(0, p1.X - 2);
+                int y = _editor.Top + p1.Y;
+                int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 4, _view.ClientSize.Width - x - PAD_X));
+                bool open = bl.kind == "spoiler" && _spoilerOpen.Contains(bl.text);
+                int wantLines = bl.kind switch
+                {
+                    "grid" => Math.Max(2, Math.Min(10, _gridRows.Count + 1)),
+                    "spoiler" => open ? 1 + Math.Max(1, bl.text.Split('\n').Length) : 1,
+                    _ => Math.Max(1, bl.text.Split('\n').Length)
+                };
+                // never over text: only the line itself and the empty lines reserved under it
+                int lines = Math.Max(1, Math.Min(wantLines, 1 + bl.blanks));
+                int cardH = Math.Max(linePitch, lines * linePitch);
+                if (y + cardH < 0 || y > _view.Height) continue;
+                var card = new WidgetBlockCard(bl.kind, bl.text, open, _gridRows, _theme, cover, canDel)
+                {
+                    Bounds = new Rectangle(x, y, availW, cardH)
+                };
+                int lIdx = bl.lineIdx; string kind = bl.kind, txt = bl.text;
+                card.Clicked += pt =>
+                {
+                    if (kind == "grid") { OpenRequested?.Invoke(this); return; } // the table is edited in the app
+                    // spoiler: its header shows / hides the text; a click on the shown text edits it
+                    if (kind == "spoiler" && (!_spoilerOpen.Contains(txt) || pt.Y < 26 || _readOnly))
+                    {
+                        if (!_spoilerOpen.Remove(txt)) _spoilerOpen.Add(txt);
+                        RefreshCommandButtons();
+                        return;
+                    }
+                    if (!_readOnly) OpenBlockEditDialog(lIdx);
+                };
+                card.DeleteRequested += () => ReplaceWidgetTodoLine(lIdx, "");
+                _view.Controls.Add(card);
+                card.BringToFront();
+                _cmdButtons.Add(card);
+            }
+            catch { }
+        }
+
+        // 2d. /calc: "= result" at the end of the line (click copies it), like the app
+        {
+            var calcLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
+            int off = 0;
+            for (int i = 0; i < calcLines.Length; i++)
+            {
+                var cm = CalcLineRx.Match(calcLines[i]);
+                if (cm.Success && EvalCalc(cm.Groups[1].Value) is string res)
+                {
+                    try
+                    {
+                        int endIdx = Math.Min(off + Math.Max(0, calcLines[i].Length - 1), Math.Max(0, _editor.TextLength - 1));
+                        var pe = _editor.GetPositionFromCharIndex(endIdx);
+                        int lineH = Math.Max(18, _editor.Font.Height);
+                        string label = "= " + res;
+                        int w = TextRenderer.MeasureText(label, new Font("Segoe UI Semibold", 9f)).Width + 12;
+                        int cx = _editor.Left + pe.X + 14, cy = _editor.Top + pe.Y;
+                        if (cx + w <= _view.ClientSize.Width && cy >= 0 && cy <= _view.Height)
+                        {
+                            var chip = new WidgetCalcChip(label, _theme, cover) { Bounds = new Rectangle(cx, cy, w, lineH) };
+                            _view.Controls.Add(chip);
+                            chip.BringToFront();
+                            _cmdButtons.Add(chip);
+                        }
+                    }
+                    catch { }
+                }
+                off += calcLines[i].Length + 1;
+            }
+        }
+
         // 3. /weather pills hiding raw coordinates (with hover top-right × delete) and auto-refreshing every 5 minutes
         var weathers = ParseWidgetWeathers();
         if (weathers.Count > 0)
@@ -4891,6 +5358,7 @@ internal sealed class NoteWidgetForm : Form
         _reminders = (!missing && !IsShowingLockedView && fmt != null && fmt.Reminders != null)
             ? new List<(string icon, string text, string when, bool urgent)>(fmt.Reminders)
             : new List<(string icon, string text, string when, bool urgent)>();
+        _gridRows = (!missing && !IsShowingLockedView && fmt != null) ? fmt.GridRows : new List<string[]>();
         _rawTitle = IsShowingLockedView ? "" : (title ?? "");
         _title = IsShowingLockedView ? "" : (string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!);
         var text = (missing ? theme.LMissing : (IsShowingLockedView ? "" : (content ?? ""))).Replace("\r\n", "\n");
@@ -4952,6 +5420,7 @@ internal sealed class NoteWidgetForm : Form
         }
         _settingText = false;
         LayoutAll();
+        if (_editor.Focused && _slashMenu.IsShown) CheckSlashTrigger(); // keep the "/" menu at the caret
         _editor.Invalidate();
         _view.Invalidate();
         Invalidate();
@@ -6357,6 +6826,8 @@ internal sealed class NoteWidgetManager
     public event Action? NeedSync;
     public event Action<string, string, string, List<object[]>, List<object[]>>? EditNote;  // widgetId, noteId, content, runs, styles
     public event Action<string, string>? RenameNote; // noteId, new title
+    public event Action<string>? RemindNote;          // noteId: "/remind" in a widget
+    public event Action<string, string>? SearchNote;  // noteId, query: "/search …" + Enter in a widget
     public event Action<string, string, string, int>? UnlockRequested; // widgetId, noteId, password, minutes
     public event Action<string>? WidgetRelocked; // widgetId
 
@@ -6414,7 +6885,15 @@ internal sealed class NoteWidgetManager
             {
                 _notes[nid] = (cur.title, text, cur.missing, cur.locked, cur.readOnly, cur.useCustomBg, cur.color, cur.bgStyle, cur.customBgB64, cur.customBgOp);
                 var nextFmt = new WidgetNoteFormat();
-                if (_runs.TryGetValue(nid, out var fm)) { nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale; nextFmt.Attachments = new List<(string, string)>(fm.Attachments); }
+                // everything that is not the text formatting stays as the app sent it (attachments, reminders, table …)
+                if (_runs.TryGetValue(nid, out var fm))
+                {
+                    nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale;
+                    nextFmt.Attachments = new List<(string, string)>(fm.Attachments);
+                    nextFmt.Reminders = new List<(string, string, string, bool)>(fm.Reminders);
+                    nextFmt.GridRows = fm.GridRows;
+                    nextFmt.ShowLineNumbers = fm.ShowLineNumbers; nextFmt.LineRuleStyle = fm.LineRuleStyle;
+                }
                 foreach (var r in colors) nextFmt.Colors.Add(((int)r[0], (int)r[1], (string)r[2]));
                 foreach (var r in styles) nextFmt.Styles.Add(((int)r[0], (int)r[1], (int)r[2], Convert.ToSingle(r[3])));
                 _runs[nid] = nextFmt;
@@ -6422,6 +6901,8 @@ internal sealed class NoteWidgetManager
             }
             EditNote?.Invoke(w.Record.Id, nid, text, colors, styles);
         };
+        f.RemindRequested += w => { if (!string.IsNullOrEmpty(w.Record.NoteId)) RemindNote?.Invoke(w.Record.NoteId); };
+        f.SearchRequested += (w, q) => { if (!string.IsNullOrEmpty(w.Record.NoteId)) SearchNote?.Invoke(w.Record.NoteId, q); };
         f.RenameRequested += (w, title) =>
         {
             var nid = w.Record.NoteId;
@@ -6590,6 +7071,14 @@ internal sealed class NoteWidgetManager
                         var nm = a.TryGetProperty("name", out var nv) ? nv.GetString() ?? "" : "";
                         var kd = a.TryGetProperty("kind", out var kv) ? kv.GetString() ?? "file" : "file";
                         if (!string.IsNullOrWhiteSpace(nm)) fmt.Attachments.Add((nm, kd));
+                    }
+                }
+                if (n.TryGetProperty("grid", out var gra) && gra.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var row in gra.EnumerateArray())
+                    {
+                        if (row.ValueKind != JsonValueKind.Array) continue;
+                        fmt.GridRows.Add(row.EnumerateArray().Select(c => c.ValueKind == JsonValueKind.String ? c.GetString() ?? "" : c.ToString()).ToArray());
                     }
                 }
                 if (n.TryGetProperty("reminders", out var rma) && rma.ValueKind == JsonValueKind.Array)

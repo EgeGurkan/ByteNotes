@@ -23,7 +23,9 @@
     { id: 'quote', trigger: '/quote', aliases: ['/alinti', '/alıntı'], labelKey: 'slashQuote', insert: () => '/quote ' + JSON.stringify(trText('Alıntı', 'Quote')) + '\n\n', cursorOffset: 0, block: true },
     { id: 'spoiler', trigger: '/spoiler', aliases: ['/gizli', '/spoyler'], labelKey: 'slashSpoiler', insert: () => '/spoiler ' + JSON.stringify(trText('Gizli metin', 'Hidden text')) + '\n\n', cursorOffset: 0, block: true },
     { id: 'hr', trigger: '/hr', aliases: ['/cizgi', '/çizgi', '/ayirici', '/ayırıcı'], labelKey: 'slashHr', insert: '\n---\n', cursorOffset: 0 },
-    { id: 'date', trigger: '/date', aliases: ['/tarih'], labelKey: 'slashDate', insert: () => new Date().toISOString().slice(0, 10), cursorOffset: 0 },
+    // Local date / time of this device (toISOString was UTC: around midnight it wrote yesterday's date)
+    { id: 'date', trigger: '/date', aliases: ['/tarih'], labelKey: 'slashDate', insert: () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }, cursorOffset: 0 },
+    { id: 'time', trigger: '/time', aliases: ['/saat'], labelKey: 'slashTime', insert: () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }, cursorOffset: 0 },
     // Command lines: the prefix stays in the note; a ▶ button next to the line runs it (desktop app)
     { id: 'cmd', trigger: '/cmd', labelKey: 'slashCmd', insert: '/cmd ', cursorOffset: 0 },
     { id: 'ps1', trigger: '/ps1', aliases: ['/powershell'], labelKey: 'slashPs1', insert: '/ps1 ', cursorOffset: 0 },
@@ -692,10 +694,6 @@
     }
     const rr = rich.getBoundingClientRect();
     return { x: rr.left - sr.left, y: rr.top - sr.top, lh };
-  }
-
-  function measureRichOffset(rich, targetOffset) {
-    return measureRichOffsetFromMap(rich, buildRichTextMap(rich), targetOffset);
   }
 
   function collectHiddenPillSpans(rawText, blocks, chips) {
@@ -1513,7 +1511,6 @@
       });
     }
     else if (cmd.action === 'remind' && typeof onOpenReminder === 'function') onOpenReminder();
-    else if (cmd.action === 'grid' && typeof onCreateGrid === 'function') onCreateGrid();
     else if (cmd.action === 'weather' && typeof onOpenWeather === 'function') {
       // Drop a DOM anchor at the exact caret so mobile IME/modal focus loss never moves insertion to top of note
       rich.querySelectorAll('[data-bn-wx-anchor]').forEach((n) => n.remove());
@@ -1616,14 +1613,6 @@
       textarea.setSelectionRange(before.length, before.length);
       closeSlashMenu(); handleInput();
       if (typeof onOpenReminder === 'function') onOpenReminder();
-      return;
-    }
-    if (cmd.action === 'grid') {
-      const before = textarea.value.slice(0, start);
-      textarea.value = before + textarea.value.slice(pos);
-      textarea.setSelectionRange(before.length, before.length);
-      closeSlashMenu(); handleInput();
-      if (typeof onCreateGrid === 'function') onCreateGrid();
       return;
     }
     let insertion = typeof cmd.insert === 'function' ? cmd.insert() : cmd.insert;

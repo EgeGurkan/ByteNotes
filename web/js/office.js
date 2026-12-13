@@ -1031,7 +1031,6 @@
       `<div class="bn-grid-toolbar-group">` +
       `<button type="button" class="bn-grid-btn" id="btnGridExportXlsx">${esc(t('ioExportXlsx'))}</button>` +
       `<button type="button" class="bn-grid-btn" id="btnGridExportCsv">${esc(t('ioExportCsv'))}</button>` +
-      `<button type="button" class="bn-grid-btn danger" id="btnGridRemove">${esc(t('gridRemove'))}</button>` +
       `</div></div>` +
       `<div class="bn-grid-scroll"><table class="bn-grid-table" style="width:${tableW}px"><colgroup>${colgroup}</colgroup><thead><tr>${colHdrs}</tr></thead><tbody>${bodyHtml}</tbody></table></div>` +
       `<div class="bn-grid-tabs">${tabsHtml}</div>` +
@@ -1203,7 +1202,6 @@
     });
     q('btnGridExportXlsx').addEventListener('click', () => callbacks.onExport('xlsx'));
     q('btnGridExportCsv').addEventListener('click', () => callbacks.onExport('csv'));
-    q('btnGridRemove').addEventListener('click', () => callbacks.onRemoveGrid());
 
     q('btnGridAddSheet').addEventListener('click', () => {
       grid.sheets.push({ name: `${t('gridSheetDefault')}${grid.sheets.length + 1}`, rows: normalizeSheetRows([]) });

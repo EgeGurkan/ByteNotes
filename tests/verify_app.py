@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 105" in gradle_text and 'versionName "3.7.62"' in gradle_text, "android/app/build.gradle must be versionCode 105 / 3.7.62")
+    assert_true("versionCode 106" in gradle_text and 'versionName "3.7.63"' in gradle_text, "android/app/build.gradle must be versionCode 106 / 3.7.63")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "ReminderReceiver.java").exists(), "Missing ReminderReceiver.java for background Android notifications")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "ReminderBootReceiver.java").exists(), "Missing ReminderBootReceiver.java for boot reschedule")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "BackgroundSyncJobService.java").exists(), "Missing BackgroundSyncJobService.java for closed-app Android Drive sync")
@@ -339,7 +339,7 @@ def run_tests() -> None:
     assert_true("text-size-adjust: 100%" in lay_css_356 and "--rule-pitch" in ed_css_356 and "setTextZoom(100)" in (ROOT / "android/app/src/main/java/com/bytenotes/app/MainActivity.java").read_text(encoding="utf-8"), "rules / numbers / buttons must follow the real text rows")
     assert_true("on-prefix" in ed_js and "slashCmd: 'Komut'," in (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8"), "run button sits on the /cmd prefix; slash labels without notes")
     assert_true("o.oa = String(note.orderAt)" in gs3 and "2-order." in gs3 and "n.orderAt = orderAt" in st3, "note order must sync")
-    assert_true("'Paylaş Ve Birlikte Düzenle…'" in (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8"), "share menu label must be Title Case")
+    assert_true("'Paylaş & Birlikte Düzenle'" in (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8"), "share menu label must be Title Case")
     # 3.6.0: note shortcuts, sidebar-order prev/next, bottom fade, pin + colour wheel in the menu, centred phone popup
     i18n_360 = (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8")
     gs_grp_361 = (ROOT / "web" / "js" / "googleSync.js").read_text(encoding="utf-8")

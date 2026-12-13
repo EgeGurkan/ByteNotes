@@ -269,6 +269,22 @@
         openPicker: openWidgetNotePicker,
         editNote: applyWidgetEdit,
         renameNote: applyWidgetRename,
+        // "/remind" and "/search …" + Enter written in a widget: done on that note exactly as in the editor
+        remindNote: async (id) => {
+          if (!global.BN_STORAGE.getNoteById(id)) return;
+          await handleSelectNote(id);
+          openReminderModal(id);
+        },
+        searchNote: async (id, query) => {
+          const n = global.BN_STORAGE.getNoteById(id);
+          if (!n || !query) return;
+          await handleSelectNote(id);
+          const v = String(($('noteContentInput') || {}).value || '');
+          const re = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/gim;
+          let end = v.length, m;
+          while ((m = re.exec(v))) if (m[1].trim().toLowerCase() === query.trim().toLowerCase()) end = m.index + m[0].length;
+          runAiSearch(query, end);
+        },
         unlockForWidget: unlockNoteForWidget,
         getLockExpiresAtMs: (nid) => { const r = lockAutoRelockTimers.get(nid); return r ? r.expiresAt : 0; },
         isNoteRelocking: (nid) => lockRelockingIds.has(nid),
@@ -1914,10 +1930,28 @@
     scheduleEditSync();
   }
   // Card text: the note body (never for locked notes), checklists as boxes
+  // Card lines (/todo, /timeline, /grid, /weather, /code, /quote, /spoiler) shown as a readable name in previews
+  // instead of their raw command text such as  /todo ([ ] "Görev 1")
+  const CARD_PREVIEW_RULES = [
+    [/^\s*\/(?:todo|yapilacak|yapılacak|liste)\b.*$/i, () => t('cardPvTodo')],
+    [/^\s*\/(?:timeline|zamançizelgesi|zamancizelgesi)\b.*$/i, () => t('cardPvTimeline')],
+    [/^\s*\/(?:grid|table|tablo|excel)\s*$/i, () => t('cardPvGrid')],
+    [/^\s*\/weather\s+(.+?)\s+@-?[\d.]+,\s*-?[\d.]+\s*$/i, (m) => t('cardPvWeather') + ' · ' + m[1].split(',')[0].trim()],
+    [/^\s*\/code\s+".*$/i, () => t('cardPvCode')],
+    [/^\s*\/quote\s+(".*")\s*$/i, (m) => { try { return '“' + JSON.parse(m[1]).split('\n')[0] + '”'; } catch (_) { return t('cardPvQuote'); } }],
+    [/^\s*\/spoiler\s+".*$/i, () => t('cardPvSpoiler')]
+  ];
+  function hasCardLines(text) { return String(text || '').split('\n').some((ln) => CARD_PREVIEW_RULES.some(([re]) => re.test(ln))); }
+  function friendlyCardLines(text) {
+    return String(text || '').split('\n').map((ln) => {
+      for (const [re, fn] of CARD_PREVIEW_RULES) { const m = re.exec(ln); if (m) return fn(m); }
+      return ln;
+    }).join('\n');
+  }
   function cardPreviewText(note) {
     let text = String(note.content || '');
     if (!text.trim() && note.grid && global.BN_OFFICE) text = global.BN_OFFICE.gridToPlainText(note.grid);
-    return text.slice(0, 900)
+    return friendlyCardLines(text.slice(0, 900))
       .replace(/^(\s*)[-*] \[[xX]\] /gm, '$1☑ ')
       .replace(/^(\s*)[-*] \[ \] /gm, '$1☐ ')
       .replace(/^#{1,6}\s+/gm, '')
@@ -2116,7 +2150,8 @@
       const hasTitle = !!(note.title && note.title.trim());
       const body = locked ? '' : cardPreviewText(note);
       // Rich notes keep their look in the card (text colours, bold, …); sizes are evened out by CSS
-      const richBody = (!locked && body && global.BN_RICH && note.richHtml && global.BN_RICH.isRichValid(note)) ? global.BN_RICH.sanitize(note.richHtml) : '';
+      // (a note with card lines uses the plain preview, so no raw "/todo …" text shows through the formatting)
+      const richBody = (!locked && body && global.BN_RICH && note.richHtml && global.BN_RICH.isRichValid(note) && !hasCardLines(note.content)) ? global.BN_RICH.sanitize(note.richHtml) : '';
       const nextRem = nextReminderOf(note);
       const chips = (nextRem ? `<span class="note-card-chip">🔔 ${escB(formatReminderChip(nextRem))}</span>` : '') +
         (locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '');
@@ -2746,24 +2781,6 @@
         if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
         noteHistoryRecordSoon(note.id);
       },
-      onRemoveGrid: () => {
-        if (!note || editBlocked(real)) return;
-        openConfirmDialog({
-          title: t('gridRemoveConfirmTitle'),
-          body: t('gridRemoveConfirmBody'),
-          buttons: [
-            { label: t('cancel') },
-            {
-              label: t('gridRemove'), variant: 'danger', onClick: () => {
-                global.BN_STORAGE.updateNote(note.id, { grid: null });
-                removeGridAnchorLines(-1);
-                renderNoteGrid(); updateCanvasDates(); scheduleEditSync();
-                if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
-              }
-            }
-          ]
-        });
-      },
       onRenameSheet: (sheetIdx, curName, done) => {
         if (!note || !note.grid || editBlocked(real)) return;
         const host = $('confirmModal');
@@ -2789,7 +2806,7 @@
     container.style.visibility = (note && note.grid && gridAnchorLines().length && !container.classList.contains('grid-inline')) ? 'hidden' : '';
     if (locked) {
       container.querySelectorAll('.bn-grid-cell-input').forEach((inp) => { inp.readOnly = true; });
-      ['btnGridAddRow', 'btnGridDelRow', 'btnGridAddCol', 'btnGridDelCol', 'btnGridRemove', 'btnGridAddSheet'].forEach((id) => { const b = container.querySelector('#' + id); if (b) b.disabled = true; });
+      ['btnGridAddRow', 'btnGridDelRow', 'btnGridAddCol', 'btnGridDelCol', 'btnGridAddSheet'].forEach((id) => { const b = container.querySelector('#' + id); if (b) b.disabled = true; });
       container.querySelectorAll('[data-sheet-del]').forEach((b) => { b.disabled = true; });
     }
   }
@@ -4311,8 +4328,10 @@
       }
       const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"], .bn-block-card[data-block-line="${idx}"]`);
       if (!card || !card.offsetHeight) return;
-      // a new /code, /quote or /spoiler opens its editor right away
+      // a new /code, /quote, /spoiler, /todo or /timeline opens its editor right away (like /weather)
       if (parseBlockLine(want)) setTimeout(() => openBlockEditModal(idx), 60);
+      else if (parseTodoLine(want)) setTimeout(() => openTodoEditModal(idx), 60);
+      else if (parseTimelines(want).length) setTimeout(() => openTimelineEditModal(idx), 60);
       const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
       fitCardBlankLines(idx, card.offsetHeight, lh);
     } catch (_) {}
@@ -5397,6 +5416,8 @@
     if (rich) rich.contentEditable = ro ? 'false' : 'true';
     const del = $('btnNoteDelete');
     if (del) del.classList.toggle('chip-disabled', !!(note && note.protectDelete));
+    const sty = $('btnNoteStyle');
+    if (sty) sty.classList.toggle('chip-disabled', !!(note && styleLockedNote(note)));
   }
   function hintEditProtected(target) {
     const n = target || global.BN_STORAGE.getActiveNote();
@@ -6131,6 +6152,10 @@
       patch.richHtml = nextRichHtml;
       patch.richFor = nextRichFor;
     }
+    // "/grid" written in the widget makes the table, the same as in the note (removing the line removes it: storage)
+    if (!note.grid && /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/im.test(content) && global.BN_OFFICE) {
+      patch.grid = global.BN_OFFICE.createDefaultGrid(t('gridSheetDefault') + '1');
+    }
     if ((note.content || '') === content && (patch.richHtml === undefined || (note.richHtml || null) === (patch.richHtml || null))) return false;
     global.BN_STORAGE.updateNote(note.id, patch);
     global.BN_STORAGE.persist(true);
@@ -6557,9 +6582,22 @@
   // ------------------------------------------------------------------------
   // Mini Per-Note Style Popover (never jumps to Settings)
   // ------------------------------------------------------------------------
+  // A password-locked note (not opened in this session) or an edit-protected note keeps its own style: the style
+  // button, "Change Background" and the note scope in Settings change nothing. A note without its own style still
+  // follows the general style (that is read at draw time, nothing is copied into the note).
+  function styleLockedNote(note) {
+    const n = note && note.id ? (global.BN_STORAGE.getNoteById(note.id) || note) : note;
+    return !!n && (!!n.protectEdit || lockedWithoutPassword(n));
+  }
+  function styleBlocked(note) {
+    if (!styleLockedNote(note)) return false;
+    showMiniPopup(t('appName'), t(note.protectEdit ? 'noteEditProtected' : 'unlockNoteFirst'), 'info');
+    return true;
+  }
   function toggleNoteStylePopover() {
     const pop = $('noteStylePopover'); if (!pop) return;
     if (pop.classList.contains('open')) { closeNoteStylePopover(); return; }
+    if (styleBlocked(global.BN_STORAGE.getActiveNote())) return;
     closeNoteIoMenu(); closeContextMenu(); closeNoteBgPickerPopover();
     renderNoteStylePopover();
     pop.classList.add('open');
@@ -7257,7 +7295,7 @@
       `<button type="button" data-cact="pin">📌 ${note.pinned ? t('tooltipUnpin') : t('tooltipPin')}</button>` +
       `<button type="button" data-cact="ren">✏️ ${t('ctxRenameNote')}</button>` +
       `<button type="button" data-cact="icon">✨ ${note.icon ? t('ctxChangeIcon') : t('ctxSetIcon')}</button>` +
-      `<button type="button" data-cact="bg">🎨 ${t('ctxChangeBackground')}</button>` +
+      `<button type="button" data-cact="bg"${styleLockedNote(note) ? ' class="ctx-disabled"' : ''}>🎨 ${t('ctxChangeBackground')}</button>` +
       `<button type="button" data-cact="cmp">⇄ ${t('ctxCompare')}</button>` +
       `<button type="button" data-cact="dup">📄 ${t('ctxDuplicate')}</button>` +
       `<button type="button" data-cact="ver">🕘 ${t('ctxVersions')}</button>` +
@@ -7330,6 +7368,7 @@
           });
         }
         else if (act === 'bg') {
+          if (styleBlocked(note)) return;
           openNoteBgPickerPopover(anchorPos, note.id);
         }
         else if (act === 'cmp') {
@@ -8544,6 +8583,7 @@
     const state = global.BN_STORAGE.getState(), realNote = global.BN_STORAGE.getActiveNote();
     const isBlank = !realNote && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas();
     const note = realNote || (isBlank ? global.BN_STORAGE.getBlankDraftStyle() : null);
+    if (styleScope === 'note' && realNote && styleLockedNote(realNote)) styleScope = 'global'; // locked / protected: only the general style
     const isNote = styleScope === 'note' && !!note, g = state.settings.globalStyle;
     const curBg = isNote ? (note.bgStyle || g.bgStyle) : g.bgStyle, curFont = isNote ? (note.fontFamily || g.fontFamily) : g.fontFamily;
     const curBgIsColor = isColorBg(curBg);
@@ -8589,7 +8629,7 @@
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${(isNote ? ((typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers) : !!state.settings.showLineNumbers) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${(isNote ? ((typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false)) : (state.settings.wordWrap === true)) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
-    $('scopeNoteBtn').addEventListener('click', () => { styleScope = 'note'; renderSettingsAppearance(body); });
+    $('scopeNoteBtn').addEventListener('click', () => { if (realNote && styleBlocked(realNote)) return; styleScope = 'note'; renderSettingsAppearance(body); });
     if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => {
       if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null, wordWrap: null }); updateCanvasDates(); scheduleEditSync(); }
       else { global.BN_STORAGE.resetBlankDraftStyle(); }

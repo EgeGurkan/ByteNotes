@@ -326,12 +326,16 @@ body.anim-subtle .newline-soft-glow { display: none; }
   background: rgba(128, 128, 128, 0.08);
   backdrop-filter: blur(8px);
 }
+/* Row / column and export buttons on ONE line (scrolls sideways in a narrow table instead of wrapping) */
 .bn-grid-toolbar {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 6px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
+.bn-grid-toolbar::-webkit-scrollbar { display: none; }
 .bn-grid-toolbar-group {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 4px; flex-shrink: 0;
 }
+.bn-grid-btn { white-space: nowrap; flex-shrink: 0; }
 .bn-grid-btn {
   height: 25px; padding: 0 8px; border-radius: 6px;
   border: 1px solid var(--canvas-border); background: rgba(128, 128, 128, 0.12);
@@ -340,7 +344,6 @@ body.anim-subtle .newline-soft-glow { display: none; }
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 .bn-grid-btn:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.bn-grid-btn.danger:hover { background: rgba(255, 107, 114, 0.16); border-color: var(--danger); color: var(--danger); }
 .bn-grid-scroll {
   max-height: 55vh; overflow: auto;
   border-radius: 8px; border: 1px solid var(--canvas-border);
