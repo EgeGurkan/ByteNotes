@@ -3907,12 +3907,32 @@ internal sealed class NoteWidgetForm : Form
         var text = (_editor.Text ?? "").Replace("\r\n", "\n");
         var lines = text.Split('\n').ToList();
         if (lineIdx < 0 || lineIdx >= lines.Count) return;
-        if (string.IsNullOrEmpty(nextLine)) lines.RemoveAt(lineIdx);
-        else lines[lineIdx] = nextLine;
-        var nextText = string.Join("\n", lines);
+        // Only this line is replaced (Select + SelectedText): assigning _editor.Text rebuilt the whole
+        // RichTextBox as plain text, which wiped every colour / bold / size in the widget and then sent the
+        // unformatted note to the app, so the note lost its formatting too.
+        int lineStart = 0;
+        for (int i = 0; i < lineIdx; i++) lineStart += lines[i].Length + 1;
+        int lineLen = lines[lineIdx].Length;
+        int keepSel = _editor.SelectionStart;
         _settingText = true;
-        _editor.Text = nextText;
-        _settingText = false;
+        try
+        {
+            if (string.IsNullOrEmpty(nextLine))
+            {
+                int delStart = lineStart, delLen = lineLen;
+                if (lineIdx < lines.Count - 1) delLen += 1;
+                else if (delStart > 0) { delStart -= 1; delLen += 1; }
+                _editor.Select(delStart, delLen);
+                _editor.SelectedText = "";
+            }
+            else
+            {
+                _editor.Select(lineStart, lineLen);
+                _editor.SelectedText = nextLine;
+            }
+            _editor.Select(Math.Min(keepSel, _editor.TextLength), 0);
+        }
+        finally { _settingText = false; }
         _dirty = true;
         _lastLocalEdit = DateTime.UtcNow;
         FlushEdit();
