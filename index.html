@@ -10822,14 +10822,8 @@ moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compare
           const mime = n.customBgMime || (mimeM ? mimeM[1] : 'image/jpeg');
           const item = { id: 'bg_' + n.id, name: `bg_${n.id}.${mime.includes('png') ? 'png' : 'jpg'}`, mimeType: mime, dataUrl: n.customBgDataUrl, driveFileId: '' };
           const fid = await uploadMediaItemToDrive(item, await customFolder());
-          if (fid) {
-            n.customBgDriveId = fid; n.customBgMime = mime; bgUploaded = true;
-            // the other person of the shared note may read the picture too (one named account, never public)
-            const other = n.share.role === 'owner' ? (n.share.invited || []) : (n.share.owner ? [n.share.owner] : []);
-            for (const addr of other) {
-              try { await apiRequest(`${apiHost()}/drive/v3/files/${fid}/permissions?sendNotificationEmail=false`, { method: 'POST', body: { role: 'reader', type: 'user', emailAddress: addr } }); } catch (_) {}
-            }
-          }
+          // (no extra Drive permission: only the co-edit invite may share a file)
+          if (fid) { n.customBgDriveId = fid; n.customBgMime = mime; bgUploaded = true; }
         }
         const remote = await readSharedRow(n.share.sheetId);
         const lt = Date.parse(n.updatedAt || 0) || 0;
