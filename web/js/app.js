@@ -5124,9 +5124,20 @@
     place();
     const vv = window.visualViewport;
     const onMove = () => { if (!menu.classList.contains('open') || !menu.querySelector('[data-enc]')) { cleanup(); return; } place(); };
-    const cleanup = () => { window.removeEventListener('resize', onMove); if (vv) vv.removeEventListener('resize', onMove); };
+    // Opening the sidebar (button, hover peek, swipe, shortcut) closes the menu: it belongs to the note
+    const shell = $('appShell');
+    const sidebarOpen = () => (shell && (!shell.classList.contains('sidebar-collapsed') || shell.classList.contains('sidebar-peek'))) || document.body.classList.contains('sidebar-swiping');
+    const wasOpen = sidebarOpen();
+    const mo = new MutationObserver(() => {
+      if (!menu.classList.contains('open') || !menu.querySelector('[data-enc]')) { cleanup(); return; }
+      if (sidebarOpen() && (!wasOpen || document.body.classList.contains('sidebar-swiping'))) { closeContextMenu(); cleanup(); }
+    });
+    const cleanup = () => { window.removeEventListener('resize', onMove); if (vv) vv.removeEventListener('resize', onMove); mo.disconnect(); };
     window.addEventListener('resize', onMove);
     if (vv) vv.addEventListener('resize', onMove);
+    if (shell) mo.observe(shell, { attributes: true, attributeFilter: ['class'] });
+    mo.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    mo.observe(menu, { attributes: true, attributeFilter: ['class'] });
   }
 
   function openLinkMenu(ev, info) {

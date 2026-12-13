@@ -768,27 +768,30 @@
     if (isExternal) return '';
     const hasId = !!(note.customBgDriveId && String(note.customBgDriveId).trim());
     const hasOp = note.customBgOpacity != null && isFinite(Number(note.customBgOpacity));
-    if (!hasId && !hasOp) return '';
+    const hasKey = !!note.customBgSheetKey;
+    if (!hasId && !hasOp && !hasKey) return '';
     const o = { id: note.id || '' };
     if (hasId) o.driveFileId = String(note.customBgDriveId).trim();
+    if (hasKey) o.sheetKey = String(note.customBgSheetKey);
     if (hasOp) o.opacity = Math.min(1, Math.max(0.05, Number(note.customBgOpacity)));
     if (note.customBgMime) o.mimeType = String(note.customBgMime);
     return JSON.stringify(o);
   }
 
   function parseCustomBgCell(raw, id) {
-    if (!raw) return { customBgDriveId: '', customBgOpacity: null, customBgMime: '' };
+    if (!raw) return { customBgDriveId: '', customBgOpacity: null, customBgMime: '', customBgSheetKey: '' };
     try {
       const o = JSON.parse(raw);
       if (o && o.id === id) {
         return {
           customBgDriveId: typeof o.driveFileId === 'string' ? o.driveFileId : '',
           customBgOpacity: o.opacity != null && isFinite(Number(o.opacity)) ? Math.min(1, Math.max(0.05, Number(o.opacity))) : null,
-          customBgMime: typeof o.mimeType === 'string' ? o.mimeType : ''
+          customBgMime: typeof o.mimeType === 'string' ? o.mimeType : '',
+          customBgSheetKey: typeof o.sheetKey === 'string' ? o.sheetKey : ''
         };
       }
     } catch (_) {}
-    return { customBgDriveId: '', customBgOpacity: null, customBgMime: '' };
+    return { customBgDriveId: '', customBgOpacity: null, customBgMime: '', customBgSheetKey: '' };
   }
 
   // rich_json carries the note id, so a row shifted by an older app version (that only writes A:T)
@@ -932,7 +935,7 @@
     const cbg = parseCustomBgCell(row[23], row[0] || '');
     return {
       id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: 'Personal',
-      bgStyle: row[4] || null, customBgDataUrl: null, customBgOpacity: cbg.customBgOpacity, customBgDriveId: cbg.customBgDriveId, customBgMime: cbg.customBgMime,
+      bgStyle: row[4] || null, customBgDataUrl: null, customBgOpacity: cbg.customBgOpacity, customBgDriveId: cbg.customBgDriveId, customBgMime: cbg.customBgMime, customBgSheetKey: cbg.customBgSheetKey,
       fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
       createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
@@ -1611,9 +1614,71 @@
   function sharedRowFor(note) {
     const copy = Object.assign({}, note, {
       tags: (note.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local'),
-      media: [], attachments: [], sourceProvider: '', sourceExternalId: ''
+      media: [], attachments: [], sourceProvider: '', sourceExternalId: '',
+      // the picture travels in the shared sheet's own Background tab: a Drive file of one account is not
+      // readable by the others (only the shared sheet is)
+      customBgDriveId: ''
     });
     return serializeNoteToSheetRow(copy);
+  }
+
+  // ---- Background picture of a shared note: stored in a hidden "Background" tab of the shared sheet
+  //      (A1 = key, A2.. = the data URL in 45k-character pieces; a cell holds at most 50k characters)
+  const SHARED_BG_TAB = 'Background';
+  const SHARED_BG_MAX = 9000000;
+  function sharedBgKey(dataUrl) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < dataUrl.length; i++) { h ^= dataUrl.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h.toString(16) + '-' + dataUrl.length.toString(36);
+  }
+  async function writeSharedBg(sheetId, key, dataUrl) {
+    if (!dataUrl || dataUrl.length > SHARED_BG_MAX) return false;
+    try {
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}:batchUpdate`, {
+        method: 'POST', body: { requests: [{ addSheet: { properties: { title: SHARED_BG_TAB, hidden: true } } }] }
+      });
+    } catch (err) { if (!/already exists|duplicate/i.test((err && err.message) || String(err))) throw err; }
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/${SHARED_BG_TAB}!A:A:clear`, { method: 'POST', body: {} });
+    const rows = [[key]];
+    for (let i = 0; i < dataUrl.length; i += 45000) rows.push([dataUrl.slice(i, i + 45000)]);
+    const range = `${SHARED_BG_TAB}!A1:A${rows.length}`;
+    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/${range}?valueInputOption=RAW`, {
+      method: 'PUT', body: { range, majorDimension: 'ROWS', values: rows }
+    });
+    return true;
+  }
+  async function readSharedBg(sheetId, key) {
+    let res;
+    try { res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/${SHARED_BG_TAB}!A:A`); }
+    catch (err) { if (/parse range|\(400\)/i.test((err && err.message) || String(err))) return ''; throw err; }
+    const v = (res.values || []).map((r) => (r && r[0]) || '');
+    if (v[0] !== key) return '';
+    const d = v.slice(1).join('');
+    return /^data:image\/[\w.+-]+;base64,/.test(d) ? d : '';
+  }
+  // Local picture new / changed -> publish it; removed here -> drop the key. Returns true when the row must be written.
+  async function pushSharedBg(n) {
+    const data = n.customBgDataUrl || '';
+    if (data) {
+      const k = sharedBgKey(data);
+      if (n.share.bgHave === k && n.customBgSheetKey === k) return false;
+      if (!(await writeSharedBg(n.share.sheetId, k, data))) return false;
+      n.customBgSheetKey = k; n.share.bgHave = k;
+      return true;
+    }
+    if (n.share.bgHave && n.customBgSheetKey === n.share.bgHave) { n.customBgSheetKey = ''; n.share.bgHave = ''; return true; }
+    return false;
+  }
+  // The row names a picture this device does not have yet -> fetch it from the shared sheet
+  async function pullSharedBg(n) {
+    const k = n.customBgSheetKey || '';
+    if (!k || (n.customBgDataUrl && n.share.bgHave === k)) return false;
+    const d = await readSharedBg(n.share.sheetId, k);
+    if (!d) return false;
+    n.customBgDataUrl = d;
+    const m = /^data:([^;]+);/.exec(d); n.customBgMime = m ? m[1] : (n.customBgMime || 'image/jpeg');
+    n.share.bgHave = k;
+    return true;
   }
 
   async function writeSharedRow(sheetId, note) {
@@ -1636,7 +1701,17 @@
     if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
     if (remote.encoding !== undefined) local.encoding = remote.encoding || '';
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
-    if ((remote.customBgDriveId || '') !== (local.customBgDriveId || '')) {
+    if (remote.customBgSheetKey || !remote.customBgDriveId) {
+      // picture kept in the shared sheet (all accounts can read it)
+      const rk = remote.customBgSheetKey || '';
+      if (rk !== (local.customBgSheetKey || '')) {
+        local.customBgSheetKey = rk;
+        local.customBgDataUrl = null;
+        local.customBgDriveId = '';
+        if (local.share) local.share.bgHave = '';
+      }
+    } else if ((remote.customBgDriveId || '') !== (local.customBgDriveId || '')) {
+      // row written by an older app version (Drive file of the owner)
       local.customBgDriveId = remote.customBgDriveId || '';
       local.customBgMime = remote.customBgMime || '';
       local.customBgDataUrl = null;
@@ -1671,9 +1746,18 @@
     });
     note.richHtml = srcNote && srcNote.richHtml ? srcNote.richHtml : null;
     note.richFor = srcNote && srcNote.richHtml ? (srcNote.richFor || '') : '';
+    // The note's look goes along: background (also a custom picture), font, color, encoding
+    if (srcNote) {
+      ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize',
+        'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'color', 'encoding'].forEach((k) => {
+        if (srcNote[k] !== undefined && srcNote[k] !== null && srcNote[k] !== '') note[k] = srcNote[k];
+      });
+      note.customBgDriveId = '';
+    }
     note.share = { sheetId, role: 'owner', owner: state.google.email || '', invited: [addr], since: now };
     note.updatedAt = now;
     global.BN_STORAGE.persist(true);
+    if (note.customBgDataUrl) { try { await pushSharedBg(note); } catch (err) { console.warn('Shared background upload failed', err); } }
     await writeSharedRow(sheetId, note);
     const link = shareLinkFor(sheetId);
     const msg = (trMsg('shareMailBody', 'I shared a Byte Notes note with you. Open this link (or paste the code in Byte Notes > Join a shared note):') + '\n' + link + '\n\nCode: ' + sheetId);
@@ -1702,6 +1786,7 @@
     const note = global.BN_STORAGE.createNote({ id: idTaken ? undefined : remote.id, title: remote.title, content: remote.content, isLocalOnly: true, select: !(opts && opts.noSelect) });
     adoptSharedFields(note, remote);
     note.share = { sheetId, role: (opts && opts.role) || 'guest', since: (opts && opts.since) || new Date().toISOString() };
+    try { await pullSharedBg(note); } catch (_) {}
     if (state.google.sharedDetached && state.google.sharedDetached[sheetId]) delete state.google.sharedDetached[sheetId];
     global.BN_STORAGE.persist(true);
     markLocalDirty();
@@ -1718,6 +1803,7 @@
     const sheetId = note.share.sheetId;
     const toDrive = state.mode === 'sync';
     note.share = null;
+    note.customBgSheetKey = '';
     note.isLocalOnly = !toDrive;
     note.sourceProvider = '';
     note.tags = (note.tags || []).filter((x) => x !== SHARED_TAG && !/^(local|googledrive)$/i.test(String(x))).concat([toDrive ? 'GoogleDrive' : 'Local']);
@@ -1789,21 +1875,11 @@
       state.google.sharedDetached = {};
     }    // 2. Each shared note: newer side wins
     if (!state.google.shareScopeGranted) return { updated, errors, needsScope };
-    let customFolderId = '';
-    const customFolder = async () => customFolderId || (customFolderId = await ensureCustomizationFolder(await ensureByteNotesFolder()));
     for (const n of state.notes.filter(isSharedNote)) {
       try {
-        // A custom background set on this device: upload it like a normal note's (shared notes live outside the
-        // personal sheet, so the general upload step never saw them and other devices got no picture)
-        let bgUploaded = false;
-        if (n.customBgDataUrl && !n.customBgDriveId) {
-          const mimeM = /^data:([^;]+);base64,/.exec(n.customBgDataUrl);
-          const mime = n.customBgMime || (mimeM ? mimeM[1] : 'image/jpeg');
-          const item = { id: 'bg_' + n.id, name: `bg_${n.id}.${mime.includes('png') ? 'png' : 'jpg'}`, mimeType: mime, dataUrl: n.customBgDataUrl, driveFileId: '' };
-          const fid = await uploadMediaItemToDrive(item, await customFolder());
-          // (no extra Drive permission: only the co-edit invite may share a file)
-          if (fid) { n.customBgDriveId = fid; n.customBgMime = mime; bgUploaded = true; }
-        }
+        // A custom background set / changed / removed on this device: published into the shared sheet itself,
+        // which every invited account can read (a Drive file of one account is not visible to the others)
+        const bgUploaded = await pushSharedBg(n);
         const remote = await readSharedRow(n.share.sheetId);
         const lt = Date.parse(n.updatedAt || 0) || 0;
         const rt = remote ? (Date.parse(remote.updatedAt || 0) || 0) : -1;
@@ -1818,14 +1894,20 @@
           versionsChanged = JSON.stringify(S_.cleanVersions(remote.versions)) !== JSON.stringify(n.versions || []);
         }
         if (remote && rt > lt) {
-          const mine = bgUploaded ? { id: n.customBgDriveId, mime: n.customBgMime, data: n.customBgDataUrl } : null;
+          const mine = (bgUploaded && n.customBgDataUrl) ? { key: n.customBgSheetKey, mime: n.customBgMime, data: n.customBgDataUrl, bg: n.bgStyle } : null;
           adoptSharedFields(n, remote); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id);
-          // the newer row has no picture yet: keep the one just uploaded and publish it
-          if (mine && !remote.customBgDriveId) { n.customBgDriveId = mine.id; n.customBgMime = mine.mime; n.customBgDataUrl = mine.data; await writeSharedRow(n.share.sheetId, n); }
+          // the newer row has no picture yet: keep the one just published and write it into the row
+          if (mine && !remote.customBgSheetKey && !remote.customBgDriveId) {
+            n.customBgSheetKey = mine.key; n.share.bgHave = mine.key; n.customBgMime = mine.mime; n.customBgDataUrl = mine.data;
+            if (!n.bgStyle) n.bgStyle = mine.bg || 'custom';
+            await writeSharedRow(n.share.sheetId, n);
+          }
         }
         else if (!remote || lt > rt || bgUploaded) { await writeSharedRow(n.share.sheetId, n); }
-        // The picture itself comes from Drive (also after joining / on a fresh start)
-        if (n.customBgDriveId && !n.customBgDataUrl) {
+        // The picture itself: from the shared sheet (also after joining / on a fresh start / another account)
+        if (await pullSharedBg(n)) { if (!updated.includes(n.id)) updated.push(n.id); }
+        else if (n.customBgDriveId && !n.customBgDataUrl) {
+          // older rows: the owner's Drive file (readable only by the owner's own devices)
           await downloadMissingMedia(n);
           if (n.customBgDataUrl && !updated.includes(n.id)) updated.push(n.id);
         }
