@@ -245,6 +245,7 @@
     startReminderScheduler();
     if (global.BN_CALENDAR) global.BN_CALENDAR.init({
       openModal, closeModal,
+      onRendered: (host) => global.BN_SEARCH.highlightRoot('calendar', host, searchQuery, -1),
       popup: (title, msg, alarm) => { showMiniPopup(title, msg, 'info'); if (alarm) startAlarm(title, msg); },
       toast: (msg) => showMiniPopup(t('calendarSection'), msg, 'info'),
       openNote: (id) => handleSelectNote(id),
@@ -474,11 +475,18 @@
     searchInput.addEventListener('input', () => {
       searchQuery = searchInput.value;
       clearBtn.classList.toggle('visible', !!searchQuery.trim());
-      renderSidebar(); global.BN_EDITOR.setSearchHighlight(searchQuery);
+      renderSidebar(); global.BN_EDITOR.setSearchHighlight(searchQuery); refreshViewSearchHighlights();
+    });
+    // Format label (bottom right): click "UTF-8" to pick the text encoding the file is saved in
+    const teleEl = $('canvasTelemetry');
+    if (teleEl) teleEl.addEventListener('click', (ev) => {
+      if (!ev.target.closest('.tele-enc')) return;
+      ev.preventDefault(); ev.stopPropagation();
+      openEncodingMenu(ev);
     });
     clearBtn.addEventListener('click', () => {
       searchInput.value = ''; searchQuery = ''; clearBtn.classList.remove('visible');
-      renderSidebar(); global.BN_EDITOR.setSearchHighlight('');
+      renderSidebar(); global.BN_EDITOR.setSearchHighlight(''); refreshViewSearchHighlights();
     });
 
     // Multi-file service importer
@@ -751,7 +759,15 @@
         renderSidebar(); renderActiveWorkspace(true);
         return;
       }
-      global.BN_STORAGE.openOrCreateLocalFileNote(payload.path, payload.content || '');
+      // The note of this file already uses another code page (picked earlier): read the file again with it
+      let content = payload.content || '', enc = payload.encoding || '';
+      const prevNote = (global.BN_STORAGE.getState().notes || []).find((n) => !n.deleted && n.localFilePath && n.localFilePath.toLowerCase() === String(payload.path).toLowerCase());
+      if (prevNote && prevNote.encoding && prevNote.encoding !== 'utf-8' && prevNote.encoding !== enc) {
+        try { const r = await global.BN_BRIDGE.fileExistsAndRead(payload.path, prevNote.encoding); if (r && typeof r.content === 'string') { content = r.content; enc = r.encoding || prevNote.encoding; } } catch (_) {}
+      }
+      const opened = global.BN_STORAGE.openOrCreateLocalFileNote(payload.path, content);
+      const openedNote = (opened && opened.id) ? opened : (global.BN_STORAGE.getState().notes || []).find((n) => !n.deleted && n.localFilePath && n.localFilePath.toLowerCase() === String(payload.path).toLowerCase());
+      if (openedNote && enc && enc !== (openedNote.encoding || 'utf-8')) global.BN_STORAGE.updateNote(openedNote.id, { encoding: enc });
       tagArchiveNote(payload);
       renderSidebar(); renderActiveWorkspace(true);
     });
@@ -915,6 +931,7 @@
             else if (ext === '.pptx') { const d = await global.BN_OFFICE.parsePptxBuffer(bytes.buffer, n.title, t('pptxSlide')); n.content = d.content || ''; }
           } else if (typeof res.content === 'string') {
             n.content = res.content;
+            if (res.encoding && res.encoding !== (n.encoding || 'utf-8')) n.encoding = res.encoding;
           }
         } catch (_) {}
       }
@@ -946,6 +963,7 @@
       } else if (typeof res.content === 'string' && res.content !== note.content) {
         note.content = res.content;
       }
+      if (res.encoding && typeof res.content === 'string' && res.encoding !== (note.encoding || 'utf-8')) note.encoding = res.encoding;
     } catch (_) {}
     return true;
   }
@@ -967,6 +985,17 @@
     } else if (global.BN_EDITOR && typeof global.BN_EDITOR.setSearchHighlight === 'function') {
       global.BN_EDITOR.setSearchHighlight('');
     }
+    refreshViewSearchHighlights();
+  }
+
+  // Search box text marked inside the compare view and the calendar (whichever is on screen)
+  function refreshViewSearchHighlights() {
+    const body = document.querySelector('#compareView.active #compareBodyScroll');
+    if (body) global.BN_SEARCH.highlightRoot('compare', body, searchQuery, -1);
+    else global.BN_SEARCH.clearHighlight('compare');
+    const cal = document.querySelector('#calendarView.active');
+    if (cal) global.BN_SEARCH.highlightRoot('calendar', cal, searchQuery, -1);
+    else global.BN_SEARCH.clearHighlight('calendar');
   }
 
   function closeCompareJobWithConfirm(jobId) {
@@ -1818,19 +1847,37 @@
     // Calendar (between the notes and Compare): reminders without a note
     if (global.BN_CALENDAR) {
       const calCollapsed = !searchQuery.trim() && !!state.calendarCollapsed;
-      const up = global.BN_CALENDAR.upcoming(3);
+      const qCal = searchQuery.trim().toLocaleLowerCase();
+      // While searching: every reminder whose title / message matches (next date), instead of the next 3
+      const up = qCal
+        ? global.BN_STORAGE.getCalendarItems()
+          .filter((it) => (String(it.title || '') + '\n' + String(it.msg || '')).toLocaleLowerCase().includes(qCal))
+          .map((it) => ({ item: it, at: new Date(Date.parse(it.next || it.start) || Date.now()) }))
+          .sort((a, b) => a.at - b.at)
+        : global.BN_CALENDAR.upcoming(3);
       const fmtUp = (d) => new Intl.DateTimeFormat(global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d);
       const calActive = state.activeView === 'calendar';
       html += `<div class="archive-divider calendar-divider"><div class="folder-group ${calCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
         `<div class="folder-header calendar-header ${calActive ? 'active' : ''}" id="btnToggleCalendarSection"><div class="folder-header-left">${chevronSvg}${iconHtml(state.calendarIcon || 'svg:calendar')}<span>${t('calendarSection')}</span></div>${hdrBtn('btnOpenCalendar', t('calOpenCalendar'), OPEN_SVG)}<span class="folder-count">${global.BN_STORAGE.getCalendarItems().filter((x) => x.active !== false).length}</span></div>` +
         `<div class="folder-children">` +
         `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewReminder', t('calNewReminder')) + `</div>` +
-        (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.escapeHtml(e.item.title || t('untitled'))}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('') : '') +
+        (up.length ? up.map((e) => `<div class="calendar-up-item" data-cal-day="${global.BN_CALENDAR.dayKey(e.at)}"><span class="calendar-up-title">${global.BN_SEARCH.highlightHtml(e.item.title || t('untitled'), searchQuery)}</span><span class="calendar-up-when">${global.BN_SEARCH.escapeHtml(fmtUp(e.at))}</span></div>`).join('') : '') +
         `</div></div></div>`;
     }
 
     // Dedicated Compare System Group (Local-Only Job Tabs)
-    const cmpJobs = state.compareJobs || [];
+    const qCmp = searchQuery.trim().toLocaleLowerCase();
+    // While searching: compares whose name or either note (title / text) contains the query
+    const cmpJobs = (state.compareJobs || []).filter((j) => {
+      if (!qCmp) return true;
+      if (String(j.title || '').toLocaleLowerCase().includes(qCmp)) return true;
+      if (j.kind === 'folders') return String((j.leftFolderPath || '') + '\n' + (j.rightFolderPath || '')).toLocaleLowerCase().includes(qCmp);
+      return [j.leftNoteId, j.rightNoteId].some((id) => {
+        const n = id ? global.BN_STORAGE.getNoteById(id) : null;
+        if (!n || (global.BN_NOTELOCK && global.BN_NOTELOCK.isLocked(n))) return false;
+        return (String(n.title || '') + '\n' + String(n.content || '')).toLocaleLowerCase().includes(qCmp);
+      });
+    });
     const cmpCollapsed = !searchQuery.trim() && !!state.compareCollapsed;
     const cmpSectionIcon = iconHtml(state.compareIcon || 'svg:compare');
     html += `<div class="archive-divider"><div class="folder-group ${cmpCollapsed ? 'collapsed' : ''}" style="--depth:0">` +
@@ -1839,7 +1886,7 @@
       `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewCompare', t('newCompare')) + `</div>` +
       cmpJobs.map((j) => {
         const jIcon = iconHtml(j.icon || (j.kind === 'folders' ? 'svg:folder' : 'svg:doc'));
-        return `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${j.id}"><span class="compare-job-title">${jIcon}<span>${global.BN_SEARCH.escapeHtml(j.title || t('newCompare'))}${global.BN_COMPARE.hasUnsavedDrafts(j) ? ' <span class="cmp-unsaved-dot" title="' + t('cmpDraftUnsaved') + '">●</span>' : ''}</span></span><button type="button" class="compare-job-close" data-cmp-close="${j.id}" title="${t('close')}">×</button></div>`;
+        return `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${j.id}"><span class="compare-job-title">${jIcon}<span>${global.BN_SEARCH.highlightHtml(j.title || t('newCompare'), searchQuery)}${global.BN_COMPARE.hasUnsavedDrafts(j) ? ' <span class="cmp-unsaved-dot" title="' + t('cmpDraftUnsaved') + '">●</span>' : ''}</span></span><button type="button" class="compare-job-close" data-cmp-close="${j.id}" title="${t('close')}">×</button></div>`;
       }).join('') +
       `</div></div></div>`;
 
@@ -2384,10 +2431,13 @@
       topbar.style.display = 'flex';
       loadActiveNoteIntoEditor(animate);
     }
+    refreshViewSearchHighlights();
   }
 
   function compareCallbacks() {
     return {
+      // Search box text is marked in the compare body too (headers/buttons skipped)
+      onRendered: (container) => global.BN_SEARCH.highlightRoot('compare', container.querySelector('#compareBodyScroll'), searchQuery, -1),
       onTitleChanged: renderSidebar,
       onNoteMutated: () => { renderSidebar(); scheduleEditSync(); },
       onToast: (fname) => showMiniPopup(t('appName'), t('fileSavedToast') + (fname ? ` (${fname})` : ''), 'info'),
@@ -4808,6 +4858,36 @@
     updateTimelineLineInActiveNote(lineIdx, next);
     if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
   }
+  function openEncodingMenu(ev) {
+    const note = global.BN_STORAGE.getActiveNote ? global.BN_STORAGE.getActiveNote() : null;
+    if (!note) return;
+    closeNoteIoMenu();
+    const menu = $('contextMenu');
+    const esc = global.BN_SEARCH.escapeHtml;
+    const labels = global.BN_EDITOR.ENCODING_LABELS;
+    const cur = (note.encoding && labels[note.encoding]) ? note.encoding : 'utf-8';
+    const order = ['utf-8', 'ansi', 'windows-1254', 'oem857', 'iso-8859-9', 'iso-8859-3'];
+    menu.innerHTML = `<div class="ctx-title">${esc(t('encodingPick'))}</div>` + order.map((k) =>
+      `<button type="button" data-enc="${k}" class="${k === cur ? 'ctx-checked' : ''}">${k === cur ? '✓ ' : '<span class="ctx-check-gap"></span>'}${esc(labels[k])}${k === 'utf-8' ? ' · ' + esc(t('encodingDefault')) : ''}</button>`).join('');
+    menu.querySelectorAll('[data-enc]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeContextMenu();
+      const enc = b.getAttribute('data-enc');
+      const n = global.BN_STORAGE.getNoteById(note.id);
+      if (!n || enc === ((n.encoding && labels[n.encoding]) ? n.encoding : 'utf-8')) return;
+      if (n.protectEdit && n.localFilePath) { showMiniPopup(t('appName'), t('noteEditProtected'), 'info'); return; }
+      global.BN_STORAGE.updateNote(n.id, { encoding: enc === 'utf-8' ? '' : enc });
+      global.BN_EDITOR.setEncoding(enc);
+      // A note opened from a file: write the file again right away in the new encoding
+      const fresh = global.BN_STORAGE.getNoteById(n.id);
+      if (fresh && fresh.localFilePath && global.BN_BRIDGE.isDesktop) saveLocalFileSmart(fresh, false);
+      scheduleEditSync();
+      showMiniPopup(t('appName'), t('encodingChanged', { name: labels[enc] }), 'info');
+    }));
+    const r = ev.target.getBoundingClientRect ? ev.target.getBoundingClientRect() : null;
+    positionContextMenu(r ? { clientX: r.left, clientY: r.top } : ev);
+  }
+
   function openLinkMenu(ev, info) {
     closeNoteIoMenu();
     const menu = $('contextMenu');
@@ -6718,7 +6798,9 @@
       return;
     }
     if (global.BN_BRIDGE.isDesktop) {
-      try { const res = await global.BN_BRIDGE.saveFileDialog(payload.filename, payload.content); if (res && res.saved) return; } catch (_) {}
+      // Plain text exports keep the note's chosen encoding (ANSI / Windows-1254 / OEM 857 …)
+      const enc = (fmt === 'txt' || fmt === 'md' || !fmt) && note && note.encoding && note.encoding !== 'utf-8' ? note.encoding : undefined;
+      try { const res = await global.BN_BRIDGE.saveFileDialog(payload.filename, payload.content, enc); if (res && res.saved) return; } catch (_) {}
     }
     downloadFile(payload.filename, payload.content, payload.mime);
   }

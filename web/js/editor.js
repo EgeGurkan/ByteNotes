@@ -103,6 +103,9 @@
   let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null, onRenderBlockInline = null, onRenderLinkCard = null, onOpenLink = null, onLinkMenu = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
+  // Text encoding of the open note (file save format); picked on the format label at the bottom right
+  let activeEncoding = 'utf-8';
+  const ENCODING_LABELS = { 'utf-8': 'UTF-8', ansi: 'ANSI', 'windows-1254': 'Windows-1254', oem857: 'OEM 857', 'iso-8859-9': 'ISO 8859-9', 'iso-8859-3': 'ISO 8859-3' };
   let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
   let slashInteracting = false, slashTouchX = 0, slashTouchY = 0, slashTouchScrollTop = 0, slashMoved = false, slashInteractTimer = 0;
   let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
@@ -245,6 +248,16 @@
     searchCountEl = document.getElementById('editorSearchCount');
     mediaLayer = document.getElementById('noteMediaLayer');
     editorStage = document.getElementById('editorStage');
+    // Formatted notes: keep search highlights in step while typing in the rich layer
+    let richHlRaf = 0;
+    editorStage.addEventListener('input', (e) => {
+      if (!currentQuery || !e.target || e.target.id !== 'richEditor') return;
+      cancelAnimationFrame(richHlRaf);
+      richHlRaf = requestAnimationFrame(() => {
+        renderMirror();
+        if (searchCountEl) searchCountEl.textContent = matchCount > 0 ? `${activeMatchIdx + 1}/${matchCount}` : '0/0';
+      });
+    });
     lineGutter = document.getElementById('lineNumberGutter');
     cmdLayer = document.createElement('div');
     cmdLayer.id = 'cmdRunLayer'; cmdLayer.className = 'cmd-run-layer'; cmdLayer.setAttribute('aria-hidden', 'false');
@@ -1043,7 +1056,11 @@
     const lines = val ? val.split('\n').length : 1;
     const words = val.trim() ? val.trim().split(/\s+/).length : 0;
     const langTag = activeCodeLang ? ` · ${activeCodeLang.toUpperCase()}` : '';
-    telemetryEl.textContent = `UTF-8${langTag} · ${bytes >= 1024 ? (bytes / 1024).toFixed(1) + ' KB' : bytes + ' B'} · ${lines} ln · ${words} w`;
+    const encLabel = ENCODING_LABELS[activeEncoding] || 'UTF-8';
+    // Single-byte code pages: one byte per character
+    const size = activeEncoding && activeEncoding !== 'utf-8' ? val.length : bytes;
+    telemetryEl.innerHTML = `<span class="tele-enc" role="button" tabindex="-1" title="${global.BN_I18N ? global.BN_SEARCH.escapeHtml(global.BN_I18N.t('encodingPick')) : ''}">${encLabel}</span>` +
+      global.BN_SEARCH.escapeHtml(`${langTag} · ${size >= 1024 ? (size / 1024).toFixed(1) + ' KB' : size + ' B'} · ${lines} ln · ${words} w`);
     refreshLineMetrics();
   }
 
@@ -1051,14 +1068,25 @@
     if (currentQuery && currentQuery.trim()) {
       editorStage.classList.remove('syntax-active');
       editorStage.classList.remove('pill-mask-active');
-      const res = global.BN_SEARCH.buildEditorHighlightHtml(textarea.value, currentQuery, activeMatchIdx);
-      mirror.innerHTML = res.html;
-      matchCount = res.count;
+      const richEl = global.BN_RICH && global.BN_RICH.isActive() ? document.getElementById('richEditor') : null;
+      if (richEl && global.BN_SEARCH.highlightSupported()) {
+        // Formatted note: the rich layer covers the mirror, so mark the matches inside it directly
+        mirror.innerHTML = '';
+        const hr = global.BN_SEARCH.highlightRoot('editor', richEl, currentQuery, activeMatchIdx);
+        matchCount = hr.count;
+        if (matchCount && activeMatchIdx >= matchCount) activeMatchIdx = 0;
+      } else {
+        global.BN_SEARCH.clearHighlight('editor');
+        const res = global.BN_SEARCH.buildEditorHighlightHtml(textarea.value, currentQuery, activeMatchIdx);
+        mirror.innerHTML = res.html;
+        matchCount = res.count;
+      }
       searchBar.classList.add('visible');
       document.getElementById('canvasTopbar').classList.add('force-visible');
       searchCountEl.textContent = matchCount > 0 ? `${activeMatchIdx + 1}/${matchCount}` : '0/0';
     } else {
       matchCount = 0;
+      global.BN_SEARCH.clearHighlight('editor');
       searchBar.classList.remove('visible');
       document.getElementById('canvasTopbar').classList.remove('force-visible');
       if (activeCodeLang) {
@@ -1082,7 +1110,17 @@
 
   function setSearchHighlight(query) { currentQuery = query || ''; activeMatchIdx = 0; renderMirror(); if (currentQuery && matchCount > 0) scrollToActiveMatch(); }
   function jumpMatch(delta) { if (matchCount <= 0) return; activeMatchIdx = (activeMatchIdx + delta + matchCount) % matchCount; renderMirror(); scrollToActiveMatch(); }
-  function scrollToActiveMatch() { const m = mirror.querySelector('mark.bn-hl.active'); if (m) m.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  function scrollToActiveMatch() {
+    const m = mirror.querySelector('mark.bn-hl.active');
+    if (m) { m.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    const richEl = global.BN_RICH && global.BN_RICH.isActive() ? document.getElementById('richEditor') : null;
+    if (!richEl || !currentQuery) return;
+    const hr = global.BN_SEARCH.highlightRoot('editor', richEl, currentQuery, activeMatchIdx);
+    const sc = document.getElementById('editorScroll');
+    if (!hr.active || !sc) return;
+    const rr = hr.active.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+    sc.scrollBy({ top: (rr.top + rr.height / 2) - (sr.top + sr.height / 2), behavior: 'smooth' });
+  }
 
   function shouldUseNativeCaret() {
     if (!textarea) return true;
@@ -1872,6 +1910,7 @@
     }
     currentQuery = query || ''; activeMatchIdx = 0; lastValueLength = textarea.value.length;
     activeCodeLang = detectCodeLang(note, content);
+    activeEncoding = (note && ENCODING_LABELS[note.encoding]) ? note.encoding : 'utf-8';
     const rs = richSrc || note;
     if (global.BN_RICH) {
       if (rs && !activeCodeLang && global.BN_RICH.isRichValid(rs)) global.BN_RICH.show(rs.richHtml);
@@ -2028,5 +2067,8 @@
   }
   function isCodeMode() { return !!activeCodeLang; }
 
-  global.BN_EDITOR = { init, loadValue, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  function setEncoding(enc) { activeEncoding = ENCODING_LABELS[enc] ? enc : 'utf-8'; updateTelemetry(); }
+  function getEncoding() { return activeEncoding; }
+
+  global.BN_EDITOR = { init, loadValue, setEncoding, getEncoding, ENCODING_LABELS, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

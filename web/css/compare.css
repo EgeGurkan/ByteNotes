@@ -142,8 +142,13 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: auto;
-  padding: 10px 14px 24px 14px;
+  padding: 10px 14px calc(64px + var(--safe-bottom, 0px)) 14px;
+  /* Like notes: rows fade out before they reach the dates / format line at the bottom */
+  --fade-b-from: calc(26px + var(--safe-bottom, 0px)); --fade-b-to: calc(44px + var(--safe-bottom, 0px));
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
 }
+.canvas-pane:has(.canvas-dates.dates-stacked) .compare-body { --fade-b-from: calc(54px + var(--safe-bottom, 0px)); --fade-b-to: calc(72px + var(--safe-bottom, 0px)); padding-bottom: calc(92px + var(--safe-bottom, 0px)); }
 .compare-body.drag-side-left::before,
 .compare-body.drag-side-right::before {
   content: attr(data-drop-label);

@@ -145,6 +145,7 @@
       else doDelete();
     }));
     host.querySelectorAll('[data-cal-note]').forEach((b) => b.addEventListener('click', () => { if (cb.openNote) cb.openNote(b.getAttribute('data-cal-note')); }));
+    if (cb.onRendered) cb.onRendered(host);
   }
 
   function changed() {

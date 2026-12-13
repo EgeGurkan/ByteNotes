@@ -87,11 +87,89 @@
     return { html: out, count };
   }
 
+  // ------------------------------------------------------------------------
+  // Live DOM highlights (formatted notes, compare view, calendar) via the CSS Custom Highlight API:
+  // nothing in the DOM is changed, so contenteditable content, carets and event handlers stay intact.
+  // ------------------------------------------------------------------------
+  const hlRegistry = new Map(); // key -> { ranges, active }
+  const HL_SUPPORTED = () => !!(global.CSS && global.CSS.highlights && typeof global.Highlight === 'function');
+  const HL_BLOCK = /^(DIV|P|BR|TR|TD|TH|LI|UL|OL|H1|H2|H3|H4|H5|H6|PRE|BLOCKQUOTE|SECTION|TABLE|TBODY)$/;
+  const HL_SKIP = /^(SCRIPT|STYLE|TEXTAREA|INPUT|SELECT|OPTION|SVG|NOSCRIPT)$/;
+
+  function applyHighlights() {
+    if (!HL_SUPPORTED()) return;
+    const all = [], act = [];
+    hlRegistry.forEach((v) => { all.push(...v.ranges); if (v.active) act.push(v.active); });
+    if (all.length) global.CSS.highlights.set('bn-search', new global.Highlight(...all)); else global.CSS.highlights.delete('bn-search');
+    if (act.length) global.CSS.highlights.set('bn-search-active', new global.Highlight(...act)); else global.CSS.highlights.delete('bn-search-active');
+  }
+
+  function findTextRanges(root, query, skipSelector) {
+    const q = String(query || '').trim();
+    if (!root || !q) return [];
+    const segs = []; // { node, start }
+    let text = '';
+    const walk = (node) => {
+      for (let c = node.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) { segs.push({ node: c, start: text.length }); text += c.nodeValue || ''; }
+        else if (c.nodeType === 1) {
+          if (HL_SKIP.test(c.tagName.toUpperCase())) continue;
+          if (skipSelector && c.matches && c.matches(skipSelector)) continue;
+          const block = HL_BLOCK.test(c.tagName.toUpperCase());
+          if (block) text += '\u0000';
+          walk(c);
+          if (block) text += '\u0000';
+        }
+      }
+    };
+    walk(root);
+    const rx = new RegExp(escapeRegex(q), 'gi');
+    const ranges = [];
+    let si = 0, m;
+    const locate = (pos, isEnd) => {
+      while (si + 1 < segs.length && segs[si + 1].start <= pos && !(isEnd && segs[si + 1].start === pos)) si++;
+      const s = segs[si];
+      return { node: s.node, off: Math.min(pos - s.start, (s.node.nodeValue || '').length) };
+    };
+    while ((m = rx.exec(text)) !== null) {
+      if (!m[0].length) { rx.lastIndex++; continue; }
+      if (ranges.length >= 2000) break;
+      try {
+        const a = locate(m.index, false);
+        const b = locate(m.index + m[0].length, true);
+        const r = document.createRange();
+        r.setStart(a.node, Math.max(0, a.off)); r.setEnd(b.node, Math.max(0, b.off));
+        if (!r.collapsed) ranges.push(r);
+      } catch (_) {}
+    }
+    return ranges;
+  }
+
+  // key: owner of the highlights ('editor', 'compare', 'calendar'); activeIdx < 0 = no "current" match
+  function highlightRoot(key, root, query, activeIdx, skipSelector) {
+    if (!root || !query || !String(query).trim()) { clearHighlight(key); return { count: 0, active: null }; }
+    const ranges = findTextRanges(root, query, skipSelector);
+    let active = null;
+    if (ranges.length && activeIdx != null && activeIdx >= 0) active = ranges[((activeIdx % ranges.length) + ranges.length) % ranges.length];
+    hlRegistry.set(key, { ranges, active });
+    applyHighlights();
+    return { count: ranges.length, active };
+  }
+
+  function clearHighlight(key) {
+    if (!hlRegistry.has(key)) return;
+    hlRegistry.delete(key);
+    applyHighlights();
+  }
+
   global.BN_SEARCH = {
     escapeHtml,
     highlightHtml,
     getContentSnippet,
     searchNotes,
-    buildEditorHighlightHtml
+    buildEditorHighlightHtml,
+    highlightRoot,
+    clearHighlight,
+    highlightSupported: HL_SUPPORTED
   };
 })(window);

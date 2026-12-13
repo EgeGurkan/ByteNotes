@@ -161,6 +161,9 @@ body.no-word-wrap .rich-editor {
 .editor-mirror { position: absolute; inset: 0; pointer-events: none; color: transparent; z-index: 1; overflow: hidden; }
 .editor-mirror mark.bn-hl { background: var(--hl-bg); color: transparent; border-radius: 3px; box-shadow: 0 0 0 1px var(--hl-border); }
 .editor-mirror mark.bn-hl.active { background: var(--hl-active-bg); box-shadow: 0 0 0 1.5px #f97316; }
+/* Same look for matches marked in place (formatted notes, compare view, calendar) */
+::highlight(bn-search) { background-color: var(--hl-bg, rgba(250, 204, 21, 0.45)); }
+::highlight(bn-search-active) { background-color: var(--hl-active-bg, rgba(249, 115, 22, 0.55)); text-decoration: underline 2px #f97316; }
 
 /* Code Syntax Highlighting (.bat/.cmd/.ps1/.reg/.json) */
 .editor-stage.syntax-active .editor-mirror,

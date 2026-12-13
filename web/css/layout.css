@@ -542,6 +542,13 @@ body.is-desktop .desktop-resize-grip { display: block; }
 .canvas-pane:hover .canvas-dates { opacity: 0.72; }
 .canvas-telemetry { position: absolute; bottom: calc(8px + var(--safe-bottom)); right: 16px; z-index: 15; display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 10.5px; color: var(--canvas-muted); opacity: 0; pointer-events: none; transition: opacity var(--dur-med) ease; }
 .canvas-pane:hover .canvas-telemetry { opacity: 0.72; }
+/* Encoding label: clickable (picks UTF-8 / ANSI / Windows-1254 / OEM 857 …) */
+.canvas-telemetry:has(.tele-enc), body.compact-ui .canvas-telemetry:has(.tele-enc) { gap: 0; white-space: pre; }
+.canvas-telemetry .tele-enc { pointer-events: auto; cursor: pointer; padding: 1px 5px; margin: -1px -5px; border-radius: 5px; transition: background var(--dur-fast) ease, color var(--dur-fast) ease; }
+.canvas-telemetry .tele-enc:hover { background: var(--accent-soft); color: var(--accent); }
+.context-menu .ctx-title { padding: 4px 10px 3px; font-size: 11px; font-weight: 600; opacity: 0.6; text-transform: none; }
+.context-menu button.ctx-checked { color: var(--accent); font-weight: 600; }
+.context-menu .ctx-check-gap { display: inline-block; width: 1.05em; }
 
 /* Frosted Context Menu (Concentric: outer 12px, padding 5px -> inner 7px) */
 .context-menu {

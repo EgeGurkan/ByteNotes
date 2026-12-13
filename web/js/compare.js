@@ -774,6 +774,8 @@
       }
     }
 
+    if (callbacks && callbacks.onRendered) callbacks.onRendered(container);
+
     // Keep the sidebar's unsaved (●) marker in sync with the draft state
     const dirtyKey = unsaved.join(',');
     if (rt.lastDirtyKey !== undefined && rt.lastDirtyKey !== dirtyKey && callbacks && callbacks.onTitleChanged) callbacks.onTitleChanged();

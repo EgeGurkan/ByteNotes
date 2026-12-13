@@ -432,26 +432,63 @@ public sealed class MainForm : Form
         return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);                      // UTF-8 (bat/cmd/txt/json/xml/md)
     }
 
-    private static async Task WriteTurkishSafeFileAsync(string filePath, string content)
+    private static async Task WriteTurkishSafeFileAsync(string filePath, string content, string? encodingName = null)
     {
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
         var normalized = (ext is ".reg" or ".bat" or ".cmd")
             ? content.Replace("\r\n", "\n").Replace("\n", "\r\n")
             : content;
-        await File.WriteAllTextAsync(filePath, normalized, GetTurkishSafeWriteEncoding(filePath));
+        // A code page picked on the note's format label (ANSI / Windows-1254 / OEM 857 / ISO 8859-x) wins over the default
+        await File.WriteAllTextAsync(filePath, normalized, EncodingFromName(encodingName) ?? GetTurkishSafeWriteEncoding(filePath));
     }
 
-    private static string ReadTextSmartSync(string filePath)
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern int GetACP();
+    private static readonly bool _codePagesReady = RegisterCodePages();
+    private static bool RegisterCodePages()
     {
-        using var reader = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return reader.ReadToEnd();
+        try { Encoding.RegisterProvider(CodePagesEncodingProvider.Instance); } catch { }
+        return true;
     }
 
-    private static async Task<string> ReadTextSmartAsync(string filePath)
+    // Note encodings (web side keys) -> .NET encodings; null = UTF-8 (default rules)
+    private static Encoding? EncodingFromName(string? name)
     {
-        using var reader = new StreamReader(filePath, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        return await reader.ReadToEndAsync();
+        _ = _codePagesReady;
+        try
+        {
+            switch ((name ?? "").Trim().ToLowerInvariant())
+            {
+                case "ansi": { int acp = 1254; try { acp = GetACP(); } catch { } if (acp == 65001) acp = 1254; return Encoding.GetEncoding(acp); }
+                case "windows-1254": return Encoding.GetEncoding(1254);
+                case "oem857": return Encoding.GetEncoding(857);
+                case "iso-8859-9": return Encoding.GetEncoding(28599);
+                case "iso-8859-3": return Encoding.GetEncoding(28593);
+                default: return null;
+            }
+        }
+        catch { return null; }
     }
+
+    // Decodes a text file: the note's chosen code page when given, else BOM / strict UTF-8, else the system ANSI page
+    private static (string Text, string Enc) DecodeTextSmart(byte[] b, string? hint)
+    {
+        var forced = EncodingFromName(hint);
+        if (forced != null) return (forced.GetString(b), (hint ?? "").Trim().ToLowerInvariant());
+        if (b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) return (Encoding.UTF8.GetString(b, 3, b.Length - 3), "utf-8");
+        if (b.Length >= 2 && b[0] == 0xFF && b[1] == 0xFE) return (Encoding.Unicode.GetString(b, 2, b.Length - 2), "utf-8");
+        if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) return (Encoding.BigEndianUnicode.GetString(b, 2, b.Length - 2), "utf-8");
+        try { return (new UTF8Encoding(false, true).GetString(b), "utf-8"); }
+        catch (DecoderFallbackException)
+        {
+            var ansi = EncodingFromName("ansi");
+            return ansi != null ? (ansi.GetString(b), "ansi") : (Encoding.UTF8.GetString(b), "utf-8");
+        }
+    }
+
+    private static string ReadTextSmartSync(string filePath) => DecodeTextSmart(File.ReadAllBytes(filePath), null).Text;
+
+    private static async Task<string> ReadTextSmartAsync(string filePath) => DecodeTextSmart(await File.ReadAllBytesAsync(filePath), null).Text;
 
     private static bool IsBinaryOfficeExt(string path)
     {
@@ -486,8 +523,8 @@ public sealed class MainForm : Form
                 DispatchToWeb("unsupportedDrop", new { name = Path.GetFileName(full) });
                 return;
             }
-            var content = ReadTextSmartSync(full);
-            DispatchToWeb("openLocalFile", new { path = full, content, isBinary = false, archiveKey });
+            var dec = DecodeTextSmart(File.ReadAllBytes(full), null);
+            DispatchToWeb("openLocalFile", new { path = full, content = dec.Text, encoding = dec.Enc, isBinary = false, archiveKey });
         }
         catch { }
     }
@@ -1229,7 +1266,9 @@ public sealed class MainForm : Form
                         }
                         else
                         {
-                            SendBridgeReply(id, true, new { exists = true, content = await ReadTextSmartAsync(fp), isBinary = false });
+                            var hint = payload.TryGetProperty("encoding", out var he) && he.ValueKind == JsonValueKind.String ? he.GetString() : null;
+                            var dec = DecodeTextSmart(await File.ReadAllBytesAsync(fp), hint);
+                            SendBridgeReply(id, true, new { exists = true, content = dec.Text, encoding = dec.Enc, isBinary = false });
                         }
                     }
                     else
@@ -1241,7 +1280,8 @@ public sealed class MainForm : Form
                     var fp = payload.GetProperty("path").GetString() ?? "";
                     var content = payload.GetProperty("content").GetString() ?? "";
                     if (string.IsNullOrWhiteSpace(fp)) { SendBridgeReply(id, false, null, "Invalid path."); break; }
-                    await WriteTurkishSafeFileAsync(fp, content);
+                    var encName = payload.TryGetProperty("encoding", out var ep) && ep.ValueKind == JsonValueKind.String ? ep.GetString() : null;
+                    await WriteTurkishSafeFileAsync(fp, content, encName);
                     SendBridgeReply(id, true, new { saved = true });
                     break;
                 }
@@ -1379,7 +1419,8 @@ public sealed class MainForm : Form
                     using var sfd = new SaveFileDialog { FileName = filename, Filter = "All Files (*.*)|*.*" };
                     if (sfd.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(sfd.FileName))
                     {
-                        await WriteTurkishSafeFileAsync(sfd.FileName, content);
+                        var sfdEnc = payload.TryGetProperty("encoding", out var se) && se.ValueKind == JsonValueKind.String ? se.GetString() : null;
+                        await WriteTurkishSafeFileAsync(sfd.FileName, content, sfdEnc);
                         SendBridgeReply(id, true, new { saved = true, path = sfd.FileName });
                     }
                     else SendBridgeReply(id, true, new { saved = false });
@@ -1727,7 +1768,9 @@ public sealed class MainForm : Form
                     // Last 10 earlier versions of the note (title, text, table, formatting), newest first
                     ["versions_json"] = n["versions"] is JsonArray versionsArr && versionsArr.Count > 0 ? versionsArr.ToJsonString() : "",
                     // "delete" / "edit" / "delete,edit": note protected against deletion and/or editing
-                    ["protect"] = string.Join(",", new[] { BoolVal("protectDelete") ? "delete" : "", BoolVal("protectEdit") ? "edit" : "" }.Where(s => s.Length > 0))
+                    ["protect"] = string.Join(",", new[] { BoolVal("protectDelete") ? "delete" : "", BoolVal("protectEdit") ? "edit" : "" }.Where(s => s.Length > 0)),
+                    // Code page picked on the format label (empty = UTF-8)
+                    ["encoding"] = Str("encoding") == "utf-8" ? "" : Str("encoding")
                 });
             }
         }
@@ -1870,6 +1913,7 @@ public sealed class MainForm : Form
                     ["protectDelete"] = G("protect").Contains("delete"),
                     ["protectEdit"] = G("protect").Contains("edit")
                 };
+                if (!string.IsNullOrEmpty(G("encoding"))) noteObj["encoding"] = G("encoding");
                 try { var vj = G("versions_json"); if (!string.IsNullOrWhiteSpace(vj) && JsonNode.Parse(vj) is JsonArray versionsNode) noteObj["versions"] = versionsNode; } catch { }
                 try { var sj = G("share_json"); if (!string.IsNullOrWhiteSpace(sj) && JsonNode.Parse(sj) is JsonObject shareNode) noteObj["share"] = shareNode; } catch { }
                 notesArr.Add(noteObj);

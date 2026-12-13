@@ -310,7 +310,7 @@
   function registerDefaultEditor(extensions) { return isDesktop ? invokeDesktop('registerDefaultEditor', { extensions }) : Promise.resolve({ ok: false }); }
   function unregisterDefaultEditor(extensions) { return isDesktop ? invokeDesktop('unregisterDefaultEditor', { extensions }) : Promise.resolve({ ok: false }); }
   function openDefaultAppsSettings() { return isDesktop ? invokeDesktop('openDefaultAppsSettings', {}) : Promise.resolve({ ok: false }); }
-  function fileExistsAndRead(path) { return isDesktop ? invokeDesktop('fileExistsAndRead', { path }) : Promise.resolve({ exists: false }); }
+  function fileExistsAndRead(path, encoding) { return isDesktop ? invokeDesktop('fileExistsAndRead', { path, encoding: encoding || noteEncodingForPath(path) }) : Promise.resolve({ exists: false }); }
   function decodeImageToPng(base64, ext) {
     if (!base64) return Promise.resolve({ ok: false });
     if (isDesktop) return invokeDesktop('decodeImageToPng', { base64: String(base64), ext: String(ext || '') }).catch(() => ({ ok: false }));
@@ -322,14 +322,24 @@
     }
     return Promise.resolve({ ok: false });
   }
-  function saveLocalFile(path, content) { return isDesktop ? invokeDesktop('saveLocalFile', { path, content }) : Promise.resolve({ ok: false }); }
+  // The note opened from this file picked a code page on its format label (UTF-8 = default, not sent)
+  function noteEncodingForPath(path) {
+    try {
+      const p = String(path || '').toLowerCase();
+      const st = global.BN_STORAGE && global.BN_STORAGE.getState ? global.BN_STORAGE.getState() : null;
+      const n = st && (st.notes || []).find((x) => !x.deleted && x.localFilePath && x.localFilePath.toLowerCase() === p);
+      const enc = n && n.encoding ? String(n.encoding) : '';
+      return enc && enc !== 'utf-8' ? enc : undefined;
+    } catch (_) { return undefined; }
+  }
+  function saveLocalFile(path, content, encoding) { return isDesktop ? invokeDesktop('saveLocalFile', { path, content, encoding: encoding || noteEncodingForPath(path) }) : Promise.resolve({ ok: false }); }
   // Desktop: the note of an opened file is saved / closed / deleted -> an archiver (7-Zip …) waiting on it may update the archive
   function localFileDone(path) { return isDesktop ? invokeDesktop('localFileDone', { path }) : Promise.resolve({ ok: false }); }
   function saveLocalFileBase64(path, base64) { return isDesktop ? invokeDesktop('saveLocalFileBase64', { path, base64 }) : Promise.resolve({ ok: false }); }
   function runLocalScript(path, mode) { return isDesktop ? invokeDesktop('runLocalScript', { path, mode }) : Promise.resolve({ ok: false }); }
   // Note command lines: kind = cmd | bat | ps1 | run; opens a terminal (or Win+R style start) on the desktop app
   function runCommand(kind, command) { return isDesktop ? invokeDesktop('runCommand', { kind, command }) : Promise.resolve({ ok: false, unsupported: true }); }
-  function saveFileDialog(filename, content) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content }) : Promise.resolve({ saved: false }); }
+  function saveFileDialog(filename, content, encoding) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content, encoding }) : Promise.resolve({ saved: false }); }
   function saveFileDialogBase64(filename, base64) { return isDesktop ? invokeDesktop('saveFileDialogBase64', { filename, base64 }) : Promise.resolve({ saved: false }); }
   function openExternalUrl(url) { return isDesktop ? invokeDesktop('openExternalUrl', { url }) : Promise.resolve({ ok: false }); }
   function prepareEmailSend(opts) { return isDesktop ? invokeDesktop('prepareEmailSend', opts || {}) : Promise.resolve({ ok: false }); }
