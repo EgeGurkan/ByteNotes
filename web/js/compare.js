@@ -139,16 +139,35 @@
     return rows;
   }
 
-  // Character-bigram (Dice) similarity of two lines, 0..1
+  // Similarity of two lines, 0..1: shared words (letter/digit runs) weighted by their length.
+  // Markup / punctuation does not count, so <Feature name="A">true</Feature> and
+  // <Feature name="B">false</Feature> are different lines, while enabled="yes">Battle.net vs
+  // enabled="no">Battle.net (one value changed) are the same line edited.
   function lineSimilarity(a, b, opts) {
     const x = normLine(a, opts).trim(), y = normLine(b, opts).trim();
     if (x === y) return 1;
-    if (x.length < 2 || y.length < 2) return 0;
-    const grams = new Map();
-    for (let i = 0; i < x.length - 1; i++) { const g = x.substr(i, 2); grams.set(g, (grams.get(g) || 0) + 1); }
-    let hit = 0;
-    for (let i = 0; i < y.length - 1; i++) { const g = y.substr(i, 2); const c = grams.get(g); if (c) { hit++; grams.set(g, c - 1); } }
-    return (2 * hit) / (x.length - 1 + y.length - 1);
+    const words = (s) => s.match(/[\p{L}\p{N}_]+/gu) || [];
+    const wa = words(x), wb = words(y);
+    const len = (arr) => arr.reduce((s, w) => s + w.length, 0);
+    const ta = len(wa), tb = len(wb);
+    if (!ta || !tb) return 0;
+    const pool = new Map();
+    wa.forEach((w) => pool.set(w, (pool.get(w) || 0) + 1));
+    let common = 0;
+    wb.forEach((w) => { const c = pool.get(w); if (c) { common += w.length; pool.set(w, c - 1); } });
+    let score = (2 * common) / (ta + tb);
+    // One- or two-word lines (e.g. a typo fix "elma" -> "elmas"): letter pairs decide
+    if (wa.length <= 2 && wb.length <= 2) {
+      const p = wa.join(' '), q = wb.join(' ');
+      if (p.length >= 2 && q.length >= 2) {
+        const grams = new Map();
+        for (let i = 0; i < p.length - 1; i++) { const g = p.substr(i, 2); grams.set(g, (grams.get(g) || 0) + 1); }
+        let hit = 0;
+        for (let i = 0; i < q.length - 1; i++) { const g = q.substr(i, 2); const c = grams.get(g); if (c) { hit++; grams.set(g, c - 1); } }
+        score = Math.max(score, (2 * hit) / (p.length - 1 + q.length - 1));
+      }
+    }
+    return score;
   }
 
   // Order-keeping alignment of removed vs added lines: pairs lines that are similar enough (max total
@@ -191,15 +210,8 @@
     }
     while (i < n) out.push(rems[i++]);
     while (j < m) out.push(adds[j++]);
-    // A lone removed line right before a lone added line (nothing similar anywhere): still show them side by side
-    const merged = [];
-    for (let q = 0; q < out.length; q++) {
-      const a = out[q], b = out[q + 1];
-      if (a.type === 'rem' && b && b.type === 'add' && (q === 0 || out[q - 1].type !== 'rem') && (q + 2 >= out.length || out[q + 2].type !== 'add')) {
-        merged.push(mod(a, b)); q++;
-      } else merged.push(a);
-    }
-    return merged;
+    // Lines that are not similar stay apart: removed one with a placeholder on the right, added one with a placeholder on the left
+    return out;
   }
 
   // ------------------------------------------------------------------------
