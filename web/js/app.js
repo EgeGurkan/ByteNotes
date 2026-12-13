@@ -256,6 +256,8 @@
 
     if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
     if (isPureWebMode) consumeJoinHash(!state.onboarded);
+    // built-in "Sign in with Google" (only the client ID; known before the user reaches the sign-in screen)
+    try { global.BN_GOOGLE_SYNC.loadBuiltinClientId().catch(() => {}); } catch (_) {}
     if (!state.onboarded) openOnboardingModal('choose');
     global.BN_BRIDGE.notifyWebReady();
     if (global.BN_WIDGETS) {
@@ -8546,16 +8548,23 @@
       return;
     }
     if (step === 'google_sync') {
-      const hintText = isPureWebMode ? t('obGoogleHintWeb') : t('obGoogleHintNative');
+      const obBi = global.BN_GOOGLE_SYNC.getBuiltinClientId ? global.BN_GOOGLE_SYNC.getBuiltinClientId() : '';
+      const hintText = obBi ? t('googleBuiltinDesc') : (isPureWebMode ? t('obGoogleHintWeb') : t('obGoogleHintNative'));
       const liveUri = getLiveRedirectUri();
       const webOrigin = (isPureWebMode && window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '';
-      host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><div><h2 class="modal-title">${t('obGoogleConnect')}</h2><p class="modal-subtitle">${hintText}</p></div></div><div class="modal-body"><div class="setting-card"><div class="setting-row" style="margin-bottom:6px;"><label class="setting-label" style="margin:0;">${t('obGoogleClientId')}</label><button type="button" class="bn-btn sm" id="btnObImportOAuthJson">${t('oauthImportJsonBtn')}</button><input id="obOAuthJsonFileInput" type="file" accept=".json,application/json" style="display:none;" /></div><input id="obGoogleClientIdInput" class="bn-input mono" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" value="${global.BN_SEARCH.escapeHtml(state.google.clientId || '')}" placeholder="xxxx.apps.googleusercontent.com" />${isPureWebMode ? '' : `<label class="setting-label" style="margin-top:6px;">${t('obGoogleClientSecret')}</label><input id="obGoogleSecretInput" class="bn-input mono" type="password" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" value="${global.BN_SEARCH.escapeHtml(state.google.clientSecret || '')}" placeholder="GOCSPX-..." />`}${webOrigin ? `<div class="setting-desc" style="margin-top:6px;">Origin: <code>${global.BN_SEARCH.escapeHtml(webOrigin)}</code></div>` : ''}<div class="setting-desc" style="margin-top:4px;">Redirect URI: <code>${global.BN_SEARCH.escapeHtml(liveUri)}</code></div><label class="setting-label" style="margin-top:6px;">${t('obAccessToken')}</label><input id="obGoogleTokenInput" class="bn-input mono" type="password" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="ya29...." /><div id="obGoogleErr" class="setting-desc" style="color:var(--danger);"></div></div></div><div class="modal-footer"><button type="button" class="bn-btn" id="obBackBtn">${t('obBack')}</button><button type="button" class="bn-btn" id="obSkipSyncBtn">${t('obSkip')}</button><button type="button" class="bn-btn primary" id="obConnectSyncBtn">${t('obContinueSync')}</button></div></div>`;
+      host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><div><h2 class="modal-title">${t('obGoogleConnect')}</h2><p class="modal-subtitle">${hintText}</p></div></div><div class="modal-body">${obBi ? `<div class="setting-card"><button type="button" class="bn-btn primary" id="obGoogleBuiltinBtn" style="width:100%;">${t('googleBuiltinBtn')}</button></div><details${state.google.clientId && state.google.clientId !== obBi ? ' open' : ''}><summary class="setting-desc" style="cursor:pointer;margin:8px 0;">${t('googleCustomClient')}</summary>` : ''}<div class="setting-card"><div class="setting-row" style="margin-bottom:6px;"><label class="setting-label" style="margin:0;">${t('obGoogleClientId')}</label><button type="button" class="bn-btn sm" id="btnObImportOAuthJson">${t('oauthImportJsonBtn')}</button><input id="obOAuthJsonFileInput" type="file" accept=".json,application/json" style="display:none;" /></div><input id="obGoogleClientIdInput" class="bn-input mono" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" value="${global.BN_SEARCH.escapeHtml(state.google.clientId && state.google.clientId !== obBi ? state.google.clientId : '')}" placeholder="xxxx.apps.googleusercontent.com" />${isPureWebMode ? '' : `<label class="setting-label" style="margin-top:6px;">${t('obGoogleClientSecret')}</label><input id="obGoogleSecretInput" class="bn-input mono" type="password" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" value="${global.BN_SEARCH.escapeHtml(state.google.clientSecret || '')}" placeholder="GOCSPX-..." />`}${webOrigin ? `<div class="setting-desc" style="margin-top:6px;">Origin: <code>${global.BN_SEARCH.escapeHtml(webOrigin)}</code></div>` : ''}<div class="setting-desc" style="margin-top:4px;">Redirect URI: <code>${global.BN_SEARCH.escapeHtml(liveUri)}</code></div><label class="setting-label" style="margin-top:6px;">${t('obAccessToken')}</label><input id="obGoogleTokenInput" class="bn-input mono" type="password" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="ya29...." /><div id="obGoogleErr" class="setting-desc" style="color:var(--danger);"></div></div>${obBi ? '</details>' : ''}</div><div class="modal-footer"><button type="button" class="bn-btn" id="obBackBtn">${t('obBack')}</button><button type="button" class="bn-btn" id="obSkipSyncBtn">${t('obSkip')}</button><button type="button" class="bn-btn primary" id="obConnectSyncBtn">${t('obContinueSync')}</button></div></div>`;
       $('btnObImportOAuthJson').addEventListener('click', () => { $('obOAuthJsonFileInput').value = ''; $('obOAuthJsonFileInput').click(); });
       $('obOAuthJsonFileInput').addEventListener('change', (e) => {
         const f = e.target.files && e.target.files[0];
         if (f) importOAuthJsonFile(f, { clientIdInputId: 'obGoogleClientIdInput', secretInputId: 'obGoogleSecretInput', errElId: 'obGoogleErr' });
       });
       $('obBackBtn').addEventListener('click', () => openOnboardingModal('choose'));
+      if ($('obGoogleBuiltinBtn')) $('obGoogleBuiltinBtn').addEventListener('click', async () => {
+        try {
+          await global.BN_GOOGLE_SYNC.signInBuiltin();
+          bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; state.onboarded = true; global.BN_STORAGE.persist(true); closeModal('onboardingModal'); restartPeriodicSync(); runFullSync(true);
+        } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); }
+      });
       $('obSkipSyncBtn').addEventListener('click', () => { state.mode = 'local'; state.onboarded = true; global.BN_STORAGE.persist(true); updateSyncStatusUI(); closeModal('onboardingModal'); });
       $('obConnectSyncBtn').addEventListener('click', async () => {
         $('obGoogleErr').textContent = '';
@@ -8959,6 +8968,7 @@
     const liveUri = getLiveRedirectUri();
     const webOrigin = (isPureWebMode && window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '';
     const g = state.google;
+    const bi = global.BN_GOOGLE_SYNC.getBuiltinClientId ? global.BN_GOOGLE_SYNC.getBuiltinClientId() : '';
     const displayName = g.name || lp.name || 'Google Account';
     const initials = displayName.slice(0, 2).toUpperCase();
     const safePicture = (typeof g.picture === 'string' && g.picture.startsWith('https://')) ? g.picture : '';
@@ -8976,13 +8986,15 @@
           </div>
         </div>`
       : `<div style="display:flex;flex-direction:column;gap:8px;">
+          ${bi ? `<div class="setting-row" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;"><button type="button" class="bn-btn primary" id="btnGoogleBuiltin">${t('googleBuiltinBtn')}</button></div><div class="setting-desc">${t('googleBuiltinDesc')}</div><details class="bn-adv-client"${g.clientId && g.clientId !== bi ? ' open' : ''}><summary class="setting-desc" style="cursor:pointer;">${t('googleCustomClient')}</summary><div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">` : ''}
           <div class="setting-desc">${isPureWebMode ? t('obGoogleHintWeb') : t('obGoogleHintNative')}</div>
-          <input id="syncClientIdInput" class="bn-input mono" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="${t('obGoogleClientId')}" value="${global.BN_SEARCH.escapeHtml(g.clientId || '')}" />
+          <input id="syncClientIdInput" class="bn-input mono" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="${t('obGoogleClientId')}" value="${global.BN_SEARCH.escapeHtml(g.clientId && g.clientId !== bi ? g.clientId : '')}" />
           ${isPureWebMode ? '' : `<input id="syncClientSecretInput" class="bn-input mono" type="password" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="${t('obGoogleClientSecret')}" value="${global.BN_SEARCH.escapeHtml(g.clientSecret || '')}" />`}
           <div class="setting-row" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;"><button type="button" class="bn-btn sm" id="btnSyncImportOAuthJson">${t('oauthImportJsonBtn')}</button><input id="syncOAuthJsonFileInput" type="file" accept=".json,application/json" style="display:none;" /><button type="button" class="bn-btn primary sm" id="btnGoogleSignIn">${t('accountGoogleCta')}</button></div>
           <div id="syncOAuthWarn" class="setting-desc" style="color:var(--danger);"></div>
           ${webOrigin ? `<div><div class="setting-desc" style="margin-bottom:4px;">${t('accountOriginLabel')}</div><div class="uri-copy-row"><input id="liveOriginUriInput" class="bn-input mono" readonly value="${global.BN_SEARCH.escapeHtml(webOrigin)}" /><button type="button" class="bn-btn sm" id="btnCopyOriginUri">${t('accountCopyUri')}</button></div></div>` : ''}
           <div><div class="setting-desc" style="margin-bottom:4px;">${t('accountRedirectLabel')}</div><div class="uri-copy-row"><input id="liveRedirectUriInput" class="bn-input mono" readonly value="${global.BN_SEARCH.escapeHtml(liveUri)}" /><button type="button" class="bn-btn sm" id="btnCopyRedirectUri">${t('accountCopyUri')}</button></div></div>
+          ${bi ? '</div></details>' : ''}
         </div>`;
 
     body.innerHTML = `<div class="setting-card">
@@ -9015,6 +9027,7 @@
       if (f) importOAuthJsonFile(f, { clientIdInputId: 'syncClientIdInput', secretInputId: 'syncClientSecretInput', errElId: 'syncOAuthWarn' });
     });
     if ($('btnGoogleSignIn')) $('btnGoogleSignIn').addEventListener('click', async () => { try { const secEl = $('syncClientSecretInput'); await global.BN_GOOGLE_SYNC.signIn($('syncClientIdInput').value, '', secEl ? secEl.value : ''); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { if ($('syncOAuthWarn')) { $('syncOAuthWarn').style.color = 'var(--danger)'; $('syncOAuthWarn').textContent = err.message || String(err); } showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
+    if ($('btnGoogleBuiltin')) $('btnGoogleBuiltin').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signInBuiltin(); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
     if ($('btnGoogleSwitch')) $('btnGoogleSwitch').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signIn(g.clientId, '', g.clientSecret, 'select_account consent'); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
     if ($('btnGoogleSignOut')) $('btnGoogleSignOut').addEventListener('click', () => { global.BN_GOOGLE_SYNC.signOut(); updateSyncStatusUI(); renderSettingsSync(body); });
     if ($('btnCopyOriginUri')) $('btnCopyOriginUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(webOrigin); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });

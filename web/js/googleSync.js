@@ -477,6 +477,45 @@
     return { clientId, clientSecret, clientType };
   }
 
+  // ---- Built-in Google sign-in ("Sign in with Google", no Client ID / Secret to type)
+  // Web: the Pages deploy puts the web Client ID in place of the marker below (scripts/inject_web_client.py).
+  // Desktop / Android: the release build carries it natively (repository secrets); the secret never reaches the page.
+  const BUILTIN_WEB_CLIENT_ID = '%%BN_GOOGLE_WEB_CLIENT_ID%%';
+  const CLIENT_ID_RE = /^[a-z0-9][a-z0-9._-]*\.apps\.googleusercontent\.com$/;
+  let builtinClientId = null;
+  async function loadBuiltinClientId() {
+    if (builtinClientId !== null) return builtinClientId;
+    let id = '';
+    const B = global.BN_BRIDGE;
+    if (B && (B.isDesktop || B.isAndroid)) id = typeof B.getBuiltinGoogleClientId === 'function' ? await B.getBuiltinGoogleClientId() : '';
+    else id = BUILTIN_WEB_CLIENT_ID;
+    id = String(id || '').trim().toLowerCase();
+    builtinClientId = CLIENT_ID_RE.test(id) ? id : '';
+    return builtinClientId;
+  }
+  function getBuiltinClientId() { return builtinClientId || ''; }
+  function usesBuiltinClient() {
+    const st = global.BN_STORAGE.getState();
+    return !!builtinClientId && !!st.google && st.google.clientId === builtinClientId;
+  }
+  // Same Google account -> same Drive folder, notes, settings and shared notes as before
+  // (as long as the built-in client belongs to the same Google Cloud project as the one used so far).
+  async function signInBuiltin(promptMode) {
+    const id = await loadBuiltinClientId();
+    if (!id) throw new Error(trMsg('googleBuiltinMissing', 'This build has no built-in Google sign-in. Enter your own Client ID below.'));
+    // (an old client's saved renewal stays until this sign-in succeeds; the native side then replaces it)
+    const st = global.BN_STORAGE.getState();
+    const prev = { id: st.google.clientId || '', secret: st.google.clientSecret || '' };
+    try {
+      return await signIn(id, '', '', promptMode || 'select_account consent');
+    } catch (err) {
+      // cancelled / failed: keep the Client ID / Secret the user had typed before
+      st.google.clientId = prev.id; st.google.clientSecret = prev.secret;
+      global.BN_STORAGE.persist(true);
+      throw err;
+    }
+  }
+
   // Base sign-in is drive.file only; the Sheets scope is added only after the user shares or joins a co-edited note.
   function activeScopes() {
     const st = global.BN_STORAGE.getState();
@@ -1942,5 +1981,5 @@
     global.BN_STORAGE.persist(true);
     return { updated, errors, needsScope };
   }
-  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, ensureCustomizationFolder, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, markLocalDirty, hasLocalDirty: () => hasLocalUnsyncedChanges, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
+  global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, ensureCustomizationFolder, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, loadBuiltinClientId, getBuiltinClientId, usesBuiltinClient, signInBuiltin, markLocalDirty, hasLocalDirty: () => hasLocalUnsyncedChanges, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

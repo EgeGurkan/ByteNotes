@@ -39,6 +39,12 @@ jobs:
           # Privacy policy and terms (linked from the Google OAuth consent screen)
           cp site/privacy.html site/terms.html site/legal.css _site/
 
+      # Built-in web "Sign in with Google" (Web application client ID from a repository secret; no secret on the web)
+      - name: Add built-in web Google sign-in
+        env:
+          BN_GOOGLE_WEB_CLIENT_ID: ${{ secrets.BN_GOOGLE_WEB_CLIENT_ID }}
+        run: python3 scripts/inject_web_client.py _site/index.html
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

@@ -160,7 +160,7 @@ public class BackgroundSyncJobService extends JobService {
         String refreshToken = oauthSp.getString("refreshToken", "").trim();
         String clientId = oauthSp.getString("refreshClientId", "").trim();
         if (clientId.isEmpty()) clientId = oauthSp.getString("clientId", "").trim();
-        String clientSecret = oauthSp.getString("clientSecret", "").trim();
+        String clientSecret = BuiltinGoogle.secretFor(clientId, oauthSp.getString("clientSecret", "").trim());
         if (refreshToken.isEmpty() || clientId.isEmpty()) return false;
 
         if (cancelled) return true;

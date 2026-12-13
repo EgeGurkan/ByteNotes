@@ -659,8 +659,39 @@ public sealed class MainForm : Form
         _allowVisible = true;
         Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        ForceForeground(Handle);
         Activate();
         BringToFront();
+    }
+
+    // Windows refuses SetForegroundWindow to a process that is not in front (the window only flashes in the
+    // taskbar): e.g. a note opened from Explorer reaches this instance through the pipe. The forwarding instance
+    // grants the right (AllowSetForegroundWindow); as a fallback join the input of the window in front.
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+
+    private static void ForceForeground(IntPtr h)
+    {
+        try
+        {
+            if (h == IntPtr.Zero) return;
+            if (IsIconic(h)) ShowWindow(h, 9 /* SW_RESTORE */);
+            if (GetForegroundWindow() == h) return;
+            if (SetForegroundWindow(h) && GetForegroundWindow() == h) return;
+            var fg = GetForegroundWindow();
+            uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out _);
+            uint me = GetCurrentThreadId();
+            bool attached = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+            try { BringWindowToTop(h); SetForegroundWindow(h); }
+            finally { if (attached) AttachThreadInput(me, fgThread, false); }
+        }
+        catch { }
     }
 
     private void CancelPendingExit()
@@ -1593,6 +1624,7 @@ public sealed class MainForm : Form
                     var clientId = payload.GetProperty("clientId").GetString() ?? "";
                     var scopes = payload.GetProperty("scopes").GetString() ?? "";
                     var clientSecret = payload.TryGetProperty("clientSecret", out var cs) ? cs.GetString() ?? "" : "";
+                    clientSecret = BuiltinGoogle.SecretFor(clientId, clientSecret);
                     var tokenData = await RunLoopbackGoogleOAuthPkceAsync(clientId, scopes, clientSecret);
                     SendBridgeReply(id, true, tokenData);
                     break;
@@ -1601,8 +1633,15 @@ public sealed class MainForm : Form
                 {
                     var clientId = payload.TryGetProperty("clientId", out var rci) ? rci.GetString() ?? "" : "";
                     var clientSecret = payload.TryGetProperty("clientSecret", out var rcs) ? rcs.GetString() ?? "" : "";
+                    clientSecret = BuiltinGoogle.SecretFor(clientId, clientSecret);
                     var refreshed = await RefreshGoogleAccessTokenAsync(clientId, clientSecret);
                     SendBridgeReply(id, true, refreshed);
+                    break;
+                }
+                case "getBuiltinGoogle":
+                {
+                    // only the client ID (public anyway); the secret stays in this process
+                    SendBridgeReply(id, true, new { clientId = BuiltinGoogle.ClientId });
                     break;
                 }
                 case "decodeImageToPng":

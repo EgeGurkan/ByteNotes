@@ -572,6 +572,16 @@
     return { status: resp.status, ok: resp.ok, body: await resp.text() };
   }
 
+  // Built-in Google sign-in: the app build may carry a Google Client ID (from the repository secrets, never the source).
+  // Only the ID comes to the page; the native side fills in the secret itself.
+  async function getBuiltinGoogleClientId() {
+    try {
+      if (isDesktop) { const r = await invokeDesktop('getBuiltinGoogle', {}); return (r && r.clientId) || ''; }
+      if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.getBuiltinGoogleClientId === 'function') return String(global.ByteNotesAndroid.getBuiltinGoogleClientId() || '');
+    } catch (_) {}
+    return '';
+  }
+
   async function startGoogleOAuthDesktop(clientId, scopes, clientSecret) {
     if (!isDesktop) throw new Error('Desktop OAuth requires Windows Desktop app.');
     return invokeDesktop('startGoogleOAuth', { clientId, scopes, clientSecret: clientSecret || '' });
@@ -672,7 +682,7 @@
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch,
-    startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh
+    startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh, getBuiltinGoogleClientId
   };
 })(window);
 

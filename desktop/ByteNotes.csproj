@@ -28,6 +28,12 @@
     <AssemblyTitle>Byte Notes</AssemblyTitle>
   </PropertyGroup>
 
+  <!-- Built-in Google sign-in: only the release workflow sets these (from repository secrets); never in the source -->
+  <ItemGroup Condition="'$(BN_GOOGLE_CLIENT_ID)' != ''">
+    <AssemblyMetadata Include="BnGoogleClientId" Value="$(BN_GOOGLE_CLIENT_ID)" />
+    <AssemblyMetadata Include="BnGoogleClientKey" Value="$(BN_GOOGLE_CLIENT_KEY)" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>

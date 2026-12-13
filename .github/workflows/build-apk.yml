@@ -64,8 +64,18 @@ jobs:
           fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
 
+      # Built-in "Sign in with Google": the client comes only from repository secrets, goes into the APK at build
+      # time and is never written to the repository (index.html above is already committed without it)
+      - name: Prepare built-in Google sign-in
+        env:
+          BN_GOOGLE_CLIENT_SECRET: ${{ secrets.BN_GOOGLE_CLIENT_SECRET }}
+        run: |
+          K=$(python3 scripts/oauth_key.py)
+          if [ -n "$K" ]; then echo "::add-mask::$K"; echo "BN_GOOGLE_CLIENT_KEY=$K" >> "$GITHUB_ENV"; fi
+
       - name: Build Release APK
         env:
+          BN_GOOGLE_CLIENT_ID: ${{ secrets.BN_GOOGLE_CLIENT_ID }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -107,7 +117,16 @@ jobs:
           python scripts/bundle_fonts.py
           python scripts/build.py
 
+      - name: Prepare built-in Google sign-in
+        env:
+          BN_GOOGLE_CLIENT_SECRET: ${{ secrets.BN_GOOGLE_CLIENT_SECRET }}
+        run: |
+          $k = python scripts/oauth_key.py
+          if ($k) { Write-Output "::add-mask::$k"; "BN_GOOGLE_CLIENT_KEY=$k" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+
       - name: Publish Standalone x64 EXE (Self-Contained -> ByteNotes-Dotnet.exe)
+        env:
+          BN_GOOGLE_CLIENT_ID: ${{ secrets.BN_GOOGLE_CLIENT_ID }}
         run: |
           dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:DebugSymbols=false -o out_standalone
           New-Item -ItemType Directory -Force -Path release_win | Out-Null
@@ -116,6 +135,8 @@ jobs:
           if ($badDirs.Count -gt 0) { Write-Error "Unexpected satellite culture folders: $($badDirs.Name -join ', ')"; exit 1 }
 
       - name: Publish Framework-Dependent x64 EXE (.NET 10 -> ByteNotes.exe)
+        env:
+          BN_GOOGLE_CLIENT_ID: ${{ secrets.BN_GOOGLE_CLIENT_ID }}
         run: |
           dotnet publish desktop/ByteNotes.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:DebugSymbols=false -o out_dotnet10
           Copy-Item out_dotnet10/ByteNotes.exe release_win/ByteNotes.exe -Force

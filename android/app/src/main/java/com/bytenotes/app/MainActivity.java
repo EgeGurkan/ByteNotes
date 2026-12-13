@@ -683,7 +683,7 @@ public class MainActivity extends AppCompatActivity {
         activeOAuthServer = null;
 
         final String cleanClientId = normalizeOAuthCredential(clientId, true);
-        final String cleanSecret = normalizeOAuthCredential(clientSecret, false);
+        final String cleanSecret = BuiltinGoogle.secretFor(cleanClientId, normalizeOAuthCredential(clientSecret, false));
         if (cleanClientId.startsWith("gocspx-") || cleanSecret.toLowerCase(Locale.ROOT).endsWith(".apps.googleusercontent.com")) {
             dispatchOAuthResult(activeOAuthReqId, false, "", 0, "Client ID and Client Secret appear to be swapped.");
             return;
@@ -842,7 +842,9 @@ public class MainActivity extends AppCompatActivity {
                                     .putString("accessToken", token)
                                     .putLong("tokenExpiry", expMs)
                                     .putString("clientId", cleanClientId);
-                            if (!cleanSecret.isEmpty()) ed.putString("clientSecret", cleanSecret);
+                            // the built-in client's secret is never stored (it is filled in again for every request)
+                            if (BuiltinGoogle.isBuiltin(cleanClientId)) ed.remove("clientSecret");
+                            else if (!cleanSecret.isEmpty()) ed.putString("clientSecret", cleanSecret);
                             // Offline access: keep the refresh token (app-private, never given to the WebView) so the
                             // 1-hour access token is renewed silently instead of the session ending with 401
                             String refresh = tj.optString("refresh_token", "");
@@ -948,6 +950,11 @@ public class MainActivity extends AppCompatActivity {
             pendingWidgetAction = "";
             deliverPendingOAuthResult();
             return a;
+        }
+
+        @JavascriptInterface
+        public String getBuiltinGoogleClientId() {
+            return BuiltinGoogle.clientId();
         }
 
         @JavascriptInterface
@@ -1066,6 +1073,7 @@ public class MainActivity extends AppCompatActivity {
                     if (cid.isEmpty()) cid = normalizeOAuthCredential(!savedClient.isEmpty() ? savedClient : sp.getString("clientId", ""), true);
                     String secret = normalizeOAuthCredential(clientSecret, false);
                     if (secret.isEmpty()) secret = normalizeOAuthCredential(sp.getString("clientSecret", ""), false);
+                    secret = BuiltinGoogle.secretFor(cid, secret);
                     if (refresh.isEmpty() || cid.isEmpty() || (!savedClient.isEmpty() && !savedClient.equals(cid))) {
                         out.put("ok", false);
                         out.put("error", "no_refresh_token");

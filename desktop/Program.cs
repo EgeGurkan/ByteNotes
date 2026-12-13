@@ -202,6 +202,9 @@ internal static class Program
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int dwProcessId);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint serverProcessId);
+
     private static void ForwardArgsToPrimaryInstance(string[] args)
     {
         var files = args.Where(a => !string.Equals(a, PrimaryFlag, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -213,6 +216,15 @@ internal static class Program
             {
                 using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
                 client.Connect(1500);
+                // This process was just started by the user (it may bring a window to the front); hand that
+                // right to the running window, otherwise Windows only flashes its taskbar button
+                try
+                {
+                    if (GetNamedPipeServerProcessId(client.SafePipeHandle.DangerousGetHandle(), out var serverPid) && serverPid != 0)
+                        AllowSetForegroundWindow((int)serverPid);
+                    else AllowSetForegroundWindow(-1 /* ASFW_ANY */);
+                }
+                catch { }
                 using var writer = new StreamWriter(client, Encoding.UTF8);
                 writer.Write(payload);
                 writer.Flush();
