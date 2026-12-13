@@ -820,13 +820,19 @@
     // "pd" / "pe": protected against deletion / editing (right-click menu), only written when on
     // "en": text encoding picked on the format label (ANSI / Windows-1254 / OEM 857); UTF-8 is not written
     const enc = note.encoding && note.encoding !== 'utf-8' ? String(note.encoding) : '';
-    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc) return '';
+    // "lr" / "ln" / "ww": the note's own line style, line numbers, word wrap (missing = follows the general setting)
+    const lr = (note.lineRuleStyle === 'none' || note.lineRuleStyle === 'line' || note.lineRuleStyle === 'dots') ? note.lineRuleStyle : '';
+    const ln = typeof note.showLineNumbers === 'boolean', ww = typeof note.wordWrap === 'boolean';
+    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww) return '';
     const o = { id: note.id || '' };
     if (note.color) o.c = String(note.color);
     if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
     if (note.protectDelete) o.pd = 1;
     if (note.protectEdit) o.pe = 1;
     if (enc) o.en = enc;
+    if (lr) o.lr = lr;
+    if (ln) o.ln = note.showLineNumbers ? 1 : 0;
+    if (ww) o.ww = note.wordWrap ? 1 : 0;
     return JSON.stringify(o);
   }
   function parseMetaCell(raw, id) {
@@ -834,7 +840,10 @@
     try {
       const o = JSON.parse(raw);
       if (o && o.id === id) {
-        const res = { color: typeof o.c === 'string' ? o.c : '', protectDelete: !!o.pd, protectEdit: !!o.pe, encoding: typeof o.en === 'string' ? o.en : '' };
+        const res = { color: typeof o.c === 'string' ? o.c : '', protectDelete: !!o.pd, protectEdit: !!o.pe, encoding: typeof o.en === 'string' ? o.en : '',
+          lineRuleStyle: (o.lr === 'none' || o.lr === 'line' || o.lr === 'dots') ? o.lr : null,
+          showLineNumbers: (o.ln === 0 || o.ln === 1) ? !!o.ln : null,
+          wordWrap: (o.ww === 0 || o.ww === 1) ? !!o.ww : null };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
         return res;
       }
@@ -944,6 +953,7 @@
       color: meta.color,
       protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
       encoding: meta.encoding,
+      lineRuleStyle: meta.lineRuleStyle, showLineNumbers: meta.showLineNumbers, wordWrap: meta.wordWrap,
       order: meta.order, orderAt: meta.orderAt,
       versions: global.BN_STORAGE.cleanVersions ? global.BN_STORAGE.cleanVersions(parseVersionsCell(row[22], row[0] || '')) : [],
       tags: Array.isArray(tags) ? tags : [],
@@ -1039,7 +1049,7 @@
     (remote.values || []).slice(1).forEach((r) => {
       if (r && r[0] && !pendingDeleteSet.has(r[0])) {
         const parsed = deserializeRowToNote(r);
-        if (metaHeader && parsed.color === undefined && !r[21]) { parsed.color = ''; parsed.protectDelete = false; parsed.protectEdit = false; }
+        if (metaHeader && parsed.color === undefined && !r[21]) { parsed.color = ''; parsed.protectDelete = false; parsed.protectEdit = false; parsed.lineRuleStyle = null; parsed.showLineNumbers = null; parsed.wordWrap = null; }
         const existing = remoteMap.get(parsed.id);
         if (!existing) {
           remoteMap.set(parsed.id, parsed);
@@ -1226,6 +1236,7 @@
         if (rNote.protectDelete !== undefined) lNote.protectDelete = !!rNote.protectDelete;
         if (rNote.protectEdit !== undefined) lNote.protectEdit = !!rNote.protectEdit;
         if (rNote.encoding !== undefined) lNote.encoding = rNote.encoding || '';
+        if (rNote.lineRuleStyle !== undefined) { lNote.lineRuleStyle = rNote.lineRuleStyle; lNote.showLineNumbers = rNote.showLineNumbers; lNote.wordWrap = rNote.wordWrap; }
         lNote.tags = rNote.tags;
         if (rNote.groupId) lNote.groupId = rNote.groupId;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
@@ -1689,7 +1700,13 @@
   async function readSharedRow(sheetId) {
     const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}/values/Notes!A1:X`);
     const rows = (res.values || []).slice(1).filter((r) => r && r[0]);
-    return rows.length ? deserializeRowToNote(rows[0]) : null;
+    if (!rows.length) return null;
+    const n = deserializeRowToNote(rows[0]);
+    // the shared row always has the meta_json header: an empty cell means "no color / no own line style"
+    if (n.color === undefined && !rows[0][21] && (res.values[0] || [])[21] === 'meta_json') {
+      n.color = ''; n.protectDelete = false; n.protectEdit = false; n.encoding = ''; n.lineRuleStyle = null; n.showLineNumbers = null; n.wordWrap = null;
+    }
+    return n;
   }
 
   function adoptSharedFields(local, remote) {
@@ -1700,6 +1717,7 @@
     if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
     if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
     if (remote.encoding !== undefined) local.encoding = remote.encoding || '';
+    if (remote.lineRuleStyle !== undefined) { local.lineRuleStyle = remote.lineRuleStyle; local.showLineNumbers = remote.showLineNumbers; local.wordWrap = remote.wordWrap; }
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
     if (remote.customBgSheetKey || !remote.customBgDriveId) {
       // picture kept in the shared sheet (all accounts can read it)
