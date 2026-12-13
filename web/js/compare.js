@@ -1214,6 +1214,12 @@
     if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) {
       return new TextDecoder('utf-16be').decode(u8.subarray(2)).replace(/^\uFEFF/, '');
     }
+    // Not valid UTF-8 (old Turkish ANSI / Windows-1254 file): read with the ANSI page instead of showing \uFFFD marks
+    if (global.BN_ENCODING) {
+      const r = global.BN_ENCODING.decode(u8);
+      decodeFileSmartText.lastEncoding = r.encoding;
+      return r.text.replace(/^\uFEFF/, '');
+    }
     return new TextDecoder('utf-8', { fatal: false }).decode(u8).replace(/^\uFEFF/, '');
   }
 

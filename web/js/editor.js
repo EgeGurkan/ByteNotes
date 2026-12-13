@@ -105,7 +105,7 @@
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   // Text encoding of the open note (file save format); picked on the format label at the bottom right
   let activeEncoding = 'utf-8';
-  const ENCODING_LABELS = { 'utf-8': 'UTF-8', ansi: 'ANSI', 'windows-1254': 'Windows-1254', oem857: 'OEM 857', 'iso-8859-9': 'ISO 8859-9', 'iso-8859-3': 'ISO 8859-3' };
+  const ENCODING_LABELS = { 'utf-8': 'UTF-8', ansi: 'ANSI', 'windows-1254': 'Windows-1254', oem857: 'OEM 857' };
   let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
   let slashInteracting = false, slashTouchX = 0, slashTouchY = 0, slashTouchScrollTop = 0, slashMoved = false, slashInteractTimer = 0;
   let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
@@ -1110,6 +1110,24 @@
 
   function setSearchHighlight(query) { currentQuery = query || ''; activeMatchIdx = 0; renderMirror(); if (currentQuery && matchCount > 0) scrollToActiveMatch(); }
   function jumpMatch(delta) { if (matchCount <= 0) return; activeMatchIdx = (activeMatchIdx + delta + matchCount) % matchCount; renderMirror(); scrollToActiveMatch(); }
+  // Sidebar search arrows: one step inside this note; false at the first/last match (caller moves to the next note)
+  function stepMatch(delta) {
+    if (!currentQuery || matchCount <= 0) return false;
+    const next = activeMatchIdx + delta;
+    if (next < 0 || next >= matchCount) return false;
+    activeMatchIdx = next; renderMirror(); scrollToActiveMatch();
+    if (searchCountEl) searchCountEl.textContent = `${activeMatchIdx + 1}/${matchCount}`;
+    return true;
+  }
+  function setMatchIndex(i) {
+    if (!currentQuery || matchCount <= 0) return;
+    activeMatchIdx = i < 0 ? matchCount - 1 : Math.min(i, matchCount - 1);
+    renderMirror(); scrollToActiveMatch();
+    if (searchCountEl) searchCountEl.textContent = `${activeMatchIdx + 1}/${matchCount}`;
+  }
+  function getMatchInfo() { return { idx: activeMatchIdx, count: currentQuery ? matchCount : 0 }; }
+  let lastMatchOnLoad = false;
+  function selectLastMatchOnNextLoad() { lastMatchOnLoad = true; }
   function scrollToActiveMatch() {
     const m = mirror.querySelector('mark.bn-hl.active');
     if (m) { m.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
@@ -1918,6 +1936,9 @@
     }
     renderMedia(note);
     autoResize(); renderMirror(); updateTelemetry(); updateCaretPosition();
+    // Search ‹ arrow moved back into this note: start on its last match
+    if (lastMatchOnLoad && currentQuery && matchCount > 0) { activeMatchIdx = matchCount - 1; renderMirror(); }
+    lastMatchOnLoad = false;
     if (currentQuery && matchCount > 0) setTimeout(scrollToActiveMatch, 60);
   }
 
@@ -2070,5 +2091,5 @@
   function setEncoding(enc) { activeEncoding = ENCODING_LABELS[enc] ? enc : 'utf-8'; updateTelemetry(); }
   function getEncoding() { return activeEncoding; }
 
-  global.BN_EDITOR = { init, loadValue, setEncoding, getEncoding, ENCODING_LABELS, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, loadValue, setEncoding, getEncoding, ENCODING_LABELS, stepMatch, setMatchIndex, getMatchInfo, selectLastMatchOnNextLoad, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

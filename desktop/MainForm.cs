@@ -451,7 +451,7 @@ public sealed class MainForm : Form
         return true;
     }
 
-    // Note encodings (web side keys) -> .NET encodings; null = UTF-8 (default rules)
+    // Note encodings (web side keys: ansi / windows-1254 / oem857) -> .NET encodings; null = UTF-8 (default rules)
     private static Encoding? EncodingFromName(string? name)
     {
         _ = _codePagesReady;
@@ -462,8 +462,6 @@ public sealed class MainForm : Form
                 case "ansi": { int acp = 1254; try { acp = GetACP(); } catch { } if (acp == 65001) acp = 1254; return Encoding.GetEncoding(acp); }
                 case "windows-1254": return Encoding.GetEncoding(1254);
                 case "oem857": return Encoding.GetEncoding(857);
-                case "iso-8859-9": return Encoding.GetEncoding(28599);
-                case "iso-8859-3": return Encoding.GetEncoding(28593);
                 default: return null;
             }
         }

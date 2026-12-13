@@ -675,3 +675,76 @@
     startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh
   };
 })(window);
+
+/* Text encodings for saved / exported files: UTF-8 (default), ANSI, Windows-1254, OEM 857.
+   Single-byte tables (bytes 0x80-0xFF) generated from .NET code pages, so web, Android and desktop write the same bytes. */
+(function (global) {
+  'use strict';
+  const HIGH = {
+    1254: '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u008e\u008f\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u009e\u0178\u00a0\u00a1\u00a2\u00a3\u00a4\u00a5\u00a6\u00a7\u00a8\u00a9\u00aa\u00ab\u00ac\u00ad\u00ae\u00af\u00b0\u00b1\u00b2\u00b3\u00b4\u00b5\u00b6\u00b7\u00b8\u00b9\u00ba\u00bb\u00bc\u00bd\u00be\u00bf\u00c0\u00c1\u00c2\u00c3\u00c4\u00c5\u00c6\u00c7\u00c8\u00c9\u00ca\u00cb\u00cc\u00cd\u00ce\u00cf\u011e\u00d1\u00d2\u00d3\u00d4\u00d5\u00d6\u00d7\u00d8\u00d9\u00da\u00db\u00dc\u0130\u015e\u00df\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00e6\u00e7\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef\u011f\u00f1\u00f2\u00f3\u00f4\u00f5\u00f6\u00f7\u00f8\u00f9\u00fa\u00fb\u00fc\u0131\u015f\u00ff',
+    1252: '\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178\u00a0\u00a1\u00a2\u00a3\u00a4\u00a5\u00a6\u00a7\u00a8\u00a9\u00aa\u00ab\u00ac\u00ad\u00ae\u00af\u00b0\u00b1\u00b2\u00b3\u00b4\u00b5\u00b6\u00b7\u00b8\u00b9\u00ba\u00bb\u00bc\u00bd\u00be\u00bf\u00c0\u00c1\u00c2\u00c3\u00c4\u00c5\u00c6\u00c7\u00c8\u00c9\u00ca\u00cb\u00cc\u00cd\u00ce\u00cf\u00d0\u00d1\u00d2\u00d3\u00d4\u00d5\u00d6\u00d7\u00d8\u00d9\u00da\u00db\u00dc\u00dd\u00de\u00df\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00e6\u00e7\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef\u00f0\u00f1\u00f2\u00f3\u00f4\u00f5\u00f6\u00f7\u00f8\u00f9\u00fa\u00fb\u00fc\u00fd\u00fe\u00ff',
+    857: '\u00c7\u00fc\u00e9\u00e2\u00e4\u00e0\u00e5\u00e7\u00ea\u00eb\u00e8\u00ef\u00ee\u0131\u00c4\u00c5\u00c9\u00e6\u00c6\u00f4\u00f6\u00f2\u00fb\u00f9\u0130\u00d6\u00dc\u00f8\u00a3\u00d8\u015e\u015f\u00e1\u00ed\u00f3\u00fa\u00f1\u00d1\u011e\u011f\u00bf\u00ae\u00ac\u00bd\u00bc\u00a1\u00ab\u00bb\u2591\u2592\u2593\u2502\u2524\u00c1\u00c2\u00c0\u00a9\u2563\u2551\u2557\u255d\u00a2\u00a5\u2510\u2514\u2534\u252c\u251c\u2500\u253c\u00e3\u00c3\u255a\u2554\u2569\u2566\u2560\u2550\u256c\u00a4\u00ba\u00aa\u00ca\u00cb\u00c8\uf8bb\u00cd\u00ce\u00cf\u2518\u250c\u2588\u2584\u00a6\u00cc\u2580\u00d3\u00df\u00d4\u00d2\u00f5\u00d5\u00b5\uf8bc\u00d7\u00da\u00db\u00d9\u00ec\u00ff\u00af\u00b4\u00ad\u00b1\uf8bd\u00be\u00b6\u00a7\u00f7\u00b8\u00b0\u00a8\u00b7\u00b9\u00b3\u00b2\u25a0\u00a0'
+  };
+  const cache = {};
+  function ansiPage() {
+    const lang = String((global.navigator && (global.navigator.language || '')) || '').toLowerCase();
+    return lang.startsWith('tr') || (global.BN_I18N && global.BN_I18N.getLanguage && global.BN_I18N.getLanguage() === 'tr') ? 1254 : 1252;
+  }
+  function pageOf(enc) {
+    const e = String(enc || '').toLowerCase();
+    if (e === 'windows-1254') return 1254;
+    if (e === 'oem857') return 857;
+    if (e === 'ansi') return ansiPage();
+    return 0; // UTF-8
+  }
+  function tables(cp) {
+    if (cache[cp]) return cache[cp];
+    const high = HIGH[cp];
+    const dec = new Array(256), enc = new Map();
+    for (let i = 0; i < 128; i++) { dec[i] = String.fromCharCode(i); enc.set(i, i); }
+    for (let i = 0; i < 128; i++) { const ch = high.charCodeAt(i); dec[128 + i] = String.fromCharCode(ch); if (!enc.has(ch)) enc.set(ch, 128 + i); }
+    return (cache[cp] = { dec, enc });
+  }
+  // String -> bytes in the chosen encoding (characters the code page lacks become '?')
+  function encode(text, enc) {
+    const s = String(text == null ? '' : text);
+    const cp = pageOf(enc);
+    if (!cp) return new TextEncoder().encode(s);
+    const map = tables(cp).enc;
+    const out = new Uint8Array(s.length);
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      let c = s.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) i++; // astral char (emoji): not representable
+      const b = map.get(c);
+      out[n++] = b === undefined ? 63 : b;
+    }
+    return out.subarray(0, n);
+  }
+  // Bytes -> string; without a page: BOM / strict UTF-8, else ANSI (old Turkish files open readable)
+  function decode(bytes, enc) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    let cp = pageOf(enc), used = enc || 'utf-8';
+    if (!cp) {
+      if (u8.length >= 3 && u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) return { text: new TextDecoder('utf-8').decode(u8.subarray(3)), encoding: 'utf-8' };
+      if (u8.length >= 2 && u8[0] === 0xFF && u8[1] === 0xFE) return { text: new TextDecoder('utf-16le').decode(u8.subarray(2)), encoding: 'utf-8' };
+      if (u8.length >= 2 && u8[0] === 0xFE && u8[1] === 0xFF) return { text: new TextDecoder('utf-16be').decode(u8.subarray(2)), encoding: 'utf-8' };
+      try { return { text: new TextDecoder('utf-8', { fatal: true }).decode(u8), encoding: 'utf-8' }; } catch (_) { cp = ansiPage(); used = 'ansi'; }
+    }
+    const dec = tables(cp).dec;
+    let s = '';
+    for (let i = 0; i < u8.length; i += 8192) {
+      const part = u8.subarray(i, i + 8192);
+      let chunk = '';
+      for (let j = 0; j < part.length; j++) chunk += dec[part[j]];
+      s += chunk;
+    }
+    return { text: s, encoding: used };
+  }
+  function toBase64(u8) {
+    let bin = '';
+    for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  global.BN_ENCODING = { encode, decode, toBase64, isUtf8: (enc) => !pageOf(enc) };
+})(window);

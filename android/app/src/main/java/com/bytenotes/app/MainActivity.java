@@ -41,6 +41,8 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -1281,6 +1283,36 @@ public class MainActivity extends AppCompatActivity {
                 return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
             } catch (Throwable ignored) {
                 return "";
+            }
+        }
+
+        // Same as saveDownloadFile, but with ready bytes (text in a chosen encoding such as Windows-1254 / OEM 857, or binary)
+        @JavascriptInterface
+        public boolean saveDownloadFileBase64(String filename, String base64, String mimeType) {
+            try {
+                String safeName = (filename == null || filename.trim().isEmpty()) ? "export.txt" : filename.replaceAll("[\\\\/:*?\"<>|]", "_");
+                String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? "application/octet-stream" : mimeType;
+                byte[] bytes = Base64.decode(base64 != null ? base64 : "", Base64.DEFAULT);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                    Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                    if (uri != null) {
+                        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                            if (os != null) { os.write(bytes); os.flush(); return true; }
+                        }
+                    }
+                    return false;
+                }
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (dir != null && (dir.exists() || dir.mkdirs())) {
+                    try (FileOutputStream fos = new FileOutputStream(new File(dir, safeName))) { fos.write(bytes); fos.flush(); return true; }
+                }
+                return false;
+            } catch (Exception e) {
+                return false;
             }
         }
 

@@ -898,6 +898,7 @@
       isLocalOnly: typeof o.isLocalOnly === 'boolean' ? o.isLocalOnly : desktopNewNotesLocal(),
       localFilePath: o.localFilePath || '',
       fileExt: o.fileExt || '',
+      encoding: typeof o.encoding === 'string' ? o.encoding : '',
       isSessionEphemeral: !!o.isSessionEphemeral,
       sourceProvider: o.sourceProvider || '',
       sourceExternalId: o.sourceExternalId || '',

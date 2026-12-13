@@ -156,6 +156,18 @@
     return { count: ranges.length, active };
   }
 
+  // Arrow buttons in compare / calendar: move the "current" match; wraps around
+  function stepRoot(key, delta) {
+    const v = hlRegistry.get(key);
+    if (!v || !v.ranges.length) return null;
+    let idx = v.active ? v.ranges.indexOf(v.active) : -1;
+    idx = idx < 0 ? (delta > 0 ? 0 : v.ranges.length - 1) : (idx + delta + v.ranges.length) % v.ranges.length;
+    v.active = v.ranges[idx];
+    applyHighlights();
+    return { range: v.active, idx, count: v.ranges.length };
+  }
+  function rootCount(key) { const v = hlRegistry.get(key); return v ? v.ranges.length : 0; }
+
   function clearHighlight(key) {
     if (!hlRegistry.has(key)) return;
     hlRegistry.delete(key);
@@ -170,6 +182,8 @@
     buildEditorHighlightHtml,
     highlightRoot,
     clearHighlight,
+    stepRoot,
+    rootCount,
     highlightSupported: HL_SUPPORTED
   };
 })(window);

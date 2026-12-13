@@ -815,12 +815,15 @@
   function metaCell(note) {
     const hasOrder = !!note.orderAt && typeof note.order === 'number' && isFinite(note.order);
     // "pd" / "pe": protected against deletion / editing (right-click menu), only written when on
-    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit) return '';
+    // "en": text encoding picked on the format label (ANSI / Windows-1254 / OEM 857); UTF-8 is not written
+    const enc = note.encoding && note.encoding !== 'utf-8' ? String(note.encoding) : '';
+    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc) return '';
     const o = { id: note.id || '' };
     if (note.color) o.c = String(note.color);
     if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
     if (note.protectDelete) o.pd = 1;
     if (note.protectEdit) o.pe = 1;
+    if (enc) o.en = enc;
     return JSON.stringify(o);
   }
   function parseMetaCell(raw, id) {
@@ -828,7 +831,7 @@
     try {
       const o = JSON.parse(raw);
       if (o && o.id === id) {
-        const res = { color: typeof o.c === 'string' ? o.c : '', protectDelete: !!o.pd, protectEdit: !!o.pe };
+        const res = { color: typeof o.c === 'string' ? o.c : '', protectDelete: !!o.pd, protectEdit: !!o.pe, encoding: typeof o.en === 'string' ? o.en : '' };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
         return res;
       }
@@ -937,6 +940,7 @@
       richHtml: rich.richHtml, richFor: rich.richFor,
       color: meta.color,
       protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
+      encoding: meta.encoding,
       order: meta.order, orderAt: meta.orderAt,
       versions: global.BN_STORAGE.cleanVersions ? global.BN_STORAGE.cleanVersions(parseVersionsCell(row[22], row[0] || '')) : [],
       tags: Array.isArray(tags) ? tags : [],
@@ -1218,6 +1222,7 @@
         if (rNote.color !== undefined) lNote.color = rNote.color || '';
         if (rNote.protectDelete !== undefined) lNote.protectDelete = !!rNote.protectDelete;
         if (rNote.protectEdit !== undefined) lNote.protectEdit = !!rNote.protectEdit;
+        if (rNote.encoding !== undefined) lNote.encoding = rNote.encoding || '';
         lNote.tags = rNote.tags;
         if (rNote.groupId) lNote.groupId = rNote.groupId;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
@@ -1629,6 +1634,7 @@
     if (remote.color !== undefined) local.color = remote.color || '';
     if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
     if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
+    if (remote.encoding !== undefined) local.encoding = remote.encoding || '';
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
     if ((remote.customBgDriveId || '') !== (local.customBgDriveId || '')) {
       local.customBgDriveId = remote.customBgDriveId || '';

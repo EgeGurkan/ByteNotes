@@ -204,6 +204,17 @@ body:not(.is-desktop) .window-dots { display: none !important; }
 .search-clear-btn { display: none; border: none; background: transparent; color: var(--sidebar-muted); cursor: pointer; font-size: 13px; padding: 0 2px; line-height: 1; }
 .search-clear-btn.visible { display: inline-flex; }
 .search-clear-btn:hover { color: var(--sidebar-text); }
+/* ‹ › next to the clear button: step through the matches (and on to the next matching note) */
+.search-nav-btn { display: none; flex: 0 0 auto; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--sidebar-muted); cursor: pointer; touch-action: manipulation; }
+.search-nav-btn svg { width: 14px; height: 14px; }
+.search-nav-btn.visible { display: inline-flex; }
+.search-pill .search-nav-btn + .search-nav-btn { margin-left: -6px; }
+.search-pill .search-nav-btn.visible ~ .search-clear-btn { margin-left: -3px; }
+.search-pill input { min-width: 0; }
+.search-nav-btn:hover { background: rgba(255, 255, 255, 0.10); color: var(--sidebar-text); }
+.search-nav-btn:active { transform: scale(0.92); }
+body.compact-ui .search-nav-btn { width: 30px; height: 30px; }
+body.compact-ui .search-nav-btn svg { width: 17px; height: 17px; }
 
 .sidebar-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding-right: 2px; display: flex; flex-direction: column; gap: 4px; }
 .sidebar-scroll::-webkit-scrollbar { width: 4px; }

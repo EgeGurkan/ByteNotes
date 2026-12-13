@@ -245,7 +245,7 @@
     startReminderScheduler();
     if (global.BN_CALENDAR) global.BN_CALENDAR.init({
       openModal, closeModal,
-      onRendered: (host) => global.BN_SEARCH.highlightRoot('calendar', host, searchQuery, -1),
+      onRendered: (host) => { global.BN_SEARCH.highlightRoot('calendar', host, searchQuery, -1); updateSearchNav(); },
       popup: (title, msg, alarm) => { showMiniPopup(title, msg, 'info'); if (alarm) startAlarm(title, msg); },
       toast: (msg) => showMiniPopup(t('calendarSection'), msg, 'info'),
       openNote: (id) => handleSelectNote(id),
@@ -476,6 +476,18 @@
       searchQuery = searchInput.value;
       clearBtn.classList.toggle('visible', !!searchQuery.trim());
       renderSidebar(); global.BN_EDITOR.setSearchHighlight(searchQuery); refreshViewSearchHighlights();
+    });
+    // ‹ › step through the search results; Enter / Shift+Enter in the box do the same
+    const keepFocus = (e) => e.preventDefault(); // mouse: keep the caret in the search box
+    ['btnSearchPrev', 'btnSearchNext'].forEach((id, n) => {
+      const b = $(id); if (!b) return;
+      b.addEventListener('mousedown', keepFocus);
+      b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); stepSearch(n === 0 ? -1 : 1); });
+    });
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || !searchQuery.trim()) return;
+      e.preventDefault();
+      stepSearch(e.shiftKey ? -1 : 1);
     });
     // Format label (bottom right): click "UTF-8" to pick the text encoding the file is saved in
     const teleEl = $('canvasTelemetry');
@@ -996,6 +1008,55 @@
     const cal = document.querySelector('#calendarView.active');
     if (cal) global.BN_SEARCH.highlightRoot('calendar', cal, searchQuery, -1);
     else global.BN_SEARCH.clearHighlight('calendar');
+    updateSearchNav();
+  }
+
+  // ---- ‹ › in the sidebar search box: step through the matches, then on to the next matching note ----
+  function searchViewKey() {
+    if (document.querySelector('#compareView.active')) return 'compare';
+    if (document.querySelector('#calendarView.active')) return 'calendar';
+    return 'editor';
+  }
+  function matchingNoteIds() {
+    const seen = new Set();
+    return Array.from(document.querySelectorAll('#sidebar .note-item[data-note-id]')).map((e) => e.getAttribute('data-note-id')).filter((id) => id && !seen.has(id) && seen.add(id));
+  }
+  function updateSearchNav() {
+    const prev = $('btnSearchPrev'), next = $('btnSearchNext');
+    if (!prev || !next) return;
+    let show = false;
+    if (searchQuery.trim()) {
+      const k = searchViewKey();
+      const inView = k === 'editor' ? (global.BN_EDITOR.getMatchInfo ? global.BN_EDITOR.getMatchInfo().count : 0) : global.BN_SEARCH.rootCount(k);
+      show = inView > 1 || (k === 'editor' && matchingNoteIds().length > 1);
+    }
+    prev.classList.toggle('visible', show);
+    next.classList.toggle('visible', show);
+  }
+  function scrollRangeIntoView(range, scroller) {
+    if (!range || !scroller) return;
+    const rr = range.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
+    if (!rr.height && !rr.width) return;
+    scroller.scrollBy({ top: (rr.top + rr.height / 2) - (sr.top + sr.height / 2), behavior: document.body.classList.contains('anim-off') ? 'auto' : 'smooth' });
+  }
+  async function stepSearch(delta) {
+    if (!searchQuery.trim()) return;
+    const k = searchViewKey();
+    if (k !== 'editor') {
+      const r = global.BN_SEARCH.stepRoot(k, delta);
+      if (r) scrollRangeIntoView(r.range, k === 'compare' ? $('compareBodyScroll') : $('calendarView'));
+      return;
+    }
+    if (global.BN_EDITOR.stepMatch(delta)) return;
+    const ids = matchingNoteIds();
+    const cur = global.BN_STORAGE.getState().activeNoteId;
+    let i = ids.indexOf(cur);
+    if (!ids.length || (ids.length === 1 && i === 0)) { global.BN_EDITOR.setMatchIndex(delta > 0 ? 0 : -1); return; }
+    i = i < 0 ? (delta > 0 ? 0 : ids.length - 1) : (i + delta + ids.length) % ids.length;
+    // Going back lands on the last match of that note
+    if (delta < 0) global.BN_EDITOR.selectLastMatchOnNextLoad();
+    await handleSelectNote(ids[i]);
+    setTimeout(updateSearchNav, 60);
   }
 
   function closeCompareJobWithConfirm(jobId) {
@@ -1403,7 +1464,8 @@
     } else {
       const name = file.name || 'file.txt';
       const dot = name.lastIndexOf('.');
-      global.BN_STORAGE.createNote({ title: name, content: text, groupId: global.BN_STORAGE.ROOT_GROUP_ID, isLocalOnly: true, fileExt: dot !== -1 ? name.slice(dot).toLowerCase() : '', dirty: false, select: true });
+      const detected = global.BN_COMPARE.decodeFileSmartText.lastEncoding;
+      global.BN_STORAGE.createNote({ title: name, content: text, groupId: global.BN_STORAGE.ROOT_GROUP_ID, isLocalOnly: true, fileExt: dot !== -1 ? name.slice(dot).toLowerCase() : '', dirty: false, select: true, encoding: detected && detected !== 'utf-8' ? detected : '' });
     }
     renderSidebar(); renderActiveWorkspace(true);
   }
@@ -1549,7 +1611,7 @@
     $('btnSyncNow').title = t('tooltipSync');
     $('btnSettings').title = t('tooltipSettings');
     if ($('btnMobileActionsToggle')) { $('btnMobileActionsToggle').title = t('actionsMenu'); $('btnMobileActionsToggle').setAttribute('aria-label', t('actionsMenu')); }
-    [['btnSidebarCloseMobile', 'a11yToggleSidebar', 1], ['sidebar', 'a11yNotesSidebar', 0], ['btnSearchClear', 'a11yClear', 0], ['sidebarResizer', 'a11yResizeSidebar', 1], ['btnMatchPrev', 'a11yPrevMatch', 1], ['btnMatchNext', 'a11yNextMatch', 1], ['btnMatchClose', 'a11yClearHighlight', 1], ['noteStylePopover', 'a11yStyleNote', 0], ['btnWebCookieDismiss', 'a11yDismiss', 0], ['iconPickerPopover', 'a11yChooseIcon', 0], ['noteBgPickerPopover', 'a11yChangeBg', 0], ['btnSyncPopupClose', 'a11yClose', 0]].forEach(([id, key, withTitle]) => {
+    [['btnSidebarCloseMobile', 'a11yToggleSidebar', 1], ['sidebar', 'a11yNotesSidebar', 0], ['btnSearchClear', 'a11yClear', 0], ['sidebarResizer', 'a11yResizeSidebar', 1], ['btnMatchPrev', 'a11yPrevMatch', 1], ['btnMatchNext', 'a11yNextMatch', 1], ['btnSearchPrev', 'a11yPrevMatch', 1], ['btnSearchNext', 'a11yNextMatch', 1], ['btnMatchClose', 'a11yClearHighlight', 1], ['noteStylePopover', 'a11yStyleNote', 0], ['btnWebCookieDismiss', 'a11yDismiss', 0], ['iconPickerPopover', 'a11yChooseIcon', 0], ['noteBgPickerPopover', 'a11yChangeBg', 0], ['btnSyncPopupClose', 'a11yClose', 0]].forEach(([id, key, withTitle]) => {
       const el = $(id); if (!el) return;
       el.setAttribute('aria-label', t(key));
       if (withTitle || el.hasAttribute('title')) el.title = t(key);
@@ -2437,7 +2499,7 @@
   function compareCallbacks() {
     return {
       // Search box text is marked in the compare body too (headers/buttons skipped)
-      onRendered: (container) => global.BN_SEARCH.highlightRoot('compare', container.querySelector('#compareBodyScroll'), searchQuery, -1),
+      onRendered: (container) => { global.BN_SEARCH.highlightRoot('compare', container.querySelector('#compareBodyScroll'), searchQuery, -1); updateSearchNav(); },
       onTitleChanged: renderSidebar,
       onNoteMutated: () => { renderSidebar(); scheduleEditSync(); },
       onToast: (fname) => showMiniPopup(t('appName'), t('fileSavedToast') + (fname ? ` (${fname})` : ''), 'info'),
@@ -4866,7 +4928,7 @@
     const esc = global.BN_SEARCH.escapeHtml;
     const labels = global.BN_EDITOR.ENCODING_LABELS;
     const cur = (note.encoding && labels[note.encoding]) ? note.encoding : 'utf-8';
-    const order = ['utf-8', 'ansi', 'windows-1254', 'oem857', 'iso-8859-9', 'iso-8859-3'];
+    const order = ['utf-8', 'ansi', 'windows-1254', 'oem857'];
     menu.innerHTML = `<div class="ctx-title">${esc(t('encodingPick'))}</div>` + order.map((k) =>
       `<button type="button" data-enc="${k}" class="${k === cur ? 'ctx-checked' : ''}">${k === cur ? '✓ ' : '<span class="ctx-check-gap"></span>'}${esc(labels[k])}${k === 'utf-8' ? ' · ' + esc(t('encodingDefault')) : ''}</button>`).join('');
     menu.querySelectorAll('[data-enc]').forEach((b) => b.addEventListener('click', (e) => {
@@ -6790,18 +6852,34 @@
 
   async function exportSingleNote(note, fmt) {
     const payload = buildExportPayload(note, fmt);
+    const androidApi = global.BN_BRIDGE.isAndroid && global.ByteNotesAndroid;
+    const androidSave = (base64, mime) => {
+      if (!androidApi || typeof androidApi.saveDownloadFileBase64 !== 'function') return false;
+      try { if (androidApi.saveDownloadFileBase64(payload.filename, base64, mime)) { showMiniPopup(t('appName'), t('fileSavedToast') + ` (${payload.filename})`, 'info'); return true; } } catch (_) {}
+      return false;
+    };
     if (payload.binary) {
       if (global.BN_BRIDGE.isDesktop) {
         try { const res = await global.BN_BRIDGE.saveFileDialogBase64(payload.filename, payload.base64); if (res && res.saved) return; } catch (_) {}
       }
+      if (androidSave(payload.base64, payload.mime)) return;
       downloadFile(payload.filename, payload.binary, payload.mime);
       return;
     }
+    // Plain text exports keep the note's chosen encoding (ANSI / Windows-1254 / OEM 857) on desktop, Android and web
+    const enc = (fmt === 'txt' || fmt === 'md' || !fmt) && note && note.encoding && note.encoding !== 'utf-8' ? note.encoding : undefined;
     if (global.BN_BRIDGE.isDesktop) {
-      // Plain text exports keep the note's chosen encoding (ANSI / Windows-1254 / OEM 857 …)
-      const enc = (fmt === 'txt' || fmt === 'md' || !fmt) && note && note.encoding && note.encoding !== 'utf-8' ? note.encoding : undefined;
       try { const res = await global.BN_BRIDGE.saveFileDialog(payload.filename, payload.content, enc); if (res && res.saved) return; } catch (_) {}
     }
+    const E = global.BN_ENCODING;
+    if (enc && E) {
+      const bytes = E.encode(payload.content, enc);
+      const mime = String(payload.mime || 'text/plain').split(';')[0];
+      if (androidSave(E.toBase64(bytes), mime)) return;
+      downloadFile(payload.filename, bytes, mime);
+      return;
+    }
+    if (androidApi && E && androidSave(E.toBase64(E.encode(payload.content, 'utf-8')), String(payload.mime || 'text/plain').split(';')[0])) return;
     downloadFile(payload.filename, payload.content, payload.mime);
   }
 
