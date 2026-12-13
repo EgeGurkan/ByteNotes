@@ -5168,6 +5168,7 @@ internal sealed class NoteWidgetForm : Form
             _title = string.IsNullOrWhiteSpace(next) ? _theme.LUntitled : next;
             RenameRequested?.Invoke(this, next);
         }
+        if (!IsDisposed && !Disposing) LayoutAll(); // title back to its normal height and place, rows below follow
         _view.Invalidate();
     }
 
@@ -6189,7 +6190,9 @@ internal sealed class NoteWidgetForm : Form
             Invalidate();
             return;
         }
-        if (_theme.ShowTitle && !_editingTitle)
+        // While the title is being renamed it keeps its place (the edit box sits on it); collapsing it moved the
+        // reminder / timeline rows up under the box, and they stayed there after the rename
+        if (_theme.ShowTitle || _editingTitle)
         {
             using var tf = TitleFont();
             _titleH = 4 + TextRenderer.MeasureText("Ag", tf).Height + 13; // title + divider + gap
@@ -6366,7 +6369,7 @@ internal sealed class NoteWidgetForm : Form
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
             }
         }
-        if (_theme.ShowTitle && !_editingTitle)
+        if (_theme.ShowTitle || _editingTitle)
         {
             int y = 4 - _scroll;
             if (y + _titleH >= 0)
@@ -6374,8 +6377,9 @@ internal sealed class NoteWidgetForm : Form
                 using var tf = TitleFont();
                 int th = TextRenderer.MeasureText("Ag", tf).Height;
                 int titleMaxW = Math.Max(20, _view.ClientSize.Width - PAD_X * 2 - (_countdownRect.Width > 0 ? _countdownRect.Width + 6 : 0));
-                TextRenderer.DrawText(g, _title, tf, new Rectangle(PAD_X, y, titleMaxW, th), _theme.Fore,
-                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                if (!_editingTitle) // (the edit box shows the title while renaming)
+                    TextRenderer.DrawText(g, _title, tf, new Rectangle(PAD_X, y, titleMaxW, th), _theme.Fore,
+                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                 using var pen = new Pen(_theme.Border);
                 int ly = y + th + 6;
                 g.DrawLine(pen, PAD_X, ly, _view.ClientSize.Width - PAD_X, ly);

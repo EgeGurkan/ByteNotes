@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 115" in gradle_text and 'versionName "3.7.72"' in gradle_text, "android/app/build.gradle must be versionCode 115 / 3.7.72")
+    assert_true("versionCode 116" in gradle_text and 'versionName "3.7.73"' in gradle_text, "android/app/build.gradle must be versionCode 116 / 3.7.73")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "ReminderReceiver.java").exists(), "Missing ReminderReceiver.java for background Android notifications")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "ReminderBootReceiver.java").exists(), "Missing ReminderBootReceiver.java for boot reschedule")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "BackgroundSyncJobService.java").exists(), "Missing BackgroundSyncJobService.java for closed-app Android Drive sync")
