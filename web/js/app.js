@@ -1334,6 +1334,89 @@
     return ['confirmModal', 'pluginsModal', 'settingsModal', 'onboardingModal'].some((id) => $(id) && $(id).classList.contains('open'));
   }
 
+  // ---- F5 ----
+  // Sidebar in use (mouse over it, or the last click was in it: a note, a group, "Notes"): F5 reloads the
+  // whole interface as before; the app syncs again on start. Note area in use: only the open item is
+  // refreshed: a note opened from a file is read again from disk (changed outside the app), a synced note
+  // starts a sync, a local note is redrawn; compare / calendar re-read their files and sync.
+  let f5Zone = 'note', sidebarHovered = false;
+  (() => {
+    const sb = $('sidebar');
+    if (sb) {
+      sb.addEventListener('mouseenter', () => { sidebarHovered = true; });
+      sb.addEventListener('mouseleave', () => { sidebarHovered = false; });
+    }
+    document.addEventListener('pointerdown', (e) => {
+      const t = e.target;
+      if (!t || !t.closest) return;
+      if (t.closest('#sidebar')) f5Zone = 'sidebar';
+      else if (t.closest('#canvasPane') || t.closest('.canvas-pane')) f5Zone = 'note';
+    }, true);
+  })();
+
+  async function reloadLocalFileNote(note) {
+    if (!note || !note.localFilePath || !global.BN_BRIDGE.isDesktop) return false;
+    // The file on disk wins: a not-yet-written save of the old text is dropped
+    if (localFileSaveTimer) { clearTimeout(localFileSaveTimer); localFileSaveTimer = null; localFileSavePending = null; }
+    const before = note.content;
+    const still = await verifySingleLocalFile(note);
+    if (!still) return true;
+    if (note.content !== before) { note.updatedAt = new Date().toISOString(); note.dirty = false; }
+    global.BN_STORAGE.persist(true);
+    return true;
+  }
+
+  async function refreshOpenItemF5() {
+    const S = global.BN_STORAGE, st = S.getState();
+    const syncOn = st.mode === 'sync' && st.google && st.google.accessToken;
+    const cmp = S.getActiveCompareJob();
+    if (cmp) {
+      let needSync = false;
+      for (const id of [cmp.leftNoteId, cmp.rightNoteId]) {
+        const n = id ? S.getNoteById(id) : null;
+        if (!n) continue;
+        if (n.localFilePath) await reloadLocalFileNote(n);
+        else if (!n.isLocalOnly) needSync = true;
+      }
+      if (needSync && syncOn) await runFullSync(true);
+      renderSidebar(); renderActiveWorkspace(false);
+      showMiniPopup(t('appName'), t('f5Refreshed'), 'info');
+      return;
+    }
+    if (st.activeView === 'calendar') {
+      if (syncOn) await runFullSync(true);
+      renderSidebar(); renderActiveWorkspace(false);
+      return;
+    }
+    const note = S.getActiveNote();
+    if (!note) { if (syncOn) runFullSync(true); return; }
+    if (note.localFilePath && global.BN_BRIDGE.isDesktop) {
+      await reloadLocalFileNote(note);
+      renderSidebar(); loadActiveNoteIntoEditor(false);
+      showMiniPopup(t('appName'), t('f5FileReloaded'), 'info');
+      return;
+    }
+    if (!note.isLocalOnly && syncOn) {
+      await runFullSync(true);
+      loadActiveNoteIntoEditor(false);
+      return;
+    }
+    renderSidebar(); loadActiveNoteIntoEditor(false);
+    showMiniPopup(t('appName'), t('f5Refreshed'), 'info');
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'F5' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return; // Ctrl+F5 / Shift+F5: full reload
+    if (anyModalOpen()) return;
+    if (sidebarHovered || f5Zone === 'sidebar') {
+      // Whole interface: save everything first, then the normal reload (sync runs again on start)
+      try { flushLocalFileSave(); global.BN_STORAGE.persist(true); } catch (_) {}
+      return;
+    }
+    e.preventDefault();
+    refreshOpenItemF5().catch((err) => console.warn('F5 refresh failed:', err));
+  }, true);
+
   // ------------------------------------------------------------------------
   // External drag & drop (sidebar / anywhere) and paste-to-new-note
   // ------------------------------------------------------------------------

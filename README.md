@@ -23,8 +23,7 @@
 
 Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, icons and fonts) is bundled into one `index.html`. The same file runs in the browser, inside a WebView2 window on Windows and inside a WebView on Android. Your notes stay on your device. If you want sync, they go only to **your own Google Drive**. There is no Byte Notes server.
 
-<img width="1078" height="718" alt="1" src="https://github.com/user-attachments/assets/19312b47-d975-4b1d-9c87-c82210ea692f" />
-<img width="1078" height="718" alt="2" src="https://github.com/user-attachments/assets/2d2c6501-80d6-4d54-82ba-c9b162008f6f" />
+<!-- Screenshots -->
 
 ## Contents
 
@@ -68,7 +67,11 @@ Both Windows builds are portable single-file executables. They need the Microsof
 ### Writing & editing
 
 - **Distraction-free canvas.** The title is centered in the top bar, and the page scrolls together with the text.
-- **Slash commands.** Type `/` to insert a code block, to-do item, Heading 1/2, quote, divider, current date, emoji, spreadsheet grid or reminder. The menu opens above or below the cursor, whichever has room, and also works in formatted notes.
+- **Slash commands.** Type `/` to insert a code block, to-do item, Heading 1/2, quote, divider, current date, emoji, spreadsheet grid or reminder. The menu opens above or below the cursor, whichever has room, and also works in formatted notes. A command typed after text on the same line moves to a new line by itself.
+- **Cards inside the text.** `/todo` (to-do list), `/timeline`, `/grid` (spreadsheet), `/code`, `/quote` and `/spoiler` (text that opens and closes) are cards that sit on their own line in the note. Each one can be moved by dragging, resized smoothly from its corner (right-click the corner for full width), scrolls inside itself and is removed with its ✕. Moving or resizing a card never touches the lines with text, and no extra blank lines pile up. On phones, press and hold to move. A new card always starts at the default size; a 5 × 5 grid starts where you typed `/grid`.
+- **Links.** Web addresses in a note are clickable and show a small preview with the page's tab title and icon (YouTube, Spotify and most sites). Right-click a link for *Open*, *Copy*, *Remove Preview* (the link stays clickable) or *Remove Link* (back to plain text).
+- **Undo / redo buttons** appear at the right end of the tag row after a change and fade out after 5 seconds; hover to bring them back. **Ctrl+Z** outside the text (no text field in use) restores the last deleted note from the trash.
+- **Scroll memory.** A note you come back to within 5 minutes opens where you left it (1, 5, 10 or 15 minutes in Settings).
 - **Command lines** (Windows app). A line that starts with `/cmd`, `/bat`, `/ps1` or `/run` gets a small ▶ button over its prefix. `/cmd` and `/bat` run in CMD, `/ps1` in PowerShell, and `/run` works like the Win+R box: `/run notepad`, `/run https://…`, `/run ms-settings:` or a full path to a program, with or without quotes and with arguments, for example `/run C:\Program Files\App\app.exe --flag`. Byte Notes asks before running a command (you can turn the question off).
 - **`/calc`** (TR: `/hesap`): `/calc 12*(3+4)` shows `= 84` at the end of the line. Four operations and parentheses; click the result to copy it.
 - **`/weather`** (TR: `/hava`): pick a place and the line shows the current weather (temperature, sky, wind, humidity). Data comes live from [Open-Meteo](https://open-meteo.com/) (free, no account) and refreshes when you open the note.
@@ -82,8 +85,9 @@ Both Windows builds are portable single-file executables. They need the Microsof
 - **Photos anywhere.** Paste or drag images onto the canvas and place them freely. Bring to front, send to back, download or remove them.
 - **File attachments** of any type, stored with the note.
 - **Reminders and calendar.** Use `/remind` (TR: `/hatirlat`) for one-time, daily, weekly or monthly notifications. The **Calendar** section in the sidebar shows upcoming reminders and lets you add your own with a repeat interval (every N days, weeks, months or years, weekdays, weekends or specific days of the week) and an optional alarm. Reminders sync with your notes.
-- **Created / Modified dates** in the bottom-left corner. Created never changes. Modified updates only on real edits. On the right side, live telemetry shows encoding, size, lines and words.
-- **Turkish-safe saving of script files.** `.reg` is saved as UTF-16 LE with BOM, `.ps1` as UTF-8 with BOM, and `.bat`/`.cmd` as UTF-8 with `chcp 65001`.
+- **Created / Modified dates** in the bottom-left corner. Created never changes. Modified updates only on real edits. On the right side, live telemetry shows encoding, size, lines and words. The note text fades out before it reaches this line (also in Compare).
+- **Text encoding per note.** Click **UTF-8** at the bottom right to choose **UTF-8** (default), **ANSI**, **Windows-1254** or **OEM 857**. A note opened from a file is written again in that encoding right away and every later save keeps it; `.txt` / `.md` exports on Windows, Android and the web use it too. The choice is kept with the note and syncs. Files that are not valid UTF-8 (old Turkish ANSI files) open readable as ANSI instead of showing � marks.
+- **Turkish-safe saving of script files** (UTF-8 notes). `.reg` is saved as UTF-16 LE with BOM, `.ps1` as UTF-8 with BOM, and `.bat`/`.cmd` as UTF-8 with `chcp 65001`.
 
 ### Organizing notes
 
@@ -96,14 +100,16 @@ Both Windows builds are portable single-file executables. They need the Microsof
 - **Compact tabs mode.** Drag the sidebar edge narrow to turn it into vertical tabs. Hover the left edge to peek at the collapsed sidebar.
 - **Back / forward history** between notes.
 - **Right-click menu** to rename, duplicate, archive, move, compare, send, delete or add a note as a widget.
-- **Protect from deletion / Protect from editing** (right-click). A delete-protected note cannot be moved to the trash but can still be edited; an edit-protected note is read-only (title, text, photos, files, table) but can still be deleted, pinned, coloured or moved. Both settings sync with the note.
-- **Search** across titles and content.
+- **Protect from deletion / Protect from editing** (right-click). A delete-protected note cannot be moved to the trash but can still be edited; an edit-protected note is read-only (title, text, photos, files, table) but can still be deleted, pinned, coloured or moved. Both settings sync with the note. On a password-locked note, the protection can only be turned off after the note is unlocked.
+- **Search** across titles and content. Matches are highlighted in the open note (formatted notes too), in Compare and in the Calendar; while searching, the sidebar also lists matching reminders and compares. With more than one match, **‹ ›** next to the clear button (or **Enter** / **Shift+Enter**) step through the matches and on to the next matching note.
+- **First launch** opens a welcome note right under *Notes*, with no empty group.
 - **Local-only notes and groups** that never leave the device, even in Sync mode.
 
 ### Files, Office documents & spreadsheets
 
-- **Open common formats:** `.txt`, `.md`, `.json`, `.xml`, `.html`, `.bat`, `.cmd`, `.ps1`, `.reg`.
-- **Office import:** `.docx`, `.doc` (best-effort text), `.xlsx`, `.xls`, `.csv` and `.tsv`.
+- **Open common formats:** `.txt`, `.md`, `.json`, `.xml`, `.html`, `.htm`, `.css`, `.js`, `.mjs`, `.php`, `.ini`, `.inf`, `.log`, `.rtf`, `.csv`, `.ics`, `.bat`, `.cmd`, `.ps1`, `.reg`.
+- **Office documents:** `.docx`, `.odt`, `.doc` (best-effort text), `.xlsx`, `.xls`, `.csv`, `.tsv` and `.pptx` (slides as text, view-only). Excel column widths and row heights are kept, and grid columns and rows can be resized (also on phones).
+- **Files changed outside the app.** Press **F5** while the note area is in use to read a note opened from a file again from disk (see *Keyboard shortcuts*).
 - **Spreadsheet grid in any note.** It supports multiple sheets, adding and removing rows and columns, renaming sheets, and the formulas `SUM`, `AVERAGE`/`AVG`, `MIN`, `MAX` and `COUNT`.
 - **Per-note export** to `.txt`, `.md`, `.html`, `.json`, `.xml`, `.docx`, `.xlsx` and `.csv`.
 - **Drag & drop.** Drop files on the window to open them as notes. Drop two files at once to choose between comparing them and opening both.
@@ -112,10 +118,14 @@ Both Windows builds are portable single-file executables. They need the Microsof
 
 A built-in, local-only diff workspace.
 
-- **Note / file compare** with line diff (LCS) and word-level highlights inside changed lines.
+- **Note / file compare** with a line diff that lines up edited lines side by side. Words count by how rare they are in the two files, so in any kind of text (XML, INI, CSV, JSON, code, logs, notes) a line whose value changed (`enabled="yes"` → `"no"`, a GUID, a version number, `Width=1024` → `1280`) sits next to its original, while a different item (another name in a list) is shown on its own. Inside a changed line only the changed word is marked.
+- **Placeholders.** A line that exists on one side only gets a hatched, non-clickable placeholder on the other side; it disappears by itself when the sides line up again.
+- **Reorder suggestion.** When the same lines are on both sides in another order, Compare offers *Order Right Like Left* / *Order Left Like Right*. Only the order changes: no line is added, removed or edited (checked again before it is applied).
+- **Edit in place.** Type, delete, press Enter to split a line, Backspace / Delete at a line edge to join lines, paste several lines. **Ctrl+Z / Ctrl+Y** (and the ↶ ↷ buttons) undo and redo the compare's own edits, never sidebar actions.
 - **Filters:** all, differences only, similarities only. Options to ignore whitespace and ignore case.
 - **Transfers.** Copy changes left-to-right or right-to-left line by line or all at once, with undo and swap sides.
-- **Safe drafts.** The original notes are untouched until you save.
+- **Safe drafts.** The original notes are untouched until you save (**Ctrl+S**).
+- **Big files** (thousands of lines) stay fast: equal lines at both ends are skipped and the middle is split at lines that occur once on each side.
 - **Folder compare** by size and SHA-256 hash, showing identical, modified, left-only and right-only files.
 - Drop files or folders onto the left or right half to load each side, then export the result as a `.diff` file.
 
@@ -125,8 +135,9 @@ A built-in, local-only diff workspace.
 - **Canvas backgrounds:** Paper, White, Acrylic (adjustable blur and opacity), Black, a custom image with opacity control, animated **Seasons** (auto, spring, summer, autumn, winter) and a coding **Matrix** background.
 - **Per-note style window.** Change the color, font and background of a single note without opening Settings. Note text color is separate from the UI button colors.
 - **Six offline fonts** shown live in the picker (Aptos, Caveat, Inter, Plus Jakarta Sans, JetBrains Mono, Newsreader), plus any installed font by name. No font CDN calls.
-- Adjustable font size, line height and editor width, and three levels of animation intensity (full, subtle, off).
-- **Defaults on a fresh install:** System theme, White background, font size 15, line spacing 1.7, horizontal margin 15, acrylic blur 30 and opacity 75 %, custom background opacity 50 %, line/dot opacity 15 %, widget opacity 85 % and widget text size 15.
+- Adjustable font size, line height, horizontal margin and editor width (up to 2500 px), and three levels of animation intensity (full, subtle, off).
+- **Defaults on a fresh install:** System theme, White background, font size 15, line spacing 1.5, horizontal margin 60 px on desktop and 20 px on phones, editor width 2000 px, acrylic blur 30 and opacity 75 %, custom background opacity 50 %, line/dot opacity 15 %, widget opacity 85 % and widget text size 15.
+- **Themed popups** that fit the screen on phones; notifications are centred over the sidebar.
 - **Tidy top bar.** In the Windows app and in wide browser windows the note buttons sit behind `⋯` at the top right: click to open, click again to close (it also closes by itself after 5 seconds). On phones they collapse into `⋯` when they do not fit.
 - **Sidebar sections.** A *Notes* section holds every group, with + New Note / + New Group right under its header; + New Reminder sits right under *Calendar* and + New Compare right under *Compare*, so the buttons never move down as items are added.
 - **Files from archives (7-Zip, WinRAR…).** When Byte Notes is the archiver's editor, it asks to update the archive as soon as you press **Ctrl+S**, delete or archive that note, or close the window — not only when Byte Notes quits. Edits are written to the file automatically; Ctrl+S also works on any note. An archiver asks only once per opened file (Notepad works the same way), so to save again later open the file from the archive again: it goes back to the same note, your newer edits are written into it, and Ctrl+S asks again.
@@ -221,6 +232,14 @@ A built-in, local-only diff workspace.
 | `Alt` + `→` or `Alt` + `↑` | Next note in sidebar order |
 | `Alt` + `←` or `Alt` + `↓` | Previous note in sidebar order |
 | `Alt` + `Space` (changeable) | Show / hide the Windows app from anywhere |
+| `Ctrl` + `F` | Search (press again to leave search) |
+| `Enter` / `Shift` + `Enter` in search | Next / previous match |
+| `Ctrl` + `S` | Save (also writes an opened file and saves Compare drafts), then sync |
+| `Ctrl` + `Z` outside the text | Restore the last deleted note |
+| `Ctrl` + `Z` / `Ctrl` + `Y` in Compare | Undo / redo Compare edits |
+| `F5` in the note area | Refresh the open item: a note opened from a file is read again from disk (changes made outside the app); a synced note starts a sync; Compare and Calendar re-read their files and sync |
+| `F5` in the sidebar | Reload the whole interface and sync, as before (sidebar in use = mouse over it, or your last click was in it, on a note, a group or *Notes*) |
+| `Ctrl` + `F5` | Always reload the whole interface |
 
 The note shortcuts work in the Windows app and in browsers while the sidebar is in use (your last click was in the sidebar, not inside the note). Change or remove them, and the Windows show/hide hotkey, in *Settings › General › Keyboard Shortcuts*. Remove the `Del` binding there if the Delete key should not move notes to the trash. The ← → buttons at the top of the sidebar also follow the sidebar order, and clicking the open note in the sidebar again scrolls it back to the top.
 
@@ -320,14 +339,19 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 
 **Öne çıkanlar:**
 - **Yazma:** `/` komutları (kod, yapılacak, başlık, tarih, emoji, tablo, `/hatirlat` hatırlatıcı), `.json` `.xml` `.md` `.bat` `.cmd` `.ps1` `.reg` için renklendirme, satır numarası, fotoğraf ve dosya ekleme.
+- **Kartlar:** `/todo`, `/timeline`, `/grid`, `/code`, `/quote` ve `/spoiler` metnin içinde kart olarak durur; sürüklenir, köşesinden yeniden boyutlandırılır, kendi içinde kayar, ✕ ile silinir. Kartlar yazılı satırlara dokunmaz, boş satır biriktirmez.
+- **Bağlantılar:** tıklanabilir, sekme başlığı ve simgesiyle önizleme gösterir; sağ tıkla önizleme veya köprü kaldırılır.
+- **Kodlama:** sağ alttaki **UTF-8** yazısına tıklayıp UTF-8, ANSI, Windows-1254 veya OEM 857 seçilir; dosya o kodlamayla kaydedilir, seçim notla birlikte eşitlenir.
+- **Arama:** biçimli notlarda, Karşılaştırma'da ve Takvim'de de vurgular; birden fazla sonuçta ‹ › okları (veya Enter / Shift+Enter) sonuçlar ve notlar arasında gezer.
+- **F5:** not alanındayken açık notu yeniler (dosyadan açılmışsa diskten yeniden okur, eşitlenen notta senkron başlatır); kenar çubuğundayken tüm arayüzü yeniler ve senkronlar.
 - **Komutlar:** `/cmd`, `/bat`, `/ps1` ve `/run` satırları Windows uygulamasında ▶ ile çalışır. `/run` Win+R gibidir ve tam yol verilen bir `.exe`'yi de açar (ör. `/run C:\Program Files\Uygulama\app.exe`). `/hesap` dört işlem yapar, `/hava` anlık hava durumunu gösterir (Open-Meteo). `/ara` (`/search`) Google Arama sonuçlarının Gemini ile hazırlanan kısa özetini satırın altına yazar; *Ayarlar › Genel › Yapay Zekâ Arama* bölümüne ücretsiz bir Gemini API anahtarı girilmesi gerekir, anahtar yalnızca o cihazda kalır.
 - **Kilit:** not metni parolayla şifrelenir (AES-GCM). İkinci açılıştan itibaren "Bu oturumda tekrar sorma" seçilebilir.
 - **Koruma:** sağ tık › *Silinmeye Karşı Koru* (not silinemez, düzenlenebilir) ve *Düzenlemeye Karşı Koru* (not salt okunur olur, silinebilir).
 - **Oturum:** Windows ve Android uygulaması Google erişim anahtarını süresi dolmadan sessizce yeniler; 1 saat sonra 401 hatasıyla oturum düşmez, paylaşılan notlar da bağlı kalır. Google Cloud'da uygulamanın yayın durumu **In production** olmalı (Testing'de Google 7 günde bir yeniden giriş ister).
 - **Güncelleme:** uygulama GitHub Releases'ı kendisi kontrol eder; yeni sürüm varsa indirme düğmeli bir bildirim açılır.
 - **Düzen:** iç içe gruplar, sabitleme, renkler, etiket, arşiv, çöp kutusu, kart görünümü, sekme görünümü, arama ve takvim. Sürükleyerek verilen sıra diğer cihazlara da eşitlenir.
-- **Office:** `.docx`, `.doc`, `.xlsx`, `.xls`, `.csv` ve `.tsv` açma. Çok sayfalı tablo (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`). `.docx`, `.xlsx` ve `.csv` olarak dışa aktarma.
-- **Karşılaştır:** not, dosya ve klasör karşılaştırma (satır ve kelime farkı, SHA-256), iki yöne aktarma ve geri alma.
+- **Office:** `.docx`, `.odt`, `.doc`, `.xlsx`, `.xls`, `.csv`, `.tsv` ve `.pptx` (salt okunur) açma; ayrıca `.ini`, `.inf`, `.log`, `.rtf`, `.css`, `.ics`, `.htm`, `.html`, `.js`, `.mjs`, `.php`. Çok sayfalı tablo (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`). `.docx`, `.xlsx` ve `.csv` olarak dışa aktarma.
+- **Karşılaştır:** not, dosya ve klasör karşılaştırma (SHA-256). Düzenlenen satırlar yan yana gelir, yalnızca değişen kelime işaretlenir, tek tarafta olan satırın karşısında tıklanamayan boşluk görünür. Aynı satırlar farklı sıradaysa yalnızca sırayı değiştiren yeniden sıralama önerilir. Hücrelerde doğrudan yazılır; Ctrl+Z / Ctrl+Y karşılaştırmanın kendi geçmişinde çalışır.
 - **Görünüm:** Sistem, Açık, Koyu ve OLED temalar. Kâğıt, Akrilik, özel resim, animasyonlu mevsimler ve Matrix arka planları. Nota özel stil ve 6 çevrimdışı yazı tipi.
 - **Widget'lar:** Windows masaüstü widget'ları (doğrudan düzenlenir) ve Android ana ekran widget'ları.
 - **Senkron:** Google Drive'daki `ByteNotes` tablosuna senkron. Yazmayı bıraktıktan 5 sn sonra gönderir, 15 sn'de bir değişiklik kontrol eder. Kota dostudur. Açık not başka cihazdan değişince anında yenilenir.
