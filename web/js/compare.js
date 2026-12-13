@@ -87,122 +87,268 @@
     const normL = L.map((x) => normLine(x, opts));
     const normR = R.map((x) => normLine(x, opts));
 
-    // Cap DP matrix for extremely large files (> 2000 lines) with linear fallback
-    if (n * m > 2500000) {
-      const maxLen = Math.max(n, m);
-      const rows = [];
-      for (let i = 0; i < maxLen; i++) {
-        const hasL = i < n, hasR = i < m;
-        const type = hasL && hasR ? (normL[i] === normR[i] ? 'same' : 'mod') : hasL ? 'rem' : 'add';
-        rows.push({ type, lIdx: hasL ? i : -1, rIdx: hasR ? i : -1, left: hasL ? L[i] : '', right: hasR ? R[i] : '' });
-      }
-      return rows;
-    }
-
-    const dp = new Uint32Array((n + 1) * (m + 1));
-    const stride = m + 1;
-    for (let i = n - 1; i >= 0; i--) {
-      for (let j = m - 1; j >= 0; j--) {
-        if (normL[i] === normR[j]) dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1;
-        else dp[i * stride + j] = Math.max(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
-      }
-    }
-
     const raw = [];
-    let i = 0, j = 0;
-    while (i < n && j < m) {
-      if (normL[i] === normR[j]) {
-        raw.push({ type: 'same', lIdx: i, rIdx: j, left: L[i], right: R[j] });
-        i++; j++;
-      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
-        raw.push({ type: 'rem', lIdx: i, rIdx: -1, left: L[i], right: '' });
-        i++;
-      } else {
-        raw.push({ type: 'add', lIdx: -1, rIdx: j, left: '', right: R[j] });
-        j++;
-      }
-    }
-    while (i < n) { raw.push({ type: 'rem', lIdx: i, rIdx: -1, left: L[i], right: '' }); i++; }
-    while (j < m) { raw.push({ type: 'add', lIdx: -1, rIdx: j, left: '', right: R[j] }); j++; }
+    const emit = {
+      same: (i, j) => raw.push({ type: 'same', lIdx: i, rIdx: j, left: L[i], right: R[j] }),
+      rem: (i) => raw.push({ type: 'rem', lIdx: i, rIdx: -1, left: L[i], right: '' }),
+      add: (j) => raw.push({ type: 'add', lIdx: -1, rIdx: j, left: '', right: R[j] })
+    };
+    diffRange(normL, normR, 0, n, 0, m, emit, 0);
 
     // Each run of changed lines (removed + added) is aligned by similarity, so the changed version of a
     // line sits right next to its original (e.g. "Battle.net yes" | "Battle.net no") instead of being
     // shifted; lines with no counterpart get an empty (placeholder) cell on the other side.
+    let stats = null;
     const rows = [];
     let k = 0;
     while (k < raw.length) {
       if (raw[k].type === 'same') { rows.push(raw[k]); k++; continue; }
       const rems = [], adds = [];
       while (k < raw.length && raw[k].type !== 'same') { (raw[k].type === 'rem' ? rems : adds).push(raw[k]); k++; }
-      alignChangedBlock(rems, adds, opts).forEach((r) => rows.push(r));
+      if (rems.length && adds.length && !stats) stats = buildWordStats(normL, normR);
+      alignChangedBlock(rems, adds, opts, stats).forEach((r) => rows.push(r));
     }
     return rows;
   }
 
-  // Similarity of two lines, 0..1: shared words (letter/digit runs) weighted by their length.
-  // Markup / punctuation does not count, so <Feature name="A">true</Feature> and
-  // <Feature name="B">false</Feature> are different lines, while enabled="yes">Battle.net vs
-  // enabled="no">Battle.net (one value changed) are the same line edited.
-  function lineSimilarity(a, b, opts) {
-    const x = normLine(a, opts).trim(), y = normLine(b, opts).trim();
-    if (x === y) return 1;
-    // Items with a different identity attribute (name="A" vs name="B") are different items, never pairs
-    const idOf = (s) => { const mm = s.match(/\b(name|id|key|guid|uid)\s*=\s*(["'])(.*?)\2/i); return mm ? mm[1].toLowerCase() + '=' + mm[3] : null; };
-    const ix = idOf(x), iy = idOf(y);
-    if (ix && iy && ix !== iy && ix.split('=')[0] === iy.split('=')[0]) return 0;
-    // Same line skeleton with only ONE value changed (e.g. <GUID>{AAA…}</GUID> -> <GUID>{BBB…}</GUID>,
-    // enabled="yes" -> enabled="no", build 9807 -> 9711): the same field edited, so the lines pair.
-    // Not when that value is the line's identity (name="…", id="…", key="…"): that is another item.
-    let pre = 0;
-    while (pre < x.length && pre < y.length && x[pre] === y[pre]) pre++;
-    let suf = 0;
-    while (suf < x.length - pre && suf < y.length - pre && x[x.length - 1 - suf] === y[y.length - 1 - suf]) suf++;
-    const midX = x.slice(pre, x.length - suf), midY = y.slice(pre, y.length - suf);
-    const oneSlot = (s) => !/[\s<>"'=:;,(){}\[\]]/.test(s);
-    const identity = /\b(name|id|key|guid|uid|path|file|title)\s*=\s*["']?[^"']*$/i.test(x.slice(0, pre));
-    if (pre + suf >= 4 && oneSlot(midX) && oneSlot(midY) && !identity && /[^\p{L}\p{N}_\s]/u.test(x.slice(0, pre) + x.slice(x.length - suf))) return 0.9;
-    const words = (s) => s.match(/[\p{L}\p{N}_]+/gu) || [];
-    const wa = words(x), wb = words(y);
-    const len = (arr) => arr.reduce((s, w) => s + w.length, 0);
-    const ta = len(wa), tb = len(wb);
-    if (!ta || !tb) return 0;
-    const pool = new Map();
-    wa.forEach((w) => pool.set(w, (pool.get(w) || 0) + 1));
-    let common = 0;
-    wb.forEach((w) => { const c = pool.get(w); if (c) { common += w.length; pool.set(w, c - 1); } });
-    let score = (2 * common) / (ta + tb);
-    // One- or two-word lines (e.g. a typo fix "elma" -> "elmas"): letter pairs decide
-    if (wa.length <= 2 && wb.length <= 2) {
-      const p = wa.join(' '), q = wb.join(' ');
-      if (p.length >= 2 && q.length >= 2) {
-        const grams = new Map();
-        for (let i = 0; i < p.length - 1; i++) { const g = p.substr(i, 2); grams.set(g, (grams.get(g) || 0) + 1); }
-        let hit = 0;
-        for (let i = 0; i < q.length - 1; i++) { const g = q.substr(i, 2); const c = grams.get(g); if (c) { hit++; grams.set(g, c - 1); } }
-        score = Math.max(score, (2 * hit) / (p.length - 1 + q.length - 1));
+  // Line diff of a[aLo..aHi) vs b[bLo..bHi): equal start/end lines first; a small middle by exact LCS;
+  // a big middle is cut at lines that occur exactly once on both sides (patience anchors) and each
+  // piece is diffed again; a big piece without anchors goes to Myers (or stays one-sided if too costly).
+  function diffRange(a, b, aLo, aHi, bLo, bHi, emit, depth) {
+    while (aLo < aHi && bLo < bHi && a[aLo] === b[bLo]) { emit.same(aLo, bLo); aLo++; bLo++; }
+    let tail = 0;
+    while (aHi - tail > aLo && bHi - tail > bLo && a[aHi - 1 - tail] === b[bHi - 1 - tail]) tail++;
+    const aEnd = aHi - tail, bEnd = bHi - tail;
+    const n = aEnd - aLo, m = bEnd - bLo;
+    if (!n || !m) {
+      for (let i = aLo; i < aEnd; i++) emit.rem(i);
+      for (let j = bLo; j < bEnd; j++) emit.add(j);
+    } else if (n * m <= 4000000) {
+      const stride = m + 1;
+      const dp = new Uint32Array((n + 1) * stride);
+      for (let i = n - 1; i >= 0; i--) {
+        for (let j = m - 1; j >= 0; j--) {
+          if (a[aLo + i] === b[bLo + j]) dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1;
+          else dp[i * stride + j] = Math.max(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)]);
+        }
+      }
+      let i = 0, j = 0;
+      while (i < n && j < m) {
+        if (a[aLo + i] === b[bLo + j]) { emit.same(aLo + i, bLo + j); i++; j++; }
+        else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) { emit.rem(aLo + i); i++; }
+        else { emit.add(bLo + j); j++; }
+      }
+      while (i < n) emit.rem(aLo + i++);
+      while (j < m) emit.add(bLo + j++);
+    } else {
+      const anchors = depth < 60 ? uniqueAnchors(a, b, aLo, aEnd, bLo, bEnd) : [];
+      if (anchors.length) {
+        let pa = aLo, pb = bLo;
+        anchors.forEach(([i, j]) => { diffRange(a, b, pa, i, pb, j, emit, depth + 1); emit.same(i, j); pa = i + 1; pb = j + 1; });
+        diffRange(a, b, pa, aEnd, pb, bEnd, emit, depth + 1);
+      } else {
+        const ops = myersOps(a.slice(aLo, aEnd), b.slice(bLo, bEnd));
+        if (ops) ops.forEach((op) => { if (op[0] === 0) emit.same(aLo + op[1], bLo + op[2]); else if (op[0] < 0) emit.rem(aLo + op[1]); else emit.add(bLo + op[2]); });
+        else { for (let i = aLo; i < aEnd; i++) emit.rem(i); for (let j = bLo; j < bEnd; j++) emit.add(j); }
       }
     }
-    return score;
+    for (let q = tail; q > 0; q--) emit.same(aHi - q, bHi - q);
+  }
+
+  // Lines found exactly once on each side, as [i, j] pairs in an order that both sides agree on
+  // (longest increasing run of j by patience sorting)
+  function uniqueAnchors(a, b, aLo, aHi, bLo, bHi) {
+    const seen = new Map();
+    for (let i = aLo; i < aHi; i++) { const e = seen.get(a[i]); if (e) e.ca++; else seen.set(a[i], { ca: 1, ia: i, cb: 0, ib: -1 }); }
+    for (let j = bLo; j < bHi; j++) { const e = seen.get(b[j]); if (e) { e.cb++; e.ib = j; } }
+    const cand = [];
+    seen.forEach((e) => { if (e.ca === 1 && e.cb === 1) cand.push([e.ia, e.ib]); });
+    if (!cand.length) return [];
+    cand.sort((x, y) => x[0] - y[0]);
+    const tails = [], prev = new Int32Array(cand.length).fill(-1), tailIdx = [];
+    cand.forEach((c, k) => {
+      let lo = 0, hi = tails.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (tails[mid] < c[1]) lo = mid + 1; else hi = mid; }
+      tails[lo] = c[1]; tailIdx[lo] = k;
+      prev[k] = lo > 0 ? tailIdx[lo - 1] : -1;
+    });
+    const out = [];
+    for (let k = tailIdx[tails.length - 1]; k >= 0; k = prev[k]) out.push(cand[k]);
+    return out.reverse();
+  }
+
+  // Myers shortest edit script. Returns [[0,i,j] same | [-1,i] removed | [1,,j] added] in order,
+  // or null when the files differ too much to finish quickly (the caller then lists them one-sided).
+  function myersOps(a, b) {
+    const N = a.length, M = b.length, MAX = N + M;
+    const DMAX = Math.min(MAX, 3000); // ~36 MB of trace at most
+    const off = MAX + 1;
+    const V = new Int32Array(2 * MAX + 3);
+    const trace = [];
+    let found = -1;
+    for (let d = 0; d <= DMAX && found < 0; d++) {
+      trace.push(V.slice(off - d - 1, off + d + 2)); // V before step d, for k in [-d-1, d+1]
+      for (let k = -d; k <= d; k += 2) {
+        let x = (k === -d || (k !== d && V[off + k - 1] < V[off + k + 1])) ? V[off + k + 1] : V[off + k - 1] + 1;
+        let y = x - k;
+        while (x < N && y < M && a[x] === b[y]) { x++; y++; }
+        V[off + k] = x;
+        if (x >= N && y >= M) { found = d; break; }
+      }
+    }
+    if (found < 0) return null;
+    const ops = [];
+    let x = N, y = M;
+    for (let d = found; d >= 0; d--) {
+      const v = trace[d];
+      const at = (kk) => v[kk + d + 1];
+      const k = x - y;
+      const prevK = (k === -d || (k !== d && at(k - 1) < at(k + 1))) ? k + 1 : k - 1;
+      const prevX = d === 0 ? 0 : at(prevK), prevY = prevX - prevK;
+      while (x > prevX && y > prevY) { ops.push([0, x - 1, y - 1]); x--; y--; }
+      if (d > 0) { if (x === prevX) ops.push([1, -1, prevY]); else ops.push([-1, prevX, -1]); }
+      x = prevX; y = prevY;
+    }
+    return ops.reverse();
+  }
+
+  // ---- Line similarity (works for any text: XML, INI, CSV, JSON, code, prose) ----
+  // Words are letter/digit runs, joined by . - ~ (so "Battle.net", "10.0.26300.9807", a GUID or
+  // "Printing-Foundation-Client" is one word). Each word counts by how RARE it is in the two texts:
+  // words found on many lines ("Feature", "name", "true", "<c>") are the file's skeleton and count
+  // little; rare words ("Battle.net", "GUID", "LegacyComponents") say what the line is about. So
+  //   enabled="yes">Battle.net  ->  enabled="no">Battle.net     pair (the rare word stays)
+  //   <GUID>{AAA…}</GUID>       ->  <GUID>{BBB…}</GUID>          pair (the rare tag stays)
+  //   name="LegacyComponents"   ->  name="Printing-Foundation…"  apart (only the skeleton stays)
+  // Words a little earlier in the line count a bit more (keys usually come first: Width=1024 -> 1280 pairs,
+  // Width=1024 -> Height=1024 does not). A changed word that is almost the same (letter pairs, e.g.
+  // Notepad -> NotePad2, 0.0.11.0 -> 0.0.12.0, elma -> elmas) still counts as shared.
+  const WORD_RE = /[\p{L}\p{N}_]+(?:[.\-~]+[\p{L}\p{N}_]+)*/gu;
+  function lineWords(s) { return s.match(WORD_RE) || []; }
+
+  function bigramDice(p, q) {
+    if (p === q) return 1;
+    if (p.length < 2 || q.length < 2) return 0;
+    const grams = new Map();
+    for (let i = 0; i < p.length - 1; i++) { const g = p.substr(i, 2); grams.set(g, (grams.get(g) || 0) + 1); }
+    let hit = 0;
+    for (let i = 0; i < q.length - 1; i++) { const g = q.substr(i, 2); const c = grams.get(g); if (c) { hit++; grams.set(g, c - 1); } }
+    return (2 * hit) / (p.length - 1 + q.length - 1);
+  }
+
+  // A line's skeleton: the line with every word replaced by a marker (<Version>$</Version>, $=$, …)
+  function lineSkeleton(norm) { return norm.trim().replace(WORD_RE, '\u0001'); }
+
+  // Word statistics of both texts: on how many lines of each side a word appears, and how often each
+  // line skeleton occurs (a skeleton on many lines = a list; on one or two lines = a single field)
+  // Pattern of a line with its word at position q left open: "<Version>*</Version>", "Width=*"
+  function wildKey(skel, words, q) { return skel + '\u0002' + q + '\u0002' + words.map((w, i) => (i === q ? '*' : w)).join('\u0003'); }
+
+  function buildWordStats(normL, normR) {
+    const withPatterns = normL.length + normR.length <= 20000;
+    const count = (lines) => {
+      const df = new Map(), wild = new Map();
+      lines.forEach((ln) => {
+        const words = lineWords(ln);
+        new Set(words).forEach((w) => df.set(w, (df.get(w) || 0) + 1));
+        if (withPatterns && words.length >= 2 && words.length <= 16) {
+          const s = lineSkeleton(ln);
+          for (let q = 1; q < words.length; q++) { const k = wildKey(s, words, q); wild.set(k, (wild.get(k) || 0) + 1); }
+        }
+      });
+      return { df, wild };
+    };
+    const l = count(normL), r = count(normR);
+    return { dfL: l.df, dfR: r.df, wildL: withPatterns ? l.wild : null, wildR: withPatterns ? r.wild : null };
+  }
+
+  function lineProfile(text, opts, stats) {
+    const norm = normLine(text, opts).trim();
+    const words = lineWords(norm);
+    const k = words.length;
+    const toks = words.map((w, pos) => {
+      const df = stats ? Math.max(stats.dfL.get(w) || 0, stats.dfR.get(w) || 0, 1) : 1;
+      const posBoost = 1 + 0.25 * (k > 1 ? 1 - pos / (k - 1) : 1);
+      return { w, weight: posBoost / df };
+    });
+    return { norm, words, toks, skel: lineSkeleton(norm), stats, total: toks.reduce((s, t) => s + t.weight, 0) };
+  }
+
+  function profileSimilarity(A, B) {
+    if (A.norm === B.norm) return 1;
+    // A single field with exactly one value changed (not the first word, which is usually the key):
+    // <Version>2026.10.12552</Version> -> 12447, "Toplam: 150 TL" -> "175 TL", Width=1024 -> 1280.
+    // It is a field when that pattern (the line with this word left open) is on at most 2 lines per side;
+    // on more lines it is a list (60 × <Feature name="*">false</Feature>), where one changed word is
+    // usually another item, so lists go by the word weights below.
+    let fieldScore = 0;
+    const st = A.stats;
+    if (st && st.wildL && A.skel === B.skel && A.words.length >= 2 && A.words.length === B.words.length && A.words.length <= 16) {
+      let diff = 0, q = -1;
+      for (let i = 0; i < A.words.length && diff < 2; i++) if (A.words[i] !== B.words[i]) { diff++; q = i; }
+      if (diff === 1 && q >= 1) {
+        const key = wildKey(A.skel, A.words, q);
+        if (Math.max(st.wildL.get(key) || 0, st.wildR.get(key) || 0) <= 2) fieldScore = 0.75;
+      }
+    }
+    if (!A.toks.length || !B.toks.length) {
+      // Lines without words ("}", "};", "-->"): characters decide
+      if (A.toks.length || B.toks.length || !A.norm || !B.norm) return 0;
+      let pre = 0; while (pre < A.norm.length && pre < B.norm.length && A.norm[pre] === B.norm[pre]) pre++;
+      return pre / Math.max(A.norm.length, B.norm.length);
+    }
+    const pool = new Map();
+    A.toks.forEach((t, i) => { if (!pool.has(t.w)) pool.set(t.w, []); pool.get(t.w).push(i); });
+    const usedA = new Uint8Array(A.toks.length);
+    const restB = [];
+    let common = 0;
+    B.toks.forEach((t) => {
+      const q = pool.get(t.w);
+      if (q && q.length) { const i = q.shift(); usedA[i] = 1; common += (A.toks[i].weight + t.weight) / 2; }
+      else restB.push(t);
+    });
+    // Changed words that are nearly the same still count (scaled by how alike they are)
+    const restA = A.toks.filter((_, i) => !usedA[i]).slice(0, 12);
+    const takenB = new Uint8Array(restB.length);
+    restA.forEach((ta) => {
+      let best = -1, bestD = 0;
+      for (let j = 0; j < restB.length && j < 12; j++) {
+        if (takenB[j]) continue;
+        const d = bigramDice(ta.w, restB[j].w);
+        if (d > bestD) { bestD = d; best = j; }
+      }
+      if (best >= 0 && bestD >= 0.8) { takenB[best] = 1; common += bestD * (ta.weight + restB[best].weight) / 2; }
+    });
+    let score = (2 * common) / (A.total + B.total);
+    // One- or two-word lines (a word fixed or swapped): letter pairs of the whole line
+    if (A.toks.length <= 2 && B.toks.length <= 2) {
+      score = Math.max(score, bigramDice(A.toks.map((t) => t.w).join(' '), B.toks.map((t) => t.w).join(' ')));
+    }
+    return Math.max(score, fieldScore);
+  }
+
+  // Kept for callers that compare two single lines without file context
+  function lineSimilarity(a, b, opts) {
+    return profileSimilarity(lineProfile(a, opts, null), lineProfile(b, opts, null));
   }
 
   // Order-keeping alignment of removed vs added lines: pairs lines that are similar enough (max total
   // similarity), the rest stay one-sided. Same output for every device (pure function of the texts).
-  function alignChangedBlock(rems, adds, opts) {
+  function alignChangedBlock(rems, adds, opts, stats) {
     const n = rems.length, m = adds.length;
     const mod = (a, b) => ({ type: 'mod', lIdx: a.lIdx, rIdx: b.rIdx, left: a.left, right: b.right });
     if (!n || !m) return rems.concat(adds);
-    if (n * m > 40000) { // very large block: plain pairing in order
-      const out = [];
-      for (let i = 0; i < Math.max(n, m); i++) {
-        if (i < n && i < m) out.push(mod(rems[i], adds[i]));
-        else if (i < n) out.push(rems[i]); else out.push(adds[i]);
-      }
-      return out;
-    }
+    if (n * m > 4000000) return rems.concat(adds); // gigantic block: no pairing (never pair blindly)
     const TH = 0.5;
-    const sim = (i, j) => lineSimilarity(rems[i].left, adds[j].right, opts);
+    const pa = rems.map((r) => lineProfile(r.left, opts, stats));
+    const pb = adds.map((r) => lineProfile(r.right, opts, stats));
+    // Big blocks: compare each line only with lines at a similar position (a band), the rest count as 0
+    const band = n * m > 250000 ? 150 : Infinity;
     const S = new Float32Array(n * m);
-    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) S[i * m + j] = sim(i, j);
+    for (let i = 0; i < n; i++) {
+      const center = m > 1 && n > 1 ? Math.round(i * (m - 1) / (n - 1)) : 0;
+      for (let j = 0; j < m; j++) if (Math.abs(j - center) <= band) S[i * m + j] = profileSimilarity(pa[i], pb[j]);
+    }
     // dp[i][j] = best score for rems[i..] vs adds[j..]
     const W = m + 1;
     const dp = new Float32Array((n + 1) * W);
@@ -1726,6 +1872,7 @@
     decodeFileSmartText,
     computeLineDiff,
     computeWordDiffHtml,
+    lineSimilarity,
     loadFolderSide,
     renderCompareView,
     undoRedo,
