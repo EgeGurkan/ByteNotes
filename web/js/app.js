@@ -507,6 +507,10 @@
     });
     // Format label (bottom right): click "UTF-8" to pick the text encoding the file is saved in
     const teleEl = $('canvasTelemetry');
+    // Touching the label must not take the focus from the note: on phones that closed the keyboard and the
+    // menu stayed where the label had been
+    const keepEditorFocus = (ev) => { if (ev.target.closest && ev.target.closest('.tele-enc')) ev.preventDefault(); };
+    if (teleEl) { teleEl.addEventListener('pointerdown', keepEditorFocus); teleEl.addEventListener('mousedown', keepEditorFocus); teleEl.addEventListener('touchstart', keepEditorFocus, { passive: false }); }
     if (teleEl) teleEl.addEventListener('click', (ev) => {
       if (!ev.target.closest('.tele-enc')) return;
       ev.preventDefault(); ev.stopPropagation();
@@ -5096,8 +5100,21 @@
       scheduleEditSync();
       showMiniPopup(t('appName'), t('encodingChanged', { name: labels[enc] }), 'info');
     }));
-    const r = ev.target.getBoundingClientRect ? ev.target.getBoundingClientRect() : null;
-    positionContextMenu(r ? { clientX: r.left, clientY: r.top } : ev);
+    // Sits right above the label and follows it when the keyboard opens / closes or the window changes size
+    const place = () => {
+      const lbl = document.querySelector('#canvasTelemetry .tele-enc');
+      if (!menu.classList.contains('open') || !lbl) return;
+      const r = lbl.getBoundingClientRect();
+      positionContextMenu({ clientX: r.left, clientY: r.top });
+      menu.style.top = Math.max(8, r.top - menu.offsetHeight - 6) + 'px';
+    };
+    menu.classList.add('open');
+    place();
+    const vv = window.visualViewport;
+    const onMove = () => { if (!menu.classList.contains('open') || !menu.querySelector('[data-enc]')) { cleanup(); return; } place(); };
+    const cleanup = () => { window.removeEventListener('resize', onMove); if (vv) vv.removeEventListener('resize', onMove); };
+    window.addEventListener('resize', onMove);
+    if (vv) vv.addEventListener('resize', onMove);
   }
 
   function openLinkMenu(ev, info) {
