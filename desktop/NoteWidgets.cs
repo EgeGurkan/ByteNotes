@@ -1,4 +1,5 @@
-﻿using System;
+﻿using System.Runtime.InteropServices;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
@@ -4731,6 +4732,31 @@ internal sealed class NoteWidgetForm : Form
         _editTimer.Start();
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CHARFORMATW
+    {
+        public int cbSize; public uint dwMask; public uint dwEffects; public int yHeight; public int yOffset; public int crTextColor;
+        public byte bCharSet; public byte bPitchAndFamily;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szFaceName;
+    }
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendCharFormat(IntPtr hWnd, int msg, IntPtr wParam, ref CHARFORMATW lParam);
+
+    // True when every character of the selection has the same bold / italic / underline / strike-through, size and
+    // colour (RichEdit clears a CFM_* mask bit when the selection is mixed)
+    private static bool SelectionIsUniform(RichTextBox box)
+    {
+        try
+        {
+            const int EM_GETCHARFORMAT = 0x0400 + 58, SCF_SELECTION = 1;
+            const uint need = 0x1u | 0x2u | 0x4u | 0x8u | 0x80000000u | 0x40000000u; // BOLD ITALIC UNDERLINE STRIKEOUT SIZE COLOR
+            var cf = new CHARFORMATW { cbSize = Marshal.SizeOf<CHARFORMATW>(), szFaceName = "" };
+            SendCharFormat(box.Handle, EM_GETCHARFORMAT, (IntPtr)SCF_SELECTION, ref cf);
+            return (cf.dwMask & need) == need;
+        }
+        catch { return false; }
+    }
+
     private (List<object[]> colors, List<object[]> styles) ExtractRuns()
     {
         var colors = new List<object[]>();
@@ -4750,10 +4776,14 @@ internal sealed class NoteWidgetForm : Form
             int defArgb = _theme.Fore.ToArgb();
             float basePt = Math.Max(4f, _editor.Font.SizeInPoints);
 
-            // Fast path: uniform unformatted text (no colors, no styles, default size)
+            // Fast path: uniform unformatted text (no colors, no styles, default size).
+            // Only when RichEdit itself says bold / italic / underline / strike / size / colour are the SAME on
+            // every character: for mixed text SelectionFont still answers with plain "Regular", which made a
+            // widget with only bold or italic parts (and no colours) send no formatting at all, so the app's
+            // note lost every format the widget had.
             _scanBox.SelectAll();
             var allFont = _scanBox.SelectionFont;
-            if (allFont != null && _scanBox.SelectionColor.ToArgb() == defArgb)
+            if (allFont != null && SelectionIsUniform(_scanBox) && _scanBox.SelectionColor.ToArgb() == defArgb)
             {
                 int allFlags = (allFont.Bold ? 1 : 0) | (allFont.Italic ? 2 : 0) | (allFont.Underline ? 4 : 0) | (allFont.Strikeout ? 8 : 0);
                 float allEm = MathF.Round(Math.Clamp(allFont.SizeInPoints / basePt, 0.6f, 3f) * 100f) / 100f;

@@ -1240,8 +1240,32 @@
       global.BN_COMPARE.undoRedo(cmpJob, compareCallbacks(), key === 'y' || e.shiftKey);
       return;
     }
-    if (e.shiftKey || key !== 'z') return;
-    if (tgt && tgt !== document.body && isEditableTarget(tgt)) return;
+    // Open note: Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) step through the note's own history, which also holds the
+    // changes made by cards (grid, timeline, to-do, weather, code/quote/spoiler, links) and their ✕ buttons.
+    // Other text fields (title, tags, search, dialogs) keep their normal undo.
+    const redo = key === 'y' || e.shiftKey;
+    const inNoteText = !!(tgt && (tgt.id === 'noteContentInput' || (tgt.closest && tgt.closest('#richEditor'))));
+    const otherField = tgt && tgt !== document.body && !inNoteText && isEditableTarget(tgt);
+    const S = global.BN_STORAGE, st = S.getState();
+    const noteView = !S.getActiveCompareJob() && st.activeView !== 'calendar';
+    const active = noteView ? S.getActiveNote() : null;
+    if (!otherField && active && !active.protectEdit) {
+      const h = noteHistory.get(active.id);
+      const canUndo = !!noteHistoryTimer || !!(h && h.idx > 0);
+      const canRedo = !!(h && h.idx < h.stack.length - 1);
+      const trashAt = S.peekUndoAt ? S.peekUndoAt() : 0;
+      // Outside the text, a note delete newer than the last edit is undone first (restores that note)
+      const preferTrash = !redo && !inNoteText && trashAt > noteHistoryLastAt;
+      if (!preferTrash && (redo ? canRedo : canUndo)) {
+        e.preventDefault(); e.stopPropagation();
+        noteHistoryStep(redo ? 1 : -1);
+        return;
+      }
+      if (inNoteText) { e.preventDefault(); return; } // nothing left: no half-working native undo inside the note
+    }
+    if (redo || key !== 'z') return;
+    if (otherField) return;
+    if (tgt && tgt !== document.body && isEditableTarget(tgt) && !inNoteText) return;
     const ids = global.BN_STORAGE.undoLastAction ? global.BN_STORAGE.undoLastAction() : [];
     if (!ids.length) return;
     e.preventDefault(); e.stopPropagation();
@@ -5333,7 +5357,12 @@
       }
       applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); if (locked && plain) renderLockCountdownPill(note.id); renderAttachmentsBar(); renderRemindersBar(); renderNoteTimelines(); renderNoteGrid();
       applyNoteProtectionUi(note);
-      if (note && !noteHistoryApplying) { noteHistoryBase(note); if (switching) updateUndoButtons(false); }
+      if (note && !noteHistoryApplying) {
+        // Changes that came from outside the editor (desktop widget, sync, another device) become a step too,
+        // so Ctrl+Z never jumps back past them to an older state
+        if (noteHistory.has(note.id)) noteHistoryRecord(note.id, true); else noteHistoryBase(note);
+        if (switching) updateUndoButtons(false);
+      }
       restoreScroll();
     };
     if (animate && !document.body.classList.contains('anim-off')) {
@@ -6382,7 +6411,7 @@
   // Steps are taken 0.7 s after the last change; the ↶ ↷ buttons sit at the right end of the tag row, show up after a
   // change and fade to 25 % after 5 s (full again on hover). Kept in memory for the notes visited in this session.
   const noteHistory = new Map(); // noteId -> { stack: [snap], idx }
-  let noteHistoryTimer = 0, noteHistoryApplying = false, noteHistoryFadeTimer = 0, undoFaded = true;
+  let noteHistoryTimer = 0, noteHistoryApplying = false, noteHistoryFadeTimer = 0, undoFaded = true, noteHistoryLastAt = 0;
   const NOTE_HISTORY_MAX = 100;
   function noteSnap(note) {
     return { content: note.content || '', richHtml: note.richHtml || null, richFor: note.richFor || '', grid: note.grid ? JSON.stringify(note.grid) : '' };
@@ -6394,10 +6423,11 @@
   }
   function noteHistoryRecordSoon(noteId) {
     if (noteHistoryApplying || !noteId) return;
+    noteHistoryLastAt = Date.now();
     if (noteHistoryTimer) clearTimeout(noteHistoryTimer);
     noteHistoryTimer = setTimeout(() => { noteHistoryTimer = 0; noteHistoryRecord(noteId); }, 700);
   }
-  function noteHistoryRecord(noteId) {
+  function noteHistoryRecord(noteId, quiet) {
     const note = global.BN_STORAGE.getNoteById(noteId);
     if (!note || isNoteLocked(note)) return;
     let h = noteHistory.get(noteId);
@@ -6409,7 +6439,7 @@
     h.stack.push(s);
     if (h.stack.length > NOTE_HISTORY_MAX) h.stack.shift();
     h.idx = h.stack.length - 1;
-    updateUndoButtons(true);
+    if (!quiet) updateUndoButtons(true);
   }
   function noteHistoryStep(dir) {
     const note = global.BN_STORAGE.getActiveNote();

@@ -13,8 +13,18 @@ namespace ByteNotes;
 
 internal static class Program
 {
-    internal const string PipeName = "ByteNotes_SingleInstance_V2";
-    private const string MutexName = "Global\\ByteNotes_SingleInstance_Mutex_V2";
+    // Test mode: BYTENOTES_DATA_DIR=<folder> runs a separate copy with its own data folder, its own single-instance
+    // lock, and no registry changes (startup entry, file types) or global hotkey, so tests never touch real notes.
+    internal static readonly string? DataDirOverride = ReadDataDirOverride();
+    internal static bool IsIsolated => !string.IsNullOrEmpty(DataDirOverride);
+    private static string? ReadDataDirOverride()
+    {
+        try { var v = Environment.GetEnvironmentVariable("BYTENOTES_DATA_DIR"); return string.IsNullOrWhiteSpace(v) ? null : Path.GetFullPath(v.Trim()); }
+        catch { return null; }
+    }
+    private static string IsolationSuffix => IsIsolated ? "_" + Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(DataDirOverride!.ToLowerInvariant())), 0, 6) : "";
+    internal static readonly string PipeName = "ByteNotes_SingleInstance_V2" + IsolationSuffix;
+    private static readonly string MutexName = "Global\\ByteNotes_SingleInstance_Mutex_V2" + IsolationSuffix;
     // Added to the arguments of a main window started by a waiting editor process (see Main)
     internal const string PrimaryFlag = "--primary";
     // "--archive-key=<base64>" before a file: which archive entry the file is (archiver window + file name), so a

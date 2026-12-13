@@ -1127,6 +1127,15 @@
   }
 
   // Undo the latest delete: returns the restored note ids ([] when there is nothing to undo)
+  // When the newest still-undoable note delete happened (0 = none): Ctrl+Z picks the newer of this and a note edit
+  function peekUndoAt() {
+    for (let i = undoStack.length - 1; i >= 0; i--) {
+      const op = undoStack[i];
+      if (op.type === 'trash' && op.ids.some((x) => { const n = getNoteById(x); return n && n.deleted; })) return op.at || 0;
+    }
+    return 0;
+  }
+
   function undoLastAction() {
     while (undoStack.length) {
       const op = undoStack.pop();
@@ -1473,7 +1482,7 @@
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
     createNote, updateNote, duplicateNote, VERSION_MAX, addNoteVersion, commitNoteSessions, mergeNoteVersions, getNoteVersions, restoreNoteVersion, snapshotOfNote, cleanVersions,
 moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
-    toggleArchiveNote, moveNoteToTrash, restoreNote, undoLastAction,deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
+    toggleArchiveNote, moveNoteToTrash, restoreNote, undoLastAction, peekUndoAt,deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, calendarOccurrences,

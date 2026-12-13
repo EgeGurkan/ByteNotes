@@ -79,7 +79,7 @@ public sealed class MainForm : Form
         DoubleBuffered = true;
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("ByteNotes-Desktop/1.0");
 
-        _appDataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ByteNotes");
+        _appDataRoot = Program.DataDirOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ByteNotes");
         _settingsFile = Path.Combine(_appDataRoot, "Settings.json");
         _windowStateFile = Path.Combine(_appDataRoot, "WindowState.json");
         _tempDir = Path.Combine(_appDataRoot, "Temp");
@@ -314,7 +314,7 @@ public sealed class MainForm : Form
         if (_initialized) return;
         _initialized = true;
         ApplyRoundedCornersAndTheme(dark: true, acrylic: false);
-        RegisterShortcut("Alt+Space");
+        if (!Program.IsIsolated) RegisterShortcut("Alt+Space");
         StartSingleInstancePipeServer();
 
         var wv2Data = Path.Combine(_tempDir, "webview2");
@@ -893,6 +893,7 @@ public sealed class MainForm : Form
 
     private static void RegisterDefaultEditorExtensions(IEnumerable<string> extensions)
     {
+        if (Program.IsIsolated) return; // test copy: never change file types
         var exePath = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "ByteNotes.exe");
         using (var progKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ProgId}"))
         {
@@ -915,6 +916,7 @@ public sealed class MainForm : Form
 
     private static void UnregisterDefaultEditorExtensions(IEnumerable<string> extensions)
     {
+        if (Program.IsIsolated) return;
         foreach (var raw in extensions)
         {
             var ext = raw.StartsWith('.') ? raw.ToLowerInvariant() : "." + raw.ToLowerInvariant();
@@ -1594,6 +1596,7 @@ public sealed class MainForm : Form
 
     private static void ApplyStartupRegistry(bool enabled, string startupMode)
     {
+        if (Program.IsIsolated) return; // test copy: never change the real startup entry
         try
         {
             using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
@@ -1612,6 +1615,7 @@ public sealed class MainForm : Form
 
     private static void RemoveStartupRegistry()
     {
+        if (Program.IsIsolated) return;
         try
         {
             using var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
