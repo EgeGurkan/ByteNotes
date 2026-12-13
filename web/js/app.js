@@ -1134,10 +1134,24 @@
   }
   // Ctrl+Z while no text field is being typed in: undo the latest note delete (restores it from the trash)
   document.addEventListener('keydown', (e) => {
-    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || String(e.key || '').toLowerCase() !== 'z') return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = String(e.key || '').toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
     const tgt = document.activeElement;
-    if (tgt && tgt !== document.body && isEditableTarget(tgt)) return;
     if (Array.from(document.querySelectorAll('.open')).some((m) => m.querySelector(':scope > .modal-dialog'))) return;
+    // Compare view open: Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) step through the compare's own edits, never the sidebar
+    const cmpJob = global.BN_STORAGE.getActiveCompareJob ? global.BN_STORAGE.getActiveCompareJob() : null;
+    const cmpView = $('compareView');
+    if (cmpJob && cmpView && cmpView.classList.contains('active') && global.BN_COMPARE && global.BN_COMPARE.undoRedo) {
+      const inCmp = tgt && cmpView.contains(tgt);
+      if (tgt && tgt !== document.body && !inCmp && isEditableTarget(tgt)) return; // e.g. sidebar search box
+      if (inCmp && /^(INPUT|TEXTAREA)$/.test(tgt.tagName)) return; // native undo in text inputs
+      e.preventDefault(); e.stopPropagation();
+      global.BN_COMPARE.undoRedo(cmpJob, compareCallbacks(), key === 'y' || e.shiftKey);
+      return;
+    }
+    if (e.shiftKey || key !== 'z') return;
+    if (tgt && tgt !== document.body && isEditableTarget(tgt)) return;
     const ids = global.BN_STORAGE.undoLastAction ? global.BN_STORAGE.undoLastAction() : [];
     if (!ids.length) return;
     e.preventDefault(); e.stopPropagation();

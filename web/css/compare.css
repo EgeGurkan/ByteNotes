@@ -219,6 +219,9 @@ tr.diff-row-mod td.diff-right { background: rgba(99, 179, 255, 0.12); }
 tr.diff-row-rem td.diff-left { background: rgba(255, 107, 114, 0.15); }
 tr.diff-row-add td.diff-right { background: rgba(74, 222, 128, 0.15); }
 tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
+.diff-table td[data-cside] { cursor: text; outline: none; caret-color: var(--accent); -webkit-user-modify: read-write-plaintext-only; }
+.diff-table td[data-cside]:hover { box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.22); }
+.diff-table td[data-cside]:focus { box-shadow: inset 0 0 0 1px var(--accent); }
 
 .cd-del { background: rgba(255, 107, 114, 0.34); border-radius: 3px; padding: 0 1px; }
 .cd-ins { background: rgba(74, 222, 128, 0.34); border-radius: 3px; padding: 0 1px; }

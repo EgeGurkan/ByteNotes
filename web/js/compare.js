@@ -492,7 +492,7 @@
   function discardDrafts(job, sides) {
     const rt = getRuntime(job.id);
     (sides || ['left', 'right']).forEach((s) => { rt.drafts[s] = null; });
-    rt.undoStack = [];
+    rt.undoStack = []; rt.redoStack = [];
   }
 
   // Ask before a side with unsaved draft changes gets replaced
@@ -595,6 +595,16 @@
     const esc = global.BN_SEARCH.escapeHtml;
     const rt = getRuntime(job.id);
     const notes = global.BN_STORAGE.getActiveNotes();
+    if (!rt.redoStack) rt.redoStack = [];
+    if (rt.renderTimer) { clearTimeout(rt.renderTimer); rt.renderTimer = null; }
+    // Keep the caret of a cell being edited across re-renders (typing pause, sync, sidebar refresh)
+    if (!rt.caret) {
+      const a = document.activeElement;
+      if (a && container.contains(a) && a.hasAttribute && a.hasAttribute('data-cside')) {
+        const ln = Number(a.getAttribute('data-cline'));
+        if (ln >= 0) rt.caret = { side: a.getAttribute('data-cside'), line: ln, off: caretOffsets(a).start };
+      }
+    }
 
     // Preserve scroll position when re-rendering the same compare view (e.g. arrow copy, undo, save)
     const prevScroll = container.querySelector('#compareBodyScroll');
@@ -632,6 +642,12 @@
           ignoreCase: !!job.ignoreCase
         });
         diffRows.forEach((r) => { stats[r.type] = (stats[r.type] || 0) + 1; });
+        // Where a line typed into an empty (one-sided) cell gets inserted on that side
+        let lastL = -1, lastR = -1;
+        diffRows.forEach((r) => {
+          if (r.lIdx >= 0) lastL = r.lIdx; else r.insL = lastL + 1;
+          if (r.rIdx >= 0) lastR = r.rIdx; else r.insR = lastR + 1;
+        });
       }
     } else {
       fileRows = buildFolderDiffRows(rt, job.folderSearch || '');
@@ -678,7 +694,8 @@
               <button type="button" class="canvas-chip-btn" id="btnCmpNext" title="Next Diff">▼</button>
               <button type="button" class="canvas-chip-btn" id="btnCmpCopyAllLR" title="${t('cmpCopyAllLR')}">All →</button>
               <button type="button" class="canvas-chip-btn" id="btnCmpCopyAllRL" title="${t('cmpCopyAllRL')}">← All</button>
-              <button type="button" class="canvas-chip-btn" id="btnCmpUndo" ${rt.undoStack.length ? '' : 'disabled'} title="${t('cmpUndo')}">↶</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpUndo" ${rt.undoStack.length ? '' : 'disabled'} title="${t('cmpUndo')} (Ctrl+Z)">↶</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpRedo" ${rt.redoStack.length ? '' : 'disabled'} title="${t('noteRedo')} (Ctrl+Y)">↷</button>
               <button type="button" class="canvas-chip-btn" id="btnCmpExportDiff">.diff</button>
             ` : `
               <input id="cmpFolderSearch" class="bn-input" style="height:27px;width:160px;" placeholder="${t('searchPlaceholder')}" value="${esc(job.folderSearch || '')}" />
@@ -733,13 +750,19 @@
           ? (dL || dR
               ? (csvMode === 'table'
                   ? renderCsvDiffTable(visibleRows, rt.activeDiffPos, csvDelim, leftNote && leftNote.title, rightNote && rightNote.title, true)
-                  : renderNotesDiffTable(visibleRows, rt.activeDiffPos))
+                  : renderNotesDiffTable(visibleRows, rt.activeDiffPos, { left: !!dL && !(leftNote && leftNote.protectEdit), right: !!dR && !(rightNote && rightNote.protectEdit) }))
               : `<div class="compare-empty-hint">${t('cmpEmptyNotesHint')}</div>`)
           : renderFolderIndexTable(job, buildFolderIndexRows(visibleRows, rt), rt, t, esc)}
       </div>
     `;
 
     bindCompareEvents(container, job, diffRows, visibleRows, callbacks);
+    if (job.kind === 'notes') bindInlineEditing(container, job, callbacks);
+    if (rt.caret) {
+      const c = rt.caret; rt.caret = null;
+      const cell = container.querySelector(`[data-cside="${c.side}"][data-cline="${c.line}"]`);
+      if (cell) placeCaret(cell, c.off);
+    }
 
     rt.lastRenderedJobId = job.id;
     rt.lastRenderedKind = job.kind;
@@ -820,9 +843,15 @@
     return `<table class="csv-diff-table"><thead>${banner}<tr>${colHdrsL}${withTransfers ? '<th class="diff-mid">↔</th>' : ''}${colHdrsR}</tr></thead><tbody>${trs}</tbody></table>`;
   }
 
-  function renderNotesDiffTable(rows, activeDiffPos) {
+  function renderNotesDiffTable(rows, activeDiffPos, editable) {
     const esc = global.BN_SEARCH.escapeHtml;
     if (!rows.length) return `<div style="padding:28px;text-align:center;opacity:0.6;">No matching lines.</div>`;
+    const ed = editable || {};
+    // Each text cell is directly editable; data-cline = line index on that side (-1 = no line yet,
+    // typing there inserts a new line at data-cins)
+    const editAttrs = (side, idx, ins) => (ed[side]
+      ? ` contenteditable="plaintext-only" spellcheck="false" data-cside="${side}" data-cline="${idx}" data-cins="${idx >= 0 ? idx : (ins || 0)}"`
+      : '');
     let diffCounter = 0;
     const trs = rows.map((r, idx) => {
       const isDiff = r.type !== 'same';
@@ -839,10 +868,10 @@
         : '·';
       return `<tr class="diff-row-${r.type} ${isActive ? 'diff-row-active' : ''}" data-diff-row="${isDiff ? '1' : '0'}">` +
         `<td class="diff-ln">${r.lIdx >= 0 ? r.lIdx + 1 : ''}</td>` +
-        `<td class="diff-left">${leftHtml}</td>` +
+        `<td class="diff-left"${editAttrs('left', r.lIdx, r.insL)}>${leftHtml}</td>` +
         `<td class="diff-mid">${midBtns}</td>` +
         `<td class="diff-ln">${r.rIdx >= 0 ? r.rIdx + 1 : ''}</td>` +
-        `<td class="diff-right">${rightHtml}</td></tr>`;
+        `<td class="diff-right"${editAttrs('right', r.rIdx, r.insR)}>${rightHtml}</td></tr>`;
     }).join('');
     return `<table class="diff-table"><tbody>${trs}</tbody></table>`;
   }
@@ -898,12 +927,188 @@
       `</tr></thead><tbody>${trs.join('')}</tbody></table>`;
   }
 
-  function pushUndo(rt) {
-    rt.undoStack.push({
+  function snapDrafts(rt) {
+    return {
       left: rt.drafts.left ? { noteId: rt.drafts.left.noteId, content: rt.drafts.left.content } : null,
       right: rt.drafts.right ? { noteId: rt.drafts.right.noteId, content: rt.drafts.right.content } : null
+    };
+  }
+
+  function pushUndo(rt) {
+    rt.undoStack.push(snapDrafts(rt));
+    if (rt.undoStack.length > 100) rt.undoStack.shift();
+    rt.redoStack = [];
+  }
+
+  // Ctrl+Z / Ctrl+Y inside the compare view: steps through the compare's own edit history
+  function undoRedo(job, callbacks, redo) {
+    if (!job || job.kind !== 'notes') return false;
+    const rt = getRuntime(job.id);
+    if (!rt.redoStack) rt.redoStack = [];
+    const from = redo ? rt.redoStack : rt.undoStack;
+    const to = redo ? rt.undoStack : rt.redoStack;
+    const snap = from.pop();
+    if (!snap) return false;
+    to.push(snapDrafts(rt));
+    ['left', 'right'].forEach((s) => {
+      const d = rt.drafts[s], sv = snap[s];
+      if (d && sv && d.noteId === sv.noteId) { d.content = sv.content; refreshDirty(d); }
     });
-    if (rt.undoStack.length > 50) rt.undoStack.shift();
+    rt.typing = null;
+    renderCompareView(job, callbacks);
+    return true;
+  }
+
+  // ---- Inline editing helpers (caret as plain-text offsets inside a cell) ----
+  function caretOffsets(cell) {
+    const len = (cell.textContent || '').length;
+    const sel = global.getSelection ? global.getSelection() : null;
+    if (!sel || !sel.rangeCount) return { start: len, end: len };
+    const r = sel.getRangeAt(0);
+    if (!cell.contains(r.startContainer) || !cell.contains(r.endContainer)) return { start: len, end: len };
+    const pre = document.createRange();
+    pre.selectNodeContents(cell);
+    pre.setEnd(r.startContainer, r.startOffset);
+    const start = pre.toString().length;
+    pre.setEnd(r.endContainer, r.endOffset);
+    return { start, end: Math.max(start, pre.toString().length) };
+  }
+
+  function placeCaret(cell, off) {
+    try {
+      cell.focus({ preventScroll: true });
+      const sel = global.getSelection();
+      const range = document.createRange();
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      let left = Math.max(0, off), node = walker.nextNode(), placed = false;
+      while (node) {
+        const l = node.nodeValue.length;
+        if (left <= l) { range.setStart(node, left); placed = true; break; }
+        left -= l;
+        const nx = walker.nextNode();
+        if (!nx) { range.setStart(node, l); placed = true; break; }
+        node = nx;
+      }
+      if (!placed) range.setStart(cell, 0);
+      range.collapse(true);
+      sel.removeAllRanges(); sel.addRange(range);
+    } catch (_) {}
+  }
+
+  function draftLines(d) { return String((d && d.content) || '').replace(/\r\n/g, '\n').split('\n'); }
+
+  // Writes `newText` (may contain \n -> several lines) into the cell's line and re-renders with the caret at `caretOff`
+  function commitCellText(job, cell, newText, caretOff, callbacks, opts) {
+    const rt = getRuntime(job.id);
+    const side = cell.getAttribute('data-cside');
+    const d = rt.drafts[side];
+    if (!d) return;
+    const line = Number(cell.getAttribute('data-cline'));
+    const ins = Number(cell.getAttribute('data-cins')) || 0;
+    const key = side + ':' + (line >= 0 ? line : ins);
+    const now = Date.now();
+    if ((opts && opts.forceUndo) || !rt.typing || rt.typing.key !== key || now - rt.typing.at > 1500) pushUndo(rt);
+    const lines = draftLines(d);
+    const parts = String(newText).replace(/\r\n?/g, '\n').split('\n');
+    const at = line >= 0 ? Math.min(line, lines.length) : Math.min(ins, lines.length);
+    lines.splice(at, line >= 0 ? 1 : 0, ...parts);
+    d.content = lines.join('\n');
+    refreshDirty(d);
+    // Caret line/offset after the split
+    let rem = Math.max(0, caretOff), k = 0;
+    while (k < parts.length - 1 && rem > parts[k].length) { rem -= parts[k].length + 1; k++; }
+    const structural = parts.length > 1 || line < 0;
+    rt.typing = { key: side + ':' + (at + k), at: now };
+    if (structural || (opts && opts.now)) {
+      rt.caret = { side, line: at + k, off: rem };
+      renderCompareView(job, callbacks);
+    } else {
+      scheduleEditRender(job, callbacks);
+    }
+  }
+
+  function joinLines(job, cell, withPrev, callbacks) {
+    const rt = getRuntime(job.id);
+    const side = cell.getAttribute('data-cside');
+    const d = rt.drafts[side];
+    const line = Number(cell.getAttribute('data-cline'));
+    if (!d || line < 0) return;
+    const lines = draftLines(d);
+    lines[line] = cell.textContent || '';
+    const a = withPrev ? line - 1 : line;
+    if (a < 0 || a + 1 >= lines.length) return;
+    pushUndo(rt);
+    const caret = lines[a].length;
+    lines.splice(a, 2, lines[a] + lines[a + 1]);
+    d.content = lines.join('\n');
+    refreshDirty(d);
+    rt.typing = null;
+    rt.caret = { side, line: a, off: caret };
+    renderCompareView(job, callbacks);
+  }
+
+  function scheduleEditRender(job, callbacks) {
+    const rt = getRuntime(job.id);
+    clearTimeout(rt.renderTimer);
+    rt.renderTimer = setTimeout(function tick() {
+      const a = document.activeElement;
+      // Never rebuild under an IME composition or while an empty "new line" cell is focused (it has no line to restore to)
+      if (rt.composing || (a && a.getAttribute && a.getAttribute('data-cline') === '-1')) { rt.renderTimer = setTimeout(tick, 400); return; }
+      rt.renderTimer = null;
+      renderCompareView(job, callbacks);
+    }, 900);
+  }
+
+  function bindInlineEditing(container, job, callbacks) {
+    const rt = getRuntime(job.id);
+    container.querySelectorAll('[data-cside]').forEach((cell) => {
+      cell.addEventListener('compositionstart', () => { rt.composing = true; });
+      cell.addEventListener('compositionend', () => { rt.composing = false; });
+      cell.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+          e.preventDefault();
+          const s = caretOffsets(cell), txt = cell.textContent || '';
+          commitCellText(job, cell, txt.slice(0, s.start) + '\n' + txt.slice(s.end), s.start + 1, callbacks, { forceUndo: true });
+        }
+      });
+      cell.addEventListener('beforeinput', (e) => {
+        const it = e.inputType || '';
+        const s = caretOffsets(cell), txt = cell.textContent || '';
+        if (it === 'historyUndo' || it === 'historyRedo') { e.preventDefault(); undoRedo(job, callbacks, it === 'historyRedo'); return; }
+        if (it === 'insertParagraph' || it === 'insertLineBreak') {
+          e.preventDefault();
+          commitCellText(job, cell, txt.slice(0, s.start) + '\n' + txt.slice(s.end), s.start + 1, callbacks, { forceUndo: true });
+          return;
+        }
+        if (it === 'deleteContentBackward' && s.start === 0 && s.end === 0) { e.preventDefault(); joinLines(job, cell, true, callbacks); return; }
+        if (it === 'deleteContentForward' && s.start === txt.length && s.end === txt.length) { e.preventDefault(); joinLines(job, cell, false, callbacks); return; }
+        if (it === 'insertFromPaste' || it === 'insertFromDrop' || it === 'insertReplacementText' || it === 'insertText') {
+          let data = e.data;
+          if (data == null && e.dataTransfer) { try { data = e.dataTransfer.getData('text/plain'); } catch (_) { data = ''; } }
+          if (data != null && /[\r\n]/.test(data)) {
+            e.preventDefault();
+            const clean = String(data).replace(/\r\n?/g, '\n');
+            commitCellText(job, cell, txt.slice(0, s.start) + clean + txt.slice(s.end), s.start + clean.length, callbacks, { forceUndo: true });
+          }
+        }
+      });
+      cell.addEventListener('input', () => {
+        const txt = cell.textContent || '';
+        commitCellText(job, cell, txt, caretOffsets(cell).start, callbacks);
+      });
+      cell.addEventListener('focusout', (e) => {
+        if (!rt.renderTimer) return;
+        clearTimeout(rt.renderTimer); rt.renderTimer = null;
+        const flush = () => { if (getRuntime(job.id).lastRenderedJobId === job.id && document.body.contains(container)) renderCompareView(job, callbacks); };
+        const next = e.relatedTarget;
+        if (next && next.hasAttribute && next.hasAttribute('data-cside')) { scheduleEditRender(job, callbacks); return; }
+        // Focus went to a button/select/etc.: refresh only after that click has run, so it is never lost
+        let done = false;
+        const once = () => { if (done) return; done = true; document.removeEventListener('click', once, true); setTimeout(flush, 0); };
+        document.addEventListener('click', once, true);
+        setTimeout(once, 1500);
+      });
+    });
   }
 
   function applyNoteTransfer(job, row, dir, callbacks) {
@@ -1066,7 +1271,7 @@
         if (a.side === 'left') job.leftNoteId = id; else job.rightNoteId = id;
         rt.drafts[a.side] = null;
       }
-      rt.undoStack = []; rt.activeDiffPos = -1;
+      rt.undoStack = []; rt.redoStack = []; rt.activeDiffPos = -1;
       updateNotesTitle(job, callbacks);
       renderCompareView(job, callbacks);
     };
@@ -1122,12 +1327,12 @@
       const rerender = () => renderCompareView(job, callbacks);
       lSel.addEventListener('change', () => {
         const val = lSel.value;
-        guardReplace(job, ['left'], () => { job.leftNoteId = val; rt.undoStack = []; updateNotesTitle(job, callbacks); rerender(); }, callbacks);
+        guardReplace(job, ['left'], () => { job.leftNoteId = val; rt.undoStack = []; rt.redoStack = []; updateNotesTitle(job, callbacks); rerender(); }, callbacks);
         lSel.value = job.leftNoteId || '';
       });
       rSel.addEventListener('change', () => {
         const val = rSel.value;
-        guardReplace(job, ['right'], () => { job.rightNoteId = val; rt.undoStack = []; updateNotesTitle(job, callbacks); rerender(); }, callbacks);
+        guardReplace(job, ['right'], () => { job.rightNoteId = val; rt.undoStack = []; rt.redoStack = []; updateNotesTitle(job, callbacks); rerender(); }, callbacks);
         rSel.value = job.rightNoteId || '';
       });
       const sideFileInput = container.querySelector('#cmpSideFileInput');
@@ -1170,7 +1375,7 @@
           if (!note) return;
           if (side === 'left') job.leftNoteId = note.id; else job.rightNoteId = note.id;
           rt.drafts[side] = null;
-          rt.undoStack = [];
+          rt.undoStack = []; rt.redoStack = [];
           rt.activeDiffPos = -1;
           updateNotesTitle(job, callbacks);
           rerender();
@@ -1180,7 +1385,7 @@
       container.querySelector('#btnCmpSwap').addEventListener('click', () => {
         const tmp = job.leftNoteId; job.leftNoteId = job.rightNoteId; job.rightNoteId = tmp;
         const d = rt.drafts.left; rt.drafts.left = rt.drafts.right; rt.drafts.right = d;
-        rt.undoStack = [];
+        rt.undoStack = []; rt.redoStack = [];
         updateNotesTitle(job, callbacks); rerender();
       });
       container.querySelector('#cmpIgnoreWs').addEventListener('change', (e) => { job.ignoreWhitespace = e.target.checked; global.BN_STORAGE.persist(); if (job.kind === 'notes') global.BN_STORAGE.notifyCloudDirty(); rerender(); });
@@ -1205,14 +1410,9 @@
         const dL = rt.drafts.left, dR = rt.drafts.right; if (!dL || !dR) return;
         pushUndo(rt); dL.content = dR.content; refreshDirty(dL); rerender();
       });
-      container.querySelector('#btnCmpUndo').addEventListener('click', () => {
-        const snap = rt.undoStack.pop(); if (!snap) return;
-        ['left', 'right'].forEach((s) => {
-          const d = rt.drafts[s], sv = snap[s];
-          if (d && sv && d.noteId === sv.noteId) { d.content = sv.content; refreshDirty(d); }
-        });
-        rerender();
-      });
+      container.querySelector('#btnCmpUndo').addEventListener('click', () => { undoRedo(job, callbacks, false); });
+      const redoBtn = container.querySelector('#btnCmpRedo');
+      if (redoBtn) redoBtn.addEventListener('click', () => { undoRedo(job, callbacks, true); });
       container.querySelector('#btnCmpExportDiff').addEventListener('click', () => {
         const lines = diffRows.map((r) => (r.type === 'same' ? '  ' + r.left : r.type === 'rem' ? '- ' + r.left : r.type === 'add' ? '+ ' + r.right : `- ${r.left}\n+ ${r.right}`));
         const diffText = lines.join('\n');
@@ -1345,6 +1545,7 @@
     computeWordDiffHtml,
     loadFolderSide,
     renderCompareView,
+    undoRedo,
     captureDrop,
     hasDroppedFiles,
     classifyDrop,
