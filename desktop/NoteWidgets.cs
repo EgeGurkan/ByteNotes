@@ -7190,6 +7190,19 @@ internal sealed class NoteWidgetManager
         _forms.Clear();
     }
 
+    /// <summary>"Reset all data": no widget may survive, neither its window nor its record (the same note ids come
+    /// back from Drive after signing in again, and a leftover record made the app think the note still had a widget).
+    /// The caller deletes Widgets.json afterwards; the pending save is cancelled so it cannot write the file again.</summary>
+    public void ResetAll()
+    {
+        _saveTimer.Stop();
+        CloseAll();
+        _records.Clear();
+        _notes.Clear();
+        _runs.Clear();
+        NeedSync?.Invoke();
+    }
+
     /// <summary>Quitting: hand pending widget edits and layout changes to the app, then hide the widgets at once.</summary>
     public void HideAllForExit()
     {

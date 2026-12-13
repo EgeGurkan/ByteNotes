@@ -1225,7 +1225,7 @@ public sealed class MainForm : Form
                     try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
                     try { if (File.Exists(_windowStateFile)) File.Delete(_windowStateFile); } catch { }
                     try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }
-                    try { _widgets?.CloseAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
+                    try { _widgets?.ResetAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
                     try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
                     try
                     {
