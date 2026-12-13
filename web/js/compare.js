@@ -125,17 +125,113 @@
     while (i < n) { raw.push({ type: 'rem', lIdx: i, rIdx: -1, left: L[i], right: '' }); i++; }
     while (j < m) { raw.push({ type: 'add', lIdx: -1, rIdx: j, left: '', right: R[j] }); j++; }
 
-    // Pair adjacent rem+add blocks into 'mod' rows for cleaner side-by-side UX
+    // Each run of changed lines (removed + added) is aligned by similarity, so the changed version of a
+    // line sits right next to its original (e.g. "Battle.net yes" | "Battle.net no") instead of being
+    // shifted; lines with no counterpart get an empty (placeholder) cell on the other side.
     const rows = [];
-    for (let k = 0; k < raw.length; k++) {
-      if (raw[k].type === 'rem' && k + 1 < raw.length && raw[k + 1].type === 'add') {
-        rows.push({ type: 'mod', lIdx: raw[k].lIdx, rIdx: raw[k + 1].rIdx, left: raw[k].left, right: raw[k + 1].right });
-        k++;
-      } else {
-        rows.push(raw[k]);
-      }
+    let k = 0;
+    while (k < raw.length) {
+      if (raw[k].type === 'same') { rows.push(raw[k]); k++; continue; }
+      const rems = [], adds = [];
+      while (k < raw.length && raw[k].type !== 'same') { (raw[k].type === 'rem' ? rems : adds).push(raw[k]); k++; }
+      alignChangedBlock(rems, adds, opts).forEach((r) => rows.push(r));
     }
     return rows;
+  }
+
+  // Character-bigram (Dice) similarity of two lines, 0..1
+  function lineSimilarity(a, b, opts) {
+    const x = normLine(a, opts).trim(), y = normLine(b, opts).trim();
+    if (x === y) return 1;
+    if (x.length < 2 || y.length < 2) return 0;
+    const grams = new Map();
+    for (let i = 0; i < x.length - 1; i++) { const g = x.substr(i, 2); grams.set(g, (grams.get(g) || 0) + 1); }
+    let hit = 0;
+    for (let i = 0; i < y.length - 1; i++) { const g = y.substr(i, 2); const c = grams.get(g); if (c) { hit++; grams.set(g, c - 1); } }
+    return (2 * hit) / (x.length - 1 + y.length - 1);
+  }
+
+  // Order-keeping alignment of removed vs added lines: pairs lines that are similar enough (max total
+  // similarity), the rest stay one-sided. Same output for every device (pure function of the texts).
+  function alignChangedBlock(rems, adds, opts) {
+    const n = rems.length, m = adds.length;
+    const mod = (a, b) => ({ type: 'mod', lIdx: a.lIdx, rIdx: b.rIdx, left: a.left, right: b.right });
+    if (!n || !m) return rems.concat(adds);
+    if (n * m > 40000) { // very large block: plain pairing in order
+      const out = [];
+      for (let i = 0; i < Math.max(n, m); i++) {
+        if (i < n && i < m) out.push(mod(rems[i], adds[i]));
+        else if (i < n) out.push(rems[i]); else out.push(adds[i]);
+      }
+      return out;
+    }
+    const TH = 0.5;
+    const sim = (i, j) => lineSimilarity(rems[i].left, adds[j].right, opts);
+    const S = new Float32Array(n * m);
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) S[i * m + j] = sim(i, j);
+    // dp[i][j] = best score for rems[i..] vs adds[j..]
+    const W = m + 1;
+    const dp = new Float32Array((n + 1) * W);
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        let best = Math.max(dp[(i + 1) * W + j], dp[i * W + j + 1]);
+        const s = S[i * m + j];
+        if (s >= TH) best = Math.max(best, dp[(i + 1) * W + j + 1] + s);
+        dp[i * W + j] = best;
+      }
+    }
+    const out = [];
+    let i = 0, j = 0;
+    const EPS = 1e-6;
+    while (i < n && j < m) {
+      const s = S[i * m + j];
+      if (s >= TH && Math.abs(dp[i * W + j] - (dp[(i + 1) * W + j + 1] + s)) < EPS) { out.push(mod(rems[i], adds[j])); i++; j++; }
+      else if (Math.abs(dp[i * W + j] - dp[(i + 1) * W + j]) < EPS) { out.push(rems[i]); i++; }
+      else { out.push(adds[j]); j++; }
+    }
+    while (i < n) out.push(rems[i++]);
+    while (j < m) out.push(adds[j++]);
+    // A lone removed line right before a lone added line (nothing similar anywhere): still show them side by side
+    const merged = [];
+    for (let q = 0; q < out.length; q++) {
+      const a = out[q], b = out[q + 1];
+      if (a.type === 'rem' && b && b.type === 'add' && (q === 0 || out[q - 1].type !== 'rem') && (q + 2 >= out.length || out[q + 2].type !== 'add')) {
+        merged.push(mod(a, b)); q++;
+      } else merged.push(a);
+    }
+    return merged;
+  }
+
+  // ------------------------------------------------------------------------
+  // Reorder suggestion: lines that exist on both sides but in another order. The proposal is a pure
+  // permutation of the target side (same lines, same count, only the order changes).
+  // ------------------------------------------------------------------------
+  function proposeReorder(sourceText, targetText, opts) {
+    const src = String(sourceText || '').replace(/\r\n/g, '\n').split('\n');
+    const tgt = String(targetText || '').replace(/\r\n/g, '\n').split('\n');
+    const key = (s) => normLine(s, opts);
+    // Multiset match: each target line is matched to one source line with the same text
+    const pool = new Map();
+    src.forEach((s, i) => { const k = key(s); if (!pool.has(k)) pool.set(k, []); pool.get(k).push(i); });
+    const matched = []; // { tIdx, sIdx }
+    tgt.forEach((s, t) => { const q = pool.get(key(s)); if (q && q.length) matched.push({ tIdx: t, sIdx: q.shift() }); });
+    if (matched.length < 2) return null;
+    // Slots held by matched lines are refilled in the source order; unmatched target lines stay put
+    const slots = matched.map((x) => x.tIdx);
+    const ordered = matched.slice().sort((a, b) => a.sIdx - b.sIdx);
+    const next = tgt.slice();
+    let moved = 0;
+    slots.forEach((slot, n) => { const line = tgt[ordered[n].tIdx]; if (next[slot] !== line) moved++; next[slot] = line; });
+    if (!moved) return null;
+    // Safety: the result must hold exactly the same lines as before
+    const sig = (arr) => arr.slice().sort().join('\u0000');
+    if (sig(next) !== sig(tgt)) return null;
+    const diffCount = (a, b) => computeLineDiff(a, b, opts).filter((r) => r.type !== 'same').length;
+    const srcJoined = src.join('\n');
+    const before = diffCount(srcJoined, tgt.join('\n'));
+    const after = diffCount(srcJoined, next.join('\n'));
+    if (after >= before) return null;
+    return { text: next.join('\n'), moved, before, after };
   }
 
   function computeWordDiffHtml(a, b) {
@@ -663,6 +759,19 @@
         list.map((n) => `<option value="${n.id}" ${sel && n.id === sel.id ? 'selected' : ''}>${esc(n.title || t('untitled'))}</option>`).join('');
     };
     const unsaved = dirtySides(job);
+    // Same lines in another order? Offer to reorder one side (content stays identical, only the order changes)
+    let reorder = null;
+    if (job.kind === 'notes' && dL && dR && (stats.add + stats.rem + stats.mod) > 0) {
+      const dOpts = { ignoreWhitespace: !!job.ignoreWhitespace, ignoreCase: !!job.ignoreCase };
+      const rKey = dL.content + '\u0001' + dR.content + '\u0001' + JSON.stringify(dOpts);
+      if (!rt.reorderCache || rt.reorderCache.key !== rKey) {
+        let right = null, left = null;
+        try { right = !(rightNote && rightNote.protectEdit) ? proposeReorder(dL.content, dR.content, dOpts) : null; } catch (_) {}
+        try { left = !(leftNote && leftNote.protectEdit) ? proposeReorder(dR.content, dL.content, dOpts) : null; } catch (_) {}
+        rt.reorderCache = { key: rKey, right, left };
+      }
+      if (rt.reorderDismissed !== rKey && (rt.reorderCache.right || rt.reorderCache.left)) reorder = rt.reorderCache;
+    }
     const isCsvCompare = job.kind === 'notes' && (isCsvNote(leftNote) || isCsvNote(rightNote));
     const csvMode = isCsvCompare ? (job.csvViewMode || 'table') : 'raw';
     const csvDelim = isCsvCompare ? getNoteDelim(leftNote || rightNote, (dL && dL.content) || (dR && dR.content) || '') : ',';
@@ -723,6 +832,13 @@
               <span class="compare-unsaved-text">● ${t('cmpDraftUnsaved')}</span>
               <button type="button" class="canvas-chip-btn primary" id="btnCmpSaveDrafts">💾 ${t('cmpDraftSave')}</button>
               <button type="button" class="canvas-chip-btn" id="btnCmpDiscardDrafts">${t('cmpDraftDiscard')}</button>
+            </div>` : ''}
+          ${reorder ? `
+            <div class="compare-reorder-bar">
+              <span class="compare-reorder-text">⇅ ${esc(t('cmpReorderHint', { n: Math.min(...[reorder.right, reorder.left].filter(Boolean).map((p) => p.moved)) }))}</span>
+              ${reorder.right ? `<button type="button" class="canvas-chip-btn primary" id="btnCmpReorderRight" title="${esc(t('cmpReorderSafe'))}">${esc(t('cmpReorderRight'))}</button>` : ''}
+              ${reorder.left ? `<button type="button" class="canvas-chip-btn" id="btnCmpReorderLeft" title="${esc(t('cmpReorderSafe'))}">${esc(t('cmpReorderLeft'))}</button>` : ''}
+              <button type="button" class="canvas-chip-btn" id="btnCmpReorderDismiss" title="${esc(t('close'))}">×</button>
             </div>` : ''}
         ` : `
           <div class="folder-drop-grid">
@@ -851,9 +967,11 @@
     const ed = editable || {};
     // Each text cell is directly editable; data-cline = line index on that side (-1 = no line yet,
     // typing there inserts a new line at data-cins)
-    const editAttrs = (side, idx, ins) => (ed[side]
-      ? ` contenteditable="plaintext-only" spellcheck="false" data-cside="${side}" data-cline="${idx}" data-cins="${idx >= 0 ? idx : (ins || 0)}"`
-      : '');
+    // A side with no line here (the line exists only on the other side) shows a non-clickable placeholder;
+    // it disappears by itself once both sides line up again
+    const editAttrs = (side, idx) => (idx < 0
+      ? ` data-ph="1" aria-hidden="true"`
+      : ed[side] ? ` contenteditable="plaintext-only" spellcheck="false" data-cside="${side}" data-cline="${idx}" data-cins="${idx}"` : '');
     let diffCounter = 0;
     const trs = rows.map((r, idx) => {
       const isDiff = r.type !== 'same';
@@ -870,10 +988,10 @@
         : '·';
       return `<tr class="diff-row-${r.type} ${isActive ? 'diff-row-active' : ''}" data-diff-row="${isDiff ? '1' : '0'}">` +
         `<td class="diff-ln">${r.lIdx >= 0 ? r.lIdx + 1 : ''}</td>` +
-        `<td class="diff-left"${editAttrs('left', r.lIdx, r.insL)}>${leftHtml}</td>` +
+        `<td class="diff-left${r.lIdx < 0 ? ' diff-ph' : ''}"${editAttrs('left', r.lIdx)}>${leftHtml}</td>` +
         `<td class="diff-mid">${midBtns}</td>` +
         `<td class="diff-ln">${r.rIdx >= 0 ? r.rIdx + 1 : ''}</td>` +
-        `<td class="diff-right"${editAttrs('right', r.rIdx, r.insR)}>${rightHtml}</td></tr>`;
+        `<td class="diff-right${r.rIdx < 0 ? ' diff-ph' : ''}"${editAttrs('right', r.rIdx)}>${rightHtml}</td></tr>`;
     }).join('');
     return `<table class="diff-table"><tbody>${trs}</tbody></table>`;
   }
@@ -1448,6 +1566,24 @@
       });
       const saveBtn = container.querySelector('#btnCmpSaveDrafts');
       if (saveBtn) saveBtn.addEventListener('click', async () => { await saveDrafts(job, callbacks); rerender(); });
+      // Reorder one side to the other's line order: a pure permutation (checked again before writing)
+      const applyReorder = (side) => {
+        const cache = rt.reorderCache; const p = cache && cache[side];
+        const d = rt.drafts[side];
+        if (!p || !d) return;
+        const sig = (s) => String(s || '').replace(/\r\n/g, '\n').split('\n').sort().join('\u0000');
+        if (sig(p.text) !== sig(d.content)) return; // never changes the data, only the order
+        pushUndo(rt);
+        d.content = p.text; refreshDirty(d);
+        rt.typing = null;
+        rerender();
+      };
+      const reR = container.querySelector('#btnCmpReorderRight');
+      if (reR) reR.addEventListener('click', () => applyReorder('right'));
+      const reL = container.querySelector('#btnCmpReorderLeft');
+      if (reL) reL.addEventListener('click', () => applyReorder('left'));
+      const reX = container.querySelector('#btnCmpReorderDismiss');
+      if (reX) reX.addEventListener('click', () => { rt.reorderDismissed = rt.reorderCache && rt.reorderCache.key; rerender(); });
       const discardBtn = container.querySelector('#btnCmpDiscardDrafts');
       if (discardBtn) discardBtn.addEventListener('click', () => { discardDrafts(job); rerender(); });
     } else {

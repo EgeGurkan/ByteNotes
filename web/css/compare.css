@@ -316,6 +316,14 @@ tr.diff-row-active { outline: 2px solid var(--accent); outline-offset: -1px; }
   font-size: 12px;
 }
 .compare-unsaved-text { flex: 1; min-width: 180px; }
+/* "Same lines, other order" suggestion */
+.compare-reorder-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); font-size: 12px; }
+.compare-reorder-text { flex: 1; min-width: 180px; }
+/* Placeholder cell: this side has no line here (it exists only on the other side). Not clickable. */
+.diff-table td.diff-ph {
+  pointer-events: none; user-select: none; cursor: default;
+  background-image: repeating-linear-gradient(135deg, rgba(128, 128, 128, 0.10) 0 6px, transparent 6px 12px);
+}
 .canvas-chip-btn.primary { background: var(--accent); color: #ffffff; border-color: var(--accent); }
 .cmp-unsaved-dot { color: #f59e0b; font-size: 10px; }
 
