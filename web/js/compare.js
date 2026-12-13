@@ -236,10 +236,13 @@
 
   function computeWordDiffHtml(a, b) {
     const esc = global.BN_SEARCH.escapeHtml;
-    const tokA = String(a || '').split(/(\s+)/);
-    const tokB = String(b || '').split(/(\s+)/);
+    // Tokens: runs of letters/digits, runs of spaces, and single punctuation marks, so in
+    // enabled="yes">Battle.net only "yes" vs "no" is marked, not the whole attribute
+    const TOK = /[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
+    const tokA = String(a || '').match(TOK) || [];
+    const tokB = String(b || '').match(TOK) || [];
     const n = tokA.length, m = tokB.length;
-    if (n * m > 40000) return { leftHtml: esc(a), rightHtml: esc(b) };
+    if (n * m > 250000) return { leftHtml: `<span class="cd-del">${esc(a)}</span>`, rightHtml: `<span class="cd-ins">${esc(b)}</span>` };
     const dp = new Uint16Array((n + 1) * (m + 1));
     const st = m + 1;
     for (let i = n - 1; i >= 0; i--) {
@@ -247,15 +250,24 @@
         dp[i * st + j] = tokA[i] === tokB[j] ? dp[(i + 1) * st + (j + 1)] + 1 : Math.max(dp[(i + 1) * st + j], dp[i * st + (j + 1)]);
       }
     }
-    let i = 0, j = 0, lOut = '', rOut = '';
+    // Collect per-token flags, then merge neighbouring changed tokens into one mark
+    const lParts = [], rParts = []; // [text, changed]
+    let i = 0, j = 0;
     while (i < n && j < m) {
-      if (tokA[i] === tokB[j]) { lOut += esc(tokA[i]); rOut += esc(tokB[j]); i++; j++; }
-      else if (dp[(i + 1) * st + j] >= dp[i * st + (j + 1)]) { lOut += `<span class="cd-del">${esc(tokA[i])}</span>`; i++; }
-      else { rOut += `<span class="cd-ins">${esc(tokB[j])}</span>`; j++; }
+      if (tokA[i] === tokB[j]) { lParts.push([tokA[i++], false]); rParts.push([tokB[j++], false]); }
+      else if (dp[(i + 1) * st + j] >= dp[i * st + (j + 1)]) lParts.push([tokA[i++], true]);
+      else rParts.push([tokB[j++], true]);
     }
-    while (i < n) { lOut += `<span class="cd-del">${esc(tokA[i++])}</span>`; }
-    while (j < m) { rOut += `<span class="cd-ins">${esc(tokB[j++])}</span>`; }
-    return { leftHtml: lOut, rightHtml: rOut };
+    while (i < n) lParts.push([tokA[i++], true]);
+    while (j < m) rParts.push([tokB[j++], true]);
+    const build = (parts, cls) => {
+      let out = '', run = '';
+      const flush = () => { if (run) { out += `<span class="${cls}">${esc(run)}</span>`; run = ''; } };
+      parts.forEach(([s, ch]) => { if (ch) run += s; else { flush(); out += esc(s); } });
+      flush();
+      return out;
+    };
+    return { leftHtml: build(lParts, 'cd-del'), rightHtml: build(rParts, 'cd-ins') };
   }
 
   function formatBytes(b) {
