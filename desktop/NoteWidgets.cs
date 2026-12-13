@@ -3676,7 +3676,7 @@ internal sealed class NoteWidgetForm : Form
     private readonly ToolStripControlHost _lineRulePickerHost;
     private readonly WidgetBgPickerPanel _bgPicker = new();
     private readonly ToolStripControlHost _bgPickerHost;
-    private readonly ToolStripMenuItem _miRunCmd = new(), _miOpen = new(), _miRename = new(), _miChange = new(), _miNew = new(), _miShowTitle = new(), _miLineNumbers = new(), _miResetBg = new(), _miTop = new(), _miClose = new();
+    private readonly ToolStripMenuItem _miRunCmd = new(), _miOpen = new(), _miChange = new(), _miNew = new(), _miShowTitle = new(), _miLineNumbers = new(), _miResetBg = new(), _miTop = new(), _miClose = new();
     private readonly List<Control> _cmdButtons = new();
     private (string kind, string command)? _ctxCmd;
     private readonly WidgetFormatBar _formatBar = new();
@@ -3685,6 +3685,9 @@ internal sealed class NoteWidgetForm : Form
     private int _slashDismissedAt = -1;
     private string _rawTitle = "";
     private bool _editingTitle;
+    private bool _titlePressActive;
+    private bool _titleDragged;
+    private Point _titlePressScreen;
 
     private string EffectiveBgStyle => !string.IsNullOrEmpty(Record.BgStyleOverride)
         ? Record.BgStyleOverride!
@@ -3726,7 +3729,6 @@ internal sealed class NoteWidgetForm : Form
 
         _miRunCmd.Click += (_, _) => { if (_ctxCmd.HasValue) RunWidgetCommand(_ctxCmd.Value.kind, _ctxCmd.Value.command); };
         _miOpen.Click += (_, _) => OpenRequested?.Invoke(this);
-        _miRename.Click += (_, _) => BeginTitleEdit();
         _miChange.Click += (_, _) => ChangeRequested?.Invoke(this);
         _miNew.Click += (_, _) => NewRequested?.Invoke(this);
         _miShowTitle.Click += (_, _) => { Record.ShowTitleOverride = !_theme.ShowTitle; CustomizationChanged?.Invoke(this); };
@@ -3794,7 +3796,7 @@ internal sealed class NoteWidgetForm : Form
         };
         Shown += (_, _) => { LayoutAll(); };
         _menu.Items.AddRange(new ToolStripItem[] {
-            _miOpen, _miRename, _miChange, _miNew,
+            _miOpen, _miChange, _miNew,
             new ToolStripSeparator(),
             _miShowTitle, _miLineNumbers, _lineRulePickerHost,
             new ToolStripSeparator(),
@@ -3925,8 +3927,6 @@ internal sealed class NoteWidgetForm : Form
     private void UpdateMenuTexts()
     {
         _miOpen.Text = _theme.LOpen;
-        _miRename.Text = _theme.LRename;
-        _miRename.Enabled = !_readOnly && !_missing;
         _miChange.Text = _theme.LChange;
         _miNew.Text = _theme.LNew;
         _miShowTitle.Text = (_theme.ShowTitle ? "✓  " : "") + _theme.LShowTitle;
@@ -6662,11 +6662,24 @@ internal sealed class NoteWidgetForm : Form
             if (h != _hoverLocked) { _hoverLocked = h; _view.Invalidate(); }
             return;
         }
+        if (_titlePressActive && (Control.MouseButtons & MouseButtons.Left) != 0)
+        {
+            var cur = Cursor.Position;
+            if (Math.Abs(cur.X - _titlePressScreen.X) > 5 || Math.Abs(cur.Y - _titlePressScreen.Y) > 5)
+            {
+                _titleDragged = true;
+                _titlePressActive = false;
+                NativeMethods.ReleaseCapture();
+                NativeMethods.SendMessage(Handle, NativeMethods.WM_NCLBUTTONDOWN, (IntPtr)NativeMethods.HTCAPTION, IntPtr.Zero);
+                return;
+            }
+        }
         if (_countdownRect.Width > 0 && _countdownRect.Contains(e.Location))
         {
             _view.Cursor = Cursors.Hand;
             return;
         }
+        bool overEditableTitle = _theme.ShowTitle && !_readOnly && !_missing && !_editingTitle && e.Y >= 0 && e.Y < _titleH - _scroll;
         int nextTl = -1;
         bool nextDel = false;
         if (!_missing && _timelines.Count > 0 && _tlRects.Count == _timelines.Count)
@@ -6685,7 +6698,7 @@ internal sealed class NoteWidgetForm : Form
                 }
             }
         }
-        _view.Cursor = nextTl >= 0 ? Cursors.Hand : Cursors.Default;
+        _view.Cursor = nextTl >= 0 ? Cursors.Hand : (overEditableTitle ? Cursors.IBeam : Cursors.Default);
         if (nextTl != _hoverTlIdx || nextDel != _hoverTlDel)
         {
             _hoverTlIdx = nextTl;
@@ -6743,9 +6756,11 @@ internal sealed class NoteWidgetForm : Form
                 }
             }
         }
-        if (e.Button == MouseButtons.Left && _theme.ShowTitle && !_readOnly && !_missing && e.Clicks == 2 && e.Y >= 0 && e.Y < _titleH - _scroll)
+        if (e.Button == MouseButtons.Left && _theme.ShowTitle && !_readOnly && !_missing && !_editingTitle && e.Y >= 0 && e.Y < _titleH - _scroll)
         {
-            BeginTitleEdit();
+            _titlePressActive = true;
+            _titleDragged = false;
+            _titlePressScreen = Cursor.Position;
             return;
         }
         if (e.Button == MouseButtons.Left && HasCustomBg && !_readOnly && e.Clicks == 1 && e.Y >= BodyTop - _scroll)
@@ -6775,6 +6790,15 @@ internal sealed class NoteWidgetForm : Form
             _lockedPressActive = false;
             _lockedDragged = false;
             if (shouldOpen) OpenUnlockDialog();
+            return;
+        }
+        if (_titlePressActive && e.Button == MouseButtons.Left)
+        {
+            bool shouldEdit = _titlePressActive && !_titleDragged;
+            _titlePressActive = false;
+            _titleDragged = false;
+            if (shouldEdit && _theme.ShowTitle && !_readOnly && !_missing && !_editingTitle)
+                BeginTitleEdit();
         }
     }
 

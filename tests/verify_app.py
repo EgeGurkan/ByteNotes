@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 116" in gradle_text and 'versionName "3.7.73"' in gradle_text, "android/app/build.gradle must be versionCode 116 / 3.7.73")
+    assert_true("versionCode 117" in gradle_text and 'versionName "3.7.74"' in gradle_text, "android/app/build.gradle must be versionCode 117 / 3.7.74")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "ReminderReceiver.java").exists(), "Missing ReminderReceiver.java for background Android notifications")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "ReminderBootReceiver.java").exists(), "Missing ReminderBootReceiver.java for boot reschedule")
     assert_true((ROOT / "android" / "app" / "src" / "main" / "java" / "com" / "bytenotes" / "app" / "BackgroundSyncJobService.java").exists(), "Missing BackgroundSyncJobService.java for closed-app Android Drive sync")
@@ -390,7 +390,7 @@ def run_tests() -> None:
     wid_js = (ROOT / "web" / "js" / "widgets.js").read_text(encoding="utf-8")
     wid_cs = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
     assert_true("function styleRuns" in rich_js and "styles" in wid_js and "fontFamilies" in wid_js and "ApplyFormatting" in wid_cs, "widgets show the note's formatting")
-    assert_true(wid_cs.index("_miOpen, _miRename, _miChange, _miNew,") < wid_cs.index("_miShowTitle, _miLineNumbers, _lineRulePickerHost,") < wid_cs.index("_bgPickerHost, _miResetBg,") < wid_cs.index("_miTop, _miClose"), "widget menu: Show Title + Line Numbers + Line Rules above Background Picker")
+    assert_true(wid_cs.index("_miOpen, _miChange, _miNew,") < wid_cs.index("_miShowTitle, _miLineNumbers, _lineRulePickerHost,") < wid_cs.index("_bgPickerHost, _miResetBg,") < wid_cs.index("_miTop, _miClose") and "_miRename" not in wid_cs, "widget menu: Rename removed (single-click title edits inline), Show Title + Line Numbers + Line Rules above Background Picker")
     assert_true("class WidgetBgPickerPanel" in wid_cs and "class WidgetFormatBar" in wid_cs and "class WidgetLineRulePicker" in wid_cs and "BgStyleOverride" in wid_cs and "ShowLineNumbersOverride" in wid_cs and "LineRuleStyleOverride" in wid_cs and "DrawColorWheel" in wid_cs, "widget inline background picker, line rule picker, line numbers, floating format bar")
     assert_true("LayoutAttachments" in wid_cs and "attachments" in wid_js and "kind: 'media'" in wid_js, "widgets render attachments and media as attachments")
     assert_true("data-wtheme" not in app_js3, "redundant widget theme setting removed from Settings")
@@ -528,8 +528,8 @@ const assert = (c, m) => { if (!c) throw new Error('ASSERT FAIL: ' + m); };
 const norm = sandbox.BN_GOOGLE_SYNC.normalizeGoogleCredentials;
 
 // 1. Newlines, spaces, zero-width chars, uppercase ID, quotes
-const r1 = norm('  \u201C671512084027-\n\u200B  QHM336RCVHUVKST2THAQG2J7I2O8DJCT.APPS.GOOGLEUSERCONTENT.COM\u201D\r\n ', ' \uFEFF"GOCSPX-AbCdEf123"\n ');
-assert(r1.clientId === '671512084027-qhm336rcvhuvkst2thaqg2j7i2o8djct.apps.googleusercontent.com', 'wrapped/uppercase ID failed: ' + r1.clientId);
+const r1 = norm('  \u201C123456789012-\n\u200B  ABCDEFGHIJKLMNOPQRSTUVWXYZ123456.APPS.GOOGLEUSERCONTENT.COM\u201D\r\n ', ' \uFEFF"GOCSPX-AbCdEf123"\n ');
+assert(r1.clientId === '123456789012-abcdefghijklmnopqrstuvwxyz123456.apps.googleusercontent.com', 'wrapped/uppercase ID failed: ' + r1.clientId);
 assert(r1.clientSecret === 'GOCSPX-AbCdEf123', 'secret case preservation failed: ' + r1.clientSecret);
 
 // 2. JSON installed & web
