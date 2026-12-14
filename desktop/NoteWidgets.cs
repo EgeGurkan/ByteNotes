@@ -1322,10 +1322,11 @@ internal sealed class WidgetWeatherPill : Control
         g.Clear(_cover);
 
         using var f = new Font("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
-        int pillH = 22;
+        // The pill must fit inside its own text line, otherwise its bottom is cut off and the next line covers it
+        int pillH = Math.Clamp(Math.Min(_firstLineH, Height) - 2, 16, 22);
         int textW = TextRenderer.MeasureText(g, _text, f, new Size(int.MaxValue, pillH), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
         int pillW = Math.Min(Width - 10, textW + 24);
-        int py = Math.Max(4, (_firstLineH - pillH) / 2 + 2);
+        int py = Math.Max(1, (Math.Min(_firstLineH, Height) - pillH) / 2);
         var rect = new RectangleF(0.5f, py + 0.5f, Math.Max(20, pillW - 1), pillH - 1);
         _pillRect = rect;
         _delRect = new RectangleF(Math.Min(Width - 14.5f, rect.Right - 7f), Math.Max(0.5f, rect.Y - 4.5f), 13.5f, 13.5f);
@@ -1415,10 +1416,10 @@ internal sealed class WidgetLinkPill : Control
         g.Clear(_cover);
 
         using var f = new Font("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
-        int pillH = 22;
+        int pillH = Math.Clamp(Math.Min(_firstLineH, Height) - 2, 16, 22);
         int textW = TextRenderer.MeasureText(g, _text, f, new Size(int.MaxValue, pillH), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
         int pillW = Math.Min(Width - 10, textW + 22);
-        int py = Math.Max(4, (_firstLineH - pillH) / 2 + 2);
+        int py = Math.Max(1, (Math.Min(_firstLineH, Height) - pillH) / 2);
         var rect = new RectangleF(0.5f, py + 0.5f, Math.Max(28, pillW - 1), pillH - 1);
         _pillRect = rect;
         _delRect = new RectangleF(Math.Min(Width - 14.5f, rect.Right - 7f), Math.Max(0.5f, rect.Y - 4.5f), 13.5f, 13.5f);
@@ -4372,12 +4373,13 @@ internal sealed class NoteWidgetForm : Form
                     int endIdx = Math.Min(lineStart + Math.Max(0, ln.Length - 1), Math.Max(0, _editor.TextLength - 1));
                     var pEnd = _editor.GetPositionFromCharIndex(endIdx);
                     int lineH = Math.Max(18, _editor.Font.Height);
-                    int coverH = Math.Max(lineH + 6, (pEnd.Y - p1.Y) + lineH + 6);
+                    // Stay inside the link's own line(s): a taller cover would hide the edge of the card above or below
+                    int coverH = Math.Max(lineH, (pEnd.Y - p1.Y) + lineH);
                     int x = _editor.Left + Math.Max(0, p1.X - 2);
-                    int y = Math.Max(0, _editor.Top + p1.Y - 4);
+                    int y = Math.Max(0, _editor.Top + p1.Y);
                     int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 2, _view.ClientSize.Width - x - PAD_X));
                     if (y + coverH < 0 || y > _view.Height) continue;
-                    var lp = new WidgetLinkPill(label, cover, _theme.Accent, _theme.Dark, lineH + 4, canDel)
+                    var lp = new WidgetLinkPill(label, cover, _theme.Accent, _theme.Dark, lineH, canDel)
                     {
                         Bounds = new Rectangle(x, y, availW, coverH)
                     };
