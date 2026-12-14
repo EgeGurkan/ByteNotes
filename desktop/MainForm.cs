@@ -387,16 +387,52 @@ public sealed class MainForm : Form
             _widgets.EditNote += (widgetId, noteId, content, runs, styles) => { if (_webReady) DispatchToWeb("widgetEditNote", new { widgetId, noteId, content, runs, styles }); };
             _widgets.InlineAssetChanged += (noteId, action, id, name, mimeType, dataUrl) => { if (_webReady) DispatchToWeb("widgetInlineAsset", new { noteId, action, id, name, mimeType, dataUrl }); };
             _widgets.RenameNote += (noteId, title) => { if (_webReady) DispatchToWeb("widgetRenameNote", new { noteId, title }); };
-            // "/remind" and "/search" in a widget: the app opens that note and does it there (same code as in the note)
-            _widgets.RemindNote += noteId => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetRemindNote", new { noteId }); };
-            _widgets.VoiceNoteForNote += noteId => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetVoiceNote", new { noteId }); };
-            _widgets.DrawForNote += (noteId, lineIdx, assetId) => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetDraw", new { noteId, lineIdx, assetId }); };
+            // Every "/" command popup in a widget opens the exact same modal in the main app,
+            // then automatically closes/restores the main window and returns focus to the widget.
+            _widgets.CommandPopup += OpenWidgetCommandPopup;
             _widgets.SearchNote += (noteId, query) => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetSearchNote", new { noteId, query }); };
             _widgets.UnlockRequested += (widgetId, noteId, password, minutes) => { if (_webReady) DispatchToWeb("widgetUnlockRequest", new { widgetId, noteId, password, minutes }); };
             _widgets.WidgetRelocked += widgetId => { if (_webReady) DispatchToWeb("widgetRelocked", new { widgetId }); };
             _widgets.ShowAll();
         }
         catch { }
+    }
+
+    private bool _widgetPopupActive;
+    private bool _widgetPopupWasHidden;
+    private bool _widgetPopupWasMinimized;
+    private bool _widgetPopupWasForeground;
+    private string _widgetPopupReturnWidgetId = "";
+
+    private void OpenWidgetCommandPopup(string widgetId, string noteId, string kind, int lineIdx, string extra)
+    {
+        if (!_widgetPopupActive)
+        {
+            _widgetPopupWasHidden = !Visible;
+            _widgetPopupWasMinimized = Visible && WindowState == FormWindowState.Minimized;
+            _widgetPopupWasForeground = Visible && WindowState != FormWindowState.Minimized && Form.ActiveForm == this;
+            _widgetPopupReturnWidgetId = widgetId ?? "";
+            _widgetPopupActive = true;
+        }
+        ShowAndFocus();
+        if (_webReady)
+            DispatchToWeb("widgetCommandPopup", new { widgetId, noteId, kind, lineIdx, extra });
+    }
+
+    private void CloseWidgetCommandPopup()
+    {
+        if (!_widgetPopupActive) return;
+        _widgetPopupActive = false;
+        var wid = _widgetPopupReturnWidgetId;
+        _widgetPopupReturnWidgetId = "";
+        if (_widgetPopupWasHidden)
+            Hide();
+        else if (_widgetPopupWasMinimized)
+            WindowState = FormWindowState.Minimized;
+        else if (!_widgetPopupWasForeground)
+            SendToBack();
+        if (!string.IsNullOrEmpty(wid))
+            _widgets?.FocusWidget(wid);
     }
 
     private void RequestWidgetSync()
@@ -1184,6 +1220,10 @@ public sealed class MainForm : Form
                     break;
                 case "widgetSyncRelock":
                     _widgets?.ApplyAppRelockSync(payload);
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                case "widgetPopupClosed":
+                    CloseWidgetCommandPopup();
                     SendBridgeReply(id, true, new { ok = true });
                     break;
                 case "resolveDropPaths":

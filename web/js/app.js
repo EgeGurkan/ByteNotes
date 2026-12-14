@@ -282,22 +282,38 @@
           scheduleEditSync();
         },
         renameNote: applyWidgetRename,
-        // "/remind" and "/search …" + Enter written in a widget: done on that note exactly as in the editor
-        remindNote: async (id) => {
-          if (!global.BN_STORAGE.getNoteById(id)) return;
-          await handleSelectNote(id);
-          openReminderModal(id);
-        },
-        voiceNote: async (id) => {
-          if (!global.BN_STORAGE.getNoteById(id)) return;
-          await handleSelectNote(id);
-          openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt));
-        },
-        drawNote: async (id, lineIdx, assetId) => {
-          if (!global.BN_STORAGE.getNoteById(id)) return;
-          await handleSelectNote(id);
-          if (assetId) openDrawModal(null, typeof lineIdx === 'number' ? lineIdx : undefined, assetId);
-          else openDrawModal((txt) => insertCardLineInActiveNote(txt));
+        // Every "/" command popup triggered from a desktop widget opens the exact same app modal,
+        // then syncs back to the widget and closes/returns focus to the widget automatically.
+        commandPopup: async (p) => {
+          if (!p || !p.noteId || !global.BN_STORAGE.getNoteById(p.noteId)) {
+            global.BN_BRIDGE.widgetPopupClosed().catch(() => {});
+            return;
+          }
+          widgetPopupPending = true;
+          try {
+            await handleSelectNote(p.noteId);
+            const kind = String(p.kind || '');
+            const lineIdx = typeof p.lineIdx === 'number' ? p.lineIdx : -1;
+            const extra = String(p.extra || '');
+            if (kind === 'todo' && lineIdx >= 0) openTodoEditModal(lineIdx);
+            else if (kind === 'timeline' && lineIdx >= 0) openTimelineEditModal(lineIdx);
+            else if (kind === 'block' && lineIdx >= 0) openBlockEditModal(lineIdx);
+            else if (kind === 'weather') openWeatherSearch((txt) => insertCardLineInActiveNote(txt + '\n\n'));
+            else if (kind === 'remind') openReminderModal(p.noteId);
+            else if (kind === 'voicenote') openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt));
+            else if (kind === 'draw') {
+              if (extra) openDrawModal(null, lineIdx >= 0 ? lineIdx : undefined, extra);
+              else openDrawModal((txt) => insertCardLineInActiveNote(txt));
+            } else if (kind === 'cmd' && extra) {
+              try {
+                const parsed = JSON.parse(extra);
+                if (parsed && parsed.kind && parsed.command) runNoteCommand(parsed);
+              } catch (_) {}
+            }
+          } catch (_) {}
+          if (!$('confirmModal') || !$('confirmModal').classList.contains('open')) {
+            scheduleFinishWidgetPopup();
+          }
         },
         searchNote: async (id, query) => {
           const n = global.BN_STORAGE.getNoteById(id);
@@ -5354,6 +5370,7 @@
     let lastBarAt = 0;
 
     const cleanupMedia = () => {
+      if (activeModalCleanup === cleanupMedia) activeModalCleanup = null;
       if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       if (proc) { try { proc.disconnect(); } catch (_) {} proc = null; }
       if (zeroGain) { try { zeroGain.disconnect(); } catch (_) {} zeroGain = null; }
@@ -5502,6 +5519,7 @@
     btnClose.addEventListener('click', closeAll);
     const onEsc = (ev) => { if (ev.key === 'Escape') { window.removeEventListener('keydown', onEsc); closeAll(); } };
     window.addEventListener('keydown', onEsc);
+    activeModalCleanup = cleanupMedia;
     drawWave();
   }
 
@@ -5722,7 +5740,7 @@
         `<span class="bn-draw-sep"></span>` +
         `<div class="bn-draw-group">` +
           swatches.map((c) => `<button type="button" class="bn-draw-swatch${c.toLowerCase() === defaultColor ? ' active' : ''}" data-draw-color="${c}" style="background:${c};" title="${esc(t('drawColor'))}"></button>`).join('') +
-          `<input type="color" id="drawColorPicker" class="bn-draw-color-pick" value="${defaultColor}" title="${esc(t('drawColor'))}" />` +
+          `<label class="bn-draw-wheel-wrap" id="drawColorWheel" title="${esc(t('drawColor'))}" aria-label="${esc(t('drawColor'))}"><span class="bn-draw-wheel"></span><span class="bn-draw-wheel-dot" id="drawWheelDot"></span><input type="color" id="drawColorPicker" class="bn-draw-color-pick" value="${defaultColor}" /></label>` +
         `</div>` +
         `<span class="bn-draw-sep"></span>` +
         `<div class="bn-draw-group">` +
@@ -5899,17 +5917,20 @@
         if (tool !== 'text') removeTextOverlay();
       });
     });
-    const colorPicker = $('drawColorPicker');
+    const colorPicker = $('drawColorPicker'), colorWheel = $('drawColorWheel'), wheelDot = $('drawWheelDot');
     host.querySelectorAll('[data-draw-color]').forEach((sw) => {
       sw.addEventListener('click', () => {
         color = sw.getAttribute('data-draw-color');
         colorPicker.value = color;
         host.querySelectorAll('[data-draw-color]').forEach((s) => s.classList.toggle('active', s === sw));
+        if (colorWheel) colorWheel.classList.remove('active');
       });
     });
     colorPicker.addEventListener('input', () => {
       color = colorPicker.value;
       host.querySelectorAll('[data-draw-color]').forEach((s) => s.classList.remove('active'));
+      if (colorWheel) colorWheel.classList.add('active');
+      if (wheelDot) wheelDot.style.background = color;
     });
     $('drawSizeRange').addEventListener('input', (e) => {
       size = Number(e.target.value) || 4;
@@ -9528,9 +9549,26 @@
       }
     }
   }
+  let widgetPopupPending = false, widgetPopupCloseTimer = 0, activeModalCleanup = null;
+  function scheduleFinishWidgetPopup() {
+    if (!widgetPopupPending) return;
+    if (widgetPopupCloseTimer) clearTimeout(widgetPopupCloseTimer);
+    widgetPopupCloseTimer = setTimeout(async () => {
+      widgetPopupCloseTimer = 0;
+      if (!widgetPopupPending) return;
+      if ($('confirmModal') && $('confirmModal').classList.contains('open')) return;
+      widgetPopupPending = false;
+      try { if (global.BN_WIDGETS && global.BN_WIDGETS.syncNow) await global.BN_WIDGETS.syncNow(true); } catch (_) {}
+      try { if (global.BN_BRIDGE && global.BN_BRIDGE.widgetPopupClosed) await global.BN_BRIDGE.widgetPopupClosed(); } catch (_) {}
+    }, 55);
+  }
   function closeModal(id) {
     const modal = $(id);
     if (!modal) return;
+    if (id === 'confirmModal' && typeof activeModalCleanup === 'function') {
+      const fn = activeModalCleanup; activeModalCleanup = null;
+      try { fn(); } catch (_) {}
+    }
     modal.classList.remove('open');
     const prev = modalPrevFocus.get(id);
     modalPrevFocus.delete(id);
@@ -9542,6 +9580,7 @@
         document.activeElement.blur();
       }
     }
+    if (id === 'confirmModal' && widgetPopupPending) scheduleFinishWidgetPopup();
   }
 
   function openConfirmDialog({ title, body, buttons }) {
