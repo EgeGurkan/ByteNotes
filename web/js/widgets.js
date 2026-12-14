@@ -30,8 +30,9 @@
     const w = getSettings();
     const mode = ctx.resolveTheme(s.theme); // 'light' | 'dark' | 'oled'
     const palettes = {
-      light: { bg: '#F7F8FA', fg: '#1B1F24', muted: '#5B6470', border: '#D9DDE3', accent: '#2563EB' },
-      dark: { bg: '#1E2229', fg: '#E8EDF3', muted: '#9AA4B2', border: '#343A44', accent: '#63B3FF' },
+      // Same palette as the app: light #ffffff / #37352f, dark #191919 / #d4d4d4
+      light: { bg: '#FFFFFF', fg: '#37352F', muted: '#91918E', border: '#E9E9E7', accent: '#2563EB' },
+      dark: { bg: '#191919', fg: '#D4D4D4', muted: '#9B9B9B', border: '#2F2F2F', accent: '#63B3FF' },
       oled: { bg: '#000000', fg: '#F1F5F9', muted: '#94A3B8', border: '#262A31', accent: '#63B3FF' },
       pixels: { bg: '#090B12', fg: '#F1F5FF', muted: '#94A3C8', border: '#272D45', accent: '#818CF8' }
     };

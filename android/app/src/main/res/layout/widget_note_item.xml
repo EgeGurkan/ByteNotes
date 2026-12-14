@@ -12,6 +12,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:lineSpacingMultiplier="1.15"
-        android:textColor="#FFE8EDF3"
+        android:textColor="#FFD4D4D4"
         android:textSize="13sp" />
 </LinearLayout>

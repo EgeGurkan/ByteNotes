@@ -27,7 +27,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#FFE8EDF3"
+            android:textColor="#FFD4D4D4"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -38,7 +38,7 @@
             android:layout_marginTop="8dp"
             android:layout_marginBottom="8dp"
             android:contentDescription="@null"
-            android:background="#FF343A44" />
+            android:background="#FF2F2F2F" />
 
         <ListView
             android:id="@+id/widget_content_list"
@@ -59,7 +59,7 @@
             android:ellipsize="end"
             android:gravity="top|start"
             android:lineSpacingMultiplier="1.15"
-            android:textColor="#FFE8EDF3"
+            android:textColor="#FFD4D4D4"
             android:textSize="13sp"
             android:text="@string/widget_tap_to_pick"
             android:visibility="gone" />

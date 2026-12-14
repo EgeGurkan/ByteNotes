@@ -1150,11 +1150,16 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
   border: 1px solid var(--canvas-border);
 }
 .bn-draw-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.bn-draw-row-tools { justify-content: space-between; flex-wrap: wrap; row-gap: 6px; }
-.bn-draw-row-colors { flex-wrap: wrap; gap: 7px; }
+.bn-draw-row-tools { justify-content: space-between; flex-wrap: nowrap; row-gap: 8px; }
+.bn-draw-row-colors { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; flex-wrap: nowrap; gap: 7px; padding: 0 8px; }
 .bn-draw-row-sliders { gap: 14px; }
 .bn-draw-group { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
-.bn-draw-actions { margin-left: auto; }
+.bn-draw-actions { flex: 0 0 auto; }
+/* Too narrow for pens + colours + undo on one row: colours drop to their own centred row */
+@media (max-width: 900px) {
+  .bn-draw-row-tools { flex-wrap: wrap; }
+  .bn-draw-row-colors { order: 3; flex: 1 1 100%; padding: 0; }
+}
 .bn-draw-icon-btn {
   width: 34px; height: 34px; padding: 0; border-radius: 8px; flex: 0 0 auto;
   border: 1px solid var(--canvas-border); background: transparent; color: var(--text-primary, inherit);
@@ -1221,7 +1226,7 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
   .bn-draw-dialog { width: 96vw !important; max-width: 96vw !important; }
   .bn-draw-dialog .modal-body { padding-left: 10px; padding-right: 10px; }
   .bn-draw-toolbar { padding: 8px; gap: 8px; }
-  .bn-draw-row-tools { flex-wrap: nowrap; gap: 3px; }
+  .bn-draw-row-tools { flex-wrap: wrap; gap: 8px 3px; }
   .bn-draw-group { gap: 3px; }
   .bn-draw-icon-btn { width: 30px; height: 32px; border-radius: 8px; }
   .bn-draw-row-colors { justify-content: space-between; flex-wrap: nowrap; gap: 2px; }

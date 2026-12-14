@@ -17,9 +17,9 @@ html, body {
   -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
   font-family: var(--font-ui); -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale; color: var(--sidebar-text);
-  background: #141920; user-select: none;
+  background: #202020; user-select: none;
 }
-[data-theme="light"], [data-theme="light"] body { background: #eef2f7; }
+[data-theme="light"], [data-theme="light"] body { background: #f9f8f7; }
 [data-theme="oled"], [data-theme="oled"] body { background: #000000; }
 html.bn-booting, html.bn-booting *, html.bn-booting *::before, html.bn-booting *::after {
   transition: none !important;

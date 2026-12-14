@@ -21,7 +21,7 @@ internal sealed class WidgetTheme
 {
     public bool Dark = true;
     public bool AppDark = true;
-    public Color Back = Color.FromArgb(30, 34, 41);
+    public Color Back = Color.FromArgb(25, 25, 25);
     public Color Fore = Color.FromArgb(232, 237, 243);
     public Color Muted = Color.FromArgb(154, 164, 178);
     public Color Border = Color.FromArgb(52, 58, 68);
@@ -2901,7 +2901,7 @@ internal sealed class NoteWidgetForm : Form
     private string _bgCachedSrcKey = "";
     private Image? _bgSrcImage;
     private Bitmap? _bgComposite;
-    private Color _bgAvgColor = Color.FromArgb(30, 34, 41);
+    private Color _bgAvgColor = Color.FromArgb(25, 25, 25);
     private readonly WidgetViewport _view = new();
     private readonly WidgetEditor _editor = new();
     private readonly RichTextBox _scanBox = new() { Multiline = true, WordWrap = false, DetectUrls = false };

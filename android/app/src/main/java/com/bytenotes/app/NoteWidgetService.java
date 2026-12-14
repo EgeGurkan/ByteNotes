@@ -55,7 +55,7 @@ public class NoteWidgetService extends RemoteViewsService {
         private final int widgetId;
         private final List<CharSequence> lines = new ArrayList<>();
         private final java.util.Map<Integer, String> urls = new java.util.HashMap<>();
-        private int textColor = Color.parseColor("#E8EDF3");
+        private int textColor = Color.parseColor("#D4D4D4");
         private float fontSizeSp = 15f;
         private String noteId = "";
         private boolean pickMode = false;
@@ -90,7 +90,7 @@ public class NoteWidgetService extends RemoteViewsService {
             }
 
             boolean dark = theme.optBoolean("dark", true);
-            int fg = NoteWidgetProvider.parseColorSafe(theme, "fg", dark ? Color.parseColor("#E8EDF3") : Color.parseColor("#1B1F24"));
+            int fg = NoteWidgetProvider.parseColorSafe(theme, "fg", dark ? Color.parseColor("#D4D4D4") : Color.parseColor("#37352F"));
             int muted = NoteWidgetProvider.parseColorSafe(theme, "muted", dark ? Color.parseColor("#9AA4B2") : Color.parseColor("#5B6470"));
             fontSizeSp = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 15)));
 

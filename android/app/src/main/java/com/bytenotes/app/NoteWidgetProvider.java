@@ -270,8 +270,8 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         }
 
         boolean dark = theme.optBoolean("dark", true);
-        int bg = parseColor(theme, "bg", dark ? Color.parseColor("#1E2229") : Color.parseColor("#F7F8FA"));
-        int fg = parseColor(theme, "fg", dark ? Color.parseColor("#E8EDF3") : Color.parseColor("#1B1F24"));
+        int bg = parseColor(theme, "bg", dark ? Color.parseColor("#191919") : Color.parseColor("#FFFFFF"));
+        int fg = parseColor(theme, "fg", dark ? Color.parseColor("#D4D4D4") : Color.parseColor("#37352F"));
         int muted = parseColor(theme, "muted", dark ? Color.parseColor("#9AA4B2") : Color.parseColor("#5B6470"));
         int border = parseColor(theme, "border", dark ? Color.parseColor("#343A44") : Color.parseColor("#D9DDE3"));
         int accent = parseColor(theme, "accent", dark ? Color.parseColor("#63B3FF") : Color.parseColor("#2563EB"));

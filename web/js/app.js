@@ -5773,18 +5773,19 @@
             drawToolBtn('eraser', t('drawEraser'), DRAW_ICONS.eraser) +
             drawToolBtn('text', t('drawText'), '<span class="bn-draw-aa">Aa</span>') +
           `</div>` +
+          // Colours sit right of the pens, centred between the pens and undo / redo
+          `<div class="bn-draw-row-colors">` +
+            swatches.map((c) => `<button type="button" class="bn-draw-swatch${c.toLowerCase() === defaultColor ? ' active' : ''}" data-draw-color="${c}" style="background:${c};" title="${esc(t('drawColor'))}"></button>`).join('') +
+            `<label class="bn-draw-wheel-wrap" id="drawColorWheel" title="${esc(t('drawColor'))}" aria-label="${esc(t('drawColor'))}"><span class="bn-draw-wheel"></span><span class="bn-draw-wheel-dot" id="drawWheelDot"></span><input type="color" id="drawColorPicker" class="bn-draw-color-pick" value="${defaultColor}" /></label>` +
+          `</div>` +
           `<div class="bn-draw-group bn-draw-actions">` +
             `<button type="button" class="bn-draw-icon-btn" id="btnDrawUndo" title="${esc(t('drawUndo'))}" aria-label="${esc(t('drawUndo'))}">${DRAW_ICONS.undo}</button>` +
             `<button type="button" class="bn-draw-icon-btn" id="btnDrawRedo" title="${esc(t('drawRedo'))}" aria-label="${esc(t('drawRedo'))}">${DRAW_ICONS.redo}</button>` +
             `<button type="button" class="bn-draw-icon-btn" id="btnDrawClear" title="${esc(t('drawClear'))}" aria-label="${esc(t('drawClear'))}">${DRAW_ICONS.blank}</button>` +
           `</div>` +
         `</div>` +
-        `<div class="bn-draw-row bn-draw-row-colors">` +
-          swatches.map((c) => `<button type="button" class="bn-draw-swatch${c.toLowerCase() === defaultColor ? ' active' : ''}" data-draw-color="${c}" style="background:${c};" title="${esc(t('drawColor'))}"></button>`).join('') +
-          `<label class="bn-draw-wheel-wrap" id="drawColorWheel" title="${esc(t('drawColor'))}" aria-label="${esc(t('drawColor'))}"><span class="bn-draw-wheel"></span><span class="bn-draw-wheel-dot" id="drawWheelDot"></span><input type="color" id="drawColorPicker" class="bn-draw-color-pick" value="${defaultColor}" /></label>` +
-        `</div>` +
         `<div class="bn-draw-row bn-draw-row-sliders">` +
-          `<label class="bn-draw-slider-wrap" title="${esc(t('drawThickness'))}"><span class="bn-draw-slider-ico" aria-label="${esc(t('drawThickness'))}">${DRAW_ICONS.size}</span><input type="range" id="drawSizeRange" min="1" max="40" value="4" aria-label="${esc(t('drawThickness'))}" /><span class="bn-draw-slider-val" id="drawSizeVal">4 px</span></label>` +
+          `<label class="bn-draw-slider-wrap" title="${esc(t('drawThickness'))}"><span class="bn-draw-slider-ico" aria-label="${esc(t('drawThickness'))}">${DRAW_ICONS.size}</span><input type="range" id="drawSizeRange" min="1" max="50" value="4" aria-label="${esc(t('drawThickness'))}" /><span class="bn-draw-slider-val" id="drawSizeVal">4 px</span></label>` +
           `<label class="bn-draw-slider-wrap" title="${esc(t('drawOpacity'))}"><span class="bn-draw-slider-ico" aria-label="${esc(t('drawOpacity'))}">${DRAW_ICONS.opacity}</span><input type="range" id="drawOpacityRange" min="10" max="100" value="100" aria-label="${esc(t('drawOpacity'))}" /><span class="bn-draw-slider-val" id="drawOpacityVal">100%</span></label>` +
         `</div>` +
       `</div>` +
