@@ -855,6 +855,9 @@ body.is-android .sync-popup {
   .ver-preview { flex: 1 1 auto; }
 }
 
+/* "Are you sure?" questions always open above the settings window */
+#confirmModal { z-index: 520; }
+
 /* Settings: app version + update check right next to the "Settings" title */
 .settings-title-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; }
 .settings-version {

@@ -2902,6 +2902,8 @@ internal sealed class NoteWidgetForm : Form
     private Image? _bgSrcImage;
     private Bitmap? _bgComposite;
     private Color _bgAvgColor = Color.FromArgb(25, 25, 25);
+    // Hover hint on the cards, the same words as on the note's cards in the app
+    private readonly ToolTip _cardTip = new() { InitialDelay = 600, ReshowDelay = 200, AutoPopDelay = 6000, ShowAlways = true };
     private readonly WidgetViewport _view = new();
     private readonly WidgetEditor _editor = new();
     private readonly RichTextBox _scanBox = new() { Multiline = true, WordWrap = false, DetectUrls = false };
@@ -3983,6 +3985,7 @@ internal sealed class NoteWidgetForm : Form
                         else RefreshCommandButtons();
                     };
                     _view.Controls.Add(card);
+                    _cardTip.SetToolTip(card, _theme.T("cardEditHint", "Click to edit, right-click for full width"));
                     card.BringToFront();
                     _cmdButtons.Add(card);
                 }
@@ -4052,6 +4055,7 @@ internal sealed class NoteWidgetForm : Form
                     else RefreshCommandButtons();
                 };
                 _view.Controls.Add(card);
+                _cardTip.SetToolTip(card, _theme.T("cardEditHint", "Click to edit, right-click for full width"));
                 card.BringToFront();
                 _cmdButtons.Add(card);
             }
@@ -4105,6 +4109,7 @@ internal sealed class NoteWidgetForm : Form
                 };
                 card.DeleteRequested += () => ReplaceWidgetTodoLine(lIdx, "");
                 _view.Controls.Add(card);
+                _cardTip.SetToolTip(card, _theme.T("cardEditHint", "Click to edit, right-click for full width"));
                 card.BringToFront();
                 _cmdButtons.Add(card);
             }
@@ -4185,6 +4190,7 @@ internal sealed class NoteWidgetForm : Form
                                     else RefreshCommandButtons();
                                 };
                                 _view.Controls.Add(card);
+                                _cardTip.SetToolTip(card, _theme.T("cardWidthHint", "Right-click for full width"));
                                 card.BringToFront();
                                 _cmdButtons.Add(card);
                             }
@@ -4257,6 +4263,7 @@ internal sealed class NoteWidgetForm : Form
                                     else RefreshCommandButtons();
                                 };
                                 _view.Controls.Add(card);
+                                _cardTip.SetToolTip(card, _theme.T("cardEditHint", "Click to edit, right-click for full width"));
                                 card.BringToFront();
                                 _cmdButtons.Add(card);
                             }

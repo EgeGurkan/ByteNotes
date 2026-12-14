@@ -4093,7 +4093,7 @@
     if (!g) return;
     const esc = global.BN_SEARCH.escapeHtml;
     const delLabel = esc(t('pillDelete') || 'Delete');
-    const editHint = esc(t('tlClickToEdit') || 'Click to edit');
+    const editHint = esc(t('cardEditHint'));
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const DAY_MS = 86400000;
@@ -4768,7 +4768,7 @@
     const parsed = parseTodoLine(lines[lineIdx]);
     if (!parsed || !parsed.items.length) return;
     const esc = global.BN_SEARCH.escapeHtml;
-    const editHint = esc(t('todoClickToEdit'));
+    const editHint = esc(t('cardEditHint'));
     const delLabel = esc(t('pillDelete'));
     const resizeHint = esc(t('tlResizeHint') || (global.BN_I18N.getLanguage() === 'tr' ? 'Boyutlandır' : 'Resize'));
     const rows = parsed.items.map((it, idx) =>
@@ -5056,7 +5056,7 @@
       : b.kind === 'spoiler'
         ? `<button type="button" class="bn-block-head bn-block-spoiler-toggle" aria-expanded="${open}"><span class="bn-block-chev">${open ? '▾' : '▸'}</span> ${esc(t(open ? 'spoilerHide' : 'spoilerShow'))}</button>`
         : '';
-    host.innerHTML = `<div class="bn-block-card bn-card-${b.kind}${open ? '' : ' collapsed'}" data-block-line="${lineIdx}" title="${esc(t('blockClickToEdit'))}">` +
+    host.innerHTML = `<div class="bn-block-card bn-card-${b.kind}${open ? '' : ' collapsed'}" data-block-line="${lineIdx}" title="${esc(t('cardEditHint'))}">` +
       `<button type="button" class="pill-del-btn" data-block-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
       head + body + (open ? `<div class="bn-tl-resize-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>` : '') + `</div>`;
     const card = host.querySelector('.bn-block-card');
@@ -5569,7 +5569,7 @@
       `<span class="bn-vn-bar" data-bar-idx="${idx}" style="height:${Math.max(14, pk)}%"></span>`
     ).join('');
 
-    host.innerHTML = `<div class="bn-voice-card" data-voice-line="${lineIdx}" data-voice-id="${esc(vn.id)}">` +
+    host.innerHTML = `<div class="bn-voice-card" data-voice-line="${lineIdx}" data-voice-id="${esc(vn.id)}" title="${esc(t('cardWidthHint'))}">` +
       `<button type="button" class="pill-del-btn" data-vn-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
       `<button type="button" class="bn-vn-play" title="${esc(player.playing ? t('vnPause') : t('vnPlay'))}" aria-label="${esc(player.playing ? t('vnPause') : t('vnPlay'))}">${player.playing ? pauseSvg : playSvg}</button>` +
       `<div class="bn-vn-center">` +
@@ -6065,7 +6065,7 @@
       ? `<img class="bn-draw-img" src="${esc(asset.dataUrl)}" alt="${esc(t('slashDraw'))}" />`
       : `<div style="opacity:0.6;font-size:12px;padding:18px 8px;">${esc(t('slashDraw'))}</div>`;
 
-    host.innerHTML = `<div class="bn-draw-card" data-draw-line="${lineIdx}" data-draw-id="${esc(dr.id)}">` +
+    host.innerHTML = `<div class="bn-draw-card" data-draw-line="${lineIdx}" data-draw-id="${esc(dr.id)}" title="${esc(t('cardEditHint'))}">` +
       `<button type="button" class="pill-del-btn" data-dr-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
       imgHtml +
       `<div class="bn-tl-resize-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>` +
@@ -9860,7 +9860,7 @@
       }).join('')}</div><input id="settingsBgColorPicker" type="color" value="${curBgHex}" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" /></div>
       ${customBgCardHtml}
       <div class="setting-card"><div class="setting-row font-family-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row font-custom-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
-      <div class="setting-card"><div class="setting-row slider-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="0" max="600" step="1" value="${curMargin}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="2500" step="20" value="${g.maxWidth}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.2" max="0.92" step="0.01" value="${g.acrylicOpacity}" /></div></div>
+      <div class="setting-card"><div class="setting-row slider-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="0" max="600" step="1" value="${curMargin}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="2500" step="20" value="${g.maxWidth}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.05" max="0.95" step="0.01" value="${g.acrylicOpacity}" /></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${(isNote ? ((typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers) : !!state.settings.showLineNumbers) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${(isNote ? ((typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false)) : (state.settings.wordWrap === true)) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
@@ -10164,7 +10164,7 @@
 
     const profileBlock = connected
       ? `<div class="profile-card">
-          <div class="profile-card-left">${avatarHtml}<div><div class="profile-name">${global.BN_SEARCH.escapeHtml(displayName)}</div><div class="profile-email">${global.BN_SEARCH.escapeHtml(g.email || t('googleConnected'))}</div><div class="setting-desc">${t('accountPrivateStorage')}</div></div></div>
+          <div class="profile-card-left">${avatarHtml}<div><div class="profile-name">${global.BN_SEARCH.escapeHtml(displayName)}</div><div class="profile-email">${global.BN_SEARCH.escapeHtml(g.email || t('googleConnected'))}</div></div></div>
           <div class="profile-actions">
             ${g.spreadsheetId ? `<a class="bn-btn sm" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.spreadsheetId)}" data-wide="1" target="_blank" rel="noopener">${t('accountOpenSheetBtn')}</a>` : ''}
             <button type="button" class="bn-btn sm" id="btnGoogleSwitch">${t('accountSwitchBtn')}</button>
@@ -10184,7 +10184,7 @@
         </div>`;
 
     body.innerHTML = `<div class="setting-card">
-        <div class="setting-row account-head-row"><div><div class="setting-label">${t('accountSectionTitle')} · <strong>${isSync ? t('modeSync') : t('modeLocal')}</strong></div><div class="setting-desc">${connected ? t('googleConnected') : t('googleDisconnected')}</div></div><button type="button" class="bn-btn" id="btnSwitchMode">${isSync ? t('switchToLocal') : t('switchToSync')}</button></div>
+        <div class="setting-row account-head-row"><div><div class="setting-label">${isSync ? t('accountSyncActive') : t('accountLocalActive')}</div><div class="setting-desc">${connected ? t('googleConnected') : t('googleDisconnected')}</div></div><button type="button" class="bn-btn" id="btnSwitchMode">${isSync ? t('switchToLocal') : t('switchToSync')}</button></div>
         ${profileBlock}
       </div>
       ${!connected ? `<div class="setting-card"><div><div class="setting-label">${t('accountLocalProfileTitle')}</div><div class="setting-desc">${t('accountLocalProfileDesc')}</div></div><div class="setting-row"><input id="localProfName" class="bn-input" style="flex:1;" placeholder="${t('accountLocalNamePh')}" value="${global.BN_SEARCH.escapeHtml(lp.name || '')}" /><input id="localProfEmail" class="bn-input" style="flex:1;" placeholder="${t('accountLocalEmailPh')}" value="${global.BN_SEARCH.escapeHtml(lp.email || '')}" /><button type="button" class="bn-btn sm" id="btnSaveLocalProf">${t('accountLocalSaveBtn')}</button></div></div>` : ''}

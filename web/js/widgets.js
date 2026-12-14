@@ -94,6 +94,8 @@
       widgetUnlockTitle: t('widgetUnlockTitle'), widgetUnlockDesc: t('widgetUnlockDesc'),
       lockPw: t('lockPw'), lockOpenBtn: t('lockOpenBtn'), lockWrong: t('lockWrong'),
       lockDurationLabel: t('lockDurationLabel'), lockDurUnlimited: t('lockDurUnlimited'), lockRelockNow: t('lockRelockNow'),
+      // Hover hints on the widget's cards: the same words as on the note's cards
+      cardEditHint: t('cardEditHint'), cardWidthHint: t('cardWidthHint'),
       // "/" menu and cards: the same words as in the note
       slashEmoji: t('slashEmoji'), slashRemind: t('slashRemind'), slashGrid: t('slashGrid'), slashCode: t('slashCode'), slashTodo: t('slashTodo'),
       slashH1: t('slashH1'), slashH2: t('slashH2'), slashQuote: t('slashQuote'), slashSpoiler: t('slashSpoiler'), slashHr: t('slashHr'),
