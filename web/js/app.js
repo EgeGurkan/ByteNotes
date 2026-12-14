@@ -4975,6 +4975,9 @@
     return kind + ':' + (h >>> 0).toString(36) + ':' + s.length;
   }
   const blockListScroll = new Map();
+  // Phones keep their own card width (wm) so a narrow phone width never shrinks the card on a desktop.
+  function cardWidthPatch(w) { return isCompactUi() ? { wm: w } : { w }; }
+  function savedCardWidth(sz) { return sz ? (isCompactUi() ? sz.wm : sz.w) : 0; }
   function setBlockSize(note, key, patch) {
     if (!note) return;
     if (!note.blockSizes) note.blockSizes = {};
@@ -5040,8 +5043,8 @@
     const sz = (note && note.blockSizes && note.blockSizes[key]) || {};
     const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
     const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
-    const compact = isCompactUi();
-    host.style.width = (!compact && sz.w ? Math.max(180, Math.min(maxW, Math.round(sz.w))) : maxW) + 'px';
+    const savedW = savedCardWidth(sz);
+    host.style.width = (savedW ? Math.max(180, Math.min(maxW, Math.round(savedW))) : maxW) + 'px';
     const delLabel = esc(t('pillDelete')), sizeHint = esc(t('tlResizeHint'));
     const open = b.kind !== 'spoiler' || !!sz.open;
     let body = '';
@@ -5093,8 +5096,8 @@
     attachCardMoveResize({
       host, card, lineIdx, lh, minH: 44,
       onTap: () => openBlockEditModal(lineIdx),
-      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: full ? null : w, h }),
-      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: null })
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, Object.assign(cardWidthPatch(full ? null : w), { h })),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, cardWidthPatch(null))
     });
   }
   // Shared move / resize / right-click behavior for cards drawn on a text line
@@ -5115,13 +5118,13 @@
         const mv = (m) => {
           w = Math.max(180, Math.min(mw, Math.round(sw + m.clientX - sx)));
           h = Math.max(o.minH || 44, Math.min(1400, Math.round(sh + m.clientY - sy)));
-          if (!isCompactUi()) host.style.width = w + 'px';
+          host.style.width = w + 'px';
           card.style.height = h + 'px';
         };
         const up = () => {
           window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true);
           card.classList.remove('resizing');
-          o.onResized(w, h, isCompactUi() || w >= mw - 1);
+          o.onResized(w, h, w >= mw - 1);
           fitCardBlankLines(lineIdx, h, lh);
         };
         window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
@@ -5431,10 +5434,18 @@
         return;
       }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+        } catch (first) {
+          // Some phones reject the audio processing options or need a second try right after the permission prompt
+          if (first && (first.name === 'NotAllowedError' || first.name === 'PermissionDeniedError')) throw first;
+          await new Promise((r) => setTimeout(r, 250));
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
         if (closed) { cleanupMedia(); return; }
         const AC = window.AudioContext || window.webkitAudioContext;
         audioCtx = new AC();
+        if (audioCtx.state === 'suspended') { try { await audioCtx.resume(); } catch (_) {} }
         srcNode = audioCtx.createMediaStreamSource(stream);
         analyser = audioCtx.createAnalyser();
         analyser.fftSize = 256;
@@ -5458,7 +5469,13 @@
         btnPause.disabled = false; btnStop.disabled = false;
         rafId = requestAnimationFrame(tick);
       } catch (err) {
-        const msg = (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) ? t('vnMicDenied') : t('vnNoMic');
+        if (stream) { try { stream.getTracks().forEach((tr) => tr.stop()); } catch (_) {} stream = null; }
+        if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+        recording = false;
+        const name = err && err.name;
+        const msg = (name === 'NotAllowedError' || name === 'PermissionDeniedError') ? t('vnMicDenied')
+          : (name === 'NotReadableError' || name === 'AbortError' || name === 'TrackStartError') ? t('vnMicBusy')
+          : t('vnNoMic');
         errEl.textContent = msg; errEl.style.display = 'block';
         dot.className = 'bn-vn-rec-dot idle'; stateLbl.textContent = msg;
         btnRecord.classList.remove('recording', 'paused');
@@ -5535,8 +5552,8 @@
     const sz = (note && note.blockSizes && note.blockSizes[key]) || {};
     const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
     const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
-    const compact = isCompactUi();
-    host.style.width = (!compact && sz.w ? Math.max(240, Math.min(maxW, Math.round(sz.w))) : Math.min(maxW, 420)) + 'px';
+    const savedW = savedCardWidth(sz);
+    host.style.width = (savedW ? Math.max(180, Math.min(maxW, Math.round(savedW))) : Math.min(maxW, 420)) + 'px';
 
     let player = voicePlayers.get(vn.id);
     if (!player) {
@@ -5710,9 +5727,27 @@
     attachCardMoveResize({
       host, card, lineIdx, lh, minH: 58,
       onTap: () => {},
-      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: full ? null : w, h }),
-      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: null })
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, Object.assign(cardWidthPatch(full ? null : w), { h })),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, cardWidthPatch(null))
     });
+  }
+
+  const DRAW_SVG = (body) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const DRAW_ICONS = {
+    pen: DRAW_SVG('<path d="M15.5 4.5l4 4L8 20H4v-4z"/><path d="M13.5 6.5l4 4"/>'),
+    marker: DRAW_SVG('<path d="M14 4l6 6-7.5 7.5h-3l-3-3v-3z"/><path d="M6.5 14.5L4 20l5.5-2.5"/>'),
+    highlighter: DRAW_SVG('<path d="M9 11l4-7 6 3.5-4 7z"/><path d="M9 11l-2 4 4 2.5 2.5-3"/><path d="M4 21h9"/>'),
+    brush: DRAW_SVG('<path d="M20 4c-3.5 1.5-7.5 5.5-9.5 9l2.5 2.5c3.5-2 7.5-6 9-9.5z"/><path d="M10.5 13c-2.5 0-4 1.6-4 3.8 0 1.4-.9 2.4-2.5 2.7 1.3.9 3 1.5 4.6 1.5 2.8 0 4.4-2 4.4-5.5"/>'),
+    eraser: DRAW_SVG('<path d="M7.5 20H20"/><path d="M4.6 15.4l9.8-9.8a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L11 19H8.2l-3.6-3.6a1 1 0 0 1 0-1.4z"/><path d="M9.5 10.5l5 5"/>'),
+    undo: DRAW_SVG('<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
+    redo: DRAW_SVG('<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>'),
+    blank: DRAW_SVG('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>'),
+    size: DRAW_SVG('<path d="M4 6h16" stroke-width="1.2"/><path d="M4 12h16" stroke-width="2.4"/><path d="M4 18.5h16" stroke-width="3.8"/>'),
+    opacity: DRAW_SVG('<path d="M12 3.5s6 6.4 6 10.5a6 6 0 0 1-12 0c0-4.1 6-10.5 6-10.5z"/><path d="M12 20a6 6 0 0 0 6-6H6" fill="currentColor" stroke="none" opacity="0.45"/>')
+  };
+  function drawToolBtn(tool, label, icon, active) {
+    const l = global.BN_SEARCH.escapeHtml(label);
+    return `<button type="button" class="bn-draw-icon-btn${active ? ' active' : ''}" data-draw-tool="${tool}" title="${l}" aria-label="${l}">${icon}</button>`;
   }
 
   function openDrawModal(onInsert, editLineIdx, existingId) {
@@ -5729,29 +5764,28 @@
     host.innerHTML = `<div class="modal-dialog bn-draw-dialog"><div class="modal-header"><h3 class="modal-title">${esc(t('slashDraw'))}</h3><button type="button" class="icon-btn" id="btnDrawClose">✕</button></div>` +
       `<div class="modal-body">` +
       `<div class="bn-draw-toolbar">` +
-        `<div class="bn-draw-group">` +
-          `<button type="button" class="bn-draw-tool-btn active" data-draw-tool="pen">${esc(t('drawPen'))}</button>` +
-          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="marker">${esc(t('drawMarker'))}</button>` +
-          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="highlighter">${esc(t('drawHighlighter'))}</button>` +
-          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="brush">${esc(t('drawBrush'))}</button>` +
-          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="eraser">${esc(t('drawEraser'))}</button>` +
-          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="text">${esc(t('drawText'))}</button>` +
+        `<div class="bn-draw-row bn-draw-row-tools">` +
+          `<div class="bn-draw-group">` +
+            drawToolBtn('pen', t('drawPen'), DRAW_ICONS.pen, true) +
+            drawToolBtn('marker', t('drawMarker'), DRAW_ICONS.marker) +
+            drawToolBtn('highlighter', t('drawHighlighter'), DRAW_ICONS.highlighter) +
+            drawToolBtn('brush', t('drawBrush'), DRAW_ICONS.brush) +
+            drawToolBtn('eraser', t('drawEraser'), DRAW_ICONS.eraser) +
+            drawToolBtn('text', t('drawText'), '<span class="bn-draw-aa">Aa</span>') +
+          `</div>` +
+          `<div class="bn-draw-group bn-draw-actions">` +
+            `<button type="button" class="bn-draw-icon-btn" id="btnDrawUndo" title="${esc(t('drawUndo'))}" aria-label="${esc(t('drawUndo'))}">${DRAW_ICONS.undo}</button>` +
+            `<button type="button" class="bn-draw-icon-btn" id="btnDrawRedo" title="${esc(t('drawRedo'))}" aria-label="${esc(t('drawRedo'))}">${DRAW_ICONS.redo}</button>` +
+            `<button type="button" class="bn-draw-icon-btn" id="btnDrawClear" title="${esc(t('drawClear'))}" aria-label="${esc(t('drawClear'))}">${DRAW_ICONS.blank}</button>` +
+          `</div>` +
         `</div>` +
-        `<span class="bn-draw-sep"></span>` +
-        `<div class="bn-draw-group">` +
+        `<div class="bn-draw-row bn-draw-row-colors">` +
           swatches.map((c) => `<button type="button" class="bn-draw-swatch${c.toLowerCase() === defaultColor ? ' active' : ''}" data-draw-color="${c}" style="background:${c};" title="${esc(t('drawColor'))}"></button>`).join('') +
           `<label class="bn-draw-wheel-wrap" id="drawColorWheel" title="${esc(t('drawColor'))}" aria-label="${esc(t('drawColor'))}"><span class="bn-draw-wheel"></span><span class="bn-draw-wheel-dot" id="drawWheelDot"></span><input type="color" id="drawColorPicker" class="bn-draw-color-pick" value="${defaultColor}" /></label>` +
         `</div>` +
-        `<span class="bn-draw-sep"></span>` +
-        `<div class="bn-draw-group">` +
-          `<label class="bn-draw-slider-wrap"><span>${esc(t('drawThickness'))}</span><input type="range" id="drawSizeRange" min="1" max="40" value="4" /><span class="bn-draw-slider-val" id="drawSizeVal">4 px</span></label>` +
-          `<label class="bn-draw-slider-wrap"><span>${esc(t('drawOpacity'))}</span><input type="range" id="drawOpacityRange" min="10" max="100" value="100" /><span class="bn-draw-slider-val" id="drawOpacityVal">100%</span></label>` +
-        `</div>` +
-        `<span class="bn-draw-sep"></span>` +
-        `<div class="bn-draw-group">` +
-          `<button type="button" class="bn-draw-tool-btn" id="btnDrawUndo">${esc(t('drawUndo'))}</button>` +
-          `<button type="button" class="bn-draw-tool-btn" id="btnDrawRedo">${esc(t('drawRedo'))}</button>` +
-          `<button type="button" class="bn-draw-tool-btn" id="btnDrawClear">${esc(t('drawClear'))}</button>` +
+        `<div class="bn-draw-row bn-draw-row-sliders">` +
+          `<label class="bn-draw-slider-wrap" title="${esc(t('drawThickness'))}"><span class="bn-draw-slider-ico" aria-label="${esc(t('drawThickness'))}">${DRAW_ICONS.size}</span><input type="range" id="drawSizeRange" min="1" max="40" value="4" aria-label="${esc(t('drawThickness'))}" /><span class="bn-draw-slider-val" id="drawSizeVal">4 px</span></label>` +
+          `<label class="bn-draw-slider-wrap" title="${esc(t('drawOpacity'))}"><span class="bn-draw-slider-ico" aria-label="${esc(t('drawOpacity'))}">${DRAW_ICONS.opacity}</span><input type="range" id="drawOpacityRange" min="10" max="100" value="100" aria-label="${esc(t('drawOpacity'))}" /><span class="bn-draw-slider-val" id="drawOpacityVal">100%</span></label>` +
         `</div>` +
       `</div>` +
       `<div class="bn-draw-stage" id="drawStage"><canvas id="drawCanvas" class="bn-draw-canvas" width="960" height="540"></canvas></div>` +
@@ -5760,7 +5794,28 @@
     openModal('confirmModal');
 
     const canvas = $('drawCanvas'), stage = $('drawStage'), ctx = canvas.getContext('2d');
-    let tool = 'pen', color = defaultColor, size = 4, opacity = 1;
+    // Match the canvas to the stage shape so strokes never look stretched (phones have a tall stage)
+    const stageRect = stage.getBoundingClientRect();
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    if (stageRect.width > 20 && stageRect.height > 20) {
+      canvas.width = Math.round(stageRect.width * dpr);
+      canvas.height = Math.round(stageRect.height * dpr);
+    }
+    const k = canvas.width / Math.max(1, stageRect.width > 20 ? stageRect.width : canvas.width);
+    // Default ink follows the real stage colour (the theme attribute can be "system"), so the first stroke is always visible
+    let startColor = defaultColor;
+    try {
+      const bg = getComputedStyle(stage).backgroundColor || '';
+      let m = /rgba?\(([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)/.exec(bg);
+      const cs = !m && /color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)/.exec(bg);
+      if (cs) m = [0, cs[1] * 255, cs[2] * 255, cs[3] * 255];
+      if (m) startColor = (0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3]) > 140 ? '#111827' : '#ffffff';
+    } catch (_) {}
+    if (startColor !== defaultColor) {
+      host.querySelectorAll('[data-draw-color]').forEach((s) => s.classList.toggle('active', s.getAttribute('data-draw-color') === startColor));
+      const pick = $('drawColorPicker'); if (pick) pick.value = startColor;
+    }
+    let tool = 'pen', color = startColor, size = 4, opacity = 1;
     let drawing = false, lastPt = null, midPt = null, textOverlay = null;
     const undoStack = [], redoStack = [];
     const pushUndo = () => {
@@ -5778,7 +5833,9 @@
         const img = new Image();
         img.onload = () => {
           ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const fit = Math.min(canvas.width / Math.max(1, img.width), canvas.height / Math.max(1, img.height));
+          const dw = img.width * fit, dh = img.height * fit;
+          ctx.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
           undoStack.length = 0;
           pushUndo();
         };
@@ -5835,6 +5892,8 @@
         ctx.lineWidth = size;
         ctx.lineCap = 'round';
       }
+      ctx.lineWidth *= k;
+      ctx.shadowBlur *= k;
     };
 
     canvas.addEventListener('pointerdown', (ev) => {
@@ -5861,7 +5920,7 @@
           ctx.globalCompositeOperation = 'source-over';
           ctx.globalAlpha = opacity;
           ctx.fillStyle = color;
-          ctx.font = `600 ${Math.max(16, size * 4)}px Inter, "Segoe UI", sans-serif`;
+          ctx.font = `600 ${Math.round(Math.max(16, size * 4) * k)}px Inter, "Segoe UI", sans-serif`;
           ctx.textBaseline = 'middle';
           ctx.fillText(val, pt.x, pt.y);
           ctx.restore();
@@ -5998,8 +6057,8 @@
     const sz = (note && note.blockSizes && note.blockSizes[key]) || {};
     const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
     const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
-    const compact = isCompactUi();
-    host.style.width = (!compact && sz.w ? Math.max(180, Math.min(maxW, Math.round(sz.w))) : Math.min(maxW, 480)) + 'px';
+    const savedW = savedCardWidth(sz);
+    host.style.width = (savedW ? Math.max(180, Math.min(maxW, Math.round(savedW))) : Math.min(maxW, 480)) + 'px';
     const delLabel = esc(t('pillDelete')), sizeHint = esc(t('tlResizeHint'));
     const imgHtml = (asset && asset.dataUrl)
       ? `<img class="bn-draw-img" src="${esc(asset.dataUrl)}" alt="${esc(t('slashDraw'))}" />`
@@ -6031,8 +6090,8 @@
     attachCardMoveResize({
       host, card, lineIdx, lh, minH: 110,
       onTap: () => openDrawModal(null, lineIdx, dr.id),
-      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: full ? null : w, h }),
-      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: null })
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, Object.assign(cardWidthPatch(full ? null : w), { h })),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, cardWidthPatch(null))
     });
   }
 

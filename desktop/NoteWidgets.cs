@@ -4314,7 +4314,7 @@ internal sealed class NoteWidgetForm : Form
                     int coverH = Math.Max(lineH, (pEnd.Y - p1.Y) + lineH);
                     int x = _editor.Left + Math.Max(0, p1.X - 2);
                     int y = Math.Max(0, _editor.Top + p1.Y);
-                    int availW = Math.Max(60, _view.ClientSize.Width - x);
+                    int availW = Math.Max(60, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) + 8, _view.ClientSize.Width - x - PAD_X + 10));
                     if (y + coverH < 0 || y > _view.Height) continue;
                     var cached = WidgetWeatherCache.TryGet(w.lat, w.lon, lang);
                     string shortPlace = (w.place ?? "").Split(',')[0].Trim();
@@ -6285,6 +6285,20 @@ internal sealed class NoteWidgetForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == WM_NCLBUTTONDBLCLK) { OpenRequested?.Invoke(this); return; } // never maximize
+        if ((m.Msg == NativeMethods.WM_MOVING || m.Msg == NativeMethods.WM_SIZING) && m.LParam != IntPtr.Zero)
+        {
+            base.WndProc(ref m);
+            try
+            {
+                var rc = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeMethods.RECT>(m.LParam);
+                if (m.Msg == NativeMethods.WM_MOVING) WidgetSnap.SnapMove(this, ref rc);
+                else WidgetSnap.SnapSize(this, (int)m.WParam, ref rc);
+                System.Runtime.InteropServices.Marshal.StructureToPtr(rc, m.LParam, false);
+                m.Result = (IntPtr)1;
+            }
+            catch { }
+            return;
+        }
         base.WndProc(ref m);
         if (m.Msg == NativeMethods.WM_NCHITTEST && (int)m.Result == 1 /* HTCLIENT */)
         {
@@ -6299,6 +6313,86 @@ internal sealed class NoteWidgetForm : Form
             else if (t) m.Result = (IntPtr)NativeMethods.HTTOP;
             else if (b) m.Result = (IntPtr)NativeMethods.HTBOTTOM;
         }
+    }
+}
+
+/// <summary>Magnetic widget edges: while a widget is dragged or resized it snaps to the screen edges and to other
+/// widgets, and it can never be pushed past the screen edge (so cards and command pills are never cut off).</summary>
+internal static class WidgetSnap
+{
+    private static int Threshold(Form f) => Math.Max(10, (int)Math.Round(16 * (f.DeviceDpi > 0 ? f.DeviceDpi : 96) / 96.0));
+
+    private static IEnumerable<Rectangle> OtherWidgets(Form self)
+    {
+        foreach (Form f in Application.OpenForms)
+        {
+            if (f == self || f is not NoteWidgetForm || !f.Visible || f.IsDisposed || f.WindowState != FormWindowState.Normal) continue;
+            yield return f.Bounds;
+        }
+    }
+
+    private static bool Overlap(int a1, int a2, int b1, int b2, int slack) => a1 < b2 + slack && b1 < a2 + slack;
+
+    /// <summary>Best snap offset for an edge position (smallest move within the threshold), or 0.</summary>
+    private static int Best(int pos, IEnumerable<int> targets, int t)
+    {
+        int best = 0, bestAbs = t + 1;
+        foreach (var tg in targets)
+        {
+            int d = tg - pos;
+            if (Math.Abs(d) < bestAbs) { bestAbs = Math.Abs(d); best = d; }
+        }
+        return bestAbs <= t ? best : 0;
+    }
+
+    public static void SnapMove(Form self, ref NativeMethods.RECT rc)
+    {
+        int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top, t = Threshold(self);
+        var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var others = OtherWidgets(self).ToList();
+
+        var leftT = new List<int> { wa.Left };
+        var rightT = new List<int> { wa.Right };
+        var topT = new List<int> { wa.Top };
+        var bottomT = new List<int> { wa.Bottom };
+        foreach (var o in others)
+        {
+            if (Overlap(rc.Top, rc.Bottom, o.Top, o.Bottom, t)) { leftT.Add(o.Right); leftT.Add(o.Left); rightT.Add(o.Left); rightT.Add(o.Right); }
+            if (Overlap(rc.Left, rc.Right, o.Left, o.Right, t)) { topT.Add(o.Bottom); topT.Add(o.Top); bottomT.Add(o.Top); bottomT.Add(o.Bottom); }
+        }
+        int dxL = Best(rc.Left, leftT, t), dxR = Best(rc.Right, rightT, t);
+        int dx = dxL != 0 && (dxR == 0 || Math.Abs(dxL) <= Math.Abs(dxR)) ? dxL : dxR;
+        int dyT = Best(rc.Top, topT, t), dyB = Best(rc.Bottom, bottomT, t);
+        int dy = dyT != 0 && (dyB == 0 || Math.Abs(dyT) <= Math.Abs(dyB)) ? dyT : dyB;
+
+        int x = rc.Left + dx, y = rc.Top + dy;
+        if (w <= wa.Width) x = Math.Clamp(x, wa.Left, wa.Right - w);
+        if (h <= wa.Height) y = Math.Clamp(y, wa.Top, wa.Bottom - h);
+        rc.Left = x; rc.Top = y; rc.Right = x + w; rc.Bottom = y + h;
+    }
+
+    public static void SnapSize(Form self, int edge, ref NativeMethods.RECT rc)
+    {
+        int t = Threshold(self);
+        var wa = Screen.FromPoint(new Point((rc.Left + rc.Right) / 2, (rc.Top + rc.Bottom) / 2)).WorkingArea;
+        var others = OtherWidgets(self).ToList();
+        int minW = Math.Max(1, self.MinimumSize.Width), minH = Math.Max(1, self.MinimumSize.Height);
+        bool left = edge == NativeMethods.WMSZ_LEFT || edge == NativeMethods.WMSZ_TOPLEFT || edge == NativeMethods.WMSZ_BOTTOMLEFT;
+        bool right = edge == NativeMethods.WMSZ_RIGHT || edge == NativeMethods.WMSZ_TOPRIGHT || edge == NativeMethods.WMSZ_BOTTOMRIGHT;
+        bool top = edge == NativeMethods.WMSZ_TOP || edge == NativeMethods.WMSZ_TOPLEFT || edge == NativeMethods.WMSZ_TOPRIGHT;
+        bool bottom = edge == NativeMethods.WMSZ_BOTTOM || edge == NativeMethods.WMSZ_BOTTOMLEFT || edge == NativeMethods.WMSZ_BOTTOMRIGHT;
+
+        var xs = new List<int> { wa.Left, wa.Right };
+        var ys = new List<int> { wa.Top, wa.Bottom };
+        foreach (var o in others)
+        {
+            if (Overlap(rc.Top, rc.Bottom, o.Top, o.Bottom, t)) { xs.Add(o.Left); xs.Add(o.Right); }
+            if (Overlap(rc.Left, rc.Right, o.Left, o.Right, t)) { ys.Add(o.Top); ys.Add(o.Bottom); }
+        }
+        if (left) { rc.Left += Best(rc.Left, xs, t); rc.Left = Math.Min(Math.Max(rc.Left, wa.Left), rc.Right - minW); }
+        if (right) { rc.Right += Best(rc.Right, xs, t); rc.Right = Math.Max(Math.Min(rc.Right, wa.Right), rc.Left + minW); }
+        if (top) { rc.Top += Best(rc.Top, ys, t); rc.Top = Math.Min(Math.Max(rc.Top, wa.Top), rc.Bottom - minH); }
+        if (bottom) { rc.Bottom += Best(rc.Bottom, ys, t); rc.Bottom = Math.Max(Math.Min(rc.Bottom, wa.Bottom), rc.Top + minH); }
     }
 }
 

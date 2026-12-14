@@ -1144,13 +1144,27 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 
 .bn-draw-dialog { width: min(860px, 95vw) !important; max-width: 95vw !important; }
 .bn-draw-toolbar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  display: flex; flex-direction: column; gap: 8px;
   padding: 8px 10px; margin-bottom: 8px; border-radius: 10px;
   background: color-mix(in srgb, var(--canvas-text, #e2e8f0) 6%, transparent);
   border: 1px solid var(--canvas-border);
 }
-.bn-draw-group { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.bn-draw-sep { width: 1px; height: 22px; background: var(--canvas-border); margin: 0 2px; }
+.bn-draw-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bn-draw-row-tools { justify-content: space-between; flex-wrap: wrap; row-gap: 6px; }
+.bn-draw-row-colors { flex-wrap: wrap; gap: 7px; }
+.bn-draw-row-sliders { gap: 14px; }
+.bn-draw-group { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+.bn-draw-actions { margin-left: auto; }
+.bn-draw-icon-btn {
+  width: 34px; height: 34px; padding: 0; border-radius: 8px; flex: 0 0 auto;
+  border: 1px solid var(--canvas-border); background: transparent; color: var(--text-primary, inherit);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.bn-draw-icon-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+.bn-draw-icon-btn.active { background: var(--accent, #3b82f6); color: #fff; border-color: transparent; }
+.bn-draw-icon-btn svg { display: block; pointer-events: none; }
+.bn-draw-aa { font: 700 14px/1 var(--font-ui); letter-spacing: -0.02em; pointer-events: none; }
 .bn-draw-tool-btn {
   height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--canvas-border);
   background: transparent; color: var(--text-primary, inherit);
@@ -1183,9 +1197,10 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 }
 .bn-draw-wheel-wrap.active .bn-draw-wheel-dot { opacity: 1; }
 .bn-draw-color-pick { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; margin: 0; cursor: pointer; }
-.bn-draw-slider-wrap { display: inline-flex; align-items: center; gap: 5px; font: 600 11.5px/1 var(--font-ui); color: var(--text-secondary, inherit); }
-.bn-draw-slider-wrap input[type="range"] { width: 78px; accent-color: var(--accent, #3b82f6); }
-.bn-draw-slider-val { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.bn-draw-slider-wrap { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; font: 600 11.5px/1 var(--font-ui); color: var(--text-secondary, inherit); }
+.bn-draw-slider-ico { flex: 0 0 auto; display: inline-flex; opacity: 0.85; }
+.bn-draw-slider-wrap input[type="range"] { flex: 1 1 auto; width: auto; min-width: 0; margin: 0; accent-color: var(--accent, #3b82f6); }
+.bn-draw-slider-val { flex: 0 0 auto; min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
 .bn-draw-stage {
   position: relative; width: 100%; height: min(54vh, 460px); border-radius: 10px; overflow: hidden;
   border: 1px solid var(--canvas-border);
@@ -1201,6 +1216,24 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 .bn-draw-text-input {
   border: none; outline: none; background: transparent; color: var(--text-primary, #f8fafc);
   font: 600 15px/1.2 var(--font-ui); min-width: 120px;
+}
+@media (max-width: 768px) {
+  .bn-draw-dialog { width: 96vw !important; max-width: 96vw !important; }
+  .bn-draw-dialog .modal-body { padding-left: 10px; padding-right: 10px; }
+  .bn-draw-toolbar { padding: 8px; gap: 8px; }
+  .bn-draw-row-tools { flex-wrap: nowrap; gap: 3px; }
+  .bn-draw-group { gap: 3px; }
+  .bn-draw-icon-btn { width: 30px; height: 32px; border-radius: 8px; }
+  .bn-draw-row-colors { justify-content: space-between; flex-wrap: nowrap; gap: 2px; }
+  .bn-draw-swatch, .bn-draw-wheel-wrap { width: 24px; height: 24px; flex: 0 0 24px; }
+  .bn-draw-row-sliders { gap: 10px; }
+  .bn-draw-slider-val { min-width: 30px; font-size: 11px; }
+  .bn-draw-stage { height: max(260px, calc(100dvh - 330px)); }
+}
+@media (max-width: 370px) {
+  .bn-draw-icon-btn { width: 27px; height: 30px; }
+  .bn-draw-icon-btn svg { width: 16px; height: 16px; }
+  .bn-draw-swatch, .bn-draw-wheel-wrap { width: 21px; height: 21px; flex-basis: 21px; }
 }
 @media (pointer: coarse) {
   .timeline-line-mask.voice-line-mask, .timeline-line-mask.draw-line-mask,
