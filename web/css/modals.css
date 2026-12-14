@@ -855,10 +855,11 @@ body.is-android .sync-popup {
   .ver-preview { flex: 1 1 auto; }
 }
 
-/* Settings: app version + update check at the bottom of the tab list (same look as the note's date line) */
+/* Settings: app version + update check right next to the "Settings" title */
+.settings-title-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 auto; }
 .settings-version {
-  margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 8px 6px 2px;
-  font-family: var(--font-mono); font-size: 10.5px; color: var(--modal-muted); opacity: 0.75;
+  display: flex; align-items: center; gap: 4px; padding: 2px 0 0; min-width: 0;
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--modal-muted); opacity: 0.8;
 }
 .settings-version span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-version-btn {
@@ -870,7 +871,38 @@ body.is-android .sync-popup {
 .settings-version-btn.spinning .ver-spin-icon { animation: bnVerSpin 0.8s linear infinite; }
 @media (hover: none), (pointer: coarse) { .settings-version-btn:hover { background: transparent; } }
 @keyframes bnVerSpin { to { transform: rotate(360deg); } }
-@media (max-width: 720px) { .settings-version { margin-top: 0; margin-left: auto; padding: 0 4px; } }
+
+/* Style target: just the title (centred vertically) and the switch */
+.setting-row.scope-row { align-items: center; flex-wrap: nowrap; }
+.setting-row.scope-row > .setting-label { flex: 1 1 auto; min-width: 0; }
+/* Export / import buttons: equal-width two-column grid */
+.settings-btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.settings-btn-grid .bn-btn { width: 100%; justify-content: center; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Account card: mode switch stays at the top right of the card */
+.setting-row.account-head-row { align-items: flex-start; flex-wrap: nowrap; }
+.setting-row.account-head-row > div { flex: 1 1 auto; min-width: 0; }
+.setting-row.account-head-row > .bn-btn { flex: 0 0 auto; white-space: nowrap; }
+/* Profile buttons: two equal columns, "Open sheet" spans the full width */
+.profile-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+@media (max-width: 720px) {
+  .profile-actions { flex: 1 1 100%; display: grid; grid-template-columns: 1fr 1fr; }
+  .profile-actions .bn-btn { width: 100%; justify-content: center; text-align: center; box-sizing: border-box; }
+  .profile-actions [data-wide] { grid-column: 1 / -1; }
+  /* Every slider sits under its label, all with the same full width */
+  .setting-row.slider-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .setting-row.slider-row input[type="range"] { width: 100%; margin: 0; }
+  /* Font picker and the custom font box line up on both edges */
+  .setting-row.font-family-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .setting-row.font-family-row .font-picker-wrap { min-width: 0; width: 100%; }
+  .setting-row.font-custom-row { flex-wrap: nowrap; gap: 8px; }
+  .setting-row.font-custom-row .bn-input { min-width: 0; }
+  .setting-row.font-custom-row .bn-btn { flex: 0 0 auto; }
+  /* Backgrounds: three per row */
+  .bg-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .bg-swatch { padding: 6px; min-width: 0; }
+  .bg-swatch > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 /* 3.7.41: every popup follows the app theme and fits comfortably on phones */
 .modal-dialog input.bn-input, .modal-dialog select.bn-select, .modal-dialog textarea {
   background: color-mix(in srgb, var(--modal-text) 6%, transparent);
