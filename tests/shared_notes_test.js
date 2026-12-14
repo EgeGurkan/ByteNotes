@@ -159,6 +159,15 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   check(fn.richHtml && fn.richHtml.includes('<b>museum</b>'), 'formatting (rich text) travels with the shared note');
   check(fn.tags.includes('Shared') && !fn.tags.includes('Local'), 'friend copy keeps exactly one service tag (#Shared)');
 
+  // Both accounts write into the empty line at the end before syncing: both lines stay, nothing is overwritten
+  await sleep(5);
+  const baseTxt = fn.content;
+  friend.S.updateNote(joined.note.id, { content: baseTxt + '\nday 4: friend idea' }); await sleep(5);
+  desk.S.updateNote(inv.note.id, { content: baseTxt + '\nday 4: owner idea' }); await sleep(3);
+  await desk.sync(); await friend.sync(); await desk.sync();
+  const mergedWant = baseTxt + '\nday 4: friend idea\nday 4: owner idea';
+  check(friend.S.getNoteById(joined.note.id).content === mergedWant && desk.S.getNoteById(inv.note.id).content === mergedWant, 'shared note: both accounts keep their line in the same spot, the newer one below');
+
   const shg = desk.S.createGroup('Paylaşılan'); const shgId = shg.id || shg;
   desk.S.moveNoteToGroup(inv.note.id, shgId);
   await sleep(3); await desk.sync();
@@ -168,7 +177,7 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   await phone.G.enableSharing();
   await phone.sync();
   const pn = phone.shared();
-  check(pn.length === 1 && pn[0].share.sheetId === inv.sheetId && pn[0].content.endsWith('day 3: hike'), 'phone auto-joined the shared note');
+  check(pn.length === 1 && pn[0].share.sheetId === inv.sheetId && pn[0].content === mergedWant, 'phone auto-joined the shared note');
   check(pn[0].groupId === shgId, 'phone puts the shared note into the same group as the desktop');
   phone.S.updateNote(pn[0].id, { pinned: true });
   await sleep(3); await phone.sync(); await desk.sync();

@@ -1976,11 +1976,22 @@
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
-  function nextReminderOf(note) {
-    const rems = (note && Array.isArray(note.reminders)) ? note.reminders : [];
-    let best = null;
-    rems.forEach((r) => { if (r.active === false) return; const d = Date.parse(r.triggerAt); if (!isNaN(d) && (!best || d < best)) best = d; });
-    return best;
+  // Card view: the note's active reminders (calendar reminders linked to it and its own reminders), soonest first
+  function cardRemindersOf(note) {
+    const out = [];
+    try {
+      (global.BN_STORAGE.getCalendarItems() || []).forEach((c) => {
+        if (!c || c.noteId !== note.id || c.active === false) return;
+        const ms = Date.parse(c.next || (c.date ? c.date + 'T' + (c.time || '09:00') : ''));
+        if (!isNaN(ms)) out.push({ ms, icon: c.alarm ? '⏰' : '📅', text: String(c.title || c.msg || '') });
+      });
+    } catch (_) {}
+    (Array.isArray(note.reminders) ? note.reminders : []).forEach((r) => {
+      if (!r || r.active === false) return;
+      const ms = Date.parse(r.triggerAt || r.at || '');
+      if (!isNaN(ms)) out.push({ ms, icon: r.alarm ? '⏰' : '🔔', text: String(r.message || r.text || '') });
+    });
+    return out.sort((a, b) => a.ms - b.ms);
   }
   function formatReminderChip(ms) {
     const d = new Date(ms), now = new Date();
@@ -2170,15 +2181,21 @@
       // Rich notes keep their look in the card (text colours, bold, …); sizes are evened out by CSS
       // (a note with card lines uses the plain preview, so no raw "/todo …" text shows through the formatting)
       const richBody = (!locked && body && global.BN_RICH && note.richHtml && global.BN_RICH.isRichValid(note) && !hasCardLines(note.content)) ? global.BN_RICH.sanitize(note.richHtml) : '';
-      const nextRem = nextReminderOf(note);
-      const chips = (nextRem ? `<span class="note-card-chip">🔔 ${escB(formatReminderChip(nextRem))}</span>` : '') +
-        (locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '');
+      // Up to 3 small reminder rows (time + text; a locked note shows only the time), then "…"
+      const cardRems = cardRemindersOf(note);
+      const remsHtml = cardRems.length ? `<div class="note-card-rems">` + cardRems.slice(0, 3).map((r) => {
+        const txt = locked ? '' : (hasTitle && r.text === note.title ? '' : r.text);
+        return `<div class="note-card-rem"><span class="note-card-rem-icon">${r.icon}</span><span class="note-card-rem-when">${escB(formatReminderChip(r.ms))}</span>` +
+          (txt ? `<span class="note-card-rem-text">${escB(txt)}</span>` : '') + `</div>`;
+      }).join('') + (cardRems.length > 3 ? `<div class="note-card-rem more">…</div>` : '') + `</div>` : '';
+      const chips = locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '';
       const showHead = hasTitle || !body || !!metaHtml;
       const touchPrimary = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
         !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
       return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="${!touchPrimary}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
         (showHead ? `<div class="note-card-head">${(hasTitle || !body) ? `<span class="note-card-title-wrap">${nIcon}<span class="note-card-title">${titleHtml}</span></span>` : ''}${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` : '') +
         (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (richBody ? `<div class="note-card-body rich">${richBody}</div>` : body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
+        remsHtml +
         (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
         `</div>`;
     }
@@ -6231,8 +6248,7 @@
   function askPasteFormatMode(done) {
     const esc = global.BN_SEARCH.escapeHtml;
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${esc(t('pastePromptTitle'))}</h3></div>` +
-      `<div class="modal-body"><p style="margin:0 0 10px;line-height:1.5;font-size:13.5px;">${esc(t('pastePromptBody'))}</p>` +
-      `<label class="setting-desc" style="display:flex;gap:8px;align-items:center;cursor:pointer;"><input type="checkbox" id="pasteRememberChk" /> ${esc(t('pasteRemember'))}</label></div>` +
+      `<div class="modal-body"><label class="setting-desc" style="display:flex;gap:8px;align-items:center;cursor:pointer;"><input type="checkbox" id="pasteRememberChk" /> ${esc(t('pasteRemember'))}</label></div>` +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnPastePlain">${esc(t('pastePlainBtn'))}</button><button type="button" class="bn-btn primary" id="btnPasteKeep">${esc(t('pasteKeepBtn'))}</button></div></div>`;
     let settled = false;
     const finish = (mode) => {
@@ -8411,11 +8427,15 @@
 
   function showMiniPopup(title, message, variant) {
     // Never show a box with only a title: a missing message used to leave an empty popup
-    const msg = message == null ? '' : String(message).trim();
+    let msg = message == null ? '' : String(message).trim();
     if (!msg || msg === 'undefined' || msg === 'null') { try { console.warn('[Byte Notes] popup without message skipped:', title); } catch (_) {} return; }
+    // A failed sync shows only "Sync Failed"; the technical reason goes to the console
+    const titleOnly = title === t('syncFailedTitle');
+    if (titleOnly) { try { console.warn('[Byte Notes] sync failed:', msg); } catch (_) {} msg = ''; }
     const popup = $('syncPopup'), prog = $('syncPopupProgress'), baseSecs = Math.max(1, Number(global.BN_STORAGE.getState().settings.syncErrorPopupSec) || 5);
     const secs = Math.max(0.8, baseSecs / 2);
     $('syncPopupTitle').textContent = String(title || t('appName')); $('syncPopupMsg').textContent = msg;
+    $('syncPopupMsg').style.display = titleOnly ? 'none' : '';
     popup.classList.toggle('info', variant === 'info');
     centerPopupOnSidebar(popup);
     // Restart from hidden so the new text is painted in a fresh frame (Android WebView could keep the

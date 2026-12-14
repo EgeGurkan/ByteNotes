@@ -168,9 +168,31 @@
     return box.innerHTML;
   }
 
+  // True only when the pasted text really looks different from plain text: bold / italic / underline /
+  // strike / headings / lists / colour, or text in more than one size. One size for the whole text (the
+  // source page's normal font, e.g. 14px from a web page or a code editor) is not formatting.
   function hasFormatting(html) {
     const clean = sanitize(html);
     return /<(b|i|u|s|h1|h2|h3|ul|ol|blockquote)\b|font-size|text-decoration|data-bn-c/i.test(clean);
+  }
+  function pasteHasFormatting(html) {
+    const clean = sanitize(html);
+    if (!/<(b|i|u|s|h1|h2|h3|ul|ol|blockquote)\b|font-size|text-decoration|data-bn-c/i.test(clean)) return false;
+    const box = document.createElement('div');
+    box.innerHTML = clean;
+    const visible = (n) => !!String(n.textContent || '').replace(/[\s ​]/g, '');
+    if (Array.from(box.querySelectorAll('b,i,u,s,h1,h2,h3,ul,ol,blockquote,[data-bn-c],[style*="text-decoration"]')).some(visible)) return true;
+    const sizes = new Set();
+    const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = w.nextNode())) {
+      if (!visible(n)) continue;
+      let em = 1, p = n.parentNode;
+      while (p && p !== box) { const v = parseFloat((p.style && p.style.fontSize) || ''); if (v > 0) em *= v; p = p.parentNode; }
+      sizes.add(em.toFixed(2));
+      if (sizes.size > 1) return true;
+    }
+    return false;
   }
 
   // '#abc', '#aabbcc' or 'rgb(r, g, b)' -> '#aabbcc' ('' when it is not a plain colour)
@@ -703,7 +725,7 @@
     e.preventDefault();
     const r = selectionInRich(); savedRange = r ? r.cloneRange() : savedRange;
     const insertPlain = () => { restoreRange(); document.execCommand('insertText', false, trimLeadText(text)); emit(); };
-    if (!html || !hasFormatting(html)) { insertPlain(); return; }
+    if (!html || !pasteHasFormatting(html)) { insertPlain(); return; }
     choosePasteMode((mode) => {
       if (mode === 'plain') { insertPlain(); return; }
       restoreRange(); document.execCommand('insertHTML', false, trimLeadHtml(sanitize(html))); normalizeInlineTags(el); emit();
@@ -715,7 +737,7 @@
     const cd = e.clipboardData; if (!cd || active) return false;
     if (typeof cb.canFormat === 'function' && !cb.canFormat()) return false;
     const html = cd.getData('text/html');
-    if (!html || !hasFormatting(html)) return false;
+    if (!html || !pasteHasFormatting(html)) return false;
     const mode = currentPasteMode();
     if (mode === 'plain') return false; // native plain paste
     e.preventDefault();
@@ -1141,7 +1163,7 @@
   }
 
   global.BN_RICH = {
-    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines,
+    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, pasteHasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

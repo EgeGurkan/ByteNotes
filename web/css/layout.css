@@ -983,6 +983,17 @@ button.note-lock-mark.unlocked:hover { background: color-mix(in srgb, var(--acce
   background: color-mix(in srgb, var(--sidebar-text) 5%, transparent);
 }
 .note-card .tag-chip-sm { align-self: center; }
+/* Card view: up to 3 tiny reminder rows */
+.note-card-rems { display: flex; flex-direction: column; gap: 2px; margin-top: 3px; min-width: 0; }
+.note-card-rem {
+  display: flex; align-items: center; gap: 5px; min-width: 0;
+  font-size: 10.8px; line-height: 1.35; color: var(--sidebar-text); opacity: 0.78;
+}
+.note-card-rem-icon { flex-shrink: 0; font-size: 10px; }
+.note-card-rem-when { flex-shrink: 0; font-weight: 600; white-space: nowrap; }
+.note-card-rem-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-card-rem-text::before { content: '·'; margin-right: 5px; opacity: 0.6; }
+.note-card-rem.more { padding-left: 15px; font-weight: 700; letter-spacing: 1px; }
 
 /* Upcoming reminder: every 30 s a very light shake, then a slow, calm red glow (blush in, fade out) */
 .rem-nudge { animation: bnRemShake 0.9s ease-in-out, bnRemGlow 3s cubic-bezier(0.45, 0, 0.55, 1); }

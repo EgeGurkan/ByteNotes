@@ -569,6 +569,74 @@
     parseCalendar(bRaw).forEach(pick);
     return serializeCalendar(Array.from(out.values()));
   }
+  // Line-based 3-way merge of a note's text that two devices changed since their common synced text (base).
+  // Lines added on both sides at the same place (e.g. both typed into the same empty line, one of them
+  // offline) are all kept: the older side's lines first, the newer side's lines moved below them. A line both
+  // sides rewrote differently takes the newer text (the other copy stays in the version history).
+  // Returns null when the texts are too large to compare.
+  function mergeNoteText(baseRaw, aRaw, bRaw, aIsOlder) {
+    const base = String(baseRaw || '').split('\n'), a = String(aRaw || '').split('\n'), b = String(bRaw || '').split('\n');
+    const lcsMatch = (x, y) => {
+      const m = new Array(x.length).fill(-1);
+      let s = 0, ex = x.length, ey = y.length;
+      while (s < ex && s < ey && x[s] === y[s]) { m[s] = s; s++; }
+      while (ex > s && ey > s && x[ex - 1] === y[ey - 1]) { ex--; ey--; m[ex] = ey; }
+      const n1 = ex - s, n2 = ey - s;
+      if (!n1 || !n2) return m;
+      if (n1 * n2 > 4000000) return null;
+      const w = n2 + 1, dp = new Uint32Array((n1 + 1) * w);
+      for (let i = n1 - 1; i >= 0; i--) {
+        for (let j = n2 - 1; j >= 0; j--) {
+          dp[i * w + j] = x[s + i] === y[s + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+        }
+      }
+      let i = 0, j = 0;
+      while (i < n1 && j < n2) {
+        if (x[s + i] === y[s + j]) { m[s + i] = s + j; i++; j++; }
+        else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
+        else j++;
+      }
+      return m;
+    };
+    const mA = lcsMatch(base, a), mB = lcsMatch(base, b);
+    if (!mA || !mB) return null;
+    const same = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
+    const isSubseq = (small, big) => { let k = 0; for (const v of big) { if (k < small.length && small[k] === v) k++; } return k === small.length; };
+    const out = [];
+    let pb = 0, pa = 0, pr = 0;
+    while (pb <= base.length) {
+      let i = pb;
+      while (i < base.length && !(mA[i] >= pa && mB[i] >= pr)) i++;
+      const ea = i < base.length ? mA[i] : a.length, eb = i < base.length ? mB[i] : b.length;
+      const B = base.slice(pb, i), A = a.slice(pa, ea), R = b.slice(pr, eb);
+      if (same(A, B)) out.push(...R);
+      else if (same(R, B) || same(A, R)) out.push(...A);
+      else if (B.length && A.length === B.length && R.length === B.length) {
+        // neighbouring lines changed on each side (no line count change): decide line by line
+        B.forEach((x, k) => {
+          if (A[k] === x || A[k] === R[k]) out.push(R[k]);
+          else if (R[k] === x) out.push(A[k]);
+          else if (!x.trim()) out.push(...(aIsOlder ? [A[k], R[k]] : [R[k], A[k]]));
+          else out.push(aIsOlder ? R[k] : A[k]);
+        });
+      } else if (B.every((x) => !x.trim())) {
+        // both sides wrote into the same (empty) place: keep everything, nothing is overwritten
+        const first = aIsOlder ? A : R, second = aIsOlder ? R : A;
+        if (isSubseq(first, second)) out.push(...second);
+        else if (isSubseq(second, first)) out.push(...first);
+        else {
+          // blank lines left at the end of the spot go once, after both texts
+          const trim = (x) => { const c = x.slice(), t = []; while (c.length && !c[c.length - 1].trim()) t.unshift(c.pop()); return [c, t]; };
+          const [f, ft] = trim(first), [sc, st] = trim(second);
+          out.push(...f, ...sc, ...(ft.length >= st.length ? ft : st));
+        }
+      } else out.push(...(aIsOlder ? R : A));
+      if (i >= base.length) break;
+      out.push(base[i]);
+      pb = i + 1; pa = ea + 1; pr = eb + 1;
+    }
+    return out.join('\n');
+  }
   function stepCal(d, repeat, every, days) {
     const n = new Date(d.getTime());
     const set = calDaySet(repeat, days);
@@ -1492,7 +1560,7 @@ moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compare
     toggleArchiveNote, moveNoteToTrash, restoreNote, undoLastAction, peekUndoAt,deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
-    CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, calendarOccurrences,
+    CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, mergeNoteText, calendarOccurrences,
     getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, takeDueCalendarItems, openCalendar
   };
 })(window);

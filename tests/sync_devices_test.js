@@ -470,6 +470,39 @@ function check(cond, msg) {
   await syncAll([web, phone, desk]);
   check((phone.note(V).versions || []).every((v) => v.content.startsWith('BNENC1:')), 'other devices drop the readable versions too');
 
+  console.log('15. Offline + online edits on the same empty line: both kept, the newer one moved below');
+  await syncAll([web, phone, desk]);
+  const M = web.S.createNote({ title: 'market', content: 'Market:\n- süt\n', select: false }).id;
+  await sleep(3); await syncAll([web, phone, desk]);
+  phone.edit(M, 'Market:\n- süt\n- ekmek'); await sleep(5);        // phone offline, written first
+  desk.edit(M, 'Market:\n- süt\n- yumurta'); await sleep(3);        // desktop online, written later
+  await desk.sync(); await sleep(3); await phone.sync(); await sleep(3); await syncAll([desk, web, phone]);
+  const want = 'Market:\n- süt\n- ekmek\n- yumurta';
+  check([phone, web, desk].every((d) => d.note(M).content === want), 'both lines kept on every device, older first');
+  // the same again, but the newer edit is the offline one; plus an Enter after the line on one side
+  phone.edit(M, want + '\n- peynir\n'); await sleep(5);
+  web.edit(M, want + '\n- çay'); await sleep(3);
+  await phone.sync(); await sleep(3); await web.sync(); await sleep(3); await syncAll([desk, phone, web]);
+  check([phone, web, desk].every((d) => d.note(M).content === want + '\n- peynir\n- çay\n'), 'an extra Enter does not leave a blank line between the two additions');
+  // edits on different lines merge without conflict
+  desk.edit(M, 'MARKET:\n- süt\n- ekmek\n- yumurta\n- peynir\n- çay\n'); await sleep(5);
+  phone.edit(M, 'Market:\n- süt\n- ekmek\n- yumurta\n- peynir\n- çay\n- su'); await sleep(3);
+  await desk.sync(); await sleep(3); await phone.sync(); await sleep(3); await syncAll([desk, web, phone]);
+  check([phone, web, desk].every((d) => d.note(M).content === 'MARKET:\n- süt\n- ekmek\n- yumurta\n- peynir\n- çay\n- su'), 'a title change on one device and a new line on the other both survive');
+  // the same line added on both: only once
+  desk.edit(M, desk.note(M).content + '\n- tuz'); await sleep(5);
+  phone.edit(M, phone.note(M).content + '\n- tuz'); await sleep(3);
+  await desk.sync(); await sleep(3); await phone.sync(); await sleep(3); await syncAll([desk, web, phone]);
+  check((phone.note(M).content.match(/- tuz/g) || []).length === 1 && desk.note(M).content === phone.note(M).content, 'the same line written on both devices appears once');
+  const writes0 = sheetWrites; await syncAll([web, phone, desk]);
+  check(sheetWrites === writes0, 'a merged note does not cause repeated sheet writes');
+  // direct checks of the merge
+  const MT = web.S.mergeNoteText;
+  check(MT('', 'a', 'b', true) === 'a\nb' && MT('', 'a', 'b', false) === 'b\na', 'an empty note filled on both devices keeps both texts');
+  check(MT('x\ny', 'x2\ny', 'x\ny2', true) === 'x2\ny2', 'changes on different lines merge');
+  check(MT('x', 'old edit', 'new edit', true) === 'new edit', 'the same non-empty line rewritten on both: the newer text wins (the other is a version)');
+  check(MT('a\n\nb', 'a\nfirst\nb', 'a\nsecond\nb', true) === 'a\nfirst\nsecond\nb', 'an empty line in the middle filled on both devices keeps both');
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 
