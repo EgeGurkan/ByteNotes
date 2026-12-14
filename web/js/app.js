@@ -166,7 +166,7 @@
       onRenderDrawInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineDrawCard(host, lineIdx, rawText, lineHeightPx),
       onOpenVoiceNote: (insert) => openVoiceNoteModal(insert),
       onOpenDraw: (insert) => openDrawModal(insert),
-      onRenderLinkCard: (mask, url, lineIdx, lh) => renderLinkCard(mask, url, lineIdx, lh),
+      onRenderLinkCard: (mask, url, lineIdx, lh, raw) => renderLinkCard(mask, url, lineIdx, lh, raw),
       onOpenLink: (url) => openLinkExternal(url),
       onLinkMenu: (ev, info) => openLinkMenu(ev, info)
     });
@@ -6163,7 +6163,7 @@
     saveLinkMeta();
     if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
   }
-  function renderLinkCard(mask, url, lineIdx, lineHeightPx) {
+  function renderLinkCard(mask, url, lineIdx, lineHeightPx, raw) {
     let host = '';
     try { host = new URL(url).hostname.replace(/^www\./, ''); } catch (_) { host = url; }
     const meta = linkMeta[url];
@@ -6185,7 +6185,7 @@
     if (img) img.addEventListener('error', () => img.remove(), { once: true });
     const a = mask.querySelector('.link-card');
     a.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLinkExternal(url); });
-    a.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLinkMenu(ev, { url, lineIdx, card: true }); });
+    a.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLinkMenu(ev, { url, raw: raw || url, lineIdx, card: true }); });
     const delBtn = mask.querySelector('[data-link-del]');
     if (delBtn) {
       delBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
@@ -6275,10 +6275,13 @@
     menu.querySelectorAll('[data-lact]').forEach((b) => b.addEventListener('click', (e) => {
       e.stopPropagation();
       closeContextMenu();
-      const act = b.getAttribute('data-lact'), url = info.url;
-      if (act === 'open') { openLinkExternal(url); return; }
-      if (act === 'copy') { try { navigator.clipboard.writeText(url); } catch (_) {} showMiniPopup(t('appName'), t('linkCopied'), 'info'); return; }
-      const breakUrl = (u) => u.replace('://', ':​//');
+      const act = b.getAttribute('data-lact'), href = info.url, url = info.raw || info.url;
+      if (act === 'open') { openLinkExternal(href); return; }
+      if (act === 'copy') { try { navigator.clipboard.writeText(href); } catch (_) {} showMiniPopup(t('appName'), t('linkCopied'), 'info'); return; }
+      // "Remove link": an invisible zero-width space breaks the address (after "://", or before each dot of a typed
+      // domain such as google.com), so it stays as plain text and syncs as it is
+      const breakUrl = (u) => (u.indexOf('://') >= 0 ? u.replace('://', ':​//')
+        : u.replace(/^[^/?#]+/, (host) => host.replace(/\./g, '​.')));
       rewriteLine(info.lineIdx, (line) => {
         if (act === 'nopreview') return line.replace(url, '<' + url + '>');
         if (act === 'preview') return line.replace('<' + url + '>', url);

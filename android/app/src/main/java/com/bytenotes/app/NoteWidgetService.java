@@ -27,10 +27,34 @@ public class NoteWidgetService extends RemoteViewsService {
         return new NoteRemoteViewsFactory(getApplicationContext(), intent);
     }
 
+    // Same web-address rule as the app (web/js/editor.js): http(s)://…, www.…, or a bare domain with a known ending
+    private static final String TLDS =
+            "com|net|org|store|shop|online|tech|dev|app|co|io|ai|website|blog|me|in|tr|de|es|fr|us|ca|uk|eu|info|biz|" +
+            "xyz|site|club|live|tv|gg|nl|it|ru|pl|be|ch|at|se|no|dk|fi|pt|gr|cz|ro|hu|ie|jp|cn|kr|au|nz|br|mx|ar|cl|za|ua|az|" +
+            "kz|il|ae|sa|qa|eg|ma|sg|hk|tw|vn|th|ph|pk|bd|lk|space|cloud|studio|design|agency|digital|news|edu|gov|mil|" +
+            "academy|software|solutions|services|company|global|ly|fm|gl|ms|xn--[a-z0-9-]+";
+    private static final java.util.regex.Pattern LINK_LINE = java.util.regex.Pattern.compile(
+            "^[ \\t]*(https?://[^\\s<>\"']*[^\\s<>\"'.,;:!?)\\]}]|(?:www\\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:" + sortedTlds() +
+            ")(?::\\d{2,5})?(?![\\w-])(?:[/?#][^\\s<>\"']*[^\\s<>\"'.,;:!?)\\]}])?)/?[ \\t]*$",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static String sortedTlds() {
+        List<String> list = new ArrayList<>();
+        for (String s : TLDS.split("\\|")) if (!list.contains(s)) list.add(s);
+        java.util.Collections.sort(list, (a, b) -> b.length() - a.length());
+        return android.text.TextUtils.join("|", list);
+    }
+
+    static String linkHref(String raw) {
+        String low = raw.toLowerCase(java.util.Locale.ROOT);
+        return (low.startsWith("http://") || low.startsWith("https://")) ? raw : "https://" + raw;
+    }
+
     private static final class NoteRemoteViewsFactory implements RemoteViewsFactory {
         private final Context ctx;
         private final int widgetId;
         private final List<CharSequence> lines = new ArrayList<>();
+        private final java.util.Map<Integer, String> urls = new java.util.HashMap<>();
         private int textColor = Color.parseColor("#E8EDF3");
         private float fontSizeSp = 15f;
         private String noteId = "";
@@ -55,6 +79,7 @@ public class NoteWidgetService extends RemoteViewsService {
 
         private void loadData() {
             lines.clear();
+            urls.clear();
             SharedPreferences p = NoteWidgetProvider.prefs(ctx);
             noteId = p.getString("w_" + widgetId, "");
             JSONObject theme, labels, note = null;
@@ -112,12 +137,27 @@ public class NoteWidgetService extends RemoteViewsService {
             }
 
             // Split into lines while preserving all Spannable spans on each line
+            int linkColor = dark ? Color.parseColor("#93C5FD") : Color.parseColor("#2563EB");
             int len = formatted.length();
             int start = 0;
             for (int i = 0; i <= len; i++) {
                 if (i == len || formatted.charAt(i) == '\n') {
                     CharSequence seg = formatted.subSequence(start, i);
-                    lines.add(seg.length() == 0 ? " " : new SpannableStringBuilder(seg));
+                    // A web address alone on its line (https://…, www.… or a bare domain such as google.com):
+                    // shown like the app's link card ("🔗 site name"), and a tap opens it in the browser
+                    java.util.regex.Matcher lm = LINK_LINE.matcher(seg.toString());
+                    if (lm.matches()) {
+                        String href = linkHref(lm.group(1));
+                        String host = href;
+                        try { host = android.net.Uri.parse(href).getHost(); if (host == null) host = href; host = host.replaceFirst("^www\\.", ""); } catch (Exception ignored) {}
+                        SpannableStringBuilder card = new SpannableStringBuilder("🔗 " + host);
+                        card.setSpan(new android.text.style.ForegroundColorSpan(linkColor), 0, card.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        card.setSpan(new android.text.style.UnderlineSpan(), 3, card.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        urls.put(lines.size(), href);
+                        lines.add(card);
+                    } else {
+                        lines.add(seg.length() == 0 ? " " : new SpannableStringBuilder(seg));
+                    }
                     start = i + 1;
                 }
             }
@@ -143,7 +183,9 @@ public class NoteWidgetService extends RemoteViewsService {
             rv.setTextViewTextSize(R.id.widget_item_text, TypedValue.COMPLEX_UNIT_SP, fontSizeSp);
 
             Intent fillIn = new Intent();
-            if (pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET, widgetId);
+            String url = urls.get(position);
+            if (url != null && !pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_OPEN_URL, url);
+            else if (pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET, widgetId);
             else if (!noteId.isEmpty()) fillIn.putExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE, noteId);
             rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn);
             return rv;

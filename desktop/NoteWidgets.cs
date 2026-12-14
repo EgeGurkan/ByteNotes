@@ -4354,7 +4354,7 @@ internal sealed class NoteWidgetForm : Form
             var lkLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
             int lkOff = 0;
             bool fence = false;
-            var linkRx = new Regex(@"^[ \t]*(https?://[^\s<>""']+)[ \t]*$", RegexOptions.IgnoreCase);
+            var linkRx = WidgetLinkDetect.LineRx;
             for (int i = 0; i < lkLines.Length; i++)
             {
                 string ln = lkLines[i];
@@ -4364,7 +4364,7 @@ internal sealed class NoteWidgetForm : Form
                 if (fence) continue;
                 var lm = linkRx.Match(ln);
                 if (!lm.Success) continue;
-                string url = lm.Groups[1].Value;
+                string url = WidgetLinkDetect.Href(lm.Groups[1].Value);
                 string label = url;
                 try { label = new Uri(url).Host.Replace("www.", "", StringComparison.OrdinalIgnoreCase); } catch { }
                 try
@@ -4855,7 +4855,7 @@ internal sealed class NoteWidgetForm : Form
     }
 
     private static readonly Regex HiddenCardLineRx = new(
-        @"^[ \t\u00A0]*(?:/(?:timeline|zamançizelgesi|zamancizelgesi|todo|yapilacak|yapılacak|liste|code|quote|spoiler|voicenote|seslinot|draw|çiz|ciz|çizim|cizim|weather)[ \t\u00A0]+.+|https?://[^\s<>""']+)[ \t\u00A0]*$",
+        @"^[ \t\u00A0]*(?:/(?:timeline|zamançizelgesi|zamancizelgesi|todo|yapilacak|yapılacak|liste|code|quote|spoiler|voicenote|seslinot|draw|çiz|ciz|çizim|cizim|weather)[ \t\u00A0]+.+|" + WidgetLinkDetect.UrlSrc + @")/?[ \t\u00A0]*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // Prevent hidden card command lines (e.g. /timeline, /todo, /voicenote, /draw, /weather, standalone URLs)
@@ -6316,6 +6316,23 @@ internal sealed class NoteWidgetForm : Form
             else if (b) m.Result = (IntPtr)NativeMethods.HTBOTTOM;
         }
     }
+}
+
+/// <summary>Finds web addresses the same way as the app: http(s)://…, www.…, or a bare domain with a known ending
+/// (google.com, site.com.tr/page). File names such as app.js or readme.md are not addresses.</summary>
+internal static class WidgetLinkDetect
+{
+    private const string Tlds =
+        "com|net|org|store|shop|online|tech|dev|app|co|io|ai|website|blog|me|in|tr|de|es|fr|us|ca|uk|eu|info|biz|" +
+        "xyz|site|club|live|tv|gg|nl|it|ru|pl|be|ch|at|se|no|dk|fi|pt|gr|cz|ro|hu|ie|jp|cn|kr|au|nz|br|mx|ar|cl|za|ua|az|" +
+        "kz|il|ae|sa|qa|eg|ma|sg|hk|tw|vn|th|ph|pk|bd|lk|space|cloud|studio|design|agency|digital|news|edu|gov|mil|" +
+        "academy|software|solutions|services|company|global|ly|fm|gl|ms|xn--[a-z0-9-]+";
+    private static string SortedTlds => string.Join("|", Tlds.Split('|').Distinct().OrderByDescending(s => s.Length));
+    public static readonly string UrlSrc =
+        @"https?://[^\s<>""']*[^\s<>""'.,;:!?)\]}]|(?<![\w@./:\\\-​])(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:" +
+        SortedTlds + @")(?::\d{2,5})?(?![\w-])(?:[/?#][^\s<>""']*[^\s<>""'.,;:!?)\]}])?";
+    public static readonly Regex LineRx = new(@"^[ \t]*(" + UrlSrc + @")/?[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    public static string Href(string raw) => raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? raw : "https://" + raw;
 }
 
 /// <summary>Magnetic widget edges: while a widget is dragged or resized it snaps to the screen edges and to other

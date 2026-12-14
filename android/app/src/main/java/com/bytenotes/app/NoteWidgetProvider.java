@@ -41,6 +41,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
     static final String ACTION_RELOCK_EXPIRED = "com.bytenotes.app.WIDGET_RELOCK_EXPIRED";
     static final String EXTRA_OPEN_NOTE = "bn_open_note";
     static final String EXTRA_PICK_WIDGET = "bn_widget_pick";
+    static final String EXTRA_OPEN_URL = "bn_open_url";
     private static final long PIN_WINDOW_MS = 3 * 60 * 1000L;
 
     static SharedPreferences prefs(Context ctx) {

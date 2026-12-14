@@ -518,6 +518,20 @@ public class MainActivity extends AppCompatActivity {
     /** Home-screen widget taps: open the bound note, or let the user pick a note for an empty widget. */
     private void handleWidgetIntent(Intent intent) {
         if (intent == null) return;
+        // A link line tapped in the home-screen widget: open it in the browser (only http/https addresses)
+        if (intent.hasExtra(NoteWidgetProvider.EXTRA_OPEN_URL)) {
+            String url = intent.getStringExtra(NoteWidgetProvider.EXTRA_OPEN_URL);
+            intent.removeExtra(NoteWidgetProvider.EXTRA_OPEN_URL);
+            intent.removeExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE);
+            if (url != null && url.matches("(?i)^https?://.+")) {
+                boolean wasHidden = !webAppReady;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    if (wasHidden) moveTaskToBack(true);
+                } catch (Exception ignored) {}
+            }
+            return;
+        }
         try {
             JSONObject action = null;
             if (intent.hasExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE)) {

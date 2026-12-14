@@ -59,9 +59,24 @@
   const BLOCK_LINE_RE = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
   const VOICENOTE_LINE_RE = /^[ \t\u00A0]*\/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
   const DRAW_LINE_RE = /^[ \t\u00A0]*\/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
-  const LINK_LINE_RE = /^[ \t]*(https?:\/\/[^\s<>"']+)[ \t]*$/i;
+  // Web addresses are found when they start with http(s)://, with www., or when they simply end in a known
+  // domain ending (google.com, site.com.tr/page). File names such as app.js or readme.md are not addresses.
+  // (endings that are also common file types or code words, such as .sh, .so, .cc, .top, .host, .email, are left out)
+  const LINK_TLDS = ('com|net|org|store|shop|online|tech|dev|app|co|io|ai|website|blog|me|in|tr|de|es|fr|us|ca|uk|eu|info|biz|' +
+    'xyz|site|club|live|tv|gg|nl|it|ru|pl|be|ch|at|se|no|dk|fi|pt|gr|cz|ro|hu|ie|jp|cn|kr|au|nz|br|mx|ar|cl|za|ua|az|' +
+    'kz|il|ae|sa|qa|eg|ma|sg|hk|tw|vn|th|ph|pk|bd|lk|space|cloud|studio|design|agency|digital|news|edu|gov|mil|' +
+    'academy|software|solutions|services|company|global|ly|fm|gl|ms|xn--[a-z0-9-]+')
+    .split('|').filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => b.length - a.length).join('|');
+  const LINK_HOST_SRC = `(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${LINK_TLDS})(?::\\d{2,5})?(?![\\w-])`;
+  const LINK_PATH_SRC = `(?:[/?#][^\\s<>"']*[^\\s<>"'.,;:!?)\\]}])?`;
+  const LINK_URL_SRC = `https?:\\/\\/[^\\s<>"']*[^\\s<>"'.,;:!?)\\]}]|(?<![\\w@.\\/:\\\\\\-\\u200b])(?:www\\.)?${LINK_HOST_SRC}${LINK_PATH_SRC}`;
+  const LINK_LINE_RE = new RegExp(`^[ \\t]*(${LINK_URL_SRC})\\/?[ \\t]*$`, 'i');
   // <, url, > (the brackets mean: no preview card)
-  const LINK_RE_G = /(<)?(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]}])(>)?/gi;
+  const LINK_RE_G = new RegExp(`(<)?(${LINK_URL_SRC})(>)?`, 'gi');
+  const LINK_HINT_RE = new RegExp(`https?:\\/\\/|\\.(?:${LINK_TLDS})(?![\\w-])`, 'i');
+  // What the address opens: one typed without http(s):// opens as https://
+  function linkHref(raw) { return /^https?:\/\//i.test(raw) ? raw : 'https://' + raw; }
+  let typedLinkEnd = -1; // caret position right after an address that is still being typed (see handleInput)
 
   // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
   function evalCalc(expr) {
@@ -330,6 +345,7 @@
     });
     textarea.addEventListener('focus', () => { updateCaretPosition(); });
     textarea.addEventListener('blur', () => {
+      setTimeout(releaseTypedLink, 0);
       textarea.classList.remove('custom-caret-active');
       caretEl.classList.remove('visible');
       setTimeout(() => { if (!slashInteracting) closeSlashMenu(); }, 160);
@@ -544,20 +560,22 @@
         if (typeof body === 'string') { out.push({ type: 'block', kind: m[1].toLowerCase(), lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
       }
       // A web address alone on its line: a one-line preview card (inside < > it stays a plain clickable link)
+      const typingHere = typedLinkEnd >= 0 && document.activeElement === textarea && textarea.selectionStart === typedLinkEnd && textarea.selectionEnd === typedLinkEnd;
       m = LINK_LINE_RE.exec(line);
-      if (m && linkCount < 200) {
+      if (m && linkCount < 200 && !(typingHere && typedLinkEnd === end)) {
         linkCount++;
-        out.push({ type: 'linkcard', url: m[1], lineStart: end - line.length, pos: end, lineIdx: i });
+        out.push({ type: 'linkcard', url: linkHref(m[1]), raw: m[1], lineStart: end - line.length, pos: end, lineIdx: i });
         continue;
       }
-      if (linkCount < 200 && /https?:\/\//i.test(line) && !/^\s*\//.test(line)) {
+      if (linkCount < 200 && LINK_HINT_RE.test(line) && !/^\s*\//.test(line)) {
         LINK_RE_G.lastIndex = 0;
         let lm;
         while ((lm = LINK_RE_G.exec(line)) && linkCount < 200) {
           const ls = end - line.length;
           const angled = !!(lm[1] && lm[3]);
           const uStart = ls + lm.index + (lm[1] ? 1 : 0);
-          out.push({ type: 'link', url: lm[2], start: uStart, end: uStart + lm[2].length, angled, lineIdx: i, lineStart: ls });
+          if (typingHere && typedLinkEnd === uStart + lm[2].length) continue;
+          out.push({ type: 'link', url: linkHref(lm[2]), raw: lm[2], start: uStart, end: uStart + lm[2].length, angled, lineIdx: i, lineStart: ls });
           linkCount++;
         }
       }
@@ -951,7 +969,7 @@
         mask.style.top = Math.round(a.y) + 'px';
         mask.style.width = Math.max(200, width) + 'px';
         mask.style.height = Math.max(20, Math.round(a.lh)) + 'px';
-        if (typeof onRenderLinkCard === 'function') onRenderLinkCard(mask, ch.url, ch.lineIdx, a.lh);
+        if (typeof onRenderLinkCard === 'function') onRenderLinkCard(mask, ch.url, ch.lineIdx, a.lh, ch.raw);
         frag.appendChild(mask);
         return;
       }
@@ -977,7 +995,7 @@
           el.style.width = Math.ceil(p.w) + 'px';
           el.style.height = Math.max(14, Math.round(p.h)) + 'px';
           el.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (typeof onOpenLink === 'function') onOpenLink(ch.url); });
-          el.addEventListener('contextmenu', (ev) => { if (typeof onLinkMenu === 'function') { ev.preventDefault(); ev.stopPropagation(); onLinkMenu(ev, { url: ch.url, lineIdx: ch.lineIdx, start: ch.start, end: ch.end, angled: ch.angled, card: false }); } });
+          el.addEventListener('contextmenu', (ev) => { if (typeof onLinkMenu === 'function') { ev.preventDefault(); ev.stopPropagation(); onLinkMenu(ev, { url: ch.url, raw: ch.raw, lineIdx: ch.lineIdx, start: ch.start, end: ch.end, angled: ch.angled, card: false }); } });
           frag.appendChild(el);
         });
         return;
@@ -1362,6 +1380,10 @@
     return grewByOne && pos > 0 && v.charAt(pos - 1) === '\n' && textarea.selectionStart === pos;
   }
   function handleInput(e) {
+    // While an address is being typed letter by letter it stays plain text (so "google.co" does not turn into a
+    // card before the "m"); it becomes a link as soon as the caret leaves it (Enter, space, click, arrows) or on paste
+    const it = (e && e.inputType) || '';
+    typedLinkEnd = ((it === 'insertText' || it.indexOf('delete') === 0) && textarea.selectionStart === textarea.selectionEnd) ? textarea.selectionStart : -1;
     const newline = isLineBreakInput(e);
     tryExpandShortcode();
     autoResize(); renderMirror(); updateTelemetry();
@@ -1404,7 +1426,13 @@
     handleInput();
   }
 
-  function handleCaretMove() { updateCaretPosition(); checkSlashTrigger(); requestAnimationFrame(keepCaretClearOfFooter); }
+  function releaseTypedLink() {
+    if (typedLinkEnd < 0) return;
+    if (document.activeElement === textarea && textarea.selectionStart === typedLinkEnd && textarea.selectionEnd === typedLinkEnd) return;
+    typedLinkEnd = -1;
+    scheduleCommandButtons();
+  }
+  function handleCaretMove() { releaseTypedLink(); updateCaretPosition(); checkSlashTrigger(); requestAnimationFrame(keepCaretClearOfFooter); }
 
   function foldTr(s) {
     return String(s || '')
@@ -1965,6 +1993,7 @@
     const selA = textarea.selectionStart, selB = textarea.selectionEnd;
     const nextVal = content || '';
     if (textarea.value !== nextVal) {
+      typedLinkEnd = -1;
       textarea.value = nextVal;
       if (keepSel) { const L = nextVal.length; textarea.setSelectionRange(Math.min(selA, L), Math.min(selB, L)); }
     }
