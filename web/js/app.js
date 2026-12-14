@@ -4575,6 +4575,16 @@
             const s = txt.selectionStart != null ? txt.selectionStart : txt.value.length;
             const e2 = txt.selectionEnd != null ? txt.selectionEnd : s;
             const before = txt.value.slice(0, s), after = txt.value.slice(e2);
+            if (!before.trim()) {
+              // caret at the start of a task: the pasted tasks go above it, the task itself stays as it is
+              const all = todoItemsFromText(raw).map((p) => ({ done: p.done, text: p.text }));
+              if (after.trim()) items.splice(idx, 1, ...all, { done: !!items[idx].done, text: after.trim() });
+              else items.splice(idx, 1, ...all);
+              renderRows();
+              const at = list.querySelector(`.bn-todo-edit-item[data-idx="${idx + all.length - 1}"] .bn-todo-edit-txt`);
+              if (at) { at.focus(); at.setSelectionRange(at.value.length, at.value.length); }
+              return;
+            }
             const curText = before + (first ? first.text : '');
             const added = rest.map((p) => ({ done: p.done, text: p.text }));
             if (curText.trim()) added.unshift({ done: before.trim() ? !!items[idx].done : !!(first && first.done), text: curText });
@@ -4615,23 +4625,64 @@
     $('btnCloseTodoEdit').addEventListener('click', close);
     $('btnTodoCancel').addEventListener('click', close);
     // Copy: the tasks one under another (pastes as a list anywhere, e.g. Notepad)
-    $('btnTodoCopyAll').addEventListener('click', async () => {
-      const text = items.map((x) => String(x.text || '').trim()).filter(Boolean).join('\r\n');
+    const listText = () => items.map((x) => String(x.text || '').trim()).filter(Boolean).join('\r\n');
+    const copyAll = async () => {
+      const text = listText();
       if (!text) return;
       const ok = global.BN_BRIDGE && global.BN_BRIDGE.writeClipboardText ? await global.BN_BRIDGE.writeClipboardText(text) : false;
       showMiniPopup(t('appName'), ok ? t('todoListCopied') : t('todoClipboardFailed'), ok ? 'info' : 'error');
-    });
+    };
     // Paste: every line of the clipboard becomes a task (empty tasks are replaced first)
-    $('btnTodoPasteList').addEventListener('click', async () => {
-      const raw = global.BN_BRIDGE && global.BN_BRIDGE.readClipboardText ? await global.BN_BRIDGE.readClipboardText() : '';
+    const appendFromText = (raw) => {
       const parts = todoItemsFromText(raw);
       if (!parts.length) { showMiniPopup(t('appName'), t('todoClipboardEmpty'), 'info'); return; }
       for (let k = items.length - 1; k >= 0; k--) if (!String(items[k].text || '').trim()) items.splice(k, 1);
       parts.forEach((p) => items.push({ done: p.done, text: p.text }));
       renderRows();
       const last = host.querySelector(`.bn-todo-edit-item[data-idx="${items.length - 1}"] .bn-todo-edit-txt`);
-      if (last) last.focus();
+      if (last) { last.focus(); last.setSelectionRange(last.value.length, last.value.length); }
+    };
+    $('btnTodoCopyAll').addEventListener('click', copyAll);
+    $('btnTodoPasteList').addEventListener('click', async () => {
+      appendFromText(global.BN_BRIDGE && global.BN_BRIDGE.readClipboardText ? await global.BN_BRIDGE.readClipboardText() : '');
     });
+    // Keyboard: Ctrl+C with no text selected in a task copies the whole list (a selection inside a task copies
+    // only that, as usual); Ctrl+V outside a task adds the clipboard's lines as tasks (inside a task the paste
+    // handler above splits a multi-line list)
+    const dialog = host.querySelector('.modal-dialog');
+    const isTaskInput = (x) => !!(x && x.classList && x.classList.contains('bn-todo-edit-txt'));
+    dialog.addEventListener('copy', (ev) => {
+      const a = document.activeElement;
+      if (isTaskInput(a) && a.selectionStart !== a.selectionEnd) return;
+      const sel = global.getSelection ? String(global.getSelection() || '') : '';
+      if (!isTaskInput(a) && sel.trim()) return;
+      const text = listText();
+      if (!text || !ev.clipboardData) return;
+      ev.preventDefault();
+      ev.clipboardData.setData('text/plain', text);
+      showMiniPopup(t('appName'), t('todoListCopied'), 'info');
+    });
+    dialog.addEventListener('paste', (ev) => {
+      if (isTaskInput(ev.target) || isTaskInput(document.activeElement)) return;
+      const raw = ev.clipboardData ? ev.clipboardData.getData('text/plain') : '';
+      if (!raw) return;
+      ev.preventDefault();
+      appendFromText(raw);
+    });
+    // a button or the dialog itself has focus: copy / paste events only reach editable or focused targets in
+    // some web views, so Ctrl+C / Ctrl+V are handled from the key too
+    dialog.addEventListener('keydown', (ev) => {
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.shiftKey) return;
+      const k = String(ev.key || '').toLowerCase();
+      if (isTaskInput(document.activeElement)) return;
+      if (k === 'c' && !(global.getSelection && String(global.getSelection() || '').trim())) { ev.preventDefault(); copyAll(); }
+      else if (k === 'v') {
+        ev.preventDefault();
+        (async () => appendFromText(global.BN_BRIDGE && global.BN_BRIDGE.readClipboardText ? await global.BN_BRIDGE.readClipboardText() : ''))();
+      }
+    });
+    if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
+    setTimeout(() => { if (!dialog.contains(document.activeElement)) { try { dialog.focus({ preventScroll: true }); } catch (_) {} } }, 40);
     $('btnTodoAddRow').addEventListener('click', () => {
       items.push({ done: false, text: '' });
       renderRows();
@@ -4643,6 +4694,27 @@
       close();
       applyTodoLineUpdate(lineIdx, formatTodoLine(parsed.prefix, valid));
     });
+  }
+  let hoveredTodoLine = null, todoCardCopyBound = false;
+  function ensureTodoCardCopy() {
+    if (todoCardCopyBound) return;
+    todoCardCopyBound = true;
+    document.addEventListener('copy', (ev) => {
+      if (hoveredTodoLine == null || anyModalOpen()) return;
+      const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${hoveredTodoLine}"]`);
+      if (!card || !card.matches(':hover')) { hoveredTodoLine = null; return; }
+      // a selection the user made (note text, an input) is copied as usual
+      const a = document.activeElement;
+      if (a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && a.selectionStart !== a.selectionEnd) return;
+      if (global.getSelection && String(global.getSelection() || '').trim() && !(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT'))) return;
+      const note = global.BN_STORAGE.getActiveNote();
+      const pv = note ? plainView(note) : null;
+      const parsed = pv ? parseTodoLine(String(pv.content || '').replace(/\r\n?/g, '\n').split('\n')[hoveredTodoLine]) : null;
+      if (!parsed || !ev.clipboardData) return;
+      ev.preventDefault();
+      ev.clipboardData.setData('text/plain', parsed.items.map((x) => x.text).join('\r\n'));
+      showMiniPopup(t('appName'), t('todoListCopied'), 'info');
+    }, true);
   }
   const todoListScroll = new Map();
   function renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx) {
@@ -4743,6 +4815,10 @@
       });
     }
     if (card) {
+      // Ctrl+C while the mouse is over the card copies its tasks one under another
+      card.addEventListener('mouseenter', () => { hoveredTodoLine = lineIdx; });
+      card.addEventListener('mouseleave', () => { if (hoveredTodoLine === lineIdx) hoveredTodoLine = null; });
+      ensureTodoCardCopy();
       // Once a hold picked the card up, the finger moves the card instead of scrolling the page
       card.addEventListener('touchmove', (tv) => { if (card.__dragArmed && tv.cancelable) tv.preventDefault(); }, { passive: false });
       // The list keeps its own scroll position when the card is drawn again (typing, sync, ticking a task)
