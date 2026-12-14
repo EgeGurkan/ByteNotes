@@ -293,6 +293,8 @@ internal sealed class WidgetEditor : RichTextBox
     private const int WM_PAINT = 0x000F;
     public event Action<FontStyle>? FormatShortcutPressed;
     public event Action? UndoRedoDone;
+    /// <summary>Ctrl+C with nothing selected: the widget may copy something else (the to-do card under the mouse). Returns true when it did.</summary>
+    public Func<bool>? CopyWithoutSelection;
     public string LineRuleStyle = "none"; // "none" | "line" | "dots"
     public Color RuleColor = Color.FromArgb(64, 154, 164, 178);
 
@@ -351,6 +353,12 @@ internal sealed class WidgetEditor : RichTextBox
                 try { if (Clipboard.ContainsText()) SelectedText = Clipboard.GetText(TextDataFormat.UnicodeText).Replace("\r\n", "\n"); } catch { }
             }
             return;
+        }
+        if (e.Control && !e.Alt && !e.Shift && (e.KeyCode == Keys.C || e.KeyCode == Keys.Insert) && SelectionLength == 0 && CopyWithoutSelection != null)
+        {
+            bool done = false;
+            try { done = CopyWithoutSelection(); } catch { }
+            if (done) { e.Handled = true; e.SuppressKeyPress = true; return; }
         }
         if (e.Control && !e.Alt && !ReadOnly)
         {
@@ -1937,6 +1945,17 @@ internal sealed class WidgetTodoDialog : Form
         closeBtn.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
         Controls.Add(closeBtn);
 
+        // Copy List / Paste List (same as the app), a small gap left of the close button
+        var tips = new ToolTip();
+        var pasteBtn = new WidgetDialogButton(WidgetDialogButton.GlyphPaste, false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40 - 14 - 28, 10), Glyph = true };
+        var copyBtn = new WidgetDialogButton(WidgetDialogButton.GlyphCopy, false, theme) { Size = new Size(28, 26), Location = new Point(ClientSize.Width - 40 - 14 - 28 - 4 - 28, 10), Glyph = true };
+        tips.SetToolTip(copyBtn, tr ? "Listeyi Kopyala" : "Copy List");
+        tips.SetToolTip(pasteBtn, tr ? "Listeyi Yapıştır" : "Paste List");
+        copyBtn.Click += (_, _) => CopyAll();
+        pasteBtn.Click += (_, _) => { string raw = ""; try { if (Clipboard.ContainsText()) raw = Clipboard.GetText(TextDataFormat.UnicodeText); } catch { } AppendFromText(raw); };
+        Controls.Add(copyBtn);
+        Controls.Add(pasteBtn);
+
         _listPanel.Location = new Point(16, 56);
         _listPanel.Size = new Size(ClientSize.Width - 32, ClientSize.Height - 118);
         _listPanel.FlowDirection = FlowDirection.TopDown;
@@ -1969,13 +1988,112 @@ internal sealed class WidgetTodoDialog : Form
         {
             if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
             else if (e.KeyCode == Keys.Enter && e.Control) SaveAndClose();
+            else if (e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.C)
+            {
+                // nothing selected in a task: the whole list (a selection inside a task copies just that)
+                var tb = FocusedTask();
+                if (tb == null || tb.SelectionLength == 0) { e.Handled = true; e.SuppressKeyPress = true; CopyAll(); }
+            }
+            else if (e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.V)
+            {
+                string raw = "";
+                try { if (Clipboard.ContainsText()) raw = Clipboard.GetText(TextDataFormat.UnicodeText); } catch { }
+                var tb = FocusedTask();
+                if (tb == null) { e.Handled = true; e.SuppressKeyPress = true; AppendFromText(raw); }
+                else if (raw.Trim().IndexOfAny(new[] { '\r', '\n' }) >= 0) { e.Handled = true; e.SuppressKeyPress = true; PasteIntoTask(tb, raw); }
+            }
         };
         MouseDown += (_, e) => { if (e.Button == MouseButtons.Left && e.Y < 46) { _dragging = true; _dragStart = e.Location; } };
         MouseMove += (_, e) => { if (_dragging) Location = new Point(Left + e.X - _dragStart.X, Top + e.Y - _dragStart.Y); };
         MouseUp += (_, _) => _dragging = false;
     }
 
-    private void AddRow(bool done, string text, bool focus)
+    private TextBox? FocusedTask() => _rows.Select(r => r.txt).FirstOrDefault(t => t.Focused);
+
+    // A pasted list -> tasks: one per line, list markers dropped ("- ", "* ", "• ", "1. ", "[ ] "); "[x]", "☑", "✓" mark a done task
+    internal static List<WidgetTodoItem> ItemsFromText(string raw)
+    {
+        var outList = new List<WidgetTodoItem>();
+        foreach (var line0 in (raw ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            var s = line0.Replace('\t', ' ').Trim();
+            s = Regex.Replace(s, @"^(?:[-*+•·▪◦‣–—]|\d{1,3}[.)]|[a-zA-Z][.)](?=\s))\s+", "");
+            bool done = false;
+            var box = Regex.Match(s, @"^(?:\[([ xX✓✔]?)\]|([☐☑☒✓✔]))\s*");
+            if (box.Success)
+            {
+                done = Regex.IsMatch(box.Groups[1].Value, "[xX✓✔]") || Regex.IsMatch(box.Groups[2].Value, "[☑☒✓✔]");
+                s = s.Substring(box.Length);
+            }
+            s = s.Trim();
+            if (s.Length > 0) outList.Add(new WidgetTodoItem { Done = done, Text = s });
+        }
+        return outList;
+    }
+
+    private void CopyAll()
+    {
+        var text = string.Join("\r\n", _rows.Select(r => (r.txt.Text ?? "").Trim()).Where(s => s.Length > 0));
+        if (text.Length == 0) return;
+        try { Clipboard.SetText(text, TextDataFormat.UnicodeText); } catch { }
+    }
+
+    // Every line of the clipboard becomes a task at the end of the list (empty tasks are replaced first)
+    private void AppendFromText(string raw)
+    {
+        var parts = ItemsFromText(raw);
+        if (parts.Count == 0) return;
+        foreach (var r in _rows.Where(r => string.IsNullOrWhiteSpace(r.txt.Text)).ToList()) RemoveRow(r);
+        _listPanel.SuspendLayout();
+        foreach (var p in parts) InsertRow(-1, p.Done, p.Text, focus: false);
+        _listPanel.ResumeLayout();
+        FocusEnd(_rows[^1].txt);
+    }
+
+    // A list pasted into a task: at the start of it the tasks go above it; otherwise the first line continues
+    // the task and the others follow it (the text after the caret moves to the end of the last one)
+    private void PasteIntoTask(TextBox tb, string raw)
+    {
+        int idx = _rows.FindIndex(r => r.txt == tb);
+        if (idx < 0) { AppendFromText(raw); return; }
+        string before = tb.Text.Substring(0, tb.SelectionStart), after = tb.Text.Substring(tb.SelectionStart + tb.SelectionLength);
+        var lines = (raw ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        _listPanel.SuspendLayout();
+        if (before.Trim().Length == 0)
+        {
+            var all = ItemsFromText(raw);
+            if (all.Count == 0) { _listPanel.ResumeLayout(); return; }
+            var cur = _rows[idx];
+            for (int k = 0; k < all.Count; k++) InsertRow(idx + k, all[k].Done, all[k].Text, focus: false);
+            if (after.Trim().Length == 0) RemoveRow(cur); else cur.txt.Text = after.Trim();
+            _listPanel.ResumeLayout();
+            FocusEnd(_rows[idx + all.Count - 1].txt);
+            return;
+        }
+        var first = ItemsFromText(lines[0]).FirstOrDefault();
+        var rest = ItemsFromText(string.Join("\n", lines.Skip(1)));
+        tb.Text = before + (first?.Text ?? "");
+        for (int k = 0; k < rest.Count; k++) InsertRow(idx + 1 + k, rest[k].Done, rest[k].Text, focus: false);
+        var last = rest.Count > 0 ? _rows[idx + rest.Count].txt : tb;
+        last.Text += after;
+        _listPanel.ResumeLayout();
+        last.Focus();
+        last.SelectionStart = Math.Max(0, last.Text.Length - after.Length);
+        last.SelectionLength = 0;
+    }
+
+    private static void FocusEnd(TextBox tb) { tb.Focus(); tb.SelectionStart = tb.Text.Length; tb.SelectionLength = 0; }
+
+    private void RemoveRow((bool done, TextBox txt, Panel row) entry)
+    {
+        _rows.Remove(entry);
+        _listPanel.Controls.Remove(entry.row);
+        entry.row.Dispose();
+    }
+
+    private void AddRow(bool done, string text, bool focus) => InsertRow(-1, done, text, focus);
+
+    private void InsertRow(int index, bool done, string text, bool focus)
     {
         var rowBg = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, Color.White, 0.05) : WidgetDrawUtil.Mix(_theme.Back, Color.Black, 0.03);
         var inputBg = _theme.Dark ? WidgetDrawUtil.Mix(_theme.Back, Color.Black, 0.25) : Color.White;
@@ -2019,14 +2137,11 @@ internal sealed class WidgetTodoDialog : Form
         var rmBtn = new WidgetDialogButton("×", false, _theme) { Location = new Point(354, 9), Size = new Size(28, 28) };
         row.Controls.AddRange(new Control[] { tbWrap, rmBtn });
         var entry = (done, tb, row);
-        _rows.Add(entry);
-        rmBtn.Click += (_, _) =>
-        {
-            _rows.Remove(entry);
-            _listPanel.Controls.Remove(row);
-            row.Dispose();
-        };
+        int at = index < 0 || index > _rows.Count ? _rows.Count : index;
+        _rows.Insert(at, entry);
+        rmBtn.Click += (_, _) => RemoveRow(entry);
         _listPanel.Controls.Add(row);
+        _listPanel.Controls.SetChildIndex(row, at);
         if (focus) tb.Focus();
     }
 
@@ -2066,7 +2181,7 @@ internal sealed class WidgetTodoDialog : Form
         using (var fp = new Pen(_theme.Border, 1f)) g.DrawLine(fp, 1, Height - 54, Width - 2, Height - 54);
         using var hf = new Font("Segoe UI Semibold", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         string title = _theme.Lang == "tr" ? "Yapılacaklar Listesini Düzenle" : "Edit Todo List";
-        TextRenderer.DrawText(g, "☑  " + title, hf, new Rectangle(16, 11, Width - 64, 26), _theme.Fore,
+        TextRenderer.DrawText(g, "☑  " + title, hf, new Rectangle(16, 11, Width - 130, 26), _theme.Fore,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 }
@@ -2084,6 +2199,28 @@ internal sealed class WidgetDialogButton : Control
     {
         get => _primary;
         set { if (_primary != value) { _primary = value; Invalidate(); } }
+    }
+
+    // Icon buttons (Copy / Paste) draw a Windows icon-font glyph instead of text
+    public const string GlyphCopy = "";
+    public const string GlyphPaste = "";
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool Glyph { get; set; }
+    private static string? _glyphFamily;
+    private static string GlyphFamily
+    {
+        get
+        {
+            if (_glyphFamily != null) return _glyphFamily;
+            try
+            {
+                using var fonts = new System.Drawing.Text.InstalledFontCollection();
+                var names = new HashSet<string>(fonts.Families.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+                _glyphFamily = names.Contains("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
+            }
+            catch { _glyphFamily = "Segoe MDL2 Assets"; }
+            return _glyphFamily;
+        }
     }
 
     public WidgetDialogButton(string text, bool primary, WidgetTheme theme)
@@ -2133,7 +2270,8 @@ internal sealed class WidgetDialogButton : Control
             g.DrawPath(pen, path);
         }
 
-        using var f = new Font(_primary ? "Segoe UI Semibold" : "Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        using var f = Glyph ? new Font(GlyphFamily, 13f, FontStyle.Regular, GraphicsUnit.Pixel)
+            : new Font(_primary ? "Segoe UI Semibold" : "Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         TextRenderer.DrawText(g, Text, f, ClientRectangle, fg,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
@@ -3840,6 +3978,16 @@ internal sealed class NoteWidgetForm : Form
         _editor.FormatShortcutPressed += st => { ToggleSelectionStyle(st); UpdateFormatBar(); };
         // After Ctrl+Z / Ctrl+Y the note (text AND formatting) is sent to the app like any other edit
         _editor.UndoRedoDone += () => { if (!_readOnly && !_missing) { MarkFormatDirty(); UpdateFormatBar(); } };
+        // Ctrl+C while the mouse is over a to-do card (no text selected): the tasks one under another
+        _editor.CopyWithoutSelection = () =>
+        {
+            var pt = _view.PointToClient(Cursor.Position);
+            var card = _view.Controls.OfType<WidgetTodoCard>().FirstOrDefault(c => c.Visible && c.Bounds.Contains(pt));
+            if (card == null) return false;
+            var text = string.Join("\r\n", card.Items.Select(i => (i.Text ?? "").Trim()).Where(s => s.Length > 0));
+            if (text.Length == 0) return false;
+            try { Clipboard.SetText(text, TextDataFormat.UnicodeText); return true; } catch { return false; }
+        };
         _editor.MouseWheel += (_, e) => { ScrollBy(-e.Delta); HideFormatBar(); _slashMenu.HideNoActivate(); };
         _editor.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) HideFormatBar(); };
         _editor.ContentsResized += (_, _) => LayoutEditor();
