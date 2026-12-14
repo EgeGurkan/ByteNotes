@@ -7194,6 +7194,8 @@ internal sealed class NoteWidgetManager
         _records.RemoveAll(r => r.Id == widgetId);
         if (_forms.TryGetValue(widgetId, out var f)) { _forms.Remove(widgetId); f.Close(); f.Dispose(); }
         Save();
+        // tell the app which notes still have a widget (its right-click menu shows "Add as widget" again)
+        NeedSync?.Invoke();
     }
 
     public void ApplySync(JsonElement payload)
