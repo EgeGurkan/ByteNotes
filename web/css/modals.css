@@ -893,3 +893,7 @@ body.is-android .sync-popup {
   .bn-modal-3btn-footer { grid-template-columns: 1fr 1fr; }
   .bn-modal-3btn-footer .bn-btn-add { grid-column: 1 / -1; }
 }
+
+/* To-do edit: Copy / Paste list buttons, a small gap before the close button */
+.bn-todo-edit-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; margin-right: 14px; }
+.bn-todo-edit-tools .icon-btn svg { display: block; }

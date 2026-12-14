@@ -1497,6 +1497,21 @@ public sealed class MainForm : Form
                     BeginInvoke(async () => { try { await AddRtfToClipboardAsync(cText, cRtf, cMd); } catch { } });
                     break;
                 }
+                case "getClipboardText":
+                {
+                    string ct = "";
+                    try { if (Clipboard.ContainsText()) ct = Clipboard.GetText(TextDataFormat.UnicodeText); } catch { }
+                    SendBridgeReply(id, true, new { text = ct.Length > 2_000_000 ? ct.Substring(0, 2_000_000) : ct });
+                    break;
+                }
+                case "setClipboardText":
+                {
+                    var clipSetText = payload.TryGetProperty("text", out var stp) ? stp.GetString() ?? "" : "";
+                    bool clipSetOk = false;
+                    try { if (clipSetText.Length > 0) { Clipboard.SetText(clipSetText, TextDataFormat.UnicodeText); clipSetOk = true; } } catch { }
+                    SendBridgeReply(id, true, new { ok = clipSetOk });
+                    break;
+                }
                 case "getClipboardRich":
                 {
                     string gText = "", gRtf = "";

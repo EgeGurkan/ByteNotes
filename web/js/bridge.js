@@ -345,6 +345,26 @@
   // Windows clipboard RTF (formatted text from Notepad / WordPad, which offer no HTML)
   function getClipboardRich() { return isDesktop ? invokeDesktop('getClipboardRich', {}) : Promise.resolve({ text: '', rtf: '' }); }
   function addClipboardRtf(text, rtf, notepadMd) { return isDesktop ? invokeDesktop('addClipboardRtf', { text, rtf, notepadMd: notepadMd || '' }) : Promise.resolve({ ok: false }); }
+  // Plain clipboard text for buttons (the web clipboard API cannot read in the app's web views)
+  async function readClipboardText() {
+    if (isAndroid && typeof global.ByteNotesAndroid.readClipboardText === 'function') {
+      try { return String(global.ByteNotesAndroid.readClipboardText() || ''); } catch (_) {}
+    }
+    if (isDesktop) { try { const r = await invokeDesktop('getClipboardText', {}); return String((r && r.text) || ''); } catch (_) {} }
+    try { return await navigator.clipboard.readText(); } catch (_) { return ''; }
+  }
+  async function writeClipboardText(text) {
+    const s = String(text || '');
+    if (isAndroid && typeof global.ByteNotesAndroid.writeClipboardText === 'function') {
+      try { global.ByteNotesAndroid.writeClipboardText(s); return true; } catch (_) {}
+    }
+    if (isDesktop) { try { const r = await invokeDesktop('setClipboardText', { text: s }); if (r && r.ok) return true; } catch (_) {} }
+    try { await navigator.clipboard.writeText(s); return true; } catch (_) {}
+    try {
+      const ta = document.createElement('textarea'); ta.value = s; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch (_) { return false; }
+  }
   function prepareEmailSend(opts) { return isDesktop ? invokeDesktop('prepareEmailSend', opts || {}) : Promise.resolve({ ok: false }); }
   function printCurrentDocument(title) {
     if (isAndroid && typeof global.ByteNotesAndroid.printNote === 'function') {
@@ -681,7 +701,7 @@
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
-    openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf,
+    openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch,

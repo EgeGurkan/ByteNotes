@@ -908,6 +908,36 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private class AndroidBridge {
+        // Clipboard for the to-do list's Copy / Paste buttons (the WebView's clipboard API cannot read on Android)
+        @JavascriptInterface
+        public String readClipboardText() {
+            final String[] out = { "" };
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(() -> {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                        CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(MainActivity.this);
+                        out[0] = cs == null ? "" : cs.toString();
+                    }
+                } catch (Exception ignored) { }
+                latch.countDown();
+            });
+            try { latch.await(2, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            return out[0];
+        }
+
+        @JavascriptInterface
+        public boolean writeClipboardText(String text) {
+            runOnUiThread(() -> {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Byte Notes", text == null ? "" : text));
+                } catch (Exception ignored) { }
+            });
+            return true;
+        }
+
         @JavascriptInterface
         public String getWidgetNoteIds() {
             return NoteWidgetProvider.boundNoteIdsJson(MainActivity.this);

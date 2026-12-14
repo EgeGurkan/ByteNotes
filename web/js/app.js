@@ -4522,6 +4522,18 @@
       return changed;
     } catch (_) { return false; }
   }
+  // A pasted list -> tasks: one per line, list markers dropped ("- ", "* ", "• ", "1. ", "[ ] "); "[x]", "☑", "✓" mark a done task
+  function todoItemsFromText(raw) {
+    return String(raw || '').replace(/\r\n?/g, '\n').split('\n').map((line) => {
+      let s = line.replace(/\t/g, ' ').trim();
+      let done = false;
+      s = s.replace(/^(?:[-*+•·▪◦‣–—]|\d{1,3}[.)]|[a-zA-Z][.)](?=\s))\s+/, '');
+      const box = /^(?:\[([ xX✓✔]?)\]|([☐☑☒✓✔✅]))\s*/.exec(s);
+      if (box) { done = /[xX✓✔]/.test(box[1] || '') || /[☑☒✓✔✅]/.test(box[2] || ''); s = s.slice(box[0].length); }
+      s = s.trim();
+      return s ? { done, text: s } : null;
+    }).filter(Boolean);
+  }
   function openTodoEditModal(lineIdx) {
     const note = global.BN_STORAGE.getActiveNote();
     if (!note || note.protectEdit) return;
@@ -4550,6 +4562,28 @@
         const rm = row.querySelector('.bn-tl-edit-remove');
         if (txt) {
           txt.addEventListener('input', () => { items[idx].text = txt.value; });
+          // A list pasted into a task: every line becomes its own task
+          txt.addEventListener('paste', (ev) => {
+            const raw = ev.clipboardData ? ev.clipboardData.getData('text/plain') : '';
+            if (!/\r|\n/.test(String(raw || '').trim())) return;
+            const rawLines = String(raw).replace(/\r\n?/g, '\n').split('\n');
+            // the first pasted line continues the task the caret is in; every further line is a new task
+            const first = todoItemsFromText(rawLines[0])[0] || null;
+            const rest = todoItemsFromText(rawLines.slice(1).join('\n'));
+            if (!rest.length) return;
+            ev.preventDefault();
+            const s = txt.selectionStart != null ? txt.selectionStart : txt.value.length;
+            const e2 = txt.selectionEnd != null ? txt.selectionEnd : s;
+            const before = txt.value.slice(0, s), after = txt.value.slice(e2);
+            const curText = before + (first ? first.text : '');
+            const added = rest.map((p) => ({ done: p.done, text: p.text }));
+            if (curText.trim()) added.unshift({ done: before.trim() ? !!items[idx].done : !!(first && first.done), text: curText });
+            added[added.length - 1].text += after;
+            items.splice(idx, 1, ...added);
+            renderRows();
+            const lastInp = list.querySelector(`.bn-todo-edit-item[data-idx="${idx + added.length - 1}"] .bn-todo-edit-txt`);
+            if (lastInp) { lastInp.focus(); const p = lastInp.value.length - after.length; lastInp.setSelectionRange(p, p); }
+          });
           txt.addEventListener('keydown', (ev) => {
             if (ev.key === 'Enter') {
               ev.preventDefault();
@@ -4563,7 +4597,12 @@
         if (rm) rm.addEventListener('click', () => { items.splice(idx, 1); renderRows(); });
       });
     };
-    host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">☑ ${esc(t('todoEditTitle'))}</h3><button type="button" class="icon-btn" id="btnCloseTodoEdit">✕</button></div>` +
+    const copyIco = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+    const pasteIco = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1"></rect></svg>';
+    host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">☑ ${esc(t('todoEditTitle'))}</h3>` +
+      `<div class="bn-todo-edit-tools"><button type="button" class="icon-btn" id="btnTodoCopyAll" title="${esc(t('todoCopyList'))}" aria-label="${esc(t('todoCopyList'))}">${copyIco}</button>` +
+      `<button type="button" class="icon-btn" id="btnTodoPasteList" title="${esc(t('todoPasteList'))}" aria-label="${esc(t('todoPasteList'))}">${pasteIco}</button></div>` +
+      `<button type="button" class="icon-btn" id="btnCloseTodoEdit">✕</button></div>` +
       `<div class="modal-body" style="display:flex;flex-direction:column;gap:10px;"><div id="bnTodoEditList" class="bn-tl-edit-list"></div></div>` +
       `<div class="modal-footer bn-modal-3btn-footer">` +
       `<button type="button" class="bn-btn bn-btn-add" id="btnTodoAddRow">${esc(t('todoAddRow'))}</button>` +
@@ -4575,6 +4614,24 @@
     const close = () => closeModal('confirmModal');
     $('btnCloseTodoEdit').addEventListener('click', close);
     $('btnTodoCancel').addEventListener('click', close);
+    // Copy: the tasks one under another (pastes as a list anywhere, e.g. Notepad)
+    $('btnTodoCopyAll').addEventListener('click', async () => {
+      const text = items.map((x) => String(x.text || '').trim()).filter(Boolean).join('\r\n');
+      if (!text) return;
+      const ok = global.BN_BRIDGE && global.BN_BRIDGE.writeClipboardText ? await global.BN_BRIDGE.writeClipboardText(text) : false;
+      showMiniPopup(t('appName'), ok ? t('todoListCopied') : t('todoClipboardFailed'), ok ? 'info' : 'error');
+    });
+    // Paste: every line of the clipboard becomes a task (empty tasks are replaced first)
+    $('btnTodoPasteList').addEventListener('click', async () => {
+      const raw = global.BN_BRIDGE && global.BN_BRIDGE.readClipboardText ? await global.BN_BRIDGE.readClipboardText() : '';
+      const parts = todoItemsFromText(raw);
+      if (!parts.length) { showMiniPopup(t('appName'), t('todoClipboardEmpty'), 'info'); return; }
+      for (let k = items.length - 1; k >= 0; k--) if (!String(items[k].text || '').trim()) items.splice(k, 1);
+      parts.forEach((p) => items.push({ done: p.done, text: p.text }));
+      renderRows();
+      const last = host.querySelector(`.bn-todo-edit-item[data-idx="${items.length - 1}"] .bn-todo-edit-txt`);
+      if (last) last.focus();
+    });
     $('btnTodoAddRow').addEventListener('click', () => {
       items.push({ done: false, text: '' });
       renderRows();
