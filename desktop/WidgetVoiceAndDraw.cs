@@ -251,11 +251,12 @@ internal sealed class WidgetVoiceCard : Control
         };
     }
 
-    private Rectangle PlayRect => new(10, (Height - 30) / 2, 30, 30);
-    private Rectangle SpeedRect => new(Width - 48, (Height - 22) / 2, 34, 22);
-    private Rectangle WaveRect => new(48, Math.Max(8, (Height - 36) / 2), Math.Max(40, Width - 104), 24);
-    private RectangleF DelRect => new(Width - 16.5f, 3f, 13.5f, 13.5f);
-    private Rectangle ResizeRect => new(Width - 14, Height - 14, 14, 14);
+    private Rectangle CardRect => new(1, 5, Math.Max(40, Width - 8), Math.Max(40, Height - 6));
+    private Rectangle PlayRect => new(CardRect.X + 9, CardRect.Y + (CardRect.Height - 30) / 2, 30, 30);
+    private Rectangle SpeedRect => new(CardRect.Right - 44, CardRect.Y + (CardRect.Height - 22) / 2, 34, 22);
+    private Rectangle WaveRect => new(CardRect.X + 47, CardRect.Y + Math.Max(6, (CardRect.Height - 36) / 2), Math.Max(40, CardRect.Width - 98), 24);
+    private RectangleF DelRect => new(Math.Min(Width - 14.5f, CardRect.Right - 7f), 0.5f, 13.5f, 13.5f);
+    private Rectangle ResizeRect => new(CardRect.Right - 14, CardRect.Bottom - 14, 14, 14);
 
     private static string FmtTime(double sec)
     {
@@ -269,7 +270,7 @@ internal sealed class WidgetVoiceCard : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
 
-        var r = new Rectangle(1, 1, Width - 2, Height - 2);
+        var r = CardRect;
         using var path = MakeRoundRect(r, 11);
         Color fill = Color.FromArgb(_theme.Dark ? 34 : 26, _theme.Accent);
         Color border = Color.FromArgb(_theme.Dark ? 90 : 75, _theme.Accent);
@@ -334,8 +335,8 @@ internal sealed class WidgetVoiceCard : Control
         if (_canEdit && !_dragging)
         {
             using var rp = new Pen(Color.FromArgb(_resizing || _hoverResize ? 210 : 120, _theme.Muted), 1.2f);
-            g.DrawLine(rp, Width - 10, Height - 3, Width - 3, Height - 10);
-            g.DrawLine(rp, Width - 6, Height - 3, Width - 3, Height - 6);
+            g.DrawLine(rp, r.Right - 10, r.Bottom - 3, r.Right - 3, r.Bottom - 10);
+            g.DrawLine(rp, r.Right - 6, r.Bottom - 3, r.Right - 3, r.Bottom - 6);
         }
     }
 
@@ -497,15 +498,16 @@ internal sealed class WidgetDrawCard : Control
         }
     }
 
-    private RectangleF DelRect => new(Width - 16.5f, 3f, 13.5f, 13.5f);
-    private Rectangle ResizeRect => new(Width - 14, Height - 14, 14, 14);
+    private Rectangle CardRect => new(1, 5, Math.Max(40, Width - 8), Math.Max(40, Height - 6));
+    private RectangleF DelRect => new(Math.Min(Width - 14.5f, CardRect.Right - 7f), 0.5f, 13.5f, 13.5f);
+    private Rectangle ResizeRect => new(CardRect.Right - 14, CardRect.Bottom - 14, 14, 14);
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
-        var r = new Rectangle(1, 1, Width - 2, Height - 2);
+        var r = CardRect;
         using var path = WidgetVoiceCard.MakeRoundRect(r, 10);
         using var fill = new SolidBrush(Color.FromArgb(_theme.Dark ? 24 : 18, _theme.Fore));
         using var pen = new Pen(Color.FromArgb(55, _theme.Muted), 1f);
@@ -514,7 +516,7 @@ internal sealed class WidgetDrawCard : Control
 
         if (_img != null)
         {
-            var pad = new Rectangle(5, 5, Math.Max(10, Width - 10), Math.Max(10, Height - 10));
+            var pad = new Rectangle(r.X + 5, r.Y + 5, Math.Max(10, r.Width - 10), Math.Max(10, r.Height - 10));
             float scale = Math.Min((float)pad.Width / Math.Max(1, _img.Width), (float)pad.Height / Math.Max(1, _img.Height));
             int dw = Math.Max(1, (int)(_img.Width * scale));
             int dh = Math.Max(1, (int)(_img.Height * scale));
@@ -524,7 +526,7 @@ internal sealed class WidgetDrawCard : Control
         else
         {
             using var f = new Font("Segoe UI", 9f);
-            TextRenderer.DrawText(g, _theme.Lang == "tr" ? "Çizim" : "Drawing", f, ClientRectangle, _theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, _theme.Lang == "tr" ? "Çizim" : "Drawing", f, r, _theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
 
         if (_hover && _canEdit && !_dragging && !_resizing)
@@ -534,8 +536,8 @@ internal sealed class WidgetDrawCard : Control
         if (_canEdit && !_dragging)
         {
             using var rp = new Pen(Color.FromArgb(_resizing || _hoverResize ? 210 : 120, _theme.Muted), 1.2f);
-            g.DrawLine(rp, Width - 10, Height - 3, Width - 3, Height - 10);
-            g.DrawLine(rp, Width - 6, Height - 3, Width - 3, Height - 6);
+            g.DrawLine(rp, r.Right - 10, r.Bottom - 3, r.Right - 3, r.Bottom - 10);
+            g.DrawLine(rp, r.Right - 6, r.Bottom - 3, r.Right - 3, r.Bottom - 6);
         }
     }
 

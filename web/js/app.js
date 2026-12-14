@@ -6115,14 +6115,29 @@
     const icon = (meta && meta.icon) || (origin ? origin + '/favicon.ico' : '');
     const title = (meta && meta.title) || host;
     const h = Math.max(20, Math.round(lineHeightPx || 22));
-    mask.innerHTML = `<a class="link-card" href="${esc(url)}" title="${esc(url)}" style="height:${h}px">` +
+    const delLabel = esc(t('pillDelete'));
+    mask.innerHTML = `<div class="link-card-wrap">` +
+      `<a class="link-card" href="${esc(url)}" title="${esc(url)}" style="height:${h}px">` +
       `<span class="link-card-icon">${icon ? `<img src="${esc(icon)}" alt="" referrerpolicy="no-referrer" loading="lazy" />` : ''}<span class="link-card-fallback">🔗</span></span>` +
-      `<span class="link-card-title">${esc(title)}</span>` + (title !== host ? `<span class="link-card-host">${esc(host)}</span>` : '') + `</a>`;
+      `<span class="link-card-title">${esc(title)}</span>` + (title !== host ? `<span class="link-card-host">${esc(host)}</span>` : '') + `</a>` +
+      `<button type="button" class="pill-del-btn" data-link-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
+      `</div>`;
     const img = mask.querySelector('img');
     if (img) img.addEventListener('error', () => img.remove(), { once: true });
     const a = mask.querySelector('.link-card');
     a.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLinkExternal(url); });
     a.addEventListener('contextmenu', (ev) => { ev.preventDefault(); ev.stopPropagation(); openLinkMenu(ev, { url, lineIdx, card: true }); });
+    const delBtn = mask.querySelector('[data-link-del]');
+    if (delBtn) {
+      delBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      delBtn.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        const note = global.BN_STORAGE.getActiveNote();
+        if (!note || editBlocked(note)) return;
+        updateTimelineLineInActiveNote(lineIdx, null);
+        if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+      });
+    }
   }
   function rewriteLine(lineIdx, fn) {
     const note = global.BN_STORAGE.getActiveNote();

@@ -1015,10 +1015,16 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
   background: color-mix(in srgb, var(--accent, #3b82f6) 6%, transparent); border-radius: 2px;
 }
 .link-overlay:hover { background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent); }
-.link-line-mask { position: absolute; z-index: 5; pointer-events: none; background: transparent; }
+.link-line-mask { position: absolute; z-index: 5; pointer-events: none; background: transparent; overflow: visible; }
 .link-line-mask[data-fallback-mask="1"] { background: var(--cmd-cover, var(--canvas-bg, #161b26)); }
+.link-card-wrap {
+  position: relative; display: inline-flex; align-items: center; max-width: 100%;
+  pointer-events: auto; overflow: visible;
+}
+.link-card-wrap:hover .pill-del-btn,
+.link-card-wrap:focus-within .pill-del-btn { opacity: 1; transform: scale(1); }
 .link-card {
-  pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; max-width: 100%; box-sizing: border-box;
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0; box-sizing: border-box;
   padding: 0 10px 0 4px; border-radius: 8px; text-decoration: none; cursor: pointer; overflow: hidden;
   background: color-mix(in srgb, var(--accent, #3b82f6) 9%, var(--cmd-cover, var(--canvas-bg, transparent)));
   border: 1px solid color-mix(in srgb, var(--accent, #3b82f6) 32%, transparent); color: var(--canvas-text, inherit);

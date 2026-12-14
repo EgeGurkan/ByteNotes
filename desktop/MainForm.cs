@@ -401,7 +401,6 @@ public sealed class MainForm : Form
     private bool _widgetPopupActive;
     private bool _widgetPopupWasHidden;
     private bool _widgetPopupWasMinimized;
-    private bool _widgetPopupWasForeground;
     private string _widgetPopupReturnWidgetId = "";
 
     private void OpenWidgetCommandPopup(string widgetId, string noteId, string kind, int lineIdx, string extra)
@@ -410,7 +409,6 @@ public sealed class MainForm : Form
         {
             _widgetPopupWasHidden = !Visible;
             _widgetPopupWasMinimized = Visible && WindowState == FormWindowState.Minimized;
-            _widgetPopupWasForeground = Visible && WindowState != FormWindowState.Minimized && Form.ActiveForm == this;
             _widgetPopupReturnWidgetId = widgetId ?? "";
             _widgetPopupActive = true;
         }
@@ -425,12 +423,12 @@ public sealed class MainForm : Form
         _widgetPopupActive = false;
         var wid = _widgetPopupReturnWidgetId;
         _widgetPopupReturnWidgetId = "";
+        // Restore exact previous window state: hide only if it was hidden, minimize only if it was minimized.
+        // If MainForm was already open on screen, keep it open and simply return focus to the widget.
         if (_widgetPopupWasHidden)
             Hide();
         else if (_widgetPopupWasMinimized)
             WindowState = FormWindowState.Minimized;
-        else if (!_widgetPopupWasForeground)
-            SendToBack();
         if (!string.IsNullOrEmpty(wid))
             _widgets?.FocusWidget(wid);
     }

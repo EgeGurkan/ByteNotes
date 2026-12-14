@@ -1351,6 +1351,98 @@ internal sealed class WidgetWeatherPill : Control
     }
 }
 
+/// <summary>Opaque line cover + rounded link pill replacing a standalone http(s) URL, with outer top-right × delete badge.</summary>
+internal sealed class WidgetLinkPill : Control
+{
+    private readonly Color _cover;
+    private readonly Color _accent;
+    private readonly bool _dark;
+    private readonly int _firstLineH;
+    private readonly bool _canDelete;
+    private readonly string _text;
+    private bool _hover;
+    private bool _hoverDel;
+    private RectangleF _pillRect;
+    private RectangleF _delRect;
+
+    public event Action? OpenRequested;
+    public event Action? DeleteRequested;
+
+    public WidgetLinkPill(string label, Color cover, Color accent, bool dark, int firstLineH = 22, bool canDelete = true)
+    {
+        _text = "🔗 " + label;
+        _cover = cover;
+        _accent = accent;
+        _dark = dark;
+        _firstLineH = Math.Max(20, firstLineH);
+        _canDelete = canDelete;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Cursor = Cursors.Hand;
+        TabStop = false;
+        BackColor = cover;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; _hoverDel = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool hd = _canDelete && _hover && _delRect.Width > 0 && _delRect.Contains(e.Location);
+        if (hd != _hoverDel) { _hoverDel = hd; Invalidate(); }
+        base.OnMouseMove(e);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left)
+        {
+            if (_canDelete && _delRect.Width > 0 && _delRect.Contains(e.Location))
+            {
+                DeleteRequested?.Invoke();
+                return;
+            }
+            if (_pillRect.Width <= 0 || _pillRect.Contains(e.Location))
+            {
+                OpenRequested?.Invoke();
+                return;
+            }
+        }
+        base.OnMouseDown(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(_cover);
+
+        using var f = new Font("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+        int pillH = 22;
+        int textW = TextRenderer.MeasureText(g, _text, f, new Size(int.MaxValue, pillH), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
+        int pillW = Math.Min(Width - 10, textW + 22);
+        int py = Math.Max(4, (_firstLineH - pillH) / 2 + 2);
+        var rect = new RectangleF(0.5f, py + 0.5f, Math.Max(28, pillW - 1), pillH - 1);
+        _pillRect = rect;
+        _delRect = new RectangleF(Math.Min(Width - 14.5f, rect.Right - 7f), Math.Max(0.5f, rect.Y - 4.5f), 13.5f, 13.5f);
+
+        var fill = WidgetDrawUtil.Mix(_cover, _accent, _hover ? 0.24 : 0.14);
+        var border = WidgetDrawUtil.Mix(_cover, _accent, _hover ? 0.72 : 0.45);
+        var fg = _dark ? Color.FromArgb(147, 197, 253) : Color.FromArgb(37, 99, 235);
+
+        using (var path = WidgetDrawUtil.RoundedRect(rect, 8f))
+        using (var br = new SolidBrush(fill))
+        using (var pen = new Pen(border, 1f))
+        {
+            g.FillPath(br, path);
+            g.DrawPath(pen, path);
+        }
+
+        TextRenderer.DrawText(g, _text, f, new Rectangle(9, py, Math.Max(8, pillW - 18), pillH), fg,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+
+        if (_hover && _canDelete)
+            WidgetCmdPill.DrawDeleteBadge(g, _delRect, _cover, _hoverDel);
+    }
+}
+
 /// <summary>Opaque mask hiding raw "/timeline (...)" syntax in the widget editor so only the graphic remains.</summary>
 internal sealed class WidgetLineMask : Control
 {
@@ -4255,6 +4347,55 @@ internal sealed class NoteWidgetForm : Form
         {
             _weatherTimer.Stop();
         }
+
+        // 4. Standalone http(s):// link lines -> clickable link pill with outer top-right × delete badge
+        {
+            var lkLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
+            int lkOff = 0;
+            bool fence = false;
+            var linkRx = new Regex(@"^[ \t]*(https?://[^\s<>""']+)[ \t]*$", RegexOptions.IgnoreCase);
+            for (int i = 0; i < lkLines.Length; i++)
+            {
+                string ln = lkLines[i];
+                int lineStart = lkOff;
+                lkOff += ln.Length + 1;
+                if (Regex.IsMatch(ln, @"^\s*(```|~~~)")) { fence = !fence; continue; }
+                if (fence) continue;
+                var lm = linkRx.Match(ln);
+                if (!lm.Success) continue;
+                string url = lm.Groups[1].Value;
+                string label = url;
+                try { label = new Uri(url).Host.Replace("www.", "", StringComparison.OrdinalIgnoreCase); } catch { }
+                try
+                {
+                    var p1 = _editor.GetPositionFromCharIndex(Math.Min(lineStart, Math.Max(0, _editor.TextLength - 1)));
+                    int endIdx = Math.Min(lineStart + Math.Max(0, ln.Length - 1), Math.Max(0, _editor.TextLength - 1));
+                    var pEnd = _editor.GetPositionFromCharIndex(endIdx);
+                    int lineH = Math.Max(18, _editor.Font.Height);
+                    int coverH = Math.Max(lineH + 6, (pEnd.Y - p1.Y) + lineH + 6);
+                    int x = _editor.Left + Math.Max(0, p1.X - 2);
+                    int y = Math.Max(0, _editor.Top + p1.Y - 4);
+                    int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 2, _view.ClientSize.Width - x - PAD_X));
+                    if (y + coverH < 0 || y > _view.Height) continue;
+                    var lp = new WidgetLinkPill(label, cover, _theme.Accent, _theme.Dark, lineH + 4, canDel)
+                    {
+                        Bounds = new Rectangle(x, y, availW, coverH)
+                    };
+                    string capUrl = url;
+                    int capLine = i;
+                    lp.OpenRequested += () =>
+                    {
+                        if (capUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || capUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(capUrl) { UseShellExecute = true }); } catch { }
+                    };
+                    lp.DeleteRequested += () => ReplaceWidgetTodoLine(capLine, "");
+                    _view.Controls.Add(lp);
+                    lp.BringToFront();
+                    _cmdButtons.Add(lp);
+                }
+                catch { }
+            }
+        }
     }
 
     private void OnBgPicked(string bgKey)
@@ -4569,7 +4710,8 @@ internal sealed class NoteWidgetForm : Form
                 int fl = (f.Bold ? 1 : 0) | (f.Italic ? 2 : 0) | (f.Underline ? 4 : 0) | (f.Strikeout ? 8 : 0);
                 // Both Pixel and Point fonts convert cleanly to SizeInPoints at the current screen DPI,
                 // preventing the Pixel-vs-Point mismatch that previously shrank text to ~0.75em on every edit.
-                float em = MathF.Round(Math.Clamp(f.SizeInPoints / basePt, 0.6f, 3f) * 100f) / 100f;
+                // Synthetic 1pt compacting font used on hidden command lines (so they never wrap in narrow widgets) is ignored.
+                float em = (f.SizeInPoints <= 2.5f) ? 1f : MathF.Round(Math.Clamp(f.SizeInPoints / basePt, 0.6f, 3f) * 100f) / 100f;
                 bool hasStyle = fl != 0 || MathF.Abs(em - 1f) > 0.05f;
                 if (!hasStyle) { fl = 0; em = 1f; }
                 if (fl != curSFlags || MathF.Abs(em - curSEm) > 0.02f)
@@ -4710,6 +4852,44 @@ internal sealed class NoteWidgetForm : Form
         Invalidate();
     }
 
+    private static readonly Regex HiddenCardLineRx = new(
+        @"^[ \t\u00A0]*(?:/(?:timeline|zamançizelgesi|zamancizelgesi|todo|yapilacak|yapılacak|liste|code|quote|spoiler|voicenote|seslinot|draw|çiz|ciz|çizim|cizim|weather)[ \t\u00A0]+.+|https?://[^\s<>""']+)[ \t\u00A0]*$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // Prevent hidden card command lines (e.g. /timeline, /todo, /voicenote, /draw, /weather, standalone URLs)
+    // from word-wrapping onto extra ghost lines in narrow widgets, so line spacing matches the main note 1:1.
+    private void CompactHiddenCmdLines()
+    {
+        int total = _editor.TextLength;
+        if (total <= 3) return;
+        var text = (_editor.Text ?? "").Replace("\r\n", "\n");
+        var lines = text.Split('\n');
+        int off = 0;
+        Font? tiny = null;
+        try
+        {
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string ln = lines[i];
+                int lineStart = off;
+                off += ln.Length + 1;
+                if (ln.Length > 3 && HiddenCardLineRx.IsMatch(ln))
+                {
+                    tiny ??= new Font(_fontFamily, 1f, FontStyle.Regular, GraphicsUnit.Point);
+                    int s = lineStart + 2;
+                    int len = Math.Min(ln.Length - 2, total - s);
+                    if (s >= 0 && len > 0)
+                    {
+                        _editor.Select(s, len);
+                        _editor.SelectionFont = tiny;
+                    }
+                }
+            }
+        }
+        catch { }
+        finally { tiny?.Dispose(); }
+    }
+
     // The note's formatting from the app: text colours, bold / italic / underline / strike-through and sizes
     // (runs on the plain text). Emoji are drawn by the system's emoji font like in the app.
     private void ApplyFormatting(WidgetNoteFormat? fmt, Color fore)
@@ -4720,35 +4900,38 @@ internal sealed class NoteWidgetForm : Form
         bool had = _formatted || _runsSig == "~";
         _runsSig = sig;
         _formatted = any;
-        if (!any && !had) return;
         int selStart = _editor.SelectionStart, selLen = _editor.SelectionLength;
         int total = _editor.TextLength;
-        _editor.SelectAll();
-        _editor.SelectionFont = _editor.Font;
-        _editor.SelectionColor = fore;
-        if (any)
+        if (any || had)
         {
-            foreach (var r in fmt!.Styles)
+            _editor.SelectAll();
+            _editor.SelectionFont = _editor.Font;
+            _editor.SelectionColor = fore;
+            if (any)
             {
-                if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
-                var style = FontStyle.Regular;
-                if ((r.flags & 1) != 0) style |= FontStyle.Bold;
-                if ((r.flags & 2) != 0) style |= FontStyle.Italic;
-                if ((r.flags & 4) != 0) style |= FontStyle.Underline;
-                if ((r.flags & 8) != 0) style |= FontStyle.Strikeout;
-                float size = Math.Clamp(_fontPx * (r.em > 0 ? Math.Clamp(r.em, 0.6f, 3f) : 1f), 6f, 160f);
-                _editor.Select(r.start, Math.Min(r.len, total - r.start));
-                try { using var f = new Font(_fontFamily, size, style, GraphicsUnit.Pixel); _editor.SelectionFont = f; } catch { }
-            }
-            foreach (var r in fmt.Colors)
-            {
-                if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
-                Color c;
-                try { c = ColorTranslator.FromHtml(r.color); } catch { continue; }
-                _editor.Select(r.start, Math.Min(r.len, total - r.start));
-                _editor.SelectionColor = c;
+                foreach (var r in fmt!.Styles)
+                {
+                    if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
+                    var style = FontStyle.Regular;
+                    if ((r.flags & 1) != 0) style |= FontStyle.Bold;
+                    if ((r.flags & 2) != 0) style |= FontStyle.Italic;
+                    if ((r.flags & 4) != 0) style |= FontStyle.Underline;
+                    if ((r.flags & 8) != 0) style |= FontStyle.Strikeout;
+                    float size = Math.Clamp(_fontPx * (r.em > 0 ? Math.Clamp(r.em, 0.6f, 3f) : 1f), 6f, 160f);
+                    _editor.Select(r.start, Math.Min(r.len, total - r.start));
+                    try { using var f = new Font(_fontFamily, size, style, GraphicsUnit.Pixel); _editor.SelectionFont = f; } catch { }
+                }
+                foreach (var r in fmt.Colors)
+                {
+                    if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
+                    Color c;
+                    try { c = ColorTranslator.FromHtml(r.color); } catch { continue; }
+                    _editor.Select(r.start, Math.Min(r.len, total - r.start));
+                    _editor.SelectionColor = c;
+                }
             }
         }
+        CompactHiddenCmdLines();
         int keepStart = Math.Min(selStart, total);
         int keepLen = Math.Min(selLen, Math.Max(0, total - keepStart));
         if (!_editor.Focused && keepLen >= total) { keepStart = 0; keepLen = 0; } // never leave the whole note selected
