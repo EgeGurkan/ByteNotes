@@ -738,7 +738,7 @@
         // only the < > around a link without preview are hidden; the address stays visible
         if (ch.start - 1 >= 0) spans.push({ start: ch.start - 1, end: ch.start });
         if (ch.end + 1 <= len) spans.push({ start: ch.end, end: ch.end + 1 });
-      } else if ((ch.type === 'timeline' || ch.type === 'todo' || ch.type === 'gridanchor' || ch.type === 'block' || ch.type === 'linkcard') && ch.lineStart != null) {
+      } else if ((ch.type === 'timeline' || ch.type === 'todo' || ch.type === 'gridanchor' || ch.type === 'block' || ch.type === 'linkcard' || ch.type === 'voicenote' || ch.type === 'draw') && ch.lineStart != null) {
         const s = Math.max(0, ch.lineStart);
         const e = Math.min(len, ch.pos);
         if (e > s) spans.push({ start: s, end: e });

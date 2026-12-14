@@ -389,6 +389,8 @@ public sealed class MainForm : Form
             _widgets.RenameNote += (noteId, title) => { if (_webReady) DispatchToWeb("widgetRenameNote", new { noteId, title }); };
             // "/remind" and "/search" in a widget: the app opens that note and does it there (same code as in the note)
             _widgets.RemindNote += noteId => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetRemindNote", new { noteId }); };
+            _widgets.VoiceNoteForNote += noteId => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetVoiceNote", new { noteId }); };
+            _widgets.DrawForNote += (noteId, lineIdx, assetId) => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetDraw", new { noteId, lineIdx, assetId }); };
             _widgets.SearchNote += (noteId, query) => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetSearchNote", new { noteId, query }); };
             _widgets.UnlockRequested += (widgetId, noteId, password, minutes) => { if (_webReady) DispatchToWeb("widgetUnlockRequest", new { widgetId, noteId, password, minutes }); };
             _widgets.WidgetRelocked += widgetId => { if (_webReady) DispatchToWeb("widgetRelocked", new { widgetId }); };

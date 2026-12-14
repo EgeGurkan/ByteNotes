@@ -288,6 +288,17 @@
           await handleSelectNote(id);
           openReminderModal(id);
         },
+        voiceNote: async (id) => {
+          if (!global.BN_STORAGE.getNoteById(id)) return;
+          await handleSelectNote(id);
+          openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt));
+        },
+        drawNote: async (id, lineIdx, assetId) => {
+          if (!global.BN_STORAGE.getNoteById(id)) return;
+          await handleSelectNote(id);
+          if (assetId) openDrawModal(null, typeof lineIdx === 'number' ? lineIdx : undefined, assetId);
+          else openDrawModal((txt) => insertCardLineInActiveNote(txt));
+        },
         searchNote: async (id, query) => {
           const n = global.BN_STORAGE.getNoteById(id);
           if (!n || !query) return;
@@ -5321,11 +5332,12 @@
     const host = $('confirmModal');
     host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">${esc(t('slashVoiceNote'))}</h3><button type="button" class="icon-btn" id="btnVnClose">✕</button></div>` +
       `<div class="modal-body bn-vn-rec-body">` +
-      `<div class="bn-vn-rec-status"><span class="bn-vn-rec-dot idle" id="vnRecDot"></span><span id="vnRecState">${esc(t('vnRecording'))}</span></div>` +
+      `<div class="bn-vn-rec-status"><span class="bn-vn-rec-dot idle" id="vnRecDot"></span><span id="vnRecState">${esc(t('vnRecord'))}</span></div>` +
       `<div class="bn-vn-rec-time" id="vnRecTime">0:00</div>` +
       `<canvas class="bn-vn-rec-canvas" id="vnRecCanvas" width="420" height="74"></canvas>` +
       `<div class="bn-vn-rec-err" id="vnRecErr" style="display:none;"></div>` +
       `<div class="bn-vn-rec-controls">` +
+      `<button type="button" class="bn-vn-rec-circle" id="btnVnRecord" title="${esc(t('vnRecord'))}" aria-label="${esc(t('vnRecord'))}"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line><line x1="8" y1="22" x2="16" y2="22"></line></svg></button>` +
       `<button type="button" class="bn-btn" id="btnVnPause" disabled>${esc(t('vnPause'))}</button>` +
       `<button type="button" class="bn-btn primary" id="btnVnStop" disabled>${esc(t('vnStop'))}</button>` +
       `</div></div>` +
@@ -5334,7 +5346,7 @@
 
     const dot = $('vnRecDot'), stateLbl = $('vnRecState'), timeLbl = $('vnRecTime'), errEl = $('vnRecErr');
     const canvas = $('vnRecCanvas'), ctx = canvas.getContext('2d');
-    const btnPause = $('btnVnPause'), btnStop = $('btnVnStop'), btnCancel = $('btnVnCancel'), btnClose = $('btnVnClose');
+    const btnRecord = $('btnVnRecord'), btnPause = $('btnVnPause'), btnStop = $('btnVnStop'), btnCancel = $('btnVnCancel'), btnClose = $('btnVnClose');
 
     let stream = null, audioCtx = null, proc = null, analyser = null, srcNode = null, zeroGain = null;
     let chunks = [], paused = false, recording = false, elapsedMs = 0, lastTick = 0, rafId = 0, closed = false;
@@ -5423,6 +5435,8 @@
         zeroGain.connect(audioCtx.destination);
         recording = true; paused = false; lastTick = performance.now();
         dot.className = 'bn-vn-rec-dot';
+        btnRecord.classList.remove('paused');
+        btnRecord.classList.add('recording');
         stateLbl.textContent = t('vnRecording');
         btnPause.disabled = false; btnStop.disabled = false;
         rafId = requestAnimationFrame(tick);
@@ -5430,13 +5444,31 @@
         const msg = (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) ? t('vnMicDenied') : t('vnNoMic');
         errEl.textContent = msg; errEl.style.display = 'block';
         dot.className = 'bn-vn-rec-dot idle'; stateLbl.textContent = msg;
+        btnRecord.classList.remove('recording', 'paused');
       }
     };
+
+    btnRecord.addEventListener('click', () => {
+      if (!recording) {
+        errEl.style.display = 'none';
+        startMic();
+      } else if (paused) {
+        paused = false;
+        dot.className = 'bn-vn-rec-dot';
+        btnRecord.classList.remove('paused');
+        btnRecord.classList.add('recording');
+        stateLbl.textContent = t('vnRecording');
+        btnPause.textContent = t('vnPause');
+        drawWave();
+      }
+    });
 
     btnPause.addEventListener('click', () => {
       if (!recording) return;
       paused = !paused;
       dot.className = paused ? 'bn-vn-rec-dot paused' : 'bn-vn-rec-dot';
+      btnRecord.classList.toggle('paused', paused);
+      btnRecord.classList.toggle('recording', !paused);
       stateLbl.textContent = paused ? t('vnPaused') : t('vnRecording');
       btnPause.textContent = paused ? t('vnResume') : t('vnPause');
       drawWave();
@@ -5471,7 +5503,6 @@
     const onEsc = (ev) => { if (ev.key === 'Escape') { window.removeEventListener('keydown', onEsc); closeAll(); } };
     window.addEventListener('keydown', onEsc);
     drawWave();
-    startMic();
   }
 
   function renderInlineVoiceNoteCard(host, lineIdx, rawText, lineHeightPx) {

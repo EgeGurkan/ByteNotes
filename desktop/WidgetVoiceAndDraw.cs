@@ -799,10 +799,11 @@ internal sealed class WidgetDrawCard : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
         var r = new Rectangle(1, 1, Width - 2, Height - 2);
+        using var path = MakeRoundRectDraw(r, 10);
         using var fill = new SolidBrush(Color.FromArgb(_theme.Dark ? 24 : 18, _theme.Fore));
         using var pen = new Pen(Color.FromArgb(55, _theme.Muted), 1f);
-        g.FillRectangle(fill, r);
-        g.DrawRectangle(pen, r);
+        g.FillPath(fill, path);
+        g.DrawPath(pen, path);
 
         if (_img != null)
         {
@@ -888,6 +889,18 @@ internal sealed class WidgetDrawCard : Control
     {
         if (disposing) _img?.Dispose();
         base.Dispose(disposing);
+    }
+
+    private static GraphicsPath MakeRoundRectDraw(Rectangle r, int rad)
+    {
+        var p = new GraphicsPath();
+        int d = rad * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
     }
 }
 

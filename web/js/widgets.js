@@ -413,6 +413,8 @@
         syncNow(false);
       });
       global.BN_BRIDGE.onHostEvent('widgetRemindNote', (p) => { if (p && p.noteId && ctx.remindNote) ctx.remindNote(p.noteId); });
+      global.BN_BRIDGE.onHostEvent('widgetVoiceNote', (p) => { if (p && p.noteId && ctx.voiceNote) ctx.voiceNote(p.noteId); });
+      global.BN_BRIDGE.onHostEvent('widgetDraw', (p) => { if (p && p.noteId && ctx.drawNote) ctx.drawNote(p.noteId, p.lineIdx, p.assetId); });
       global.BN_BRIDGE.onHostEvent('widgetSearchNote', (p) => { if (p && p.noteId && ctx.searchNote) ctx.searchNote(p.noteId, String(p.query || '')); });
       global.BN_BRIDGE.onHostEvent('widgetRenameNote', (p) => {
         if (!p || !p.noteId || typeof p.title !== 'string' || !ctx.renameNote) return;
