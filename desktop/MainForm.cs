@@ -140,6 +140,11 @@ public sealed class MainForm : Form
         SizeChanged += (_, _) => TrackAndScheduleWindowStateSave();
         ResizeEnd += (_, _) => SaveWindowState();
         FormClosing += OnFormClosing;
+        // Formatted text copied in apps that only offer RTF (Windows Notepad, WordPad…): the web view cannot read
+        // RTF, so the app is told about it when the clipboard changes
+        HandleCreated += (_, _) => { try { NativeMethods.AddClipboardFormatListener(Handle); } catch { } };
+        HandleDestroyed += (_, _) => { try { NativeMethods.RemoveClipboardFormatListener(Handle); } catch { } };
+        if (IsHandleCreated) { try { NativeMethods.AddClipboardFormatListener(Handle); } catch { } }
         if (_startHiddenInTray)
         {
             _trayIcon.Visible = true;
@@ -769,6 +774,13 @@ public sealed class MainForm : Form
             return;
         }
 
+        if (m.Msg == NativeMethods.WM_CLIPBOARDUPDATE)
+        {
+            ScheduleClipboardRichCheck();
+            base.WndProc(ref m);
+            return;
+        }
+
         if (m.Msg == NativeMethods.WM_NCHITTEST && WindowState == FormWindowState.Normal)
         {
             base.WndProc(ref m);
@@ -790,6 +802,88 @@ public sealed class MainForm : Form
         }
 
         base.WndProc(ref m);
+    }
+
+    // ---- Clipboard <-> RTF (Windows Notepad keeps bold / italic / strike / headings only as RTF) ----
+    private System.Windows.Forms.Timer? _clipRichTimer;
+    private void ScheduleClipboardRichCheck()
+    {
+        // the app that copies writes its formats one after another: look once it has finished
+        if (_clipRichTimer == null)
+        {
+            _clipRichTimer = new System.Windows.Forms.Timer { Interval = 120 };
+            _clipRichTimer.Tick += (_, _) => { _clipRichTimer!.Stop(); PublishClipboardRich(); };
+        }
+        _clipRichTimer.Stop();
+        _clipRichTimer.Start();
+    }
+
+    private void PublishClipboardRich()
+    {
+        if (_webView.CoreWebView2 == null) return;
+        string text = "", rtf = "";
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var obj = Clipboard.GetDataObject();
+                if (obj != null && obj.GetDataPresent(DataFormats.Rtf) && !obj.GetDataPresent(DataFormats.Html) && obj.GetDataPresent(DataFormats.UnicodeText))
+                {
+                    rtf = obj.GetData(DataFormats.Rtf) as string ?? "";
+                    text = obj.GetData(DataFormats.UnicodeText) as string ?? "";
+                    if (rtf.Length > 4_000_000) { rtf = ""; text = ""; }
+                }
+                break;
+            }
+            catch { Thread.Sleep(40); } // clipboard held by another app for a moment
+        }
+        try { DispatchToWeb("clipboardRich", new { text, rtf }); } catch { }
+    }
+
+    // After the web view copied formatted text (text + HTML), add the same text as RTF so apps that read only
+    // RTF (Windows Notepad) keep the bold / italic / strike / sizes too. The web view writes the clipboard on its
+    // own schedule: wait until the clipboard holds this copy, and never touch a newer clipboard.
+    // Windows Notepad's own clipboard format: its formatted text as Markdown (UTF-8, length as a LEB128 prefix,
+    // a closing zero byte). Notepad pastes bold / italic / strike / headings / lists only from this format.
+    private const string NotepadClipFormat = "499D2F38-AE00-4B12-BCDE-6222813ED0C0";
+    private static MemoryStream NotepadClipData(string md)
+    {
+        var body = System.Text.Encoding.UTF8.GetBytes(md);
+        var ms = new MemoryStream();
+        uint len = (uint)body.Length;
+        do { byte b = (byte)(len & 0x7F); len >>= 7; if (len != 0) b |= 0x80; ms.WriteByte(b); } while (len != 0);
+        ms.Write(body, 0, body.Length);
+        ms.WriteByte(0);
+        ms.Position = 0;
+        return ms;
+    }
+
+    private async Task AddRtfToClipboardAsync(string expectText, string rtf, string notepadMd = "")
+    {
+        static string Squash(string s) => new string((s ?? "").Where(c => !char.IsWhiteSpace(c)).ToArray());
+        var want = Squash(expectText);
+        if (want.Length == 0 || string.IsNullOrEmpty(rtf) || rtf.Length > 4_000_000) return;
+        for (int i = 0; i < 20; i++)
+        {
+            await Task.Delay(40);
+            try
+            {
+                var obj = Clipboard.GetDataObject();
+                if (obj == null || !obj.GetDataPresent(DataFormats.UnicodeText)) continue;
+                var text = obj.GetData(DataFormats.UnicodeText) as string ?? "";
+                if (Squash(text) != want) continue;
+                if (obj.GetDataPresent(DataFormats.Rtf)) return;
+                var next = new DataObject();
+                next.SetData(DataFormats.UnicodeText, text);
+                if (obj.GetDataPresent(DataFormats.Html) && obj.GetData(DataFormats.Html) is string html && html.Length > 0)
+                    next.SetData(DataFormats.Html, html);
+                next.SetData(DataFormats.Rtf, rtf);
+                if (!string.IsNullOrEmpty(notepadMd) && notepadMd.Length < 2_000_000) next.SetData(NotepadClipFormat, NotepadClipData(notepadMd));
+                Clipboard.SetDataObject(next, true);
+                return;
+            }
+            catch { }
+        }
     }
 
     private void DispatchToWeb(string eventName, object data)
@@ -1392,6 +1486,31 @@ public sealed class MainForm : Form
                     if (string.IsNullOrWhiteSpace(fp)) { SendBridgeReply(id, false, null, "Invalid path."); break; }
                     await File.WriteAllBytesAsync(fp, Convert.FromBase64String(b64));
                     SendBridgeReply(id, true, new { saved = true });
+                    break;
+                }
+                case "addClipboardRtf":
+                {
+                    var cText = payload.TryGetProperty("text", out var ctp) ? ctp.GetString() ?? "" : "";
+                    var cRtf = payload.TryGetProperty("rtf", out var crp) ? crp.GetString() ?? "" : "";
+                    var cMd = payload.TryGetProperty("notepadMd", out var cmp) ? cmp.GetString() ?? "" : "";
+                    SendBridgeReply(id, true, new { ok = true });
+                    BeginInvoke(async () => { try { await AddRtfToClipboardAsync(cText, cRtf, cMd); } catch { } });
+                    break;
+                }
+                case "getClipboardRich":
+                {
+                    string gText = "", gRtf = "";
+                    try
+                    {
+                        var obj = Clipboard.GetDataObject();
+                        if (obj != null && obj.GetDataPresent(DataFormats.Rtf) && !obj.GetDataPresent(DataFormats.Html))
+                        {
+                            gRtf = obj.GetData(DataFormats.Rtf) as string ?? "";
+                            gText = obj.GetData(DataFormats.UnicodeText) as string ?? "";
+                        }
+                    }
+                    catch { }
+                    SendBridgeReply(id, true, new { text = gText, rtf = gRtf.Length > 4_000_000 ? "" : gRtf });
                     break;
                 }
                 case "openExternalUrl":

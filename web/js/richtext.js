@@ -318,6 +318,9 @@
     el.addEventListener('keyup', (e) => { if (e.key === 'Enter' || e.key.startsWith('Arrow') || e.key === 'PageDown' || e.key === 'End') keepClear(); });
     el.addEventListener('focus', () => setTimeout(keepClear, 250));
     el.addEventListener('paste', onRichPaste);
+    el.addEventListener('copy', onRichCopy);
+    el.addEventListener('cut', onRichCopy);
+    watchClipboardRtf();
     el.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
@@ -708,6 +711,240 @@
     positionBar();
   }
 
+  // ---- RTF <-> HTML (Windows Notepad / WordPad put formatted text on the clipboard only as RTF) ----
+  const RTF_SKIP = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'listtable', 'listoverridetable', 'listtext',
+    'fldinst', 'generator', 'themedata', 'colorschememapping', 'latentstyles', 'datastore', 'xmlnstbl', 'rsidtbl', 'mmathPr',
+    'pgdsctbl', 'header', 'footer', 'headerl', 'headerr', 'footerl', 'footerr', 'object', 'nonshppict', 'filetbl', 'revtbl',
+    'pntext', 'pntxta', 'pntxtb', 'bkmkstart', 'bkmkend', 'xe', 'tc', 'footnote', 'annotation', 'atnid', 'atnauthor', 'listpicture']);
+  const RTF_CHARS = { emdash: '—', endash: '–', bullet: '•', lquote: '‘', rquote: '’', ldblquote: '“', rdblquote: '”', tab: '\t', line: '\n', par: '\n', sect: '\n', page: '\n', row: '\n', cell: '\t' };
+  function rtfToHtml(rtf) {
+    const src = String(rtf || '');
+    if (!/^\s*\{\\rtf/.test(src)) return '';
+    let cp = 1252;
+    const m = /\\ansicpg(\d+)/.exec(src.slice(0, 400)); if (m) cp = Number(m[1]) || 1252;
+    let dec = null; try { dec = new TextDecoder('windows-' + cp); } catch (_) { try { dec = new TextDecoder('windows-1252'); } catch (_) {} }
+    const runs = []; // { t, b, i, u, s, fs }
+    let st = { b: false, i: false, u: false, s: false, fs: 0, skip: false, uc: 1 };
+    const stack = [];
+    let pendingSkip = 0; // fallback characters to drop after \uN
+    const put = (ch) => {
+      if (st.skip) return;
+      if (pendingSkip > 0) { pendingSkip--; return; }
+      const last = runs[runs.length - 1];
+      if (last && last.b === st.b && last.i === st.i && last.u === st.u && last.s === st.s && last.fs === st.fs) last.t += ch;
+      else runs.push({ t: ch, b: st.b, i: st.i, u: st.u, s: st.s, fs: st.fs });
+    };
+    let i = 0, groupStart = false;
+    while (i < src.length) {
+      const c = src[i];
+      if (c === '{') { stack.push(Object.assign({}, st)); groupStart = true; i++; continue; }
+      if (c === '}') { st = stack.pop() || st; groupStart = false; pendingSkip = 0; i++; continue; }
+      if (c === '\r' || c === '\n') { i++; continue; }
+      if (c !== '\\') { put(c); groupStart = false; i++; continue; }
+      const n = src[i + 1];
+      if (n === '\\' || n === '{' || n === '}') { put(n); i += 2; groupStart = false; continue; }
+      if (n === '*') { st.skip = true; i += 2; continue; }
+      if (n === '~') { put(' '); i += 2; continue; }
+      if (n === '_') { put('-'); i += 2; continue; }
+      if (n === '-') { i += 2; continue; }
+      if (n === '\r' || n === '\n') { put('\n'); i += 2; continue; }
+      if (n === "'") {
+        const hex = src.substr(i + 2, 2); i += 4;
+        if (pendingSkip > 0) { pendingSkip--; continue; }
+        const byte = parseInt(hex, 16);
+        if (!isNaN(byte)) put(dec ? dec.decode(new Uint8Array([byte])) : String.fromCharCode(byte));
+        continue;
+      }
+      const w = /^([a-zA-Z]+)(-?\d+)? ?/.exec(src.slice(i + 1, i + 40));
+      if (!w) { i += 2; continue; }
+      i += 1 + w[0].length;
+      const word = w[1], hasP = w[2] !== undefined, p = hasP ? Number(w[2]) : 0;
+      const wasStart = groupStart; groupStart = false;
+      if (RTF_SKIP.has(word) && wasStart) { st.skip = true; continue; }
+      switch (word) {
+        case 'b': st.b = !hasP || p !== 0; break;
+        case 'i': st.i = !hasP || p !== 0; break;
+        case 'ul': case 'uld': case 'uldb': case 'ulw': st.u = !hasP || p !== 0; break;
+        case 'ulnone': st.u = false; break;
+        case 'strike': case 'striked': st.s = !hasP || p !== 0; break;
+        case 'fs': st.fs = hasP ? p : 24; break;
+        case 'plain': st.b = st.i = st.u = st.s = false; st.fs = 0; break;
+        case 'uc': st.uc = hasP ? p : 1; break;
+        case 'u': { const code = p < 0 ? p + 65536 : p; put(String.fromCharCode(code)); pendingSkip = st.uc; break; }
+        default: if (RTF_CHARS[word] !== undefined) put(RTF_CHARS[word]);
+      }
+    }
+    // the most used size is the normal text size; only other sizes become formatting
+    const bySize = new Map();
+    runs.forEach((r) => bySize.set(r.fs, (bySize.get(r.fs) || 0) + r.t.replace(/\s/g, '').length));
+    let base = 0, best = -1; bySize.forEach((v, k) => { if (v > best) { best = v; base = k; } });
+    let html = runs.map((r) => {
+      let h = escHtml(r.t).replace(/\n/g, '<br>');
+      if (!r.t.trim()) return h;
+      if (r.s) h = '<s>' + h + '</s>';
+      if (r.u) h = '<u>' + h + '</u>';
+      if (r.i) h = '<i>' + h + '</i>';
+      if (r.b) h = '<b>' + h + '</b>';
+      if (base && r.fs && Math.abs(r.fs / base - 1) > 0.04) h = `<span style="font-size:${(r.fs / base).toFixed(3)}em">` + h + '</span>';
+      return h;
+    }).join('');
+    return html.replace(/(<br>)+$/, '');
+  }
+
+  // Selected rich text -> RTF that Notepad / WordPad / Word read (bold, italic, underline, strike, sizes, lines)
+  function htmlToRtf(root) {
+    let out = '', atLineStart = true;
+    const esc = (t) => {
+      let s = '';
+      for (const ch of String(t)) {
+        for (let k = 0; k < ch.length; k++) {
+          const code = ch.charCodeAt(k);
+          if (ch[k] === '\\' || ch[k] === '{' || ch[k] === '}') s += '\\' + ch[k];
+          else if (ch[k] === '\n') s += '\\line ';
+          else if (ch[k] === '\t') s += '\\tab ';
+          else if (code === 0xa0) s += '\\~';
+          else if (code < 128) s += ch[k];
+          else s += '\\u' + (code > 32767 ? code - 65536 : code) + '?';
+        }
+      }
+      return s;
+    };
+    const newline = () => { out += '\\par '; atLineStart = true; };
+    const walk = (node) => {
+      node.childNodes.forEach((n) => {
+        if (n.nodeType === 3) { const t = n.nodeValue.replace(/\r/g, ''); if (t) { out += esc(t); atLineStart = /\n$/.test(t); } return; }
+        if (n.nodeType !== 1) return;
+        const tag = n.nodeName.toUpperCase();
+        if (tag === 'BR') { newline(); return; }
+        const block = /^(DIV|P|LI|H1|H2|H3|BLOCKQUOTE|UL|OL)$/.test(tag);
+        if (block && !atLineStart) newline();
+        const st = n.style || {};
+        let open = '';
+        if (tag === 'B' || tag === 'STRONG' || /^(bold|bolder|[6-9]00)$/.test(String(st.fontWeight || ''))) open += '\\b';
+        if (tag === 'I' || tag === 'EM' || /italic/.test(String(st.fontStyle || ''))) open += '\\i';
+        const deco = String(st.textDecorationLine || st.textDecoration || '');
+        if (tag === 'U' || /underline/.test(deco)) open += '\\ul';
+        if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL' || /line-through/.test(deco)) open += '\\strike';
+        let em = /em$/.test(String(st.fontSize || '')) ? parseFloat(st.fontSize) : 0;
+        if (tag === 'H1') em = em || 2; else if (tag === 'H2') em = em || 1.5; else if (tag === 'H3') em = em || 1.17;
+        if (/^H[1-3]$/.test(tag)) open += '\\b';
+        if (em > 0 && Math.abs(em - 1) > 0.04) open += '\\fs' + Math.max(8, Math.min(144, Math.round(22 * em)));
+        if (tag === 'LI') { out += '\\u8226? '; atLineStart = false; }
+        if (open) out += '{' + open + ' ';
+        walk(n);
+        if (open) out += '}';
+        if (block && !atLineStart && tag !== 'UL' && tag !== 'OL') newline();
+      });
+    };
+    walk(root);
+    out = out.replace(/(\\par )+$/, '');
+    return '{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fnil Segoe UI;}}\\uc1\\pard\\f0\\fs22 ' + out + '}';
+  }
+
+  // Selected rich text -> the Markdown that Windows Notepad keeps on its own clipboard format
+  // (Notepad pastes formatting only from that: bold, italic, strike, headings, lists; one paragraph per line)
+  function htmlToNotepadMd(root) {
+    const lines = [{ runs: [], li: false, h: 0 }];
+    const cur = () => lines[lines.length - 1];
+    const nl = () => { lines.push({ runs: [], li: false, h: 0 }); };
+    const blockBreak = () => { if (cur().runs.length) nl(); };
+    const walk = (node, f) => {
+      node.childNodes.forEach((n) => {
+        if (n.nodeType === 3) {
+          String(n.nodeValue || '').replace(/\r/g, '').split('\n').forEach((part, k) => {
+            if (k > 0) nl();
+            if (part) cur().runs.push({ t: part, b: f.b, i: f.i, s: f.s, em: f.em });
+          });
+          return;
+        }
+        if (n.nodeType !== 1) return;
+        const tag = n.nodeName.toUpperCase();
+        if (tag === 'BR') { nl(); return; }
+        const block = /^(DIV|P|LI|H1|H2|H3|BLOCKQUOTE|UL|OL)$/.test(tag);
+        if (block) blockBreak();
+        const st = n.style || {};
+        const deco = String(st.textDecorationLine || st.textDecoration || '');
+        const em = /em$/.test(String(st.fontSize || '')) ? parseFloat(st.fontSize) * f.em : f.em;
+        const g = {
+          b: f.b || tag === 'B' || tag === 'STRONG' || /^(bold|bolder|[6-9]00)$/.test(String(st.fontWeight || '')),
+          i: f.i || tag === 'I' || tag === 'EM' || /italic/.test(String(st.fontStyle || '')),
+          s: f.s || tag === 'S' || tag === 'STRIKE' || tag === 'DEL' || /line-through/.test(deco),
+          em
+        };
+        if (tag === 'LI') cur().li = true;
+        if (/^H[1-3]$/.test(tag)) cur().h = Number(tag[1]);
+        walk(n, g);
+        if (block) blockBreak();
+      });
+    };
+    walk(root, { b: false, i: false, s: false, em: 1 });
+    const escMd = (t) => t.replace(/([\\`*_~\[\]#<>|])/g, '\\$1');
+    const out = [];
+    lines.forEach((ln) => {
+      const runs = ln.runs.filter((r) => r.t);
+      if (!runs.some((r) => r.t.trim())) return;
+      let h = ln.h;
+      const ems = runs.filter((r) => r.t.trim()).map((r) => r.em);
+      if (!h && !ln.li) { const minEm = Math.min(...ems); h = minEm >= 1.8 ? 1 : minEm >= 1.4 ? 2 : minEm >= 1.15 ? 3 : 0; }
+      // merge neighbours with the same look, then put the markers around the text (spaces stay outside)
+      const merged = [];
+      runs.forEach((r) => { const l = merged[merged.length - 1]; if (l && l.b === r.b && l.i === r.i && l.s === r.s) l.t += r.t; else merged.push(Object.assign({}, r)); });
+      let text = merged.map((r) => {
+        const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(r.t);
+        if (!m[2]) return r.t;
+        let core = escMd(m[2]);
+        if (r.s) core = '~~' + core + '~~';
+        if (r.i) core = '*' + core + '*';
+        if (r.b && !h) core = '**' + core + '**';
+        return m[1] + core + m[3];
+      }).join('');
+      if (h) text = '#'.repeat(h) + ' ' + text.trim();
+      else if (ln.li) text = '* ' + text.trim();
+      out.push({ text, li: ln.li && !h });
+    });
+    let md = '';
+    out.forEach((o, k) => { if (k) md += (o.li && out[k - 1].li) ? '\r' : '\r\r'; md += o.text; });
+    return md ? md + '\r\r' : '';
+  }
+
+  // Last formatted clipboard content that came only as RTF (the desktop app reports each clipboard change)
+  let clipRich = { text: '', rtf: '' };
+  const squashWs = (s) => String(s || '').replace(/\s+/g, '');
+  function watchClipboardRtf() {
+    const B = global.BN_BRIDGE;
+    if (!B || !B.isDesktop) return;
+    const take = (d) => { clipRich = { text: String((d && d.text) || ''), rtf: String((d && d.rtf) || '') }; };
+    try { if (typeof B.onHostEvent === 'function') B.onHostEvent('clipboardRich', take); } catch (_) {}
+    try { if (typeof B.getClipboardRich === 'function') B.getClipboardRich().then(take).catch(() => {}); } catch (_) {}
+  }
+  // The pasted HTML: the clipboard's own HTML, else the RTF the desktop app read for this same text
+  function clipboardHtml(cd) {
+    const html = cd.getData('text/html');
+    if (html) return html;
+    if (!clipRich.rtf) return '';
+    const text = cd.getData('text/plain');
+    if (!text || squashWs(text) !== squashWs(clipRich.text)) return '';
+    try { return rtfToHtml(clipRich.rtf); } catch (_) { return ''; }
+  }
+  // Copy / cut in a formatted note: the clipboard also gets RTF (Windows Notepad reads only that)
+  function onRichCopy() {
+    const B = global.BN_BRIDGE;
+    if (!B || !B.isDesktop || typeof B.addClipboardRtf !== 'function') return;
+    try {
+      const sel = global.getSelection(); if (!sel || !sel.rangeCount || sel.isCollapsed) return;
+      const range = sel.getRangeAt(0); if (!el.contains(range.commonAncestorContainer)) return;
+      // keep the formatting of the elements the selection sits inside (a word inside <b> is copied bold)
+      let frag = document.createElement('div'); frag.appendChild(range.cloneContents());
+      for (let p = range.commonAncestorContainer; p && p !== el; p = p.parentNode) {
+        if (p.nodeType !== 1 || !/^(B|STRONG|I|EM|U|S|STRIKE|DEL|SPAN|H1|H2|H3)$/.test(p.nodeName)) continue;
+        const w = p.cloneNode(false); while (frag.firstChild) w.appendChild(frag.firstChild);
+        const box = document.createElement('div'); box.appendChild(w); frag = box;
+      }
+      if (!/<(b|strong|i|em|u|s|strike|del|h1|h2|h3)\b|font-size|text-decoration|font-weight|font-style/i.test(frag.innerHTML)) return;
+      B.addClipboardRtf(sel.toString(), htmlToRtf(frag), htmlToNotepadMd(frag)).catch(() => {});
+    } catch (_) {}
+  }
+
   // ---- paste ----
   function currentPasteMode() { return (typeof cb.getPasteMode === 'function' && cb.getPasteMode()) || 'ask'; }
   function choosePasteMode(done) {
@@ -721,7 +958,7 @@
     const isImg = (f) => (global.BN_BACKGROUNDS && global.BN_BACKGROUNDS.isSupportedImageFile) ? global.BN_BACKGROUNDS.isSupportedImageFile(f) : !!(f && f.type && f.type.startsWith('image/'));
     const files = Array.from(cd.items || []).filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter((f) => isImg(f));
     if (files.length && typeof cb.onImages === 'function') { e.preventDefault(); cb.onImages(files); return; }
-    const html = cd.getData('text/html'), text = cd.getData('text/plain');
+    const html = clipboardHtml(cd), text = cd.getData('text/plain');
     e.preventDefault();
     const r = selectionInRich(); savedRange = r ? r.cloneRange() : savedRange;
     const insertPlain = () => { restoreRange(); document.execCommand('insertText', false, trimLeadText(text)); emit(); };
@@ -736,7 +973,7 @@
   function handleTextareaPaste(e) {
     const cd = e.clipboardData; if (!cd || active) return false;
     if (typeof cb.canFormat === 'function' && !cb.canFormat()) return false;
-    const html = cd.getData('text/html');
+    const html = clipboardHtml(cd);
     if (!html || !pasteHasFormatting(html)) return false;
     const mode = currentPasteMode();
     if (mode === 'plain') return false; // native plain paste
@@ -1163,7 +1400,7 @@
   }
 
   global.BN_RICH = {
-    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, pasteHasFormatting, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines,
+    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, pasteHasFormatting, rtfToHtml, htmlToRtf, htmlToNotepadMd, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

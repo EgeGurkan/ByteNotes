@@ -342,6 +342,9 @@
   function saveFileDialog(filename, content, encoding) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content, encoding }) : Promise.resolve({ saved: false }); }
   function saveFileDialogBase64(filename, base64) { return isDesktop ? invokeDesktop('saveFileDialogBase64', { filename, base64 }) : Promise.resolve({ saved: false }); }
   function openExternalUrl(url) { return isDesktop ? invokeDesktop('openExternalUrl', { url }) : Promise.resolve({ ok: false }); }
+  // Windows clipboard RTF (formatted text from Notepad / WordPad, which offer no HTML)
+  function getClipboardRich() { return isDesktop ? invokeDesktop('getClipboardRich', {}) : Promise.resolve({ text: '', rtf: '' }); }
+  function addClipboardRtf(text, rtf, notepadMd) { return isDesktop ? invokeDesktop('addClipboardRtf', { text, rtf, notepadMd: notepadMd || '' }) : Promise.resolve({ ok: false }); }
   function prepareEmailSend(opts) { return isDesktop ? invokeDesktop('prepareEmailSend', opts || {}) : Promise.resolve({ ok: false }); }
   function printCurrentDocument(title) {
     if (isAndroid && typeof global.ByteNotesAndroid.printNote === 'function') {
@@ -678,7 +681,7 @@
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
-    openExternalUrl, prepareEmailSend, printCurrentDocument,
+    openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch,
