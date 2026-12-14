@@ -43,7 +43,9 @@
     { id: 'calc', trigger: '/calc', aliases: ['/hesap'], labelKey: 'slashCalc', insert: '/calc ', cursorOffset: 0 },
     { id: 'weather', trigger: '/weather', aliases: ['/hava'], labelKey: 'slashWeather', action: 'weather' },
     // "/search question" + Enter (or the 🔎 chip): an AI summary of a Google search is written under the line
-    { id: 'search', trigger: '/search', aliases: ['/ara'], labelKey: 'slashSearch', insert: '/search ', cursorOffset: 0 }
+    { id: 'search', trigger: '/search', aliases: ['/ara'], labelKey: 'slashSearch', insert: '/search ', cursorOffset: 0 },
+    { id: 'voicenote', trigger: '/voicenote', aliases: ['/seslinot', '/ses', '/seskaydi', '/seskaydı'], labelKey: 'slashVoiceNote', action: 'voicenote' },
+    { id: 'draw', trigger: '/draw', aliases: ['/ciz', '/çiz', '/cizim', '/çizim'], labelKey: 'slashDraw', action: 'draw' }
   ];
   const CMD_LINE_RE = /^[ \t\u00A0]*\/(cmd|bat|ps1|run|reg|registry)(?:[ \t\u00A0]+(.*))?$/i;
   const CALC_LINE_RE = /^[ \t\u00A0]*\/calc[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i;
@@ -55,6 +57,8 @@
   const TODO_ITEM_RE = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/;
   const GRID_LINE_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i;
   const BLOCK_LINE_RE = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
+  const VOICENOTE_LINE_RE = /^[ \t\u00A0]*\/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
+  const DRAW_LINE_RE = /^[ \t\u00A0]*\/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
   const LINK_LINE_RE = /^[ \t]*(https?:\/\/[^\s<>"']+)[ \t]*$/i;
   // <, url, > (the brackets mean: no preview card)
   const LINK_RE_G = /(<)?(https?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]}])(>)?/gi;
@@ -102,7 +106,7 @@
   }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
-  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null, onRenderBlockInline = null, onRenderLinkCard = null, onOpenLink = null, onLinkMenu = null;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null, onRenderBlockInline = null, onRenderVoiceNoteInline = null, onRenderDrawInline = null, onOpenVoiceNote = null, onOpenDraw = null, onRenderLinkCard = null, onOpenLink = null, onLinkMenu = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   // Text encoding of the open note (file save format); picked on the format label at the bottom right
@@ -212,6 +216,10 @@
     onRenderTodoInline = callbacks && callbacks.onRenderTodoInline;
     onPlaceGridInline = callbacks && callbacks.onPlaceGridInline;
     onRenderBlockInline = callbacks && callbacks.onRenderBlockInline;
+    onRenderVoiceNoteInline = callbacks && callbacks.onRenderVoiceNoteInline;
+    onRenderDrawInline = callbacks && callbacks.onRenderDrawInline;
+    onOpenVoiceNote = callbacks && callbacks.onOpenVoiceNote;
+    onOpenDraw = callbacks && callbacks.onOpenDraw;
     onRenderLinkCard = callbacks && callbacks.onRenderLinkCard;
     onOpenLink = callbacks && callbacks.onOpenLink;
     onLinkMenu = callbacks && callbacks.onLinkMenu;
@@ -513,8 +521,23 @@
       offset += line.length + 1;
       if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
       if (fence) continue;
+      // /voicenote & /draw inline cards
+      let m = VOICENOTE_LINE_RE.exec(line);
+      if (m) {
+        try {
+          const obj = JSON.parse(m[1]);
+          if (obj && obj.id) { out.push({ type: 'voicenote', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
+        } catch (_) {}
+      }
+      m = DRAW_LINE_RE.exec(line);
+      if (m) {
+        try {
+          const obj = JSON.parse(m[1]);
+          if (obj && obj.id) { out.push({ type: 'draw', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
+        } catch (_) {}
+      }
       // /code, /quote, /spoiler cards: the text is one JSON string on the line
-      let m = BLOCK_LINE_RE.exec(line);
+      m = BLOCK_LINE_RE.exec(line);
       if (m) {
         let body = null;
         try { body = JSON.parse(m[2]); } catch (_) { body = null; }
@@ -877,6 +900,32 @@
         if (typeof onRenderTimelineInline === 'function') {
           onRenderTimelineInline(mask, ch.lineIdx, rawText, a.lh);
         }
+        frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'voicenote' && ch.lineStart != null) {
+        const { a } = measureSpan(ch.lineStart, ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'timeline-line-mask voice-line-mask';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
+        mask.style.left = '0px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.width = Math.max(200, width) + 'px';
+        mask.style.minHeight = Math.max(22, Math.round(a.lh)) + 'px';
+        if (typeof onRenderVoiceNoteInline === 'function') onRenderVoiceNoteInline(mask, ch.lineIdx, rawText, a.lh);
+        frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'draw' && ch.lineStart != null) {
+        const { a } = measureSpan(ch.lineStart, ch.pos);
+        const mask = document.createElement('div');
+        mask.className = 'timeline-line-mask draw-line-mask';
+        if (useFallbackMask) mask.dataset.fallbackMask = '1';
+        mask.style.left = '0px';
+        mask.style.top = Math.round(a.y) + 'px';
+        mask.style.width = Math.max(200, width) + 'px';
+        mask.style.minHeight = Math.max(22, Math.round(a.lh)) + 'px';
+        if (typeof onRenderDrawInline === 'function') onRenderDrawInline(mask, ch.lineIdx, rawText, a.lh);
         frag.appendChild(mask);
         return;
       }
@@ -1511,7 +1560,10 @@
       });
     }
     else if (cmd.action === 'remind' && typeof onOpenReminder === 'function') onOpenReminder();
-    else if (cmd.action === 'weather' && typeof onOpenWeather === 'function') {
+    else if ((cmd.action === 'weather' && typeof onOpenWeather === 'function')
+      || (cmd.action === 'voicenote' && typeof onOpenVoiceNote === 'function')
+      || (cmd.action === 'draw' && typeof onOpenDraw === 'function')) {
+      const opener = cmd.action === 'weather' ? onOpenWeather : (cmd.action === 'voicenote' ? onOpenVoiceNote : onOpenDraw);
       // Drop a DOM anchor at the exact caret so mobile IME/modal focus loss never moves insertion to top of note
       rich.querySelectorAll('[data-bn-wx-anchor]').forEach((n) => n.remove());
       const anchor = document.createElement('span');
@@ -1523,7 +1575,7 @@
       } else {
         rich.appendChild(anchor);
       }
-      onOpenWeather((text) => {
+      opener((text) => {
         const mark = rich.querySelector('[data-bn-wx-anchor]');
         rich.focus();
         let textBefore = false;
@@ -1534,7 +1586,7 @@
           probe.remove();
         }
         if (mark && mark.parentNode && textBefore) {
-          // text before the anchor on its line: put the weather line on a new line
+          // text before the anchor on its line: put the command line on a new line
           const nr = document.createRange(); nr.setStartBefore(mark); nr.collapse(true);
           const ss = document.getSelection(); ss.removeAllRanges(); ss.addRange(nr);
           mark.remove();
@@ -1562,16 +1614,17 @@
     if (slashHost === 'rich') { applySlashCommandRich(cmd); return; }
     const start = Math.max(0, Math.min(slashStartPos >= 0 ? slashStartPos : textarea.selectionStart, textarea.value.length));
     const pos = Math.max(start, Math.min(slashEndPos >= start ? slashEndPos : textarea.selectionStart, textarea.value.length));
-    if (cmd.action === 'weather') {
+    if (cmd.action === 'weather' || cmd.action === 'voicenote' || cmd.action === 'draw') {
+      const opener = cmd.action === 'weather' ? onOpenWeather : (cmd.action === 'voicenote' ? onOpenVoiceNote : onOpenDraw);
       const before = textarea.value.slice(0, start);
       textarea.value = before + textarea.value.slice(pos);
       textarea.setSelectionRange(before.length, before.length);
       closeSlashMenu(); handleInput();
       const at = before.length;
-      if (typeof onOpenWeather === 'function') {
-        onOpenWeather((text0) => {
+      if (typeof opener === 'function') {
+        opener((text0) => {
           let p = Math.min(at, textarea.value.length);
-          // /weather only works at the start of a line: after text it goes to a new line
+          // Line commands only work at the start of a line: after text it goes to a new line
           let text = text0;
           if (p > 0 && textarea.value[p - 1] !== '\n') {
             const head = textarea.value.slice(0, p).replace(/[ \t]+$/, '');

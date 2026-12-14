@@ -949,7 +949,8 @@
       ...(m.locked ? { locked: true } : {})
     }));
     const attMeta = (note.attachments || []).map((a) => ({
-      id: a.id, name: a.name || '', mimeType: a.mimeType || 'application/octet-stream', size: a.size || 0, driveFileId: a.driveFileId || ''
+      id: a.id, name: a.name || '', mimeType: a.mimeType || 'application/octet-stream', size: a.size || 0, driveFileId: a.driveFileId || '',
+      ...(a.inline ? { inline: true } : {})
     }));
     // Group membership syncs (group definitions + icons live in Settings!A5:B5 groups_json); tags sync too.
     return [

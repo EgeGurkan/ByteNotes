@@ -162,6 +162,10 @@
       onRenderTodoInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx),
       onPlaceGridInline: (mask, lineIdx, lineHeightPx) => placeGridInline(mask, lineIdx, lineHeightPx),
       onRenderBlockInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineBlockCard(host, lineIdx, rawText, lineHeightPx),
+      onRenderVoiceNoteInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineVoiceNoteCard(host, lineIdx, rawText, lineHeightPx),
+      onRenderDrawInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineDrawCard(host, lineIdx, rawText, lineHeightPx),
+      onOpenVoiceNote: (insert) => openVoiceNoteModal(insert),
+      onOpenDraw: (insert) => openDrawModal(insert),
       onRenderLinkCard: (mask, url, lineIdx, lh) => renderLinkCard(mask, url, lineIdx, lh),
       onOpenLink: (url) => openLinkExternal(url),
       onLinkMenu: (ev, info) => openLinkMenu(ev, info)
@@ -270,6 +274,13 @@
         },
         openPicker: openWidgetNotePicker,
         editNote: applyWidgetEdit,
+        onInlineAssetChanged: (noteId) => {
+          const active = global.BN_STORAGE.getActiveNote();
+          if (active && active.id === noteId && global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) {
+            global.BN_EDITOR.refreshCommandButtons();
+          }
+          scheduleEditSync();
+        },
         renameNote: applyWidgetRename,
         // "/remind" and "/search …" + Enter written in a widget: done on that note exactly as in the editor
         remindNote: async (id) => {
@@ -402,6 +413,8 @@
       });
     }
     $('btnInsertPhoto').addEventListener('click', () => $('photoFileInput').click());
+    if ($('btnInsertVoice')) $('btnInsertVoice').addEventListener('click', () => openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt)));
+    if ($('btnInsertDraw')) $('btnInsertDraw').addEventListener('click', () => openDrawModal((txt) => insertCardLineInActiveNote(txt)));
     if ($('btnAttachFile')) $('btnAttachFile').addEventListener('click', () => $('attachmentFileInput').click());
     if ($('btnNoteGrid')) $('btnNoteGrid').addEventListener('click', () => createOrFocusGrid());
     $('btnNoteArchive').addEventListener('click', () => {
@@ -1786,6 +1799,8 @@
     $('btnNoteStyle').title = t('tooltipNoteStyle');
     if ($('btnInsertEmoji')) $('btnInsertEmoji').title = t('tooltipInsertEmoji');
     $('btnInsertPhoto').title = t('tooltipInsertPhoto');
+    if ($('btnInsertVoice')) { $('btnInsertVoice').title = t('tooltipVoiceNote'); $('btnInsertVoice').setAttribute('aria-label', t('tooltipVoiceNote')); }
+    if ($('btnInsertDraw')) { $('btnInsertDraw').title = t('tooltipDraw'); $('btnInsertDraw').setAttribute('aria-label', t('tooltipDraw')); }
     if ($('btnAttachFile')) $('btnAttachFile').title = t('tooltipAttachFile');
     if ($('btnNoteGrid')) $('btnNoteGrid').title = t('tooltipNoteGrid');
     if ($('btnPopout')) $('btnPopout').title = t('tooltipPopout');
@@ -1957,7 +1972,9 @@
     [/^\s*\/weather\s+(.+?)\s+@-?[\d.]+,\s*-?[\d.]+\s*$/i, (m) => t('cardPvWeather') + ' · ' + m[1].split(',')[0].trim()],
     [/^\s*\/code\s+".*$/i, () => t('cardPvCode')],
     [/^\s*\/quote\s+(".*")\s*$/i, (m) => { try { return '“' + JSON.parse(m[1]).split('\n')[0] + '”'; } catch (_) { return t('cardPvQuote'); } }],
-    [/^\s*\/spoiler\s+".*$/i, () => t('cardPvSpoiler')]
+    [/^\s*\/spoiler\s+".*$/i, () => t('cardPvSpoiler')],
+    [/^\s*\/(?:voicenote|seslinot)\s+\{.*$/i, () => t('cardPvVoice')],
+    [/^\s*\/(?:draw|çiz|ciz|çizim|cizim)\s+\{.*$/i, () => t('cardPvDraw')]
   ];
   function hasCardLines(text) { return String(text || '').split('\n').some((ln) => CARD_PREVIEW_RULES.some(([re]) => re.test(ln))); }
   function friendlyCardLines(text) {
@@ -5092,7 +5109,7 @@
     });
     card.addEventListener('touchmove', (tv) => { if (card.__dragArmed && tv.cancelable) tv.preventDefault(); }, { passive: false });
     card.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0 || ev.target.closest('.pill-del-btn, .bn-tl-resize-handle, button, a')) return;
+      if (ev.button !== 0 || ev.target.closest('.pill-del-btn, .bn-tl-resize-handle, .bn-vn-wave, button, a')) return;
       const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
       if (!touch) ev.preventDefault();
       ev.stopPropagation();
@@ -5136,6 +5153,834 @@
       };
       const cancel = () => { cleanup(); host.style.top = Math.round(startTop) + 'px'; };
       window.addEventListener('pointermove', mv, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', cancel, true);
+    });
+  }
+
+  // ---- Inline asset helpers & /voicenote (/seslinot) + /draw (/çiz) cards ----
+  const VOICENOTE_LINE_RE_APP = /^[ \t\u00A0]*\/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
+  const DRAW_LINE_RE_APP = /^[ \t\u00A0]*\/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
+
+  function parseVoiceNoteLine(line) {
+    const m = VOICENOTE_LINE_RE_APP.exec(String(line || ''));
+    if (!m) return null;
+    try {
+      const o = JSON.parse(m[1]);
+      if (!o || !o.id) return null;
+      return {
+        id: String(o.id),
+        dur: Math.max(0, Number(o.dur) || 0),
+        peaks: Array.isArray(o.peaks) && o.peaks.length ? o.peaks.map((v) => Math.max(8, Math.min(100, Math.round(Number(v) || 12)))) : Array(40).fill(22)
+      };
+    } catch (_) { return null; }
+  }
+  function parseDrawLine(line) {
+    const m = DRAW_LINE_RE_APP.exec(String(line || ''));
+    if (!m) return null;
+    try {
+      const o = JSON.parse(m[1]);
+      return o && o.id ? { id: String(o.id) } : null;
+    } catch (_) { return null; }
+  }
+  function getNoteInlineAsset(note, id) {
+    if (!note || !Array.isArray(note.attachments) || !id) return null;
+    return note.attachments.find((a) => a && a.id === id) || null;
+  }
+  function saveNoteInlineAsset(note, asset) {
+    if (!note || !asset || !asset.id) return;
+    if (!Array.isArray(note.attachments)) note.attachments = [];
+    const idx = note.attachments.findIndex((a) => a && a.id === asset.id);
+    const entry = Object.assign({}, asset, { inline: true });
+    if (idx >= 0) {
+      const prev = note.attachments[idx];
+      if (prev && prev.driveFileId && prev.dataUrl !== entry.dataUrl) {
+        const st = global.BN_STORAGE.getState();
+        if (!Array.isArray(st.pendingRemoteDriveDeletes)) st.pendingRemoteDriveDeletes = [];
+        if (!st.pendingRemoteDriveDeletes.includes(prev.driveFileId)) st.pendingRemoteDriveDeletes.push(prev.driveFileId);
+        entry.driveFileId = '';
+      }
+      note.attachments[idx] = entry;
+    } else {
+      note.attachments.push(entry);
+    }
+    note.updatedAt = new Date().toISOString();
+    global.BN_STORAGE.notifyCloudDirty();
+    global.BN_STORAGE.persist();
+    scheduleEditSync();
+  }
+  function removeNoteInlineAsset(note, id) {
+    if (!note || !Array.isArray(note.attachments) || !id) return;
+    const idx = note.attachments.findIndex((a) => a && a.id === id);
+    if (idx < 0) return;
+    const [removed] = note.attachments.splice(idx, 1);
+    if (removed && removed.driveFileId) {
+      const st = global.BN_STORAGE.getState();
+      if (!Array.isArray(st.pendingRemoteDriveDeletes)) st.pendingRemoteDriveDeletes = [];
+      if (!st.pendingRemoteDriveDeletes.includes(removed.driveFileId)) st.pendingRemoteDriveDeletes.push(removed.driveFileId);
+    }
+    note.updatedAt = new Date().toISOString();
+    global.BN_STORAGE.notifyCloudDirty();
+    global.BN_STORAGE.persist();
+  }
+  function insertCardLineInActiveNote(lineText) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note || editBlocked(note)) return;
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
+    const ta = $('noteContentInput');
+    if (richOn && global.BN_RICH.element) {
+      const rich = global.BN_RICH.element;
+      rich.focus();
+      const cur = String(ta ? ta.value : (note.content || ''));
+      const prefix = (cur.length && !cur.endsWith('\n')) ? '\n' : '';
+      const next = cur + prefix + lineText;
+      if (ta) ta.value = next;
+      global.BN_RICH.show(global.BN_RICH.plainToHtml(next));
+      global.BN_RICH.emit();
+    } else if (ta) {
+      let p = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+      let txt = lineText;
+      if (p > 0 && ta.value[p - 1] !== '\n') txt = '\n' + txt;
+      ta.value = ta.value.slice(0, p) + txt + ta.value.slice(p);
+      ta.focus();
+      ta.setSelectionRange(p + txt.length, p + txt.length);
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  function formatVoiceTime(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
+  function encodePcmToWavDataUrl(chunks, srcRate) {
+    const targetRate = 16000;
+    let totalLen = 0;
+    for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+    const merged = new Float32Array(totalLen);
+    let off = 0;
+    for (let i = 0; i < chunks.length; i++) { merged.set(chunks[i], off); off += chunks[i].length; }
+    const ratio = (srcRate || 44100) / targetRate;
+    const outLen = Math.max(1, Math.floor(merged.length / ratio));
+    const samples = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const srcIdx = Math.min(merged.length - 1, Math.floor(i * ratio));
+      const v = Math.max(-1, Math.min(1, merged[srcIdx] || 0));
+      samples[i] = v < 0 ? Math.round(v * 0x8000) : Math.round(v * 0x7FFF);
+    }
+    const barCount = 44;
+    const step = Math.max(1, Math.floor(outLen / barCount));
+    const rawPeaks = [];
+    let maxPk = 0.02;
+    for (let b = 0; b < barCount; b++) {
+      const start = b * step, end = Math.min(outLen, start + step);
+      let sumSq = 0;
+      for (let j = start; j < end; j++) { const f = samples[j] / 32768; sumSq += f * f; }
+      const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+      rawPeaks.push(rms);
+      if (rms > maxPk) maxPk = rms;
+    }
+    const peaks = rawPeaks.map((r) => Math.max(10, Math.min(100, Math.round(10 + (r / maxPk) * 90))));
+    const dataSize = samples.length * 2;
+    const buf = new ArrayBuffer(44 + dataSize);
+    const dv = new DataView(buf);
+    const writeStr = (p, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(p + i, str.charCodeAt(i)); };
+    writeStr(0, 'RIFF'); dv.setUint32(4, 36 + dataSize, true); writeStr(8, 'WAVE');
+    writeStr(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, targetRate, true); dv.setUint32(28, targetRate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    writeStr(36, 'data'); dv.setUint32(40, dataSize, true);
+    for (let i = 0; i < samples.length; i++) dv.setInt16(44 + i * 2, samples[i], true);
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    const chunkSz = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSz) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSz));
+    return {
+      dataUrl: 'data:audio/wav;base64,' + btoa(bin),
+      duration: Math.round((outLen / targetRate) * 10) / 10,
+      peaks,
+      size: bytes.length
+    };
+  }
+
+  const voicePlayers = new Map();
+  let activeVoiceId = null;
+
+  function stopVoicePlayer(id) {
+    const p = voicePlayers.get(id);
+    if (!p) return;
+    if (p.audio) { try { p.audio.pause(); } catch (_) {} }
+    if (p.raf) { cancelAnimationFrame(p.raf); p.raf = 0; }
+    p.playing = false;
+    if (activeVoiceId === id) activeVoiceId = null;
+  }
+
+  function openVoiceNoteModal(onInsert) {
+    let note = global.BN_STORAGE.getActiveNote();
+    if (!note && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas()) {
+      note = materializeBlankNote({ title: '', content: '' });
+    }
+    if (!note || editBlocked(note)) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const host = $('confirmModal');
+    host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">${esc(t('slashVoiceNote'))}</h3><button type="button" class="icon-btn" id="btnVnClose">✕</button></div>` +
+      `<div class="modal-body bn-vn-rec-body">` +
+      `<div class="bn-vn-rec-status"><span class="bn-vn-rec-dot idle" id="vnRecDot"></span><span id="vnRecState">${esc(t('vnRecording'))}</span></div>` +
+      `<div class="bn-vn-rec-time" id="vnRecTime">0:00</div>` +
+      `<canvas class="bn-vn-rec-canvas" id="vnRecCanvas" width="420" height="74"></canvas>` +
+      `<div class="bn-vn-rec-err" id="vnRecErr" style="display:none;"></div>` +
+      `<div class="bn-vn-rec-controls">` +
+      `<button type="button" class="bn-btn" id="btnVnPause" disabled>${esc(t('vnPause'))}</button>` +
+      `<button type="button" class="bn-btn primary" id="btnVnStop" disabled>${esc(t('vnStop'))}</button>` +
+      `</div></div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnVnCancel">${esc(t('cancel'))}</button></div></div>`;
+    openModal('confirmModal');
+
+    const dot = $('vnRecDot'), stateLbl = $('vnRecState'), timeLbl = $('vnRecTime'), errEl = $('vnRecErr');
+    const canvas = $('vnRecCanvas'), ctx = canvas.getContext('2d');
+    const btnPause = $('btnVnPause'), btnStop = $('btnVnStop'), btnCancel = $('btnVnCancel'), btnClose = $('btnVnClose');
+
+    let stream = null, audioCtx = null, proc = null, analyser = null, srcNode = null, zeroGain = null;
+    let chunks = [], paused = false, recording = false, elapsedMs = 0, lastTick = 0, rafId = 0, closed = false;
+    const liveBars = new Array(52).fill(6);
+    let lastBarAt = 0;
+
+    const cleanupMedia = () => {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      if (proc) { try { proc.disconnect(); } catch (_) {} proc = null; }
+      if (zeroGain) { try { zeroGain.disconnect(); } catch (_) {} zeroGain = null; }
+      if (analyser) { try { analyser.disconnect(); } catch (_) {} analyser = null; }
+      if (srcNode) { try { srcNode.disconnect(); } catch (_) {} srcNode = null; }
+      if (stream) { try { stream.getTracks().forEach((tr) => tr.stop()); } catch (_) {} stream = null; }
+      if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+    };
+    const closeAll = () => {
+      if (closed) return;
+      closed = true;
+      cleanupMedia();
+      closeModal('confirmModal');
+    };
+    const drawWave = () => {
+      if (!ctx || !canvas) return;
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3b82f6';
+      const barW = 4, gap = (w - 20 - liveBars.length * barW) / Math.max(1, liveBars.length - 1);
+      ctx.fillStyle = paused ? 'rgba(148,163,184,0.55)' : accent;
+      for (let i = 0; i < liveBars.length; i++) {
+        const bh = Math.max(4, Math.min(h - 10, (liveBars[i] / 100) * (h - 12)));
+        const x = 10 + i * (barW + gap), y = (h - bh) / 2;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x, y, barW, bh, 2); else ctx.rect(x, y, barW, bh);
+        ctx.fill();
+      }
+    };
+    const tick = (now) => {
+      if (closed) return;
+      if (recording && !paused) {
+        if (lastTick) elapsedMs += (now - lastTick);
+        lastTick = now;
+        timeLbl.textContent = formatVoiceTime(elapsedMs / 1000);
+        if (analyser && now - lastBarAt >= 55) {
+          lastBarAt = now;
+          const td = new Uint8Array(analyser.fftSize);
+          analyser.getByteTimeDomainData(td);
+          let sum = 0;
+          for (let i = 0; i < td.length; i++) { const d = (td[i] - 128) / 128; sum += d * d; }
+          const rms = Math.sqrt(sum / td.length);
+          const level = Math.max(8, Math.min(100, Math.round(rms * 320)));
+          liveBars.shift();
+          liveBars.push(level);
+        }
+      } else {
+        lastTick = now;
+      }
+      drawWave();
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const startMic = async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        errEl.textContent = t('vnNoMic'); errEl.style.display = 'block';
+        dot.className = 'bn-vn-rec-dot idle'; stateLbl.textContent = t('vnNoMic');
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (closed) { cleanupMedia(); return; }
+        const AC = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AC();
+        srcNode = audioCtx.createMediaStreamSource(stream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        proc = audioCtx.createScriptProcessor(4096, 1, 1);
+        zeroGain = audioCtx.createGain();
+        zeroGain.gain.value = 0;
+        proc.onaudioprocess = (ev) => {
+          if (!recording || paused) return;
+          const inp = ev.inputBuffer.getChannelData(0);
+          chunks.push(new Float32Array(inp));
+        };
+        srcNode.connect(analyser);
+        analyser.connect(proc);
+        proc.connect(zeroGain);
+        zeroGain.connect(audioCtx.destination);
+        recording = true; paused = false; lastTick = performance.now();
+        dot.className = 'bn-vn-rec-dot';
+        stateLbl.textContent = t('vnRecording');
+        btnPause.disabled = false; btnStop.disabled = false;
+        rafId = requestAnimationFrame(tick);
+      } catch (err) {
+        const msg = (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) ? t('vnMicDenied') : t('vnNoMic');
+        errEl.textContent = msg; errEl.style.display = 'block';
+        dot.className = 'bn-vn-rec-dot idle'; stateLbl.textContent = msg;
+      }
+    };
+
+    btnPause.addEventListener('click', () => {
+      if (!recording) return;
+      paused = !paused;
+      dot.className = paused ? 'bn-vn-rec-dot paused' : 'bn-vn-rec-dot';
+      stateLbl.textContent = paused ? t('vnPaused') : t('vnRecording');
+      btnPause.textContent = paused ? t('vnResume') : t('vnPause');
+      drawWave();
+    });
+    btnStop.addEventListener('click', () => {
+      if (!recording) return;
+      recording = false;
+      const sampleRate = audioCtx ? audioCtx.sampleRate : 44100;
+      cleanupMedia();
+      if (!chunks.length) { closeAll(); return; }
+      const encoded = encodePcmToWavDataUrl(chunks, sampleRate);
+      const id = 'vn_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+      const curNote = global.BN_STORAGE.getActiveNote();
+      if (curNote) {
+        saveNoteInlineAsset(curNote, {
+          id,
+          name: '_vn_' + id + '.wav',
+          mimeType: 'audio/wav',
+          size: encoded.size,
+          dataUrl: encoded.dataUrl,
+          inline: true,
+          driveFileId: ''
+        });
+      }
+      const line = '/voicenote ' + JSON.stringify({ id, dur: encoded.duration, peaks: encoded.peaks }) + '\n\n';
+      closeAll();
+      if (typeof onInsert === 'function') onInsert(line);
+      if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    });
+    btnCancel.addEventListener('click', closeAll);
+    btnClose.addEventListener('click', closeAll);
+    const onEsc = (ev) => { if (ev.key === 'Escape') { window.removeEventListener('keydown', onEsc); closeAll(); } };
+    window.addEventListener('keydown', onEsc);
+    drawWave();
+    startMic();
+  }
+
+  function renderInlineVoiceNoteCard(host, lineIdx, rawText, lineHeightPx) {
+    if (!host) return;
+    const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+    const vn = parseVoiceNoteLine(lines[lineIdx]);
+    if (!vn) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const note = global.BN_STORAGE.getActiveNote();
+    const asset = getNoteInlineAsset(note, vn.id);
+    const key = 'vn:' + vn.id;
+    const sz = (note && note.blockSizes && note.blockSizes[key]) || {};
+    const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
+    const compact = isCompactUi();
+    host.style.width = (!compact && sz.w ? Math.max(240, Math.min(maxW, Math.round(sz.w))) : Math.min(maxW, 420)) + 'px';
+
+    let player = voicePlayers.get(vn.id);
+    if (!player) {
+      player = { audio: null, playing: false, speed: 1, progress: 0, dur: vn.dur, raf: 0 };
+      voicePlayers.set(vn.id, player);
+    }
+    if (vn.dur && !player.dur) player.dur = vn.dur;
+
+    const delLabel = esc(t('pillDelete')), sizeHint = esc(t('tlResizeHint'));
+    const playSvg = '<svg viewBox="0 0 24 24"><polygon points="6,4 20,12 6,20"></polygon></svg>';
+    const pauseSvg = '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4.5" height="16" rx="1"></rect><rect x="13.5" y="4" width="4.5" height="16" rx="1"></rect></svg>';
+    const barsHtml = vn.peaks.map((pk, idx) =>
+      `<span class="bn-vn-bar" data-bar-idx="${idx}" style="height:${Math.max(14, pk)}%"></span>`
+    ).join('');
+
+    host.innerHTML = `<div class="bn-voice-card" data-voice-line="${lineIdx}" data-voice-id="${esc(vn.id)}">` +
+      `<button type="button" class="pill-del-btn" data-vn-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
+      `<button type="button" class="bn-vn-play" title="${esc(player.playing ? t('vnPause') : t('vnPlay'))}" aria-label="${esc(player.playing ? t('vnPause') : t('vnPlay'))}">${player.playing ? pauseSvg : playSvg}</button>` +
+      `<div class="bn-vn-center">` +
+        `<div class="bn-vn-wave">${barsHtml}<span class="bn-vn-dot"></span></div>` +
+        `<div class="bn-vn-meta"><span class="bn-vn-time">${esc(formatVoiceTime(player.playing || player.progress > 0 ? player.progress * (player.dur || vn.dur) : (player.dur || vn.dur)))}</span></div>` +
+      `</div>` +
+      `<button type="button" class="bn-vn-speed${player.speed > 1 ? ' fast' : ''}" data-vn-speed="1">x${player.speed}</button>` +
+      `<div class="bn-tl-resize-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>` +
+      `</div>`;
+
+    const card = host.querySelector('.bn-voice-card');
+    if (sz.h) card.style.height = Math.max(58, Math.min(220, Math.round(sz.h))) + 'px';
+    refitCardIfPending(lineIdx, card, lh);
+
+    const playBtn = card.querySelector('.bn-vn-play');
+    const waveEl = card.querySelector('.bn-vn-wave');
+    const dotEl = card.querySelector('.bn-vn-dot');
+    const timeEl = card.querySelector('.bn-vn-time');
+    const speedBtn = card.querySelector('.bn-vn-speed');
+    const barEls = Array.from(card.querySelectorAll('.bn-vn-bar'));
+
+    const paintProgress = () => {
+      if (!card.isConnected) return;
+      const prog = Math.max(0, Math.min(1, player.progress || 0));
+      const playedCount = Math.round(prog * barEls.length);
+      for (let i = 0; i < barEls.length; i++) barEls[i].classList.toggle('played', i < playedCount);
+      if (dotEl) dotEl.style.left = (prog * 100).toFixed(2) + '%';
+      const total = (player.audio && isFinite(player.audio.duration) && player.audio.duration > 0) ? player.audio.duration : (player.dur || vn.dur);
+      const curSec = (player.playing || prog > 0) ? prog * total : total;
+      if (timeEl) timeEl.textContent = formatVoiceTime(curSec);
+      if (playBtn) {
+        playBtn.innerHTML = player.playing ? pauseSvg : playSvg;
+        playBtn.title = player.playing ? t('vnPause') : t('vnPlay');
+      }
+      if (speedBtn) {
+        speedBtn.textContent = 'x' + player.speed;
+        speedBtn.classList.toggle('fast', player.speed > 1);
+      }
+    };
+    player.paint = paintProgress;
+    paintProgress();
+
+    const ensureAudio = () => {
+      if (player.audio) return player.audio;
+      const curAsset = getNoteInlineAsset(global.BN_STORAGE.getActiveNote(), vn.id) || asset;
+      if (!curAsset || !curAsset.dataUrl) return null;
+      const au = new Audio(curAsset.dataUrl);
+      au.playbackRate = player.speed;
+      au.addEventListener('loadedmetadata', () => {
+        if (isFinite(au.duration) && au.duration > 0) player.dur = au.duration;
+        if (player.paint) player.paint();
+      });
+      au.addEventListener('ended', () => {
+        player.playing = false;
+        player.progress = 0;
+        if (player.raf) { cancelAnimationFrame(player.raf); player.raf = 0; }
+        if (activeVoiceId === vn.id) activeVoiceId = null;
+        if (player.paint) player.paint();
+      });
+      player.audio = au;
+      return au;
+    };
+
+    const runLoop = () => {
+      if (!player.playing || !player.audio) { player.raf = 0; return; }
+      const d = (isFinite(player.audio.duration) && player.audio.duration > 0) ? player.audio.duration : (player.dur || vn.dur || 1);
+      player.progress = Math.max(0, Math.min(1, player.audio.currentTime / d));
+      if (player.paint) player.paint();
+      player.raf = requestAnimationFrame(runLoop);
+    };
+
+    if (player.playing && !player.raf) player.raf = requestAnimationFrame(runLoop);
+
+    playBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    playBtn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const au = ensureAudio();
+      if (!au) return;
+      if (player.playing) {
+        au.pause();
+        player.playing = false;
+        if (player.raf) { cancelAnimationFrame(player.raf); player.raf = 0; }
+        if (activeVoiceId === vn.id) activeVoiceId = null;
+        paintProgress();
+      } else {
+        if (activeVoiceId && activeVoiceId !== vn.id) {
+          const other = voicePlayers.get(activeVoiceId);
+          stopVoicePlayer(activeVoiceId);
+          if (other && other.paint) other.paint();
+        }
+        au.playbackRate = player.speed;
+        const d = (isFinite(au.duration) && au.duration > 0) ? au.duration : (player.dur || vn.dur || 1);
+        if (player.progress > 0 && player.progress < 0.995) {
+          try { au.currentTime = player.progress * d; } catch (_) {}
+        }
+        au.play().then(() => {
+          player.playing = true;
+          activeVoiceId = vn.id;
+          paintProgress();
+          if (!player.raf) player.raf = requestAnimationFrame(runLoop);
+        }).catch(() => {});
+      }
+    });
+
+    speedBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    speedBtn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      player.speed = player.speed >= 5 ? 1 : (player.speed + 1);
+      if (player.audio) player.audio.playbackRate = player.speed;
+      paintProgress();
+    });
+
+    const seekAtClientX = (clientX) => {
+      const rect = waveEl.getBoundingClientRect();
+      if (!rect.width) return;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      player.progress = ratio;
+      const au = ensureAudio();
+      if (au) {
+        const d = (isFinite(au.duration) && au.duration > 0) ? au.duration : (player.dur || vn.dur || 0);
+        if (d > 0) { try { au.currentTime = ratio * d; } catch (_) {} }
+      }
+      paintProgress();
+    };
+    waveEl.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault(); ev.stopPropagation();
+      seekAtClientX(ev.clientX);
+      const onMv = (m) => seekAtClientX(m.clientX);
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMv, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onUp, true);
+      };
+      window.addEventListener('pointermove', onMv, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onUp, true);
+    });
+
+    const delBtn = card.querySelector('[data-vn-del]');
+    delBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    delBtn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const cur = global.BN_STORAGE.getActiveNote();
+      if (!cur || editBlocked(cur)) return;
+      stopVoicePlayer(vn.id);
+      voicePlayers.delete(vn.id);
+      if (cur.blockSizes) { delete cur.blockSizes[key]; }
+      removeNoteInlineAsset(cur, vn.id);
+      dropCardReservedLines(lineIdx, `.bn-voice-card[data-voice-line="${lineIdx}"]`);
+      updateTimelineLineInActiveNote(lineIdx, null);
+      if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    });
+
+    attachCardMoveResize({
+      host, card, lineIdx, lh, minH: 58,
+      onTap: () => {},
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: full ? null : w, h }),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: null })
+    });
+  }
+
+  function openDrawModal(onInsert, editLineIdx, existingId) {
+    let note = global.BN_STORAGE.getActiveNote();
+    if (!note && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas()) {
+      note = materializeBlankNote({ title: '', content: '' });
+    }
+    if (!note || editBlocked(note)) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+    const defaultColor = isDark ? '#f8fafc' : '#111827';
+    const swatches = ['#111827', '#ffffff', '#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#a855f7', '#ec4899'];
+    const host = $('confirmModal');
+    host.innerHTML = `<div class="modal-dialog bn-draw-dialog"><div class="modal-header"><h3 class="modal-title">${esc(t('slashDraw'))}</h3><button type="button" class="icon-btn" id="btnDrawClose">✕</button></div>` +
+      `<div class="modal-body">` +
+      `<div class="bn-draw-toolbar">` +
+        `<div class="bn-draw-group">` +
+          `<button type="button" class="bn-draw-tool-btn active" data-draw-tool="pen">${esc(t('drawPen'))}</button>` +
+          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="marker">${esc(t('drawMarker'))}</button>` +
+          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="highlighter">${esc(t('drawHighlighter'))}</button>` +
+          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="brush">${esc(t('drawBrush'))}</button>` +
+          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="eraser">${esc(t('drawEraser'))}</button>` +
+          `<button type="button" class="bn-draw-tool-btn" data-draw-tool="text">${esc(t('drawText'))}</button>` +
+        `</div>` +
+        `<span class="bn-draw-sep"></span>` +
+        `<div class="bn-draw-group">` +
+          swatches.map((c) => `<button type="button" class="bn-draw-swatch${c.toLowerCase() === defaultColor ? ' active' : ''}" data-draw-color="${c}" style="background:${c};" title="${esc(t('drawColor'))}"></button>`).join('') +
+          `<input type="color" id="drawColorPicker" class="bn-draw-color-pick" value="${defaultColor}" title="${esc(t('drawColor'))}" />` +
+        `</div>` +
+        `<span class="bn-draw-sep"></span>` +
+        `<div class="bn-draw-group">` +
+          `<label class="bn-draw-slider-wrap"><span>${esc(t('drawThickness'))}</span><input type="range" id="drawSizeRange" min="1" max="40" value="4" /><span class="bn-draw-slider-val" id="drawSizeVal">4 px</span></label>` +
+          `<label class="bn-draw-slider-wrap"><span>${esc(t('drawOpacity'))}</span><input type="range" id="drawOpacityRange" min="10" max="100" value="100" /><span class="bn-draw-slider-val" id="drawOpacityVal">100%</span></label>` +
+        `</div>` +
+        `<span class="bn-draw-sep"></span>` +
+        `<div class="bn-draw-group">` +
+          `<button type="button" class="bn-draw-tool-btn" id="btnDrawUndo">${esc(t('drawUndo'))}</button>` +
+          `<button type="button" class="bn-draw-tool-btn" id="btnDrawRedo">${esc(t('drawRedo'))}</button>` +
+          `<button type="button" class="bn-draw-tool-btn" id="btnDrawClear">${esc(t('drawClear'))}</button>` +
+        `</div>` +
+      `</div>` +
+      `<div class="bn-draw-stage" id="drawStage"><canvas id="drawCanvas" class="bn-draw-canvas" width="960" height="540"></canvas></div>` +
+      `</div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnDrawCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnDrawSave">${esc(t('save'))}</button></div></div>`;
+    openModal('confirmModal');
+
+    const canvas = $('drawCanvas'), stage = $('drawStage'), ctx = canvas.getContext('2d');
+    let tool = 'pen', color = defaultColor, size = 4, opacity = 1;
+    let drawing = false, lastPt = null, midPt = null, textOverlay = null;
+    const undoStack = [], redoStack = [];
+    const pushUndo = () => {
+      try {
+        undoStack.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
+        if (undoStack.length > 25) undoStack.shift();
+        redoStack.length = 0;
+      } catch (_) {}
+    };
+    pushUndo();
+
+    if (existingId) {
+      const existing = getNoteInlineAsset(note, existingId);
+      if (existing && existing.dataUrl) {
+        const img = new Image();
+        img.onload = () => {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          undoStack.length = 0;
+          pushUndo();
+        };
+        img.src = existing.dataUrl;
+      }
+    }
+
+    const toCanvasPt = (ev) => {
+      const r = canvas.getBoundingClientRect();
+      return {
+        x: ((ev.clientX - r.left) / Math.max(1, r.width)) * canvas.width,
+        y: ((ev.clientY - r.top) / Math.max(1, r.height)) * canvas.height
+      };
+    };
+
+    const removeTextOverlay = () => {
+      if (textOverlay && textOverlay.parentNode) textOverlay.parentNode.removeChild(textOverlay);
+      textOverlay = null;
+    };
+
+    const applyStrokeStyle = () => {
+      ctx.save();
+      ctx.lineJoin = 'round';
+      if (tool === 'eraser') {
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = 'rgba(0,0,0,1)';
+        ctx.lineWidth = Math.max(6, size * 2.2);
+        ctx.lineCap = 'round';
+      } else if (tool === 'marker') {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = Math.min(1, opacity * 0.9);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(4, size * 1.8);
+        ctx.lineCap = 'square';
+      } else if (tool === 'highlighter') {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = Math.min(0.45, opacity * 0.4);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(12, size * 3.2);
+        ctx.lineCap = 'butt';
+      } else if (tool === 'brush') {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = opacity;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(3, size * 1.4);
+        ctx.lineCap = 'round';
+        ctx.shadowColor = color;
+        ctx.shadowBlur = Math.max(4, size * 0.9);
+      } else {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = opacity;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = size;
+        ctx.lineCap = 'round';
+      }
+    };
+
+    canvas.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      if (tool === 'text') {
+        removeTextOverlay();
+        const pt = toCanvasPt(ev);
+        const r = stage.getBoundingClientRect();
+        const lx = Math.max(6, Math.min(r.width - 170, ev.clientX - r.left));
+        const ly = Math.max(6, Math.min(r.height - 42, ev.clientY - r.top));
+        const ov = document.createElement('div');
+        ov.className = 'bn-draw-text-overlay';
+        ov.style.left = lx + 'px'; ov.style.top = ly + 'px';
+        ov.innerHTML = `<input type="text" class="bn-draw-text-input" placeholder="${esc(t('drawTextPlaceholder'))}" /><button type="button" class="bn-draw-tool-btn active">✓</button>`;
+        stage.appendChild(ov);
+        textOverlay = ov;
+        const inp = ov.querySelector('input'), ok = ov.querySelector('button');
+        const commit = () => {
+          const val = inp.value.trim();
+          removeTextOverlay();
+          if (!val) return;
+          ctx.save();
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = opacity;
+          ctx.fillStyle = color;
+          ctx.font = `600 ${Math.max(16, size * 4)}px Inter, "Segoe UI", sans-serif`;
+          ctx.textBaseline = 'middle';
+          ctx.fillText(val, pt.x, pt.y);
+          ctx.restore();
+          pushUndo();
+        };
+        ok.addEventListener('click', commit);
+        inp.addEventListener('keydown', (ke) => {
+          if (ke.key === 'Enter') { ke.preventDefault(); commit(); }
+          else if (ke.key === 'Escape') { ke.preventDefault(); removeTextOverlay(); }
+        });
+        setTimeout(() => inp.focus(), 20);
+        return;
+      }
+      removeTextOverlay();
+      canvas.setPointerCapture(ev.pointerId);
+      drawing = true;
+      lastPt = toCanvasPt(ev);
+      midPt = lastPt;
+      applyStrokeStyle();
+      ctx.beginPath();
+      ctx.moveTo(lastPt.x, lastPt.y);
+      ctx.lineTo(lastPt.x + 0.1, lastPt.y + 0.1);
+      ctx.stroke();
+      ctx.restore();
+    });
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!drawing) return;
+      ev.preventDefault();
+      const pt = toCanvasPt(ev);
+      const nextMid = { x: (lastPt.x + pt.x) / 2, y: (lastPt.y + pt.y) / 2 };
+      applyStrokeStyle();
+      ctx.beginPath();
+      ctx.moveTo(midPt.x, midPt.y);
+      ctx.quadraticCurveTo(lastPt.x, lastPt.y, nextMid.x, nextMid.y);
+      ctx.stroke();
+      ctx.restore();
+      lastPt = pt;
+      midPt = nextMid;
+    });
+    const finishStroke = () => {
+      if (!drawing) return;
+      drawing = false;
+      pushUndo();
+    };
+    canvas.addEventListener('pointerup', finishStroke);
+    canvas.addEventListener('pointercancel', finishStroke);
+
+    host.querySelectorAll('[data-draw-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        tool = btn.getAttribute('data-draw-tool');
+        host.querySelectorAll('[data-draw-tool]').forEach((b) => b.classList.toggle('active', b === btn));
+        canvas.classList.toggle('text-mode', tool === 'text');
+        if (tool !== 'text') removeTextOverlay();
+      });
+    });
+    const colorPicker = $('drawColorPicker');
+    host.querySelectorAll('[data-draw-color]').forEach((sw) => {
+      sw.addEventListener('click', () => {
+        color = sw.getAttribute('data-draw-color');
+        colorPicker.value = color;
+        host.querySelectorAll('[data-draw-color]').forEach((s) => s.classList.toggle('active', s === sw));
+      });
+    });
+    colorPicker.addEventListener('input', () => {
+      color = colorPicker.value;
+      host.querySelectorAll('[data-draw-color]').forEach((s) => s.classList.remove('active'));
+    });
+    $('drawSizeRange').addEventListener('input', (e) => {
+      size = Number(e.target.value) || 4;
+      $('drawSizeVal').textContent = size + ' px';
+    });
+    $('drawOpacityRange').addEventListener('input', (e) => {
+      const pct = Number(e.target.value) || 100;
+      opacity = Math.max(0.1, Math.min(1, pct / 100));
+      $('drawOpacityVal').textContent = pct + '%';
+    });
+    $('btnDrawUndo').addEventListener('click', () => {
+      if (undoStack.length <= 1) return;
+      redoStack.push(undoStack.pop());
+      ctx.putImageData(undoStack[undoStack.length - 1], 0, 0);
+    });
+    $('btnDrawRedo').addEventListener('click', () => {
+      if (!redoStack.length) return;
+      const snap = redoStack.pop();
+      undoStack.push(snap);
+      ctx.putImageData(snap, 0, 0);
+    });
+    $('btnDrawClear').addEventListener('click', () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      pushUndo();
+    });
+
+    const close = () => { removeTextOverlay(); closeModal('confirmModal'); };
+    $('btnDrawClose').addEventListener('click', close);
+    $('btnDrawCancel').addEventListener('click', close);
+    $('btnDrawSave').addEventListener('click', () => {
+      removeTextOverlay();
+      const dataUrl = canvas.toDataURL('image/png');
+      const id = existingId || ('dr_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6));
+      const curNote = global.BN_STORAGE.getActiveNote();
+      if (curNote) {
+        saveNoteInlineAsset(curNote, {
+          id,
+          name: '_dr_' + id + '.png',
+          mimeType: 'image/png',
+          size: Math.round(dataUrl.length * 0.75),
+          dataUrl,
+          inline: true,
+          driveFileId: ''
+        });
+      }
+      close();
+      if (!existingId && typeof onInsert === 'function') {
+        onInsert('/draw ' + JSON.stringify({ id }) + '\n\n');
+      } else if (typeof editLineIdx === 'number') {
+        markCardRefit(editLineIdx);
+      }
+      if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    });
+  }
+
+  function renderInlineDrawCard(host, lineIdx, rawText, lineHeightPx) {
+    if (!host) return;
+    const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+    const dr = parseDrawLine(lines[lineIdx]);
+    if (!dr) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const note = global.BN_STORAGE.getActiveNote();
+    const asset = getNoteInlineAsset(note, dr.id);
+    const key = 'dr:' + dr.id;
+    const sz = (note && note.blockSizes && note.blockSizes[key]) || {};
+    const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
+    const compact = isCompactUi();
+    host.style.width = (!compact && sz.w ? Math.max(180, Math.min(maxW, Math.round(sz.w))) : Math.min(maxW, 480)) + 'px';
+    const delLabel = esc(t('pillDelete')), sizeHint = esc(t('tlResizeHint'));
+    const imgHtml = (asset && asset.dataUrl)
+      ? `<img class="bn-draw-img" src="${esc(asset.dataUrl)}" alt="${esc(t('slashDraw'))}" />`
+      : `<div style="opacity:0.6;font-size:12px;padding:18px 8px;">${esc(t('slashDraw'))}</div>`;
+
+    host.innerHTML = `<div class="bn-draw-card" data-draw-line="${lineIdx}" data-draw-id="${esc(dr.id)}">` +
+      `<button type="button" class="pill-del-btn" data-dr-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
+      imgHtml +
+      `<div class="bn-tl-resize-handle" title="${sizeHint}" aria-label="${sizeHint}"></div>` +
+      `</div>`;
+
+    const card = host.querySelector('.bn-draw-card');
+    card.style.height = Math.max(110, Math.min(900, Math.round(sz.h || 240))) + 'px';
+    refitCardIfPending(lineIdx, card, lh);
+
+    const delBtn = card.querySelector('[data-dr-del]');
+    delBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    delBtn.addEventListener('click', (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const cur = global.BN_STORAGE.getActiveNote();
+      if (!cur || editBlocked(cur)) return;
+      if (cur.blockSizes) { delete cur.blockSizes[key]; }
+      removeNoteInlineAsset(cur, dr.id);
+      dropCardReservedLines(lineIdx, `.bn-draw-card[data-draw-line="${lineIdx}"]`);
+      updateTimelineLineInActiveNote(lineIdx, null);
+      if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    });
+
+    attachCardMoveResize({
+      host, card, lineIdx, lh, minH: 110,
+      onTap: () => openDrawModal(null, lineIdx, dr.id),
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: full ? null : w, h }),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, { w: null })
     });
   }
 
@@ -5830,7 +6675,7 @@
   function renderAttachmentsBar() {
     const bar = $('noteAttachmentsBar'), note = global.BN_STORAGE.getActiveNote();
     if (!bar) return;
-    const atts = (note && Array.isArray(note.attachments)) ? note.attachments : [];
+    const atts = (note && Array.isArray(note.attachments)) ? note.attachments.filter((a) => a && !a.inline && !/^_(vn|dr)_/.test(String(a.name || ''))) : [];
     if (!atts.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
     bar.style.display = 'flex';
     const esc = global.BN_SEARCH.escapeHtml;
@@ -8116,7 +8961,7 @@
     let mode = null; // null = undecided, 'drag' = sidebar follows the finger, 'none' = not ours
     let sbW = 276, lastX = 0, lastT = 0, velX = 0, settleTimer = 0, lastSwipeDoneAt = 0, lastRejectedAt = 0;
     let pendStartX = 0, pendY = 0, scrollEl = null, scrollTop0 = 0;
-    const SWIPE_EXCLUDE = '.bn-block-card, .link-card, .link-overlay, .grid-table-wrap, .note-grid-section, .bn-grid-scroll, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .bn-tl-resize-handle, .bn-todo-card, .timeline-line-mask, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
+    const SWIPE_EXCLUDE = '#noteTitleInput, .note-title-input, .bn-voice-card, .bn-draw-card, .bn-draw-canvas, .bn-block-card, .link-card, .link-overlay, .grid-table-wrap, .note-grid-section, .bn-grid-scroll, .cmp-grid-wrap, .note-media-item, .rich-format-bar, input[type="range"], .context-menu, .bn-timeline-card, .bn-timeline-layer, .bn-tl-resize, .bn-tl-resize-handle, .bn-todo-card, .timeline-line-mask, .slash-menu, .cmd-pill-wrap, .weather-chip-wrap';
     const SWIPE_MS = 190, SWIPE_EASE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';
     const overlayMode = () => window.innerWidth <= 768;
     const hiddenX = () => -(sbW + 20);

@@ -203,11 +203,16 @@
       const families = String(eff.fontFamily || '').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
       const baseSize = Number(g.fontSize) || 15;
       const fontScale = n.fontSize ? Math.min(3, Math.max(0.5, Number(n.fontSize) / baseSize)) : 1;
-      // Attachments and media items (media shown as attachments in widgets too)
+      // Attachments and media items (media shown as attachments in widgets too; inline voice/draw assets travel separately)
       const attachments = [];
+      const inlineAssets = {};
       if (Array.isArray(n.attachments)) {
         n.attachments.forEach((a) => {
           if (!a) return;
+          if (a.inline || /^_(vn|dr)_/.test(String(a.name || ''))) {
+            if (isDesktop() && a.id && a.dataUrl) inlineAssets[String(a.id)] = String(a.dataUrl);
+            return;
+          }
           attachments.push({ name: String(a.name || 'file'), kind: 'file' });
         });
       }
@@ -276,7 +281,7 @@
         showLineNumbers: typeof n.showLineNumbers === 'boolean' ? n.showLineNumbers : null,
         lineRuleStyle: (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots') ? n.lineRuleStyle : '',
         unlockExpiresAtMs: unlockedPlain ? unlockExpiresAtMs : 0
-      }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {}, reminders.length ? { reminders } : {},
+      }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {}, Object.keys(inlineAssets).length ? { inlineAssets } : {}, reminders.length ? { reminders } : {},
       gridRowsOf(n, gridOnly) ? { grid: gridRowsOf(n, gridOnly) } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
@@ -372,6 +377,40 @@
       global.BN_BRIDGE.onHostEvent('widgetEditNote', (p) => {
         if (!p || !p.noteId || typeof p.content !== 'string' || !ctx.editNote) return;
         if (ctx.editNote(p.noteId, p.content, p.runs, p.styles, p.widgetId)) syncNow(false);
+      });
+      global.BN_BRIDGE.onHostEvent('widgetInlineAsset', (p) => {
+        if (!p || !p.noteId || !p.id) return;
+        const note = global.BN_STORAGE.getNoteById(p.noteId);
+        if (!note || note.protectEdit) return;
+        if (!Array.isArray(note.attachments)) note.attachments = [];
+        if (p.action === 'delete') {
+          const idx = note.attachments.findIndex((a) => a && a.id === p.id);
+          if (idx >= 0) {
+            const [rem] = note.attachments.splice(idx, 1);
+            if (rem && rem.driveFileId) {
+              const st = global.BN_STORAGE.getState();
+              if (!Array.isArray(st.pendingRemoteDriveDeletes)) st.pendingRemoteDriveDeletes = [];
+              if (!st.pendingRemoteDriveDeletes.includes(rem.driveFileId)) st.pendingRemoteDriveDeletes.push(rem.driveFileId);
+            }
+          }
+        } else if (p.action === 'save' && p.dataUrl) {
+          const entry = {
+            id: String(p.id),
+            name: String(p.name || ('_asset_' + p.id)),
+            mimeType: String(p.mimeType || 'application/octet-stream'),
+            size: Math.round(String(p.dataUrl).length * 0.75),
+            dataUrl: String(p.dataUrl),
+            inline: true,
+            driveFileId: ''
+          };
+          const idx = note.attachments.findIndex((a) => a && a.id === p.id);
+          if (idx >= 0) note.attachments[idx] = entry; else note.attachments.push(entry);
+        }
+        note.updatedAt = new Date().toISOString();
+        global.BN_STORAGE.notifyCloudDirty();
+        global.BN_STORAGE.persist();
+        if (ctx && ctx.onInlineAssetChanged) ctx.onInlineAssetChanged(p.noteId);
+        syncNow(false);
       });
       global.BN_BRIDGE.onHostEvent('widgetRemindNote', (p) => { if (p && p.noteId && ctx.remindNote) ctx.remindNote(p.noteId); });
       global.BN_BRIDGE.onHostEvent('widgetSearchNote', (p) => { if (p && p.noteId && ctx.searchNote) ctx.searchNote(p.noteId, String(p.query || '')); });

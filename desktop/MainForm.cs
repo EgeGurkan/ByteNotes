@@ -329,6 +329,11 @@ public sealed class MainForm : Form
 
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+        _webView.CoreWebView2.PermissionRequested += (_, args) =>
+        {
+            if (args.PermissionKind == CoreWebView2PermissionKind.Microphone)
+                args.State = CoreWebView2PermissionState.Allow;
+        };
         _webView.CoreWebView2.ContextMenuRequested += OnContextMenuRequested;
         _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
         _webView.ZoomFactorChanged += (_, _) =>
@@ -380,6 +385,7 @@ public sealed class MainForm : Form
             _widgets.NewNoteFor += widgetId => { ShowAndFocus(); DispatchToWeb("widgetNewNote", new { widgetId }); };
             _widgets.NeedSync += RequestWidgetSync;
             _widgets.EditNote += (widgetId, noteId, content, runs, styles) => { if (_webReady) DispatchToWeb("widgetEditNote", new { widgetId, noteId, content, runs, styles }); };
+            _widgets.InlineAssetChanged += (noteId, action, id, name, mimeType, dataUrl) => { if (_webReady) DispatchToWeb("widgetInlineAsset", new { noteId, action, id, name, mimeType, dataUrl }); };
             _widgets.RenameNote += (noteId, title) => { if (_webReady) DispatchToWeb("widgetRenameNote", new { noteId, title }); };
             // "/remind" and "/search" in a widget: the app opens that note and does it there (same code as in the note)
             _widgets.RemindNote += noteId => { ShowAndFocus(); if (_webReady) DispatchToWeb("widgetRemindNote", new { noteId }); };

@@ -239,6 +239,7 @@ internal sealed class WidgetNoteFormat
     public List<(int start, int len, string color)> Colors = new();
     public List<(int start, int len, int flags, float em)> Styles = new();
     public List<(string name, string kind)> Attachments = new();
+    public Dictionary<string, string> InlineAssets = new(StringComparer.Ordinal);
     public List<(string icon, string text, string when, bool urgent)> Reminders = new();
     public string[] Families = Array.Empty<string>();
     public float Scale = 1f;
@@ -3776,6 +3777,8 @@ internal sealed class NoteWidgetForm : Form
     private bool IsShowingLockedView => _isLocked && !_tempUnlocked && !_lockAnimActive;
     private int _scroll, _titleH, _attH, _remH, _tlH, _contentH, _gutterW;
     private List<(string name, string kind)> _attachments = new();
+    private Dictionary<string, string> _inlineAssets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Size> _voiceDrawCustomSizes = new(StringComparer.Ordinal);
     private List<string[]> _gridRows = new();
     private readonly HashSet<string> _spoilerOpen = new(StringComparer.Ordinal);
     private readonly List<Rectangle> _attRects = new();
@@ -3835,6 +3838,7 @@ internal sealed class NoteWidgetForm : Form
 
     public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser, CustomizationChanged, Relocked;
     public event Action<NoteWidgetForm, string, List<object[]>, List<object[]>>? EditRequested;
+    public event Action<NoteWidgetForm, string, string, string, string, string>? InlineAssetRequested;
     public event Action<NoteWidgetForm, string>? RenameRequested;
     public event Action<NoteWidgetForm, string, int>? UnlockRequested;
 
@@ -4131,7 +4135,9 @@ internal sealed class NoteWidgetForm : Form
         },
         new WidgetSlashItem { Id = "calc", Trigger = "/calc", Aliases = new[] { "/hesap" }, LabelKey = "slashCalc", LabelEn = "Calculator", LabelTr = "Hesap Makinesi", BuildInsert = _ => "/calc ", LineStart = true },
         new WidgetSlashItem { Id = "weather", Trigger = "/weather", Aliases = new[] { "/hava" }, LabelKey = "slashWeather", LabelEn = "Weather", LabelTr = "Hava Durumu", Action = "weather" },
-        new WidgetSlashItem { Id = "search", Trigger = "/search", Aliases = new[] { "/ara" }, LabelKey = "slashSearch", LabelEn = "AI Search", LabelTr = "Yapay Zekâ Arama", BuildInsert = _ => "/search ", LineStart = true }
+        new WidgetSlashItem { Id = "search", Trigger = "/search", Aliases = new[] { "/ara" }, LabelKey = "slashSearch", LabelEn = "AI Search", LabelTr = "Yapay Zekâ Arama", BuildInsert = _ => "/search ", LineStart = true },
+        new WidgetSlashItem { Id = "voicenote", Trigger = "/voicenote", Aliases = new[] { "/seslinot", "/ses", "/seskaydi", "/seskaydı" }, LabelKey = "slashVoiceNote", LabelEn = "Voice Note", LabelTr = "Sesli Not", Action = "voicenote" },
+        new WidgetSlashItem { Id = "draw", Trigger = "/draw", Aliases = new[] { "/ciz", "/çiz", "/cizim", "/çizim" }, LabelKey = "slashDraw", LabelEn = "Drawing", LabelTr = "Çizim", Action = "draw" }
     };
 
     private void CheckSlashTrigger()
@@ -4188,6 +4194,48 @@ internal sealed class NoteWidgetForm : Form
                 _editor.SelectedText = insWeather;
                 FlushEdit();
                 RefreshCommandButtons(forceWeather: true);
+            }
+            _editor.Focus();
+            return;
+        }
+        if (item.Action == "voicenote" || item.Action == "draw")
+        {
+            _slashStart = -1;
+            int safeStart = Math.Clamp(start, 0, _editor.TextLength);
+            int safeLen = Math.Clamp(caret - safeStart, 0, Math.Max(0, _editor.TextLength - safeStart));
+            if (item.Action == "voicenote")
+            {
+                using var dlg = new WidgetVoiceRecordDialog(_theme);
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.ResultDataUrl))
+                {
+                    string id = "vn_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString("x") + "_" + Guid.NewGuid().ToString("N")[..4];
+                    _inlineAssets[id] = dlg.ResultDataUrl;
+                    InlineAssetRequested?.Invoke(this, "save", id, "_vn_" + id + ".wav", "audio/wav", dlg.ResultDataUrl);
+                    string json = JsonSerializer.Serialize(new { id, dur = dlg.ResultDuration, peaks = dlg.ResultPeaks });
+                    string insLine = "/voicenote " + json + "\n\n";
+                    if (safeStart > 0 && (_editor.Text ?? "").Replace("\r\n", "\n")[safeStart - 1] != '\n') insLine = "\n" + insLine;
+                    _editor.Select(safeStart, safeLen);
+                    _editor.SelectedText = insLine;
+                    FlushEdit();
+                    LayoutAll();
+                }
+            }
+            else
+            {
+                using var dlg = new WidgetDrawDialog(_theme, null);
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.ResultDataUrl))
+                {
+                    string id = "dr_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString("x") + "_" + Guid.NewGuid().ToString("N")[..4];
+                    _inlineAssets[id] = dlg.ResultDataUrl;
+                    InlineAssetRequested?.Invoke(this, "save", id, "_dr_" + id + ".png", "image/png", dlg.ResultDataUrl);
+                    string json = JsonSerializer.Serialize(new { id });
+                    string insLine = "/draw " + json + "\n\n";
+                    if (safeStart > 0 && (_editor.Text ?? "").Replace("\r\n", "\n")[safeStart - 1] != '\n') insLine = "\n" + insLine;
+                    _editor.Select(safeStart, safeLen);
+                    _editor.SelectedText = insLine;
+                    FlushEdit();
+                    LayoutAll();
+                }
             }
             _editor.Focus();
             return;
@@ -5042,6 +5090,150 @@ internal sealed class NoteWidgetForm : Form
             catch { }
         }
 
+        // 2c2. /voicenote (/seslinot) and /draw (/çiz) inline cards with drag, resize, right-click full width, playback & editing
+        {
+            var vdLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
+            int vdOff = 0;
+            var vnRx = new Regex(@"^[ \t\u00A0]*/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase);
+            var drRx = new Regex(@"^[ \t\u00A0]*/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase);
+            for (int i = 0; i < vdLines.Length; i++)
+            {
+                string ln = vdLines[i];
+                int lineStart = vdOff;
+                vdOff += ln.Length + 1;
+                var vm = vnRx.Match(ln);
+                if (vm.Success)
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(vm.Groups[1].Value);
+                        var root = doc.RootElement;
+                        string aid = root.TryGetProperty("id", out var iv) ? iv.GetString() ?? "" : "";
+                        if (!string.IsNullOrEmpty(aid))
+                        {
+                            double dur = root.TryGetProperty("dur", out var dv) && dv.ValueKind == JsonValueKind.Number ? dv.GetDouble() : 0;
+                            int[] peaks = root.TryGetProperty("peaks", out var pv) && pv.ValueKind == JsonValueKind.Array
+                                ? pv.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Number ? Math.Clamp((int)Math.Round(x.GetDouble()), 8, 100) : 20).ToArray()
+                                : Enumerable.Repeat(22, 40).ToArray();
+                            var p1 = _editor.GetPositionFromCharIndex(Math.Min(lineStart, Math.Max(0, _editor.TextLength - 1)));
+                            int x = _editor.Left + Math.Max(0, p1.X - 2);
+                            int y = _editor.Top + p1.Y;
+                            int availW = Math.Max(220, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 4, _view.ClientSize.Width - x - PAD_X));
+                            string szKey = "vn:" + aid;
+                            int cardW = availW, cardH = 62;
+                            if (_voiceDrawCustomSizes.TryGetValue(szKey, out var csz))
+                            {
+                                cardW = Math.Clamp(csz.Width, 220, availW);
+                                cardH = Math.Clamp(csz.Height, 58, 180);
+                            }
+                            if (y + cardH >= 0 && y <= _view.Height)
+                            {
+                                _inlineAssets.TryGetValue(aid, out var dataUrl);
+                                var card = new WidgetVoiceCard(i, aid, dur, peaks, dataUrl, _theme, cover, canDel, availW)
+                                {
+                                    Bounds = new Rectangle(x, y, cardW, cardH)
+                                };
+                                card.DeleteRequested += (lIdx, delId) =>
+                                {
+                                    _inlineAssets.Remove(delId);
+                                    _voiceDrawCustomSizes.Remove("vn:" + delId);
+                                    InlineAssetRequested?.Invoke(this, "delete", delId, "", "", "");
+                                    ReplaceWidgetTodoLine(lIdx, "");
+                                };
+                                card.ResizeFinished += (_, sz) => _voiceDrawCustomSizes[szKey] = sz;
+                                card.FullWidthRequested += _ => { _voiceDrawCustomSizes.Remove(szKey); RefreshCommandButtons(); };
+                                card.DragMoved += (_, midY) =>
+                                {
+                                    var (tgt, indY) = FindTargetLineForViewY(midY);
+                                    _tlDropTargetLine = tgt; _tlDropLineY = indY; _view.Invalidate();
+                                };
+                                card.DragFinished += (c, midY) =>
+                                {
+                                    var (tgt, _) = FindTargetLineForViewY(midY);
+                                    _tlDropLineY = -1; _tlDropTargetLine = -1; _view.Invalidate();
+                                    if (tgt != c.LineIdx) MoveTimelineLine(c.LineIdx, tgt);
+                                    else RefreshCommandButtons();
+                                };
+                                _view.Controls.Add(card);
+                                card.BringToFront();
+                                _cmdButtons.Add(card);
+                            }
+                        }
+                    }
+                    catch { }
+                    continue;
+                }
+                var dm = drRx.Match(ln);
+                if (dm.Success)
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(dm.Groups[1].Value);
+                        string aid = doc.RootElement.TryGetProperty("id", out var iv) ? iv.GetString() ?? "" : "";
+                        if (!string.IsNullOrEmpty(aid))
+                        {
+                            var p1 = _editor.GetPositionFromCharIndex(Math.Min(lineStart, Math.Max(0, _editor.TextLength - 1)));
+                            int x = _editor.Left + Math.Max(0, p1.X - 2);
+                            int y = _editor.Top + p1.Y;
+                            int availW = Math.Max(160, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 4, _view.ClientSize.Width - x - PAD_X));
+                            string szKey = "dr:" + aid;
+                            int cardW = availW, cardH = 180;
+                            if (_voiceDrawCustomSizes.TryGetValue(szKey, out var csz))
+                            {
+                                cardW = Math.Clamp(csz.Width, 160, availW);
+                                cardH = Math.Clamp(csz.Height, 90, 520);
+                            }
+                            if (y + cardH >= 0 && y <= _view.Height)
+                            {
+                                _inlineAssets.TryGetValue(aid, out var dataUrl);
+                                var card = new WidgetDrawCard(i, aid, dataUrl, _theme, cover, canDel, availW)
+                                {
+                                    Bounds = new Rectangle(x, y, cardW, cardH)
+                                };
+                                card.EditRequested += (_, editId) =>
+                                {
+                                    if (_readOnly) return;
+                                    _inlineAssets.TryGetValue(editId, out var curData);
+                                    using var dlg = new WidgetDrawDialog(_theme, curData);
+                                    if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.ResultDataUrl))
+                                    {
+                                        _inlineAssets[editId] = dlg.ResultDataUrl;
+                                        InlineAssetRequested?.Invoke(this, "save", editId, "_dr_" + editId + ".png", "image/png", dlg.ResultDataUrl);
+                                        RefreshCommandButtons();
+                                    }
+                                };
+                                card.DeleteRequested += (lIdx, delId) =>
+                                {
+                                    _inlineAssets.Remove(delId);
+                                    _voiceDrawCustomSizes.Remove("dr:" + delId);
+                                    InlineAssetRequested?.Invoke(this, "delete", delId, "", "", "");
+                                    ReplaceWidgetTodoLine(lIdx, "");
+                                };
+                                card.ResizeFinished += (_, sz) => _voiceDrawCustomSizes[szKey] = sz;
+                                card.FullWidthRequested += _ => { _voiceDrawCustomSizes.Remove(szKey); RefreshCommandButtons(); };
+                                card.DragMoved += (_, midY) =>
+                                {
+                                    var (tgt, indY) = FindTargetLineForViewY(midY);
+                                    _tlDropTargetLine = tgt; _tlDropLineY = indY; _view.Invalidate();
+                                };
+                                card.DragFinished += (c, midY) =>
+                                {
+                                    var (tgt, _) = FindTargetLineForViewY(midY);
+                                    _tlDropLineY = -1; _tlDropTargetLine = -1; _view.Invalidate();
+                                    if (tgt != c.LineIdx) MoveTimelineLine(c.LineIdx, tgt);
+                                    else RefreshCommandButtons();
+                                };
+                                _view.Controls.Add(card);
+                                card.BringToFront();
+                                _cmdButtons.Add(card);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
         // 2d. /calc: "= result" at the end of the line (click copies it), like the app
         {
             var calcLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
@@ -5504,6 +5696,9 @@ internal sealed class NoteWidgetForm : Form
         _attachments = (!missing && !IsShowingLockedView && fmt != null && fmt.Attachments != null)
             ? new List<(string name, string kind)>(fmt.Attachments)
             : new List<(string name, string kind)>();
+        _inlineAssets = (!missing && !IsShowingLockedView && fmt != null && fmt.InlineAssets != null)
+            ? new Dictionary<string, string>(fmt.InlineAssets, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
         _reminders = (!missing && !IsShowingLockedView && fmt != null && fmt.Reminders != null)
             ? new List<(string icon, string text, string when, bool urgent)>(fmt.Reminders)
             : new List<(string icon, string text, string when, bool urgent)>();
@@ -7001,6 +7196,7 @@ internal sealed class NoteWidgetManager
     public event Action<string>? NewNoteFor;        // widgetId: create a note and show it in this widget
     public event Action? NeedSync;
     public event Action<string, string, string, List<object[]>, List<object[]>>? EditNote;  // widgetId, noteId, content, runs, styles
+    public event Action<string, string, string, string, string, string>? InlineAssetChanged; // noteId, action, id, name, mimeType, dataUrl
     public event Action<string, string>? RenameNote; // noteId, new title
     public event Action<string>? RemindNote;          // noteId: "/remind" in a widget
     public event Action<string, string>? SearchNote;  // noteId, query: "/search …" + Enter in a widget
@@ -7066,6 +7262,7 @@ internal sealed class NoteWidgetManager
                 {
                     nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale;
                     nextFmt.Attachments = new List<(string, string)>(fm.Attachments);
+                    nextFmt.InlineAssets = new Dictionary<string, string>(fm.InlineAssets, StringComparer.Ordinal);
                     nextFmt.Reminders = new List<(string, string, string, bool)>(fm.Reminders);
                     nextFmt.GridRows = fm.GridRows;
                     nextFmt.ShowLineNumbers = fm.ShowLineNumbers; nextFmt.LineRuleStyle = fm.LineRuleStyle;
@@ -7076,6 +7273,17 @@ internal sealed class NoteWidgetManager
                 foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             }
             EditNote?.Invoke(w.Record.Id, nid, text, colors, styles);
+        };
+        f.InlineAssetRequested += (w, action, id, name, mimeType, dataUrl) =>
+        {
+            var nid = w.Record.NoteId;
+            if (string.IsNullOrEmpty(nid) || string.IsNullOrEmpty(id)) return;
+            if (_runs.TryGetValue(nid, out var fm))
+            {
+                if (action == "delete") fm.InlineAssets.Remove(id);
+                else if (action == "save" && !string.IsNullOrEmpty(dataUrl)) fm.InlineAssets[id] = dataUrl;
+            }
+            InlineAssetChanged?.Invoke(nid, action, id, name, mimeType, dataUrl);
         };
         f.RemindRequested += w => { if (!string.IsNullOrEmpty(w.Record.NoteId)) RemindNote?.Invoke(w.Record.NoteId); };
         f.SearchRequested += (w, q) => { if (!string.IsNullOrEmpty(w.Record.NoteId)) SearchNote?.Invoke(w.Record.NoteId, q); };
@@ -7249,6 +7457,14 @@ internal sealed class NoteWidgetManager
                         var nm = a.TryGetProperty("name", out var nv) ? nv.GetString() ?? "" : "";
                         var kd = a.TryGetProperty("kind", out var kv) ? kv.GetString() ?? "file" : "file";
                         if (!string.IsNullOrWhiteSpace(nm)) fmt.Attachments.Add((nm, kd));
+                    }
+                }
+                if (n.TryGetProperty("inlineAssets", out var ina) && ina.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in ina.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind == JsonValueKind.String && prop.Value.GetString() is string ds && !string.IsNullOrEmpty(ds))
+                            fmt.InlineAssets[prop.Name] = ds;
                     }
                 }
                 if (n.TryGetProperty("grid", out var gra) && gra.ValueKind == JsonValueKind.Array)
