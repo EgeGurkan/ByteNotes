@@ -8671,8 +8671,29 @@
   function openConfirmDialog({ title, body, buttons }) {
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${global.BN_SEARCH.escapeHtml(title)}</h3></div><div class="modal-body"><p style="margin:0;line-height:1.5;font-size:13.5px;">${global.BN_SEARCH.escapeHtml(body)}</p></div><div class="modal-footer" id="confirmBtns"></div></div>`;
     const btnHost = $('confirmBtns');
-    buttons.forEach((b) => { const el = document.createElement('button'); el.type = 'button'; el.className = 'bn-btn ' + (b.variant || ''); el.textContent = b.label; el.addEventListener('click', () => { closeModal('confirmModal'); if (b.onClick) b.onClick(); }); btnHost.appendChild(el); });
+    let mainBtn = null;
+    buttons.forEach((b) => {
+      const el = document.createElement('button'); el.type = 'button'; el.className = 'bn-btn ' + (b.variant || ''); el.textContent = b.label;
+      el.addEventListener('click', () => { closeModal('confirmModal'); if (b.onClick) b.onClick(); });
+      btnHost.appendChild(el);
+      if (b.onClick && (b.variant === 'danger' || b.variant === 'primary')) mainBtn = el; // the last main action
+    });
     openModal('confirmModal');
+    // Enter = the dialog's main action (e.g. "Delete"), Escape keeps closing it as before
+    if (mainBtn) {
+      // the main action has focus when the dialog opens (Tab still reaches Cancel)
+      try { mainBtn.focus({ preventScroll: true, focusVisible: false }); } catch (_) { try { mainBtn.focus(); } catch (__) {} }
+      const onKey = (ev) => {
+        if (!mainBtn.isConnected || !$('confirmModal').classList.contains('open')) { document.removeEventListener('keydown', onKey, true); return; }
+        if (ev.key !== 'Enter' || ev.repeat || ev.isComposing || ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+        const a = document.activeElement;
+        if (a && a !== mainBtn && $('confirmModal').contains(a) && a.tagName === 'BUTTON') return; // another focused button: Enter presses that one
+        ev.preventDefault(); ev.stopPropagation();
+        document.removeEventListener('keydown', onKey, true);
+        mainBtn.click();
+      };
+      document.addEventListener('keydown', onKey, true);
+    }
   }
 
   // ------------------------------------------------------------------------
