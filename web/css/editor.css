@@ -238,12 +238,8 @@ body.anim-subtle .newline-soft-glow { display: none; }
   position: absolute; inset: 0; pointer-events: none;
 }
 .note-media-item.behind-text { box-shadow: none; }
-.media-behind-chip {
-  position: absolute; z-index: 9; pointer-events: auto; width: 24px; height: 24px; padding: 0;
-  border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.24); background: rgba(15, 23, 42, 0.72);
-  color: #f8fafc; font-size: 12px; cursor: pointer; opacity: 0.55; transition: opacity 0.15s ease;
-}
-.media-behind-chip:hover { opacity: 1; }
+
+
 .note-media-item {
   position: absolute; pointer-events: auto;
   border-radius: 10px; overflow: visible;
@@ -478,10 +474,7 @@ body.compact-ui .rich-format-bar .rfb-sep { margin: 0 1px; height: 18px; }
 body.compact-ui .rich-format-bar .rfb-wheel { width: 18px; height: 18px; }
 
 /* "Protect from editing" (right-click): the note is read-only; photos keep their place */
-body.note-edit-protected .media-toolbar,
-body.note-edit-protected .media-resize-handle,
-body.note-edit-protected .media-behind-chip,
-body.note-edit-protected .rich-format-bar { display: none !important; }
+body.note-edit-protected .media-toolbar, body.note-edit-protected .media-resize-handle, body.note-edit-protected .rich-format-bar { display: none !important; }
 body.note-edit-protected .note-media-item { pointer-events: none; }
 body.note-edit-protected .bn-caret { display: none !important; }
 
@@ -804,7 +797,7 @@ body.anim-off .bn-tl-row.tl-urgent { animation: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.lock-gate-keep { justify-content: center; font-size: 12.5px; margin-top: 4px; }
+
 .lock-gate-dur-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
   margin-top: 4px; font-size: 12px; color: var(--modal-muted, var(--canvas-muted));

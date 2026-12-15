@@ -216,18 +216,10 @@
       const clean = v.trim().replace(/^(?:https?:)?\/\//i, '').replace(/\/+$/, '');
       if (clean !== v) el.value = clean;
     }, true);
-    // Provider badges switch from "GoogleDrive"/"Notion"… to the short "Sync" label 30 s after launch
-    // (labels are swapped in place, so a focused tag/search input is never re-rendered).
-    // In the sidebar, sync-service badges are omitted (only Local, Shared, and user tags appear).
-    setTimeout(function relabelServiceBadges() {
+    // The note's provider pill switches from "GoogleDrive"/"Notion"… to the short "Sync" label 30 s after launch
+    // (swapped in place, so a focused tag/search input is never re-rendered). The sidebar shows icons instead.
+    setTimeout(() => {
       try {
-        document.querySelectorAll('.note-item[data-note-id] .origin-badge').forEach((el) => {
-          const n = global.BN_STORAGE.getNoteById(el.closest('[data-note-id]').getAttribute('data-note-id'));
-          if (!n) return;
-          const b = originBadge(n);
-          if (!b.showInSidebar) el.remove();
-          else el.textContent = b.label;
-        });
         const pill = document.querySelector('#noteTagBar .origin-pill');
         const active = global.BN_STORAGE.getActiveNote();
         if (pill && active && pill.firstChild && pill.firstChild.nodeType === 3) pill.firstChild.nodeValue = originBadge(active).label;
@@ -2205,20 +2197,41 @@
     updateNoteNavButtons();
   }
 
+  // Sidebar status icons (one stroke weight, drawn on a 24px grid): synced, shared, has reminders.
+  // Local notes show nothing; a shared note shows sync + share; with reminders a third icon follows.
+  const NOTE_STATUS_SVG = (body, extra) => `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra || ''}>${body}</svg>`;
+  const NOTE_STATUS_ICONS = {
+    sync: NOTE_STATUS_SVG('<path d="M4 12a8 8 0 0 1 14.4-4.8"/><path d="M19 3.5v4h-4"/><path d="M20 12a8 8 0 0 1-14.4 4.8"/><path d="M5 20.5v-4h4"/>'),
+    shared: NOTE_STATUS_SVG('<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.2 10.8l7.6-4.1"/><path d="M8.2 13.2l7.6 4.1"/>'),
+    // Bell with a small clock; the bell outline stops short of the clock instead of crossing it
+    reminder: NOTE_STATUS_SVG('<path d="M4.5 17V11.5a6.5 6.5 0 0 1 7.63-6.4"/><path d="M17.5 13.4V17l1.5 1.5H3L4.5 17"/><path d="M11 5V3.2"/>' +
+      '<path d="M9.2 21a1.9 1.9 0 0 0 3.6 0"/><circle cx="17" cy="8" r="4.2"/><path d="M17 6.2v2l1.4 1"/>')
+  };
+  function noteStatusIconsHtml(note, withReminder) {
+    const badge = originBadge(note);
+    const isLocal = badge.cls.split(' ').indexOf('local') >= 0;
+    const isShared = !!(badge.svc && badge.svc.provider === 'shared');
+    const escB = global.BN_SEARCH.escapeHtml;
+    const icon = (kind, title) => `<span class="note-status-ico ${kind}" title="${escB(title)}" aria-label="${escB(title)}">${NOTE_STATUS_ICONS[kind]}</span>`;
+    let html = '';
+    if (!isLocal) html += icon('sync', t('syncTagLabel'));
+    if (isShared) html += icon('shared', t('sharedTagLabel'));
+    if (withReminder && cardRemindersOf(note).length) html += icon('reminder', t('noteHasReminder'));
+    return html;
+  }
   function renderNoteListItem(note, snippetHtml, activeNoteId) {
     const active = note.id === activeNoteId;
     const titleHtml = global.BN_SEARCH.highlightHtml(note.title && note.title.trim() ? note.title : t('untitled'), searchQuery);
     const nIcon = global.BN_ICONS ? global.BN_ICONS.renderIconHtml(note.icon) : '';
-    const badge = originBadge(note);
     const escB = global.BN_SEARCH.escapeHtml;
-    // Sync-service tags (#Local, #GoogleDrive, …) are shown by the origin badge itself, never twice
+    // Sync-service tags (#Local, #GoogleDrive, …) are shown by the status icons, never as text
     const customTags = (note.tags || []).filter((tg) => !findServiceTag(tg)).slice(0, 2).map((tg) => `<span class="tag-chip-sm">#${global.BN_SEARCH.escapeHtml(tg)}</span>`).join('');
     const locked = isNoteLocked(note);
-    const originBadgeHtml = badge.showInSidebar
-      ? `<span class="origin-badge ${badge.cls}" title="${escB(badge.title)}">${escB(badge.label)}</span>`
-      : '';
-    const metaHtml = (note.pinned ? '<span class="pin-dot">★</span>' : '') + originBadgeHtml + customTags;
-    if (isCardsView() && !$('sidebar').classList.contains('tabs-mode')) {
+    const cardsView = isCardsView() && !$('sidebar').classList.contains('tabs-mode');
+    // The card view already lists the reminders, so the bell icon is only for the list view
+    const statusHtml = noteStatusIconsHtml(note, !cardsView);
+    const metaHtml = (note.pinned ? '<span class="pin-dot">★</span>' : '') + customTags + (statusHtml ? `<span class="note-status-icons">${statusHtml}</span>` : '');
+    if (cardsView) {
       // Card view: title in bold with tags aligned on the right, body preview, and reminder/lock chips
       const hasTitle = !!(note.title && note.title.trim());
       const body = locked ? '' : cardPreviewText(note);
@@ -6653,14 +6666,14 @@
       const isLocal = svc.provider === 'local';
       const isShared = svc.provider === 'shared';
       const cls = isLocal ? 'local' : (isShared ? 'cloud shared' : 'cloud');
-      return { label: serviceTagLabel(svc), title: isShared ? t('sharedTagLabel') : svc.tag, cls, svc, showInSidebar: isLocal || isShared };
+      return { label: serviceTagLabel(svc), title: isShared ? t('sharedTagLabel') : svc.tag, cls, svc };
     }
     // Notes without a service tag (e.g. cloud notes synced in from another device) show where they live;
     // provider names settle to "Sync" / "Senkron" after 30 s here too.
     const origin = global.BN_STORAGE.getOriginLabel(note);
     const isLocalOrigin = origin === 'Local';
     const label = (!isLocalOrigin && origin && Date.now() - APP_STARTED_AT >= SERVICE_LABEL_SHORTEN_MS) ? t('syncTagLabel') : origin;
-    return { label, title: origin, cls: isLocalOrigin ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '', svc: null, showInSidebar: isLocalOrigin };
+    return { label, title: origin, cls: isLocalOrigin ? 'local' : origin === 'GoogleDrive' ? 'cloud' : '', svc: null };
   }
   function applyServiceTagBinding(note, tagName) {
     const match = findServiceTag(tagName);

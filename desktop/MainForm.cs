@@ -535,10 +535,6 @@ public sealed class MainForm : Form
         }
     }
 
-    private static string ReadTextSmartSync(string filePath) => DecodeTextSmart(File.ReadAllBytes(filePath), null).Text;
-
-    private static async Task<string> ReadTextSmartAsync(string filePath) => DecodeTextSmart(await File.ReadAllBytesAsync(filePath), null).Text;
-
     private static bool IsBinaryOfficeExt(string path)
     {
         var ext = Path.GetExtension(path).ToLowerInvariant();

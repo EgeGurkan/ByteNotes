@@ -314,15 +314,16 @@ body.touch-dragging, body.touch-dragging * { user-select: none !important; -webk
   padding: 1px 5px; border-radius: 4px; letter-spacing: 0.02em;
 }
 .origin-badge { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(99, 179, 255, 0.25); }
-.origin-badge.local { background: rgba(148, 163, 184, 0.22); color: var(--sidebar-text); border-color: rgba(148, 163, 184, 0.28); }
-.origin-badge.cloud { background: rgba(74, 222, 128, 0.18); color: var(--success); border-color: rgba(74, 222, 128, 0.34); }
 .tag-chip-sm { background: rgba(167, 139, 250, 0.20); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.28); }
 [data-theme="light"] .origin-badge { background: rgba(29, 78, 216, 0.12); color: #1d4ed8; border-color: rgba(29, 78, 216, 0.28); }
-[data-theme="light"] .origin-badge.local { background: rgba(15, 23, 42, 0.08); color: #111827; border-color: rgba(15, 23, 42, 0.18); }
-[data-theme="light"] .origin-badge.cloud { background: rgba(21, 128, 61, 0.13); color: #15803d; border-color: rgba(21, 128, 61, 0.34); }
 [data-theme="light"] .tag-chip-sm { color: #6d28d9; background: rgba(109, 40, 217, 0.12); border-color: rgba(109, 40, 217, 0.28); }
 
 .pin-dot { font-size: 10px; color: var(--warn); }
+/* Sync / shared / reminder status: small line icons in the sidebar's muted text colour */
+.note-status-icons { display: inline-flex; align-items: center; gap: 4px; color: var(--sidebar-muted); }
+.note-status-ico { display: inline-flex; width: 13px; height: 13px; line-height: 0; }
+.note-status-ico svg { display: block; width: 13px; height: 13px; }
+.note-item.active .note-status-icons, .note-item:hover .note-status-icons { color: var(--sidebar-text); }
 .note-item-snippet { font-size: 11px; color: var(--sidebar-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .note-item mark { background: rgba(250, 204, 21, 0.36); color: inherit; border-radius: 3px; padding: 0 2px; }
 
@@ -1045,10 +1046,10 @@ body.is-desktop .app-shell.sidebar-collapsed .sidebar { border-radius: var(--pan
 .folder-header[data-color] { border-radius: 7px; }
 
 /* Cross-platform focus & touch polish: never leave a dark click-outline or sticky mobile hover box */
-button, [role="button"], .icon-btn, .topbar-btn, .chip-btn, .bn-btn, .modal-dialog { -webkit-tap-highlight-color: transparent; }
+button, [role="button"], .icon-btn, .bn-btn, .modal-dialog { -webkit-tap-highlight-color: transparent; }
 button:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible), .modal-dialog:focus { outline: none; }
-.icon-btn:focus-visible, .topbar-btn:focus-visible, .chip-btn:focus-visible, .bn-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.icon-btn:focus-visible, .bn-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (hover: none), (pointer: coarse) {
-  .icon-btn:hover, .topbar-btn:hover, .chip-btn:hover { background: transparent; }
+  .icon-btn:hover { background: transparent; }
   .icon-btn:hover { color: var(--sidebar-muted); }
 }

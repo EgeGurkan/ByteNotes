@@ -1286,8 +1286,6 @@ internal sealed class WidgetWeatherPill : Control
         BackColor = cover;
     }
 
-    public void UpdateText(string text) { if (_text != text) { _text = text; Invalidate(); } }
-
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; _hoverDel = false; Invalidate(); base.OnMouseLeave(e); }
     protected override void OnMouseMove(MouseEventArgs e)
@@ -2419,7 +2417,6 @@ internal sealed class WidgetUnlockDialog : Form
         Shown += (_, _) => _pwBox.Focus();
     }
 
-    private void SetMinutes(int m) => _durSelect.SelectByValue(m <= 0 ? 0 : m);
 
     private void TriggerSubmit()
     {
@@ -2639,7 +2636,6 @@ internal sealed class WidgetSlashItem
     public string LabelTr = "";
     public string LabelKey = "";
     public Func<bool, string> BuildInsert = _ => "";
-    public int CursorOffset;
     public bool LineStart;   // goes to a new line when written after text
     public string Action = ""; // "", "emoji", "remind", "weather"
 }
@@ -3314,11 +3310,6 @@ internal sealed class NoteWidgetForm : Form
         }
         _editor.Select(start, Math.Max(0, caret - start));
         _editor.SelectedText = ins;
-        if (item.CursorOffset != 0)
-        {
-            int nextPos = Math.Clamp(_editor.SelectionStart + item.CursorOffset, 0, _editor.TextLength);
-            _editor.Select(nextPos, 0);
-        }
         _slashStart = -1;
         _editor.Focus();
         // A new card opens its editor right away, like in the app
