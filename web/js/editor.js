@@ -22,6 +22,11 @@
     { id: 'h2', trigger: '/h2', aliases: ['/baslik2', '/başlık2'], labelKey: 'slashH2', insert: '## ', cursorOffset: 0 },
     { id: 'quote', trigger: '/quote', aliases: ['/alinti', '/alıntı'], labelKey: 'slashQuote', insert: () => '/quote ' + JSON.stringify(trText('Alıntı', 'Quote')) + '\n\n', cursorOffset: 0, block: true },
     { id: 'spoiler', trigger: '/spoiler', aliases: ['/gizli', '/spoyler'], labelKey: 'slashSpoiler', insert: () => '/spoiler ' + JSON.stringify(trText('Gizli metin', 'Hidden text')) + '\n\n', cursorOffset: 0, block: true },
+    // /poll (/anket): a vote card; question, options, settings and votes are one JSON object on the line
+    { id: 'poll', trigger: '/poll', aliases: ['/anket', '/oylama'], labelKey: 'slashPoll', insert: () => '/poll ' + JSON.stringify({
+      q: trText('Ne düşünüyorsun?', 'What do you think?'), o: [trText('Seçenek 1', 'Option 1'), trText('Seçenek 2', 'Option 2')],
+      m: 0, c: 1, p: 0, x: 0, e: '', by: (global.BN_POLL_ME ? global.BN_POLL_ME() : ''), v: {}
+    }) + '\n\n', cursorOffset: 0, block: true },
     { id: 'hr', trigger: '/hr', aliases: ['/cizgi', '/çizgi', '/ayirici', '/ayırıcı'], labelKey: 'slashHr', insert: '\n---\n', cursorOffset: 0 },
     // Local date / time of this device (toISOString was UTC: around midnight it wrote yesterday's date)
     { id: 'date', trigger: '/date', aliases: ['/tarih'], labelKey: 'slashDate', insert: () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }, cursorOffset: 0 },
@@ -57,6 +62,7 @@
   const TODO_ITEM_RE = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/;
   const GRID_LINE_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i;
   const BLOCK_LINE_RE = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
+  const POLL_LINE_RE = /^[ \t\u00A0]*\/(?:poll|anket|oylama)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
   const VOICENOTE_LINE_RE = /^[ \t\u00A0]*\/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
   const DRAW_LINE_RE = /^[ \t\u00A0]*\/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
   // Web addresses are found when they start with http(s)://, with www., or when they simply end in a known
@@ -551,6 +557,13 @@
           const obj = JSON.parse(m[1]);
           if (obj && obj.id) { out.push({ type: 'draw', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
         } catch (_) {}
+      }
+      // /poll cards are drawn like the /code, /quote, /spoiler cards
+      m = POLL_LINE_RE.exec(line);
+      if (m) {
+        let o = null;
+        try { o = JSON.parse(m[1]); } catch (_) { o = null; }
+        if (o && typeof o === 'object' && Array.isArray(o.o)) { out.push({ type: 'block', kind: 'poll', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
       }
       // /code, /quote, /spoiler cards: the text is one JSON string on the line
       m = BLOCK_LINE_RE.exec(line);
@@ -1531,7 +1544,7 @@
     });
   }
 
-  const LINE_START_CMDS = new Set(['grid', 'calc', 'search', 'spoiler', 'todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code']);
+  const LINE_START_CMDS = new Set(['grid', 'calc', 'search', 'spoiler', 'todo', 'timeline', 'cmd', 'ps1', 'bat', 'run', 'reg', 'h1', 'h2', 'quote', 'code', 'poll']);
   // True when the rich-editor line holding (node, offset) has visible text before that point
   function richHasTextBefore(rich, node, offset) {
     if (String(node.nodeValue || '').slice(0, offset).replace(/[\s ​]/g, '')) return true;

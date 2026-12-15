@@ -101,7 +101,7 @@
       slashH1: t('slashH1'), slashH2: t('slashH2'), slashQuote: t('slashQuote'), slashSpoiler: t('slashSpoiler'), slashHr: t('slashHr'),
       slashDate: t('slashDate'), slashTime: t('slashTime'), slashCmd: t('slashCmd'), slashPs1: t('slashPs1'), slashBat: t('slashBat'),
       slashRun: t('slashRun'), slashReg: t('slashReg'), slashTimeline: t('slashTimeline'), slashCalc: t('slashCalc'),
-      slashWeather: t('slashWeather'), slashSearch: t('slashSearch'),
+      slashWeather: t('slashWeather'), slashSearch: t('slashSearch'), slashPoll: t('slashPoll'), pollCardHint: t('pollCardHint'),
       blockEditTitle_code: t('blockEditTitle_code'), blockEditTitle_quote: t('blockEditTitle_quote'), blockEditTitle_spoiler: t('blockEditTitle_spoiler'),
       spoilerShow: t('spoilerShow'), spoilerHide: t('spoilerHide'),
       lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
@@ -266,13 +266,37 @@
         ? global.BN_BACKGROUNDS.getCachedWidgetCustomBg(n.customBgDataUrl, () => syncNow(true))
         : '';
       const noteCustomBgOp = n.customBgOpacity != null ? Math.min(1, Math.max(0.05, Number(n.customBgOpacity))) : null;
+      // /poll lines: the desktop widget draws a card from a readable summary (its text stays editable as it is);
+      // the Android widget only shows text, so there the line itself becomes the summary and the runs move with it
+      let outText = truncated ? full.slice(0, limit) : full;
+      let pollViews = null;
+      if (global.BN_POLL && /\/(?:poll|anket|oylama)[ \t ]+\{/i.test(outText)) {
+        if (isDesktop()) {
+          pollViews = {};
+          outText.split('\n').forEach((ln) => { if (global.BN_POLL.parse(ln)) pollViews[ln.trim()] = global.BN_POLL.summary(ln); });
+        } else {
+          const moves = [];
+          let pos = 0;
+          outText = outText.split('\n').map((ln) => {
+            const start = pos;
+            pos += ln.length + 1;
+            if (!global.BN_POLL.parse(ln)) return ln;
+            const sum = global.BN_POLL.summary(ln);
+            moves.push({ start, end: start + ln.length, delta: sum.length - ln.length });
+            return sum;
+          }).join('\n');
+          const fix = (arr) => arr.filter((r) => !moves.some((m) => r[0] < m.end && r[0] + r[1] > m.start))
+            .map((r) => { const c = r.slice(); c[0] += moves.filter((m) => m.end <= r[0]).reduce((a, m) => a + m.delta, 0); return c; });
+          runs = fix(runs); styles = fix(styles);
+        }
+      }
       return Object.assign({
         id,
         missing: false,
         // Notes protected from editing cannot be typed into from a desktop widget either
         readOnly: truncated || gridOnly || !!n.protectEdit,
         title: n.title || '',
-        content: truncated ? full.slice(0, limit) : full,
+        content: outText,
         updatedAt: n.updatedAt || '',
         bgStyle: n.bgStyle || '',
         useCustomBg: (n.bgStyle || g.bgStyle) === 'custom',
@@ -285,7 +309,7 @@
         lineRuleStyle: (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots') ? n.lineRuleStyle : '',
         unlockExpiresAtMs: unlockedPlain ? unlockExpiresAtMs : 0
       }, runs.length ? { runs } : {}, styles.length ? { styles } : {}, attachments.length ? { attachments } : {}, Object.keys(inlineAssets).length ? { inlineAssets } : {}, reminders.length ? { reminders } : {},
-      gridRowsOf(n, gridOnly) ? { grid: gridRowsOf(n, gridOnly) } : {});
+      gridRowsOf(n, gridOnly) ? { grid: gridRowsOf(n, gridOnly) } : {}, pollViews && Object.keys(pollViews).length ? { pollViews } : {});
     });
     return { theme: resolveWidgetTheme(ids), labels: labels(), notes };
   }

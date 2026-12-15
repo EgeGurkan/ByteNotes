@@ -569,6 +569,31 @@
     parseCalendar(bRaw).forEach(pick);
     return serializeCalendar(Array.from(out.values()));
   }
+  // A /poll line changed on two devices (two people voting at once): merge it field by field and voter by
+  // voter against the common base, so no vote is lost; a real clash on one field keeps the newer side.
+  const POLL_MERGE_RE = /^([ \t ]*\/(?:poll|anket|oylama)[ \t ]+)(\{.*\})[ \t ]*$/i;
+  function mergePollLine(baseLine, aLine, bLine, aIsOlder) {
+    const parse = (l) => { const m = POLL_MERGE_RE.exec(String(l || '')); if (!m) return null; try { const o = JSON.parse(m[2]); return o && typeof o === 'object' && Array.isArray(o.o) ? { head: m[1], o } : null; } catch (_) { return null; } };
+    const A = parse(aLine), R = parse(bLine);
+    if (!A || !R) return null;
+    const B = parse(baseLine) || { o: {} };
+    const win = aIsOlder ? R : A;
+    const js = (v) => JSON.stringify(v === undefined ? null : v);
+    const pick = (bv, av, rv, wv) => (js(av) === js(bv) ? rv : js(rv) === js(bv) ? av : wv);
+    const out = {};
+    ['q', 'o', 'm', 'c', 'p', 'x', 'e', 'by'].forEach((k) => {
+      const v = pick(B.o[k], A.o[k], R.o[k], win.o[k]);
+      if (v !== undefined) out[k] = v;
+    });
+    const bv = B.o.v || {}, av = A.o.v || {}, rv = R.o.v || {}, wv = win.o.v || {};
+    const votes = {};
+    new Set([...Object.keys(av), ...Object.keys(rv)]).forEach((k) => {
+      const v = pick(bv[k], av[k], rv[k], wv[k] !== undefined ? wv[k] : (av[k] !== undefined ? av[k] : rv[k]));
+      if (Array.isArray(v)) votes[k] = v;
+    });
+    out.v = votes;
+    return win.head + JSON.stringify(out);
+  }
   // Line-based 3-way merge of a note's text that two devices changed since their common synced text (base).
   // Lines added on both sides at the same place (e.g. both typed into the same empty line, one of them
   // offline) are all kept: the older side's lines first, the newer side's lines moved below them. A line both
@@ -617,7 +642,7 @@
           if (A[k] === x || A[k] === R[k]) out.push(R[k]);
           else if (R[k] === x) out.push(A[k]);
           else if (!x.trim()) out.push(...(aIsOlder ? [A[k], R[k]] : [R[k], A[k]]));
-          else out.push(aIsOlder ? R[k] : A[k]);
+          else out.push(mergePollLine(x, A[k], R[k], aIsOlder) || (aIsOlder ? R[k] : A[k]));
         });
       } else if (B.every((x) => !x.trim())) {
         // both sides wrote into the same (empty) place: keep everything, nothing is overwritten

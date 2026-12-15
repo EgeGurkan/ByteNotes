@@ -240,6 +240,8 @@ internal sealed class WidgetNoteFormat
     public List<(int start, int len, int flags, float em)> Styles = new();
     public List<(string name, string kind)> Attachments = new();
     public Dictionary<string, string> InlineAssets = new(StringComparer.Ordinal);
+    // "/poll" line (trimmed) -> readable summary made by the app (it knows who voted and who may see results)
+    public Dictionary<string, string> PollViews = new(StringComparer.Ordinal);
     public List<(string icon, string text, string when, bool urgent)> Reminders = new();
     public string[] Families = Array.Empty<string>();
     public float Scale = 1f;
@@ -2560,6 +2562,16 @@ internal sealed class WidgetBlockCard : Control
                 TextRenderer.DrawText(g, BodyText, bf, new Rectangle(inner.X, inner.Y + 22, inner.Width, Math.Max(10, inner.Height - 22)), _theme.Fore, flags);
             }
         }
+        else if (Kind == "poll")
+        {
+            // first line: the question; then one line per option (with results when this person may see them) and the status
+            var parts = BodyText.Split('\n');
+            using var hf = new Font("Segoe UI Semibold", 9.5f);
+            TextRenderer.DrawText(g, parts.Length > 0 ? parts[0] : "", hf, new Rectangle(inner.X, inner.Y, inner.Width, 20), _theme.Accent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            using var bf = new Font("Segoe UI", 9f);
+            TextRenderer.DrawText(g, string.Join("\n", parts.Skip(1)), bf, new Rectangle(inner.X, inner.Y + 21, inner.Width, Math.Max(10, inner.Height - 21)), _theme.Fore, flags);
+        }
         else if (Kind == "grid")
         {
             DrawGrid(g, inner);
@@ -2869,6 +2881,7 @@ internal sealed class NoteWidgetForm : Form
     private int _scroll, _titleH, _attH, _remH, _tlH, _contentH, _gutterW;
     private List<(string name, string kind)> _attachments = new();
     private Dictionary<string, string> _inlineAssets = new(StringComparer.Ordinal);
+    private Dictionary<string, string> _pollViews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Size> _voiceDrawCustomSizes = new(StringComparer.Ordinal);
     private List<string[]> _gridRows = new();
     private readonly HashSet<string> _spoilerOpen = new(StringComparer.Ordinal);
@@ -3208,6 +3221,7 @@ internal sealed class NoteWidgetForm : Form
         new WidgetSlashItem { Id = "h2", Trigger = "/h2", Aliases = new[] { "/baslik2", "/başlık2" }, LabelKey = "slashH2", LabelEn = "Heading 2", LabelTr = "Başlık 2", BuildInsert = _ => "## ", LineStart = true },
         new WidgetSlashItem { Id = "quote", Trigger = "/quote", Aliases = new[] { "/alinti", "/alıntı" }, LabelKey = "slashQuote", LabelEn = "Blockquote", LabelTr = "Alıntı", BuildInsert = tr => "/quote " + JsonStr(tr ? "Alıntı" : "Quote") + "\n\n", LineStart = true },
         new WidgetSlashItem { Id = "spoiler", Trigger = "/spoiler", Aliases = new[] { "/gizli", "/spoyler" }, LabelKey = "slashSpoiler", LabelEn = "Spoiler (Hidden Text)", LabelTr = "Spoiler (Gizli Metin)", BuildInsert = tr => "/spoiler " + JsonStr(tr ? "Gizli metin" : "Hidden text") + "\n\n", LineStart = true },
+        new WidgetSlashItem { Id = "poll", Trigger = "/poll", Aliases = new[] { "/anket", "/oylama" }, LabelKey = "slashPoll", LabelEn = "Poll", LabelTr = "Anket", BuildInsert = tr => "/poll {\"q\":" + JsonStr(tr ? "Ne düşünüyorsun?" : "What do you think?") + ",\"o\":[" + JsonStr(tr ? "Seçenek 1" : "Option 1") + "," + JsonStr(tr ? "Seçenek 2" : "Option 2") + "],\"m\":0,\"c\":1,\"p\":0,\"x\":0,\"e\":\"\",\"by\":\"\",\"v\":{}}\n\n", LineStart = true },
         new WidgetSlashItem { Id = "hr", Trigger = "/hr", Aliases = new[] { "/cizgi", "/çizgi", "/ayirici", "/ayırıcı" }, LabelKey = "slashHr", LabelEn = "Divider", LabelTr = "Ayırıcı Çizgi", BuildInsert = _ => "\n---\n" },
         new WidgetSlashItem { Id = "date", Trigger = "/date", Aliases = new[] { "/tarih" }, LabelKey = "slashDate", LabelEn = "Current Date", LabelTr = "Bugünün Tarihi", BuildInsert = _ => DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
         new WidgetSlashItem { Id = "time", Trigger = "/time", Aliases = new[] { "/saat" }, LabelKey = "slashTime", LabelEn = "Current Time", LabelTr = "Şu Anki Saat", BuildInsert = _ => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) },
@@ -3320,6 +3334,7 @@ internal sealed class NoteWidgetForm : Form
         if (item.Id == "todo") BeginInvoke(new Action(() => OpenTodoEditDialog(lineIdx)));
         else if (item.Id == "timeline") BeginInvoke(new Action(() => OpenTimelineEditDialog(lineIdx)));
         else if (item.Id == "code" || item.Id == "quote" || item.Id == "spoiler") BeginInvoke(new Action(() => OpenBlockEditDialog(lineIdx)));
+        else if (item.Id == "poll") BeginInvoke(new Action(() => { if (!_readOnly && !_missing) { FlushEdit(); CommandPopupRequested?.Invoke(this, "poll", lineIdx, ""); } }));
     }
 
     public event Action<NoteWidgetForm, string, int, string>? CommandPopupRequested;
@@ -3343,6 +3358,22 @@ internal sealed class NoteWidgetForm : Form
 
     // ---- /code, /quote, /spoiler and /grid cards ----
     private static readonly Regex BlockLineRx = new(@"^[ \t]*/(code|quote|spoiler)[ \t]+("".*"")[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex PollLineRx = new(@"^[ \t\u00A0]*/(?:poll|anket|oylama)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // Question and options only (used until the app sends the poll's summary)
+    private static string PollFallbackText(string json)
+    {
+        try
+        {
+            using var d = JsonDocument.Parse(json);
+            var r = d.RootElement;
+            var q = r.TryGetProperty("q", out var qv) && qv.ValueKind == JsonValueKind.String ? qv.GetString() ?? "" : "";
+            var sb = new System.Text.StringBuilder("📊 " + q);
+            if (r.TryGetProperty("o", out var ov) && ov.ValueKind == JsonValueKind.Array)
+                foreach (var o in ov.EnumerateArray()) sb.Append("\n○ ").Append(o.ValueKind == JsonValueKind.String ? o.GetString() : "");
+            return sb.ToString();
+        }
+        catch { return "📊"; }
+    }
     private static readonly Regex GridLineRx = new(@"^[ \t]*/(?:grid|table|tablo|excel)[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex CalcLineRx = new(@"^[ \t]*/(?:calc|hesap)[ \t]+(.+?)[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex SearchLineRx = new(@"^[ \t]*/(?:search|ara)[ \t]+(.+?)[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -3361,7 +3392,9 @@ internal sealed class NoteWidgetForm : Form
         {
             string kind = "", text = "";
             var bm = BlockLineRx.Match(lines[i]);
+            var pm = PollLineRx.Match(lines[i]);
             if (bm.Success && ParseJsonString(bm.Groups[2].Value) is string bt) { kind = bm.Groups[1].Value.ToLowerInvariant(); text = bt; }
+            else if (pm.Success) { kind = "poll"; text = _pollViews.TryGetValue(lines[i].Trim(), out var pv) ? pv : PollFallbackText(pm.Groups[1].Value); }
             else if (GridLineRx.IsMatch(lines[i])) kind = "grid";
             if (kind.Length > 0)
             {
@@ -4089,6 +4122,7 @@ internal sealed class NoteWidgetForm : Form
                 card.Clicked += pt =>
                 {
                     if (kind == "grid") { OpenRequested?.Invoke(this); return; } // the table is edited in the app
+                    if (kind == "poll") { if (!_readOnly) { FlushEdit(); CommandPopupRequested?.Invoke(this, "poll", lIdx, ""); } return; }
                     // spoiler: its header shows / hides the text; a click on the shown text edits it
                     if (kind == "spoiler" && (!_spoilerOpen.Contains(txt) || pt.Y < 26 || _readOnly))
                     {
@@ -4100,7 +4134,7 @@ internal sealed class NoteWidgetForm : Form
                 };
                 card.DeleteRequested += () => ReplaceWidgetTodoLine(lIdx, "");
                 _view.Controls.Add(card);
-                _cardTip.SetToolTip(card, _theme.T("cardEditHint", "Click to edit, right-click for full width"));
+                _cardTip.SetToolTip(card, kind == "poll" ? _theme.T("pollCardHint", "Tap an Option to Vote, Tap the Card for Details") : _theme.T("cardEditHint", "Click to edit, right-click for full width"));
                 card.BringToFront();
                 _cmdButtons.Add(card);
             }
@@ -4781,6 +4815,9 @@ internal sealed class NoteWidgetForm : Form
         _inlineAssets = (!missing && !IsShowingLockedView && fmt != null && fmt.InlineAssets != null)
             ? new Dictionary<string, string>(fmt.InlineAssets, StringComparer.Ordinal)
             : new Dictionary<string, string>(StringComparer.Ordinal);
+        _pollViews = (!missing && !IsShowingLockedView && fmt != null && fmt.PollViews != null)
+            ? new Dictionary<string, string>(fmt.PollViews, StringComparer.Ordinal)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
         _reminders = (!missing && !IsShowingLockedView && fmt != null && fmt.Reminders != null)
             ? new List<(string icon, string text, string when, bool urgent)>(fmt.Reminders)
             : new List<(string icon, string text, string when, bool urgent)>();
@@ -4853,7 +4890,7 @@ internal sealed class NoteWidgetForm : Form
     }
 
     private static readonly Regex HiddenCardLineRx = new(
-        @"^[ \t\u00A0]*(?:/(?:timeline|zamançizelgesi|zamancizelgesi|todo|yapilacak|yapılacak|liste|code|quote|spoiler|voicenote|seslinot|draw|çiz|ciz|çizim|cizim|weather)[ \t\u00A0]+.+|" + WidgetLinkDetect.UrlSrc + @")/?[ \t\u00A0]*$",
+        @"^[ \t\u00A0]*(?:/(?:timeline|zamançizelgesi|zamancizelgesi|todo|yapilacak|yapılacak|liste|code|quote|spoiler|voicenote|seslinot|draw|çiz|ciz|çizim|cizim|weather|poll|anket|oylama)[ \t\u00A0]+.+|" + WidgetLinkDetect.UrlSrc + @")/?[ \t\u00A0]*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // Prevent hidden card command lines (e.g. /timeline, /todo, /voicenote, /draw, /weather, standalone URLs)
@@ -6512,6 +6549,7 @@ internal sealed class NoteWidgetManager
                     nextFmt.Families = fm.Families; nextFmt.Scale = fm.Scale;
                     nextFmt.Attachments = new List<(string, string)>(fm.Attachments);
                     nextFmt.InlineAssets = new Dictionary<string, string>(fm.InlineAssets, StringComparer.Ordinal);
+                    nextFmt.PollViews = new Dictionary<string, string>(fm.PollViews, StringComparer.Ordinal);
                     nextFmt.Reminders = new List<(string, string, string, bool)>(fm.Reminders);
                     nextFmt.GridRows = fm.GridRows;
                     nextFmt.ShowLineNumbers = fm.ShowLineNumbers; nextFmt.LineRuleStyle = fm.LineRuleStyle;
@@ -6710,6 +6748,14 @@ internal sealed class NoteWidgetManager
                         var nm = a.TryGetProperty("name", out var nv) ? nv.GetString() ?? "" : "";
                         var kd = a.TryGetProperty("kind", out var kv) ? kv.GetString() ?? "file" : "file";
                         if (!string.IsNullOrWhiteSpace(nm)) fmt.Attachments.Add((nm, kd));
+                    }
+                }
+                if (n.TryGetProperty("pollViews", out var pvs) && pvs.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in pvs.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind == JsonValueKind.String && prop.Value.GetString() is string pvText && !string.IsNullOrEmpty(pvText))
+                            fmt.PollViews[prop.Name] = pvText;
                     }
                 }
                 if (n.TryGetProperty("inlineAssets", out var ina) && ina.ValueKind == JsonValueKind.Object)

@@ -138,6 +138,168 @@ public class MainActivity extends AppCompatActivity {
                 filePathCallback = null;
             });
 
+    // ---- Attachment sources: camera (photo or video), location, contact ----
+    private File pendingCameraPhotoFile, pendingCameraVideoFile;
+    private Uri pendingCameraPhotoUri, pendingCameraVideoUri;
+    private volatile String pendingLocationReqId = "";
+    private volatile String pendingContactReqId = "";
+
+    // The system camera app (all its modes) writes the photo / video into our cache; the page gets it as a file
+    private final ActivityResultLauncher<Intent> cameraLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (filePathCallback == null) return;
+                Uri picked = null;
+                if (result.getResultCode() == RESULT_OK) {
+                    if (result.getData() != null && result.getData().getData() != null) picked = result.getData().getData();
+                    if (picked == null && pendingCameraVideoFile != null && pendingCameraVideoFile.length() > 0) picked = pendingCameraVideoUri;
+                    if (picked == null && pendingCameraPhotoFile != null && pendingCameraPhotoFile.length() > 0) picked = pendingCameraPhotoUri;
+                }
+                filePathCallback.onReceiveValue(picked != null ? new Uri[]{picked} : null);
+                filePathCallback = null;
+            });
+
+    // The system contact picker grants access to the one contact the user picks (no contacts permission needed)
+    private final ActivityResultLauncher<Intent> contactPickerLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                String reqId = pendingContactReqId;
+                pendingContactReqId = "";
+                JSONObject o = new JSONObject();
+                try {
+                    o.put("reqId", reqId);
+                    Uri uri = (result.getResultCode() == RESULT_OK && result.getData() != null) ? result.getData().getData() : null;
+                    if (uri == null) {
+                        o.put("ok", false);
+                        o.put("error", "cancelled");
+                    } else {
+                        String name = "", phone = "";
+                        try (android.database.Cursor c = getContentResolver().query(uri, new String[]{
+                                android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                                android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null)) {
+                            if (c != null && c.moveToFirst()) {
+                                name = c.getString(0);
+                                phone = c.getString(1);
+                            }
+                        }
+                        o.put("ok", true);
+                        o.put("name", name == null ? "" : name);
+                        o.put("phone", phone == null ? "" : phone);
+                    }
+                } catch (Exception e) {
+                    try { o.put("ok", false); o.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
+                }
+                dispatchToWeb("androidContact", o);
+            });
+
+    private void dispatchToWeb(String event, JSONObject data) {
+        final String js = "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH(" + JSONObject.quote(event) + ", " + escapeJsPayload(data.toString()) + ");";
+        if (webView != null) webView.post(() -> webView.evaluateJavascript(js, null));
+    }
+
+    private boolean launchCamera(boolean photo, boolean video) {
+        try {
+            File dir = new File(getCacheDir(), "camera");
+            if (!dir.exists() && !dir.mkdirs()) return false;
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) if (System.currentTimeMillis() - f.lastModified() > 6L * 3600000L) f.delete();
+            String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new java.util.Date());
+            String authority = getPackageName() + ".files";
+            java.util.List<Intent> intents = new java.util.ArrayList<>();
+            pendingCameraPhotoFile = null; pendingCameraVideoFile = null; pendingCameraPhotoUri = null; pendingCameraVideoUri = null;
+            if (photo) {
+                pendingCameraPhotoFile = new File(dir, "IMG_" + stamp + ".jpg");
+                pendingCameraPhotoUri = androidx.core.content.FileProvider.getUriForFile(this, authority, pendingCameraPhotoFile);
+                Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                i.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraPhotoUri);
+                i.setClipData(android.content.ClipData.newRawUri("", pendingCameraPhotoUri));
+                i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                intents.add(i);
+            }
+            if (video) {
+                pendingCameraVideoFile = new File(dir, "VID_" + stamp + ".mp4");
+                pendingCameraVideoUri = androidx.core.content.FileProvider.getUriForFile(this, authority, pendingCameraVideoFile);
+                Intent v = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
+                v.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraVideoUri);
+                v.setClipData(android.content.ClipData.newRawUri("", pendingCameraVideoUri));
+                v.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                intents.add(v);
+            }
+            if (intents.isEmpty()) return false;
+            boolean tr = "tr".equals(Locale.getDefault().getLanguage());
+            Intent first = intents.remove(0);
+            Intent chooser = Intent.createChooser(first, tr ? "Fotoğraf veya Video Çek" : "Take Photo or Video");
+            if (!intents.isEmpty()) chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, intents.toArray(new Intent[0]));
+            cameraLauncher.launch(chooser);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void fetchLocation() {
+        final String reqId = pendingLocationReqId;
+        final android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+        if (lm == null) { sendLocation(reqId, null, "unavailable"); return; }
+        android.location.Location best = null;
+        try {
+            for (String p : lm.getProviders(true)) {
+                android.location.Location l = lm.getLastKnownLocation(p);
+                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+            }
+        } catch (SecurityException ignored) {}
+        if (best != null && System.currentTimeMillis() - best.getTime() < 120000L) { sendLocation(reqId, best, null); return; }
+        final android.location.Location fallback = best;
+        final java.util.List<String> providers = new java.util.ArrayList<>();
+        try {
+            if (lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)) providers.add(android.location.LocationManager.GPS_PROVIDER);
+            if (lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)) providers.add(android.location.LocationManager.NETWORK_PROVIDER);
+        } catch (Exception ignored) {}
+        if (providers.isEmpty()) { sendLocation(reqId, fallback, fallback == null ? "off" : null); return; }
+        final boolean[] done = {false};
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final android.location.LocationListener[] holder = new android.location.LocationListener[1];
+        final Runnable timeout = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            try { if (holder[0] != null) lm.removeUpdates(holder[0]); } catch (Exception ignored) {}
+            sendLocation(reqId, fallback, fallback == null ? "timeout" : null);
+        };
+        holder[0] = new android.location.LocationListener() {
+            @Override public void onLocationChanged(android.location.Location loc) {
+                if (done[0]) return;
+                done[0] = true;
+                h.removeCallbacks(timeout);
+                try { lm.removeUpdates(this); } catch (Exception ignored) {}
+                sendLocation(reqId, loc, null);
+            }
+            @Override public void onProviderEnabled(String p) {}
+            @Override public void onProviderDisabled(String p) {}
+            @SuppressWarnings("deprecation")
+            @Override public void onStatusChanged(String p, int s, Bundle b) {}
+        };
+        try {
+            for (String p : providers) lm.requestLocationUpdates(p, 0L, 0f, holder[0], android.os.Looper.getMainLooper());
+            h.postDelayed(timeout, 20000L);
+        } catch (SecurityException e) {
+            sendLocation(reqId, fallback, fallback == null ? "denied" : null);
+        }
+    }
+
+    private void sendLocation(String reqId, android.location.Location loc, String err) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("reqId", reqId == null ? "" : reqId);
+            o.put("ok", loc != null);
+            if (loc != null) {
+                o.put("lat", loc.getLatitude());
+                o.put("lng", loc.getLongitude());
+                o.put("acc", loc.hasAccuracy() ? (double) loc.getAccuracy() : 0d);
+            } else {
+                o.put("error", err == null ? "unavailable" : err);
+            }
+        } catch (Exception ignored) {}
+        dispatchToWeb("androidLocation", o);
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -312,22 +474,35 @@ public class MainActivity extends AppCompatActivity {
                 }
                 filePathCallback = filePathCb;
                 boolean wantsImage = false;
+                boolean wantsVideo = false;
                 boolean allowMultiple = true;
+                boolean capture = false;
                 if (params != null) {
                     allowMultiple = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                    capture = params.isCaptureEnabled();
                     String[] accepts = params.getAcceptTypes();
                     if (accepts != null) {
                         for (String a : accepts) {
-                            if (a != null && (a.startsWith("image/") || a.contains(".jpg") || a.contains(".png") || a.contains(".heic") || a.contains(".jxl"))) {
-                                wantsImage = true;
-                                break;
+                            if (a == null) continue;
+                            for (String part : a.split(",")) {
+                                String t = part.trim().toLowerCase(Locale.ROOT);
+                                if (t.startsWith("image/") || t.endsWith(".jpg") || t.endsWith(".png") || t.endsWith(".heic") || t.endsWith(".jxl")) wantsImage = true;
+                                if (t.startsWith("video/")) wantsVideo = true;
                             }
                         }
                     }
                 }
+                // "capture": the camera (photo and / or video) instead of a file picker
+                if (capture && (wantsImage || wantsVideo) && launchCamera(wantsImage, wantsVideo)) return true;
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                if (wantsImage) {
+                if (wantsImage && wantsVideo) {
+                    // gallery: photos and videos
+                    intent.setType("*/*");
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+                } else if (wantsVideo) {
+                    intent.setType("video/*");
+                } else if (wantsImage) {
                     intent.setType("image/*");
                     intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/octet-stream"});
                 } else {
@@ -425,6 +600,12 @@ public class MainActivity extends AppCompatActivity {
             boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (granted) req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
             else req.deny();
+        }
+        if (requestCode == 1003) {
+            boolean any = false;
+            if (grantResults != null) for (int g : grantResults) if (g == PackageManager.PERMISSION_GRANTED) { any = true; break; }
+            if (any) fetchLocation();
+            else sendLocation(pendingLocationReqId, null, "denied");
         }
     }
 
@@ -987,6 +1168,34 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private class AndroidBridge {
+        // Attachment menu > Location: the answer comes back as an "androidLocation" event with this request id
+        @JavascriptInterface
+        public void requestLocation(String reqId) {
+            runOnUiThread(() -> {
+                pendingLocationReqId = reqId == null ? "" : reqId;
+                boolean fine = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                boolean coarse = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                if (fine || coarse) fetchLocation();
+                else ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 1003);
+            });
+        }
+
+        // Attachment menu > Contact: the system contact picker; the answer comes back as an "androidContact" event
+        @JavascriptInterface
+        public void pickContact(String reqId) {
+            runOnUiThread(() -> {
+                pendingContactReqId = reqId == null ? "" : reqId;
+                try {
+                    contactPickerLauncher.launch(new Intent(Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI));
+                } catch (Exception e) {
+                    JSONObject o = new JSONObject();
+                    try { o.put("reqId", pendingContactReqId); o.put("ok", false); o.put("error", "unavailable"); } catch (Exception ignored) {}
+                    pendingContactReqId = "";
+                    dispatchToWeb("androidContact", o);
+                }
+            });
+        }
+
         // Very light touch feedback: "tick" for buttons and slider steps, "grab" when a slider or card is picked up
         @JavascriptInterface
         public void haptic(String kind) {

@@ -12,6 +12,12 @@
     <!-- WebView cannot open the microphone (getUserMedia) without this, even when RECORD_AUDIO is granted -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Attachment menu > Location (Google Maps link + coordinates). No camera permission: photos and videos come from the system camera app -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:allowBackup="true"
@@ -42,6 +48,17 @@
                     android:scheme="bytenotes" />
             </intent-filter>
         </activity>
+
+        <!-- Camera photos / videos are written into the app cache through this provider -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Home-screen note widget -->
         <receiver

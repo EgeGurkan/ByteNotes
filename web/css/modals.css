@@ -949,3 +949,17 @@ input[type="range"].bn-range-active { filter: brightness(1.12) saturate(1.1); }
   background: var(--modal-text, #222); color: var(--modal-bg, #fff); opacity: 0; transition: opacity 0.12s ease;
 }
 .bn-range-fine.show { opacity: 0.92; }
+
+/* APK attachment menu: camera, gallery, location, contact, document */
+.bn-attach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+.bn-attach-opt {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 96px;
+  padding: 12px 6px; border-radius: 12px; border: 1px solid var(--modal-border); background: var(--modal-card);
+  color: var(--modal-text); font-family: var(--font-ui); cursor: pointer; text-align: center;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+.bn-attach-opt:hover { background: var(--sidebar-hover); border-color: var(--accent); }
+.bn-attach-opt:active { transform: scale(0.97); }
+.bn-attach-ico { font-size: 26px; line-height: 1; }
+.bn-attach-lbl { font-size: 13.5px; font-weight: 600; }
+.bn-attach-desc { font-size: 11px; color: var(--modal-muted); line-height: 1.3; }

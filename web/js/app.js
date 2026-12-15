@@ -106,7 +106,7 @@
     try {
       const state = global.BN_STORAGE.getState();
       const resolvedTheme = resolveTheme(state.settings.theme);
-      const sidebarOpenMobile = !state.sidebarCollapsed && (global.BN_BRIDGE.isAndroid || window.innerWidth <= 768);
+      const sidebarOpenMobile = !state.sidebarCollapsed && isPhoneLayout();
       if (sidebarOpenMobile) {
         global.ByteNotesAndroid.setStatusBarTheme(resolvedTheme !== 'light');
         return;
@@ -200,7 +200,7 @@
         global.BN_SET_SAFE_INSETS(ins.top || 0, ins.bottom || 0, ins.left || 0, ins.right || 0);
       } catch (_) {}
     }
-    if ((global.BN_BRIDGE.isAndroid || (!global.BN_BRIDGE.isDesktop && window.innerWidth <= 768)) && !launchedViaWidgetNote) {
+    if (!global.BN_BRIDGE.isDesktop && isPhoneLayout() && !launchedViaWidgetNote) {
       state.sidebarCollapsed = false;
     }
     initSidebarHoverPeek();
@@ -292,6 +292,7 @@
             if (kind === 'todo' && lineIdx >= 0) openTodoEditModal(lineIdx);
             else if (kind === 'timeline' && lineIdx >= 0) openTimelineEditModal(lineIdx);
             else if (kind === 'block' && lineIdx >= 0) openBlockEditModal(lineIdx);
+            else if (kind === 'poll' && lineIdx >= 0) openPollModal(lineIdx);
             else if (kind === 'weather') openWeatherSearch((txt) => insertCardLineInActiveNote(txt + '\n\n'));
             else if (kind === 'remind') openReminderModal(p.noteId);
             else if (kind === 'voicenote') openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt));
@@ -436,7 +437,8 @@
     $('btnInsertPhoto').addEventListener('click', () => $('photoFileInput').click());
     if ($('btnInsertVoice')) $('btnInsertVoice').addEventListener('click', () => openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt)));
     if ($('btnInsertDraw')) $('btnInsertDraw').addEventListener('click', () => openDrawModal((txt) => insertCardLineInActiveNote(txt)));
-    if ($('btnAttachFile')) $('btnAttachFile').addEventListener('click', () => $('attachmentFileInput').click());
+    // APK: camera / gallery / location / contact / document menu; elsewhere the file picker
+    if ($('btnAttachFile')) $('btnAttachFile').addEventListener('click', () => { if (global.BN_BRIDGE.isAndroid) openAttachSourceMenu(); else $('attachmentFileInput').click(); });
     if ($('btnNoteGrid')) $('btnNoteGrid').addEventListener('click', () => createOrFocusGrid());
     $('btnNoteArchive').addEventListener('click', () => {
       const n = global.BN_STORAGE.getActiveNote(); if (!n) return;
@@ -707,6 +709,12 @@
         e.target.value = '';
       });
     }
+    ['attachCameraInput', 'attachGalleryInput'].forEach((id) => {
+      if ($(id)) $(id).addEventListener('change', (e) => {
+        if (e.target.files && e.target.files.length) addCapturedFiles(Array.from(e.target.files));
+        e.target.value = '';
+      });
+    });
 
     // Close context menu / note IO menu / popovers / mobile topbar actions on outside click
     document.addEventListener('focusin', (ev) => {
@@ -898,6 +906,9 @@
 
   // Phone-sized UI (Android app, or web/desktop at phone width): compact date line like the APK
   function isCompactUi() { return !!global.BN_BRIDGE.isAndroid || window.innerWidth <= 768; }
+  // Phone-width screen: the sidebar is an overlay that closes when a note opens. Tablets and wider
+  // screens (the APK too) keep it docked next to the note, like the desktop app.
+  function isPhoneLayout() { return window.innerWidth <= 768; }
   function syncCompactUiClass() {
     const on = isCompactUi();
     if (document.body.classList.contains('compact-ui') === on) return false;
@@ -1356,7 +1367,7 @@
     const i = seq.indexOf(cur);
     const target = i < 0 ? seq[dir > 0 ? 0 : seq.length - 1] : seq[i + dir];
     if (!target || target === cur) return;
-    const keepSidebar = isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed;
+    const keepSidebar = isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed;
     handleSelectNote(target).then(() => {
       if (document.activeElement && isEditableTarget(document.activeElement) && noteShortcutScope) document.activeElement.blur();
       const row = $('sidebarNotesList') && $('sidebarNotesList').querySelector(`[data-note-id="${target}"]`);
@@ -1995,7 +2006,8 @@
     [/^\s*\/quote\s+(".*")\s*$/i, (m) => { try { return '“' + JSON.parse(m[1]).split('\n')[0] + '”'; } catch (_) { return t('cardPvQuote'); } }],
     [/^\s*\/spoiler\s+".*$/i, () => t('cardPvSpoiler')],
     [/^\s*\/(?:voicenote|seslinot)\s+\{.*$/i, () => t('cardPvVoice')],
-    [/^\s*\/(?:draw|çiz|ciz|çizim|cizim)\s+\{.*$/i, () => t('cardPvDraw')]
+    [/^\s*\/(?:draw|çiz|ciz|çizim|cizim)\s+\{.*$/i, () => t('cardPvDraw')],
+    [/^\s*\/(?:poll|anket|oylama)\s+(\{.*)$/i, (m) => { try { return '📊 ' + (String(JSON.parse(m[1]).q || '').trim() || t('pollLabel')); } catch (_) { return '📊 ' + t('pollLabel'); } }]
   ];
   function hasCardLines(text) { return String(text || '').split('\n').some((ln) => CARD_PREVIEW_RULES.some(([re]) => re.test(ln))); }
   function friendlyCardLines(text) {
@@ -2573,7 +2585,7 @@
     const st = global.BN_STORAGE.getState();
     if (st.compareCollapsed) { st.compareCollapsed = false; global.BN_STORAGE.persist(); }
     renderSidebar(); renderActiveWorkspace(false);
-    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+    if (isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
   }
 
   async function handleSelectNote(id) {
@@ -2582,7 +2594,7 @@
     if (id && st0.activeNoteId === id && !global.BN_STORAGE.getActiveCompareJob() && st0.activeView !== 'calendar') {
       const sc = $('editorScroll');
       if (sc) { try { sc.scrollTo({ top: 0, behavior: document.body.classList.contains('anim-off') ? 'auto' : 'smooth' }); } catch (_) { sc.scrollTop = 0; } }
-      if (isCompactUi() && !st0.sidebarCollapsed) toggleSidebar();
+      if (isPhoneLayout() && !st0.sidebarCollapsed) toggleSidebar();
       return;
     }
     global.BN_STORAGE.selectCompareJob(null);
@@ -2592,7 +2604,7 @@
     const stillExists = await verifySingleLocalFile(note);
     if (!stillExists) return;
     renderSidebar(); renderActiveWorkspace(true);
-    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+    if (isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
   }
 
   // Where "New Note" goes: the group the user clicked, else the group of the open note, else right under
@@ -2616,7 +2628,7 @@
     selectedGroupId = null;
     renderSidebar(); renderActiveWorkspace(true);
     // Mobile / narrow: the sidebar covers the canvas, so close it and drop the user straight into the new note
-    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+    if (isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
     $('noteTitleInput').focus();
     scheduleEditSync();
   }
@@ -2733,7 +2745,7 @@
     global.BN_STORAGE.openCalendar();
     if (day) global.BN_CALENDAR.showDay(day);
     renderSidebar(); renderActiveWorkspace(false);
-    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+    if (isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
   }
 
   function renderActiveWorkspace(animate) {
@@ -4433,9 +4445,15 @@
         return;
       }
       const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"], .bn-block-card[data-block-line="${idx}"]`);
-      if (!card || !card.offsetHeight) return;
+      if (!card || !card.offsetHeight) {
+        // a brand-new note draws its first card a moment later: look again for up to ~1.5 s
+        const tries = (ev.detail && ev.detail.tries) || 0;
+        if (tries < 10) setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, tries: tries + 1 } })), 150);
+        return;
+      }
       // a new /code, /quote, /spoiler, /todo or /timeline opens its editor right away (like /weather)
       if (parseBlockLine(want)) setTimeout(() => openBlockEditModal(idx), 60);
+      else if (parsePollLine(want)) setTimeout(() => openPollModal(idx), 60);
       else if (parseTodoLine(want)) setTimeout(() => openTodoEditModal(idx), 60);
       else if (parseTimelines(want).length) setTimeout(() => openTimelineEditModal(idx), 60);
       const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
@@ -4559,7 +4577,7 @@
     parseTimelines(pv.content || '').forEach((g) => tlKeys.add(g.items.map((x) => x.label).join('|') || ('line_' + g.lineIdx)));
     let changed = false;
     const blockKeys = new Set();
-    lines.forEach((l) => { const b = parseBlockLine(l); if (b) blockKeys.add(blockSizeKey(b.kind, b.text)); });
+    lines.forEach((l) => { const b = parseBlockLine(l); if (b) blockKeys.add(blockSizeKey(b.kind, b.text)); const pl = parsePollLine(l); if (pl) blockKeys.add(pollSizeKey(pl)); });
     [['todoSizes', todoKeys], ['timelineSizes', tlKeys], ['blockSizes', blockKeys]].forEach(([field, keep]) => {
       const m = note[field];
       if (!m) return;
@@ -5038,6 +5056,7 @@
     if (!note || editBlocked(note)) return;
     const pv = plainView(note);
     const lines = String((pv && pv.content) || '').replace(/\r\n?/g, '\n').split('\n');
+    if (parsePollLine(lines[lineIdx])) { openPollModal(lineIdx); return; }
     const b = parseBlockLine(lines[lineIdx]);
     if (!b) return;
     const esc = global.BN_SEARCH.escapeHtml;
@@ -5062,6 +5081,7 @@
   function renderInlineBlockCard(host, lineIdx, rawText, lineHeightPx) {
     if (!host) return;
     const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+    if (parsePollLine(lines[lineIdx])) { renderInlinePollCard(host, lineIdx, rawText, lineHeightPx); return; }
     const b = parseBlockLine(lines[lineIdx]);
     if (!b) return;
     const esc = global.BN_SEARCH.escapeHtml;
@@ -5127,6 +5147,331 @@
       onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, cardWidthPatch(null))
     });
   }
+  // ---- /poll (/anket) vote cards ----
+  // The whole poll lives on its line as JSON: q question, o options, m multiple choice, c vote can be changed,
+  // p results shown before voting, x results only for the creator, e voting end (ISO), by creator, v votes
+  // (voter -> chosen option numbers; [] = no vote, kept so a withdrawn vote never comes back in a merge).
+  // Voters are hashed ids (Google account, else this device), never an e-mail address.
+  const POLL_LINE_RE_APP = /^[ \t ]*\/(poll|anket|oylama)[ \t ]+(\{.*\})[ \t ]*$/i;
+  function pollHash(s) {
+    let h1 = 0x811c9dc5, h2 = 0x9747b28c;
+    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519); }
+    return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
+  }
+  function pollDeviceId() {
+    try {
+      let id = global.localStorage.getItem('bn_poll_device');
+      if (!id) { id = 'd' + pollHash(global.BN_STORAGE.uid() + Date.now() + Math.random()); global.localStorage.setItem('bn_poll_device', id); }
+      return id;
+    } catch (_) { return 'd0'; }
+  }
+  // This person's ids: the Google account (same on every device) first, then this device
+  function pollIds() {
+    const st = global.BN_STORAGE.getState();
+    const email = String((st.google && st.google.email) || '').trim().toLowerCase();
+    return email ? ['g' + pollHash(email), pollDeviceId()] : [pollDeviceId()];
+  }
+  global.BN_POLL_ME = () => pollIds()[0];
+  function parsePollLine(line) {
+    const m = POLL_LINE_RE_APP.exec(String(line || ''));
+    if (!m) return null;
+    let o = null;
+    try { o = JSON.parse(m[2]); } catch (_) { return null; }
+    if (!o || typeof o !== 'object' || !Array.isArray(o.o)) return null;
+    const opts = o.o.slice(0, 30).map((x) => String(x == null ? '' : x).replace(/[\r\n]+/g, ' '));
+    const votes = {};
+    if (o.v && typeof o.v === 'object') {
+      Object.keys(o.v).slice(0, 5000).forEach((k) => {
+        const arr = Array.isArray(o.v[k]) ? o.v[k] : [];
+        votes[String(k).slice(0, 48)] = [...new Set(arr.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < opts.length))];
+      });
+    }
+    return { prefix: m[1].toLowerCase(), q: String(o.q || ''), o: opts, m: !!o.m, c: o.c == null ? true : !!o.c, p: !!o.p, x: !!o.x, e: typeof o.e === 'string' ? o.e : '', by: String(o.by || ''), v: votes };
+  }
+  function formatPollLine(p) {
+    return '/' + (p.prefix || 'poll') + ' ' + JSON.stringify({ q: p.q, o: p.o, m: p.m ? 1 : 0, c: p.c ? 1 : 0, p: p.p ? 1 : 0, x: p.x ? 1 : 0, e: p.e || '', by: p.by || '', v: p.v || {} });
+  }
+  function pollState(p) {
+    const ids = pollIds();
+    const endMs = p.e ? Date.parse(p.e) : NaN;
+    const hasEnd = isFinite(endMs);
+    const ended = hasEnd && Date.now() >= endMs;
+    // a poll without a creator (added from a desktop widget, not saved yet) is open to everyone
+    const mine = !p.by || ids.includes(p.by);
+    const myKey = ids.find((id) => p.v[id] && p.v[id].length) || ids[0];
+    const myVotes = (p.v[myKey] || []).slice();
+    const voted = myVotes.length > 0;
+    const ballots = Object.keys(p.v).map((k) => p.v[k]).filter((a) => a && a.length);
+    const counts = p.o.map((_, i) => ballots.filter((a) => a.includes(i)).length);
+    const canSee = mine || (!p.x && (ended || p.p || (voted && !hasEnd)));
+    const canVote = !ended && (!voted || p.c);
+    return { ids, myVotes, voted, voters: ballots.length, counts, canSee, canVote, ended, endMs, hasEnd, mine };
+  }
+  function pollWhen(ms) {
+    try { return new Intl.DateTimeFormat(global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ms)); }
+    catch (_) { return new Date(ms).toLocaleString(); }
+  }
+  // Status line under the poll (also used by the widgets)
+  function pollStatusParts(p, s) {
+    const parts = [t('pollVoterCount', { n: s.voters })];
+    if (p.m) parts.push(t('pollMultiHint'));
+    if (s.ended) parts.push(t('pollEnded'));
+    else if (s.hasEnd) parts.push(t('pollEndsAt', { when: pollWhen(s.endMs) }));
+    if (!s.canSee) parts.push(t(p.x ? 'pollOwnerOnly' : s.hasEnd ? 'pollResultsAtEnd' : 'pollVoteToSee'));
+    else if (p.x && s.mine) parts.push(t('pollOnlyYouSee'));
+    if (s.voted && !p.c && !s.ended) parts.push(t('pollVoteLocked'));
+    return parts;
+  }
+  function pollPercents(counts, voters) { return counts.map((c) => (voters ? Math.round((c / voters) * 100) : 0)); }
+  // Plain-text view of a poll for the home-screen and desktop widgets
+  function pollSummaryText(line) {
+    const p = parsePollLine(line);
+    if (!p) return '';
+    const s = pollState(p), pct = pollPercents(s.counts, s.voters);
+    const rows = p.o.map((opt, i) => {
+      const sel = s.myVotes.includes(i);
+      const mark = p.m ? (sel ? '☑' : '☐') : (sel ? '◉' : '○');
+      return `${mark} ${opt || '—'}` + (s.canSee ? `  ·  ${pct[i]}% (${s.counts[i]})` : '');
+    });
+    return ['📊 ' + (p.q || t('pollLabel'))].concat(rows, [pollStatusParts(p, s).join(' · ')]).join('\n');
+  }
+  global.BN_POLL = { parse: parsePollLine, summary: pollSummaryText };
+  const pollSizeKey = (p) => blockSizeKey('poll', p.q + '\n' + p.o.join('\n'));
+  function readPollAt(lineIdx) {
+    const note = global.BN_STORAGE.getActiveNote();
+    const pv = note ? plainView(note) : null;
+    if (!pv) return null;
+    const lines = String(pv.content || '').replace(/\r\n?/g, '\n').split('\n');
+    const p = lineIdx >= 0 && lineIdx < lines.length ? parsePollLine(lines[lineIdx]) : null;
+    return p ? { note, p } : null;
+  }
+  function writePollAt(lineIdx, p, oldKey) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note) return;
+    const nk = pollSizeKey(p);
+    if (oldKey && oldKey !== nk && note.blockSizes && note.blockSizes[oldKey]) { note.blockSizes[nk] = note.blockSizes[oldKey]; delete note.blockSizes[oldKey]; }
+    if (oldKey !== nk) markCardRefit(lineIdx);
+    updateTimelineLineInActiveNote(lineIdx, formatPollLine(p));
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  // My choice becomes `sel`; my other id (device id before signing in) is emptied, not deleted
+  function setMyPollVotes(p, s, sel) {
+    s.ids.forEach((id) => { if (p.v[id]) p.v[id] = []; });
+    p.v[s.ids[0]] = sel.slice().sort((a, b) => a - b);
+  }
+  function castPollVote(lineIdx, optIdx) {
+    const r = readPollAt(lineIdx);
+    if (!r || editBlocked(r.note)) return;
+    const { p } = r, s = pollState(p);
+    if (!s.canVote) { showMiniPopup(t('pollLabel'), t(s.ended ? 'pollEnded' : 'pollVoteLocked'), 'info'); return; }
+    let sel = s.myVotes.slice();
+    if (p.m) sel = sel.includes(optIdx) ? sel.filter((x) => x !== optIdx) : sel.concat(optIdx);
+    else sel = (sel.length === 1 && sel[0] === optIdx) ? (p.c ? [] : sel) : [optIdx];
+    setMyPollVotes(p, s, sel);
+    hapticFeedback('tick');
+    writePollAt(lineIdx, p, pollSizeKey(p));
+  }
+  function deletePollAt(lineIdx) {
+    const r = readPollAt(lineIdx);
+    if (!r || editBlocked(r.note)) return;
+    if (r.note.blockSizes) { delete r.note.blockSizes[pollSizeKey(r.p)]; global.BN_STORAGE.persist(); }
+    dropCardReservedLines(lineIdx, `.bn-block-card[data-block-line="${lineIdx}"]`);
+    updateTimelineLineInActiveNote(lineIdx, null);
+    if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+  }
+  // Redraw the cards when a poll's voting time ends while the note is open
+  let pollEndTimer = 0;
+  function schedulePollEnd(ms) {
+    const wait = ms - Date.now();
+    if (!(wait > 0) || wait > 2147483000) return;
+    if (pollEndTimer && pollEndTimer.at <= ms) return;
+    if (pollEndTimer) clearTimeout(pollEndTimer.id);
+    pollEndTimer = { at: ms, id: setTimeout(() => {
+      pollEndTimer = 0;
+      if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+      if (global.BN_WIDGETS && global.BN_WIDGETS.syncNow) global.BN_WIDGETS.syncNow(true);
+    }, wait + 400) };
+  }
+  function pollOptionsHtml(p, s, esc, attr) {
+    const pct = pollPercents(s.counts, s.voters);
+    return p.o.map((opt, i) => {
+      const sel = s.myVotes.includes(i);
+      return `<button type="button" class="bn-poll-opt${sel ? ' sel' : ''}${s.canVote ? '' : ' locked'}${s.canSee ? ' shown' : ''}" ${attr}="${i}" aria-pressed="${sel}"${s.canVote ? '' : ' aria-disabled="true"'}>` +
+        (s.canSee ? `<span class="bn-poll-bar" style="width:${pct[i]}%"></span>` : '') +
+        `<span class="bn-poll-mark ${p.m ? 'chk' : 'radio'}" aria-hidden="true"></span>` +
+        `<span class="bn-poll-txt">${esc(opt || '—')}</span>` +
+        (s.canSee ? `<span class="bn-poll-num">${pct[i]}% · ${s.counts[i]}</span>` : '') +
+        `</button>`;
+    }).join('');
+  }
+  function renderInlinePollCard(host, lineIdx, rawText, lineHeightPx) {
+    const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+    const p = parsePollLine(lines[lineIdx]);
+    if (!p) return;
+    const s = pollState(p);
+    if (s.hasEnd && !s.ended) schedulePollEnd(s.endMs);
+    const esc = global.BN_SEARCH.escapeHtml;
+    const note = global.BN_STORAGE.getActiveNote();
+    const key = pollSizeKey(p);
+    const sz = (note && note.blockSizes && note.blockSizes[key]) || {};
+    const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600);
+    const savedW = savedCardWidth(sz);
+    host.style.width = (savedW ? Math.max(200, Math.min(maxW, Math.round(savedW))) : maxW) + 'px';
+    const delLabel = esc(t('pillDelete')), sizeHint = esc(t('tlResizeHint'));
+    host.innerHTML = `<div class="bn-block-card bn-card-poll bn-poll-card${s.ended ? ' ended' : ''}" data-block-line="${lineIdx}" title="${esc(t('pollCardHint'))}">` +
+      `<button type="button" class="pill-del-btn" data-block-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
+      `<div class="bn-poll-head"><span class="bn-block-tag">📊 ${esc(t('pollLabel'))}</span><span class="bn-poll-q">${esc(p.q || t('pollLabel'))}</span></div>` +
+      `<div class="bn-block-body bn-poll-list">${pollOptionsHtml(p, s, esc, 'data-poll-opt')}</div>` +
+      `<div class="bn-poll-foot">${esc(pollStatusParts(p, s).join(' · '))}</div>` +
+      `<div class="bn-tl-resize-handle" title="${sizeHint}" aria-label="${sizeHint}"></div></div>`;
+    const card = host.querySelector('.bn-poll-card');
+    if (sz.h) card.style.height = Math.max(90, Math.min(1400, Math.round(sz.h))) + 'px';
+    refitCardIfPending(lineIdx, card, lh);
+    const scroller = card.querySelector('.bn-poll-list');
+    const scrollKey = (note ? note.id : '') + ':p' + lineIdx;
+    const keep = blockListScroll.get(scrollKey);
+    if (keep) requestAnimationFrame(() => { scroller.scrollTop = keep; });
+    scroller.addEventListener('scroll', () => blockListScroll.set(scrollKey, scroller.scrollTop), { passive: true });
+    scroller.addEventListener('wheel', (wv) => { if (scroller.scrollHeight > scroller.clientHeight + 1) wv.stopPropagation(); }, { passive: true });
+    const del = card.querySelector('[data-block-del]');
+    del.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+    del.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); deletePollAt(lineIdx); });
+    card.querySelectorAll('[data-poll-opt]').forEach((b) => {
+      b.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      b.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); castPollVote(lineIdx, Number(b.getAttribute('data-poll-opt'))); });
+    });
+    attachCardMoveResize({
+      host, card, lineIdx, lh, minH: 90,
+      onTap: () => openPollModal(lineIdx),
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, Object.assign(cardWidthPatch(full ? null : w), { h })),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, cardWidthPatch(null))
+    });
+  }
+  // The poll popup: vote (everyone) and, for the person who added it, the poll's settings
+  function toLocalInputValue(ms) {
+    const d = new Date(ms), pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function openPollModal(lineIdx) {
+    const r = readPollAt(lineIdx);
+    if (!r) return;
+    const { p } = r;
+    const s = pollState(p);
+    const esc = global.BN_SEARCH.escapeHtml;
+    const host = $('confirmModal');
+    const oldKey = pollSizeKey(p);
+    let sel = s.myVotes.slice();
+    const rows = p.o.map((text, i) => ({ text, from: i }));
+    const voteHtml = () => {
+      const view = Object.assign({}, s, { myVotes: sel });
+      return pollOptionsHtml(p, view, esc, 'data-poll-pick');
+    };
+    const settingsHtml = s.mine ? (
+      `<div class="bn-poll-settings"><div class="bn-poll-sec-title">${esc(t('pollSettings'))}</div>` +
+      `<label class="setting-label" for="pollQInput">${esc(t('pollQuestion'))}</label>` +
+      `<input id="pollQInput" class="bn-input" type="text" maxlength="300" value="${esc(p.q)}" placeholder="${esc(t('pollQuestion'))}" />` +
+      `<label class="setting-label" style="margin-top:10px;">${esc(t('pollOptions'))}</label>` +
+      `<div id="pollOptList" class="bn-tl-edit-list"></div>` +
+      `<button type="button" class="bn-btn bn-btn-add" id="btnPollAddOpt" style="align-self:flex-start;">${esc(t('pollAddOption'))}</button>` +
+      [['pollM', 'pollAllowMulti', p.m], ['pollC', 'pollAllowChange', p.c], ['pollP', 'pollShowBefore', p.p], ['pollX', 'pollCreatorOnly', p.x]].map(([id, k, on]) =>
+        `<label class="bn-check-row"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} /> <span>${esc(t(k))}</span></label>`).join('') +
+      `<label class="bn-check-row"><input type="checkbox" id="pollE" ${s.hasEnd ? 'checked' : ''} /> <span>${esc(t('pollSetEnd'))}</span></label>` +
+      `<input id="pollEndInput" class="bn-input" type="datetime-local" value="${s.hasEnd ? toLocalInputValue(s.endMs) : toLocalInputValue(Date.now() + 86400000)}" ${s.hasEnd ? '' : 'disabled'} />` +
+      `</div>`) : '';
+    host.innerHTML = `<div class="modal-dialog bn-poll-dialog"><div class="modal-header"><h3 class="modal-title">📊 ${esc(t('pollLabel'))}</h3><button type="button" class="icon-btn" id="btnPollClose" title="${esc(t('a11yClose'))}" aria-label="${esc(t('a11yClose'))}">✕</button></div>` +
+      `<div class="modal-body" style="display:flex;flex-direction:column;gap:8px;">` +
+      `<div class="bn-poll-q big">${esc(p.q || t('pollLabel'))}</div>` +
+      `<div id="pollVoteList" class="bn-poll-list in-modal">${voteHtml()}</div>` +
+      `<div class="bn-poll-foot">${esc(pollStatusParts(p, s).join(' · '))}</div>` +
+      settingsHtml + `</div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnPollCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnPollSave">${esc(t('save'))}</button></div></div>`;
+    openModal('confirmModal');
+    const close = () => closeModal('confirmModal');
+    $('btnPollClose').addEventListener('click', close);
+    $('btnPollCancel').addEventListener('click', close);
+    const bindVotes = () => {
+      $('pollVoteList').querySelectorAll('[data-poll-pick]').forEach((b) => b.addEventListener('click', () => {
+        if (!s.canVote) { showMiniPopup(t('pollLabel'), t(s.ended ? 'pollEnded' : 'pollVoteLocked'), 'info'); return; }
+        const i = Number(b.getAttribute('data-poll-pick'));
+        if (p.m) sel = sel.includes(i) ? sel.filter((x) => x !== i) : sel.concat(i);
+        else sel = (sel.length === 1 && sel[0] === i && p.c) ? [] : [i];
+        hapticFeedback('tick');
+        $('pollVoteList').innerHTML = voteHtml();
+        bindVotes();
+      }));
+    };
+    bindVotes();
+    if (s.mine) {
+      const renderOpts = () => {
+        const list = $('pollOptList');
+        list.innerHTML = rows.map((o, i) => `<div class="bn-todo-edit-item" data-idx="${i}"><input type="text" class="bn-input bn-poll-opt-txt" maxlength="200" value="${esc(o.text)}" placeholder="${esc(t('pollOptionN', { n: i + 1 }))}" />` +
+          `<button type="button" class="bn-tl-edit-remove" data-rm="${i}" title="${esc(t('pillDelete'))}" aria-label="${esc(t('pillDelete'))}">×</button></div>`).join('');
+        list.querySelectorAll('.bn-todo-edit-item').forEach((row) => {
+          const i = Number(row.getAttribute('data-idx'));
+          const inp = row.querySelector('input');
+          inp.addEventListener('input', () => { rows[i].text = inp.value; });
+          inp.addEventListener('keydown', (ev) => {
+            if (ev.key !== 'Enter') return;
+            ev.preventDefault();
+            rows.splice(i + 1, 0, { text: '', from: -1 });
+            renderOpts();
+            const next = list.querySelector(`.bn-todo-edit-item[data-idx="${i + 1}"] input`);
+            if (next) next.focus();
+          });
+          row.querySelector('[data-rm]').addEventListener('click', () => { rows.splice(i, 1); renderOpts(); });
+        });
+      };
+      renderOpts();
+      $('btnPollAddOpt').addEventListener('click', () => {
+        rows.push({ text: '', from: -1 });
+        renderOpts();
+        const last = $('pollOptList').querySelector(`.bn-todo-edit-item[data-idx="${rows.length - 1}"] input`);
+        if (last) last.focus();
+      });
+      $('pollE').addEventListener('change', () => { $('pollEndInput').disabled = !$('pollE').checked; });
+    }
+    $('btnPollSave').addEventListener('click', () => {
+      const cur = readPollAt(lineIdx);
+      if (!cur || editBlocked(cur.note)) { close(); return; }
+      // the line may have changed while the popup was open (sync, another voter): start from what is there now
+      const np = cur.p;
+      if (np.o.join('\n') !== p.o.join('\n')) { close(); showMiniPopup(t('pollLabel'), t('pollChangedMeanwhile'), 'info'); return; }
+      const ns = pollState(np);
+      let mine = sel.slice();
+      if (s.mine) {
+        const kept = rows.map((o) => ({ text: String(o.text || '').replace(/[\r\n]+/g, ' ').trim(), from: o.from })).filter((o) => o.text);
+        if (kept.length < 2) { showMiniPopup(t('pollLabel'), t('pollNeedTwo'), 'error'); return; }
+        const q = String($('pollQInput').value || '').replace(/[\r\n]+/g, ' ').trim();
+        const multi = $('pollM').checked;
+        let endIso = '';
+        if ($('pollE').checked) {
+          const ms = new Date($('pollEndInput').value).getTime();
+          if (!isFinite(ms)) { showMiniPopup(t('pollLabel'), t('pollBadEnd'), 'error'); return; }
+          endIso = new Date(ms).toISOString();
+        }
+        // votes follow their option when options are reordered, renamed or removed
+        const map = new Map();
+        kept.forEach((o, ni) => { if (o.from >= 0) map.set(o.from, ni); });
+        const remap = (arr) => { let a = (arr || []).map((x) => map.get(x)).filter((x) => x != null); if (!multi && a.length > 1) a = a.slice(0, 1); return a; };
+        Object.keys(np.v).forEach((k) => { np.v[k] = remap(np.v[k]); });
+        mine = remap(mine);
+        np.q = q || np.q || t('pollLabel');
+        np.o = kept.map((o) => o.text);
+        np.m = multi; np.c = $('pollC').checked; np.p = $('pollP').checked; np.x = $('pollX').checked; np.e = endIso;
+        if (!np.by) np.by = ns.ids[0];
+      }
+      const before = ns.myVotes.slice().sort((a, b) => a - b).join(',');
+      const after = mine.slice().sort((a, b) => a - b).join(',');
+      if (before !== after) {
+        const st2 = pollState(np);
+        if (st2.canVote) setMyPollVotes(np, st2, mine);
+      }
+      close();
+      writePollAt(lineIdx, np, oldKey);
+    });
+  }
+
   // Shared move / resize / right-click behavior for cards drawn on a text line
   function attachCardMoveResize(o) {
     const { host, card, lineIdx, lh } = o;
@@ -6834,6 +7179,63 @@
       };
       reader.readAsDataURL(file);
     });
+  }
+
+  // ---- APK attachment menu: camera (photo / video), gallery, location, contact, document ----
+  const CAPTURE_MAX_BYTES = 25 * 1024 * 1024; // camera / gallery files travel inside the note, so very large videos are refused
+  function addCapturedFiles(files) {
+    const ok = [], big = [];
+    (files || []).forEach((f) => { (f && f.size > CAPTURE_MAX_BYTES ? big : ok).push(f); });
+    if (big.length) showMiniPopup(t('appName'), t('attachTooLarge', { size: Math.round(big[0].size / 1048576), max: Math.round(CAPTURE_MAX_BYTES / 1048576) }), 'error');
+    if (ok.length) handleAttachmentsAdded(ok);
+  }
+  async function insertLocationIntoNote() {
+    showMiniPopup(t('appName'), t('locFinding'), 'info');
+    const r = await global.BN_BRIDGE.requestLocation();
+    if (!r || !r.ok || !isFinite(Number(r.lat)) || !isFinite(Number(r.lng))) {
+      const err = r && r.error;
+      showMiniPopup(t('appName'), t(err === 'denied' ? 'locDenied' : err === 'off' ? 'locOff' : 'locFailed'), 'error');
+      return;
+    }
+    const lat = Number(r.lat).toFixed(6), lng = Number(r.lng).toFixed(6);
+    insertCardLineInActiveNote(`📍 ${t('locLabel')}: ${lat}, ${lng}\nhttps://www.google.com/maps?q=${lat},${lng}\n`);
+  }
+  async function insertContactIntoNote() {
+    const r = await global.BN_BRIDGE.pickContact();
+    if (!r || !r.ok) { if (r && r.error && r.error !== 'cancelled') showMiniPopup(t('appName'), t('contactFailed'), 'error'); return; }
+    const name = String(r.name || '').replace(/[\r\n]+/g, ' ').trim();
+    const phone = String(r.phone || '').replace(/[\r\n]+/g, ' ').trim();
+    if (!name && !phone) { showMiniPopup(t('appName'), t('contactFailed'), 'error'); return; }
+    insertCardLineInActiveNote(`👤 ${[name, phone].filter(Boolean).join(' · ')}\n`);
+  }
+  function openAttachSourceMenu() {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (note && editBlocked(note)) return;
+    const esc = global.BN_SEARCH.escapeHtml;
+    const opts = [
+      ['camera', '📷', 'attachCamera', 'attachCameraDesc'],
+      ['gallery', '🖼️', 'attachGallery', 'attachGalleryDesc'],
+      ['location', '📍', 'attachLocation', 'attachLocationDesc'],
+      ['contact', '👤', 'attachContact', 'attachContactDesc'],
+      ['document', '📄', 'attachDocument', 'attachDocumentDesc']
+    ];
+    const host = $('confirmModal');
+    host.innerHTML = `<div class="modal-dialog compact bn-attach-menu"><div class="modal-header"><h3 class="modal-title">📎 ${esc(t('attachMenuTitle'))}</h3><button type="button" class="icon-btn" id="btnAttachMenuClose" title="${esc(t('a11yClose'))}" aria-label="${esc(t('a11yClose'))}">✕</button></div>` +
+      `<div class="modal-body"><div class="bn-attach-grid">` +
+      opts.map(([k, ico, lbl, desc]) => `<button type="button" class="bn-attach-opt" data-attach-src="${k}"><span class="bn-attach-ico" aria-hidden="true">${ico}</span><span class="bn-attach-lbl">${esc(t(lbl))}</span><span class="bn-attach-desc">${esc(t(desc))}</span></button>`).join('') +
+      `</div></div></div>`;
+    openModal('confirmModal');
+    const close = () => closeModal('confirmModal');
+    $('btnAttachMenuClose').addEventListener('click', close);
+    host.querySelectorAll('[data-attach-src]').forEach((b) => b.addEventListener('click', () => {
+      const src = b.getAttribute('data-attach-src');
+      close();
+      if (src === 'camera') $('attachCameraInput').click();
+      else if (src === 'gallery') $('attachGalleryInput').click();
+      else if (src === 'document') $('attachmentFileInput').click();
+      else if (src === 'location') insertLocationIntoNote();
+      else if (src === 'contact') insertContactIntoNote();
+    }));
   }
 
   function renderAttachmentsBar() {
@@ -8823,7 +9225,7 @@
     renderSidebar(); loadActiveNoteIntoEditor(true); scheduleEditSync();
     const copyNeedsDrive = (copy.media || []).some((m) => m.driveFileId && !m.dataUrl) || (copy.attachments || []).some((a) => a.driveFileId && !a.dataUrl);
     if (copyNeedsDrive) runFullSync(false, { background: true, force: true });
-    if (isCompactUi() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
+    if (isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
     showMiniPopup(t('appName'), t('verCopied'), 'info');
   }
 
@@ -9297,7 +9699,7 @@
     };
 
     document.addEventListener('touchstart', (e) => {
-      if (!isCompactUi()) return;
+      if (!isPhoneLayout()) return;
       if (!e.touches || e.touches.length !== 1) return;
       if (touchDragActive) return;
       if (document.querySelector('.modal-backdrop.open')) return;
@@ -9381,7 +9783,7 @@
     // Some Android WebViews hand a swipe over the sidebar's note rows to their own scrolling, so the page
     // sees no (or a cancelled) touch stream. When the page did not already handle this swipe, it is done here.
     global.BN_NATIVE_SWIPE = (dir, x, y) => {
-      if (!isCompactUi() || touchDragActive) return false;
+      if (!isPhoneLayout() || touchDragActive) return false;
       if (mode === 'drag') { tracking = false; finishDrag(lastX - startX); return true; } // the touch end never arrived
       if (settleTimer || Date.now() - lastSwipeDoneAt < 900) return false;
       // the page saw this gesture and decided it was not a sidebar swipe (scrolling, selecting text)
@@ -9762,7 +10164,7 @@
       let left = r.left, right = r.right;
       const pane = $('canvasPane') || document.querySelector('.canvas-pane');
       const pr = pane ? pane.getBoundingClientRect() : null;
-      const overlay = isCompactUi() || !!global.BN_STORAGE.getState().sidebarCollapsed;
+      const overlay = isPhoneLayout() || !!global.BN_STORAGE.getState().sidebarCollapsed;
       if (!overlay && pr && pr.left >= r.right - 2 && pr.left <= r.right + 40) right = pr.left;
       const span = right - left;
       const w = Math.max(140, Math.round(span - 20));

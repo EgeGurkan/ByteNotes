@@ -567,6 +567,27 @@
     });
   });
 
+  // Android pickers (attachment menu > location / contact): the answer comes back as a host event with the request id
+  const nativePending = new Map();
+  function invokeAndroidNative(method, timeoutMs) {
+    return new Promise((resolve) => {
+      if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid[method] !== 'function') { resolve({ ok: false, error: 'unsupported' }); return; }
+      const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const timer = setTimeout(() => { if (nativePending.delete(id)) resolve({ ok: false, error: 'timeout' }); }, timeoutMs);
+      nativePending.set(id, (val) => { clearTimeout(timer); resolve(val || { ok: false }); });
+      try { global.ByteNotesAndroid[method](id); }
+      catch (err) { if (nativePending.delete(id)) { clearTimeout(timer); resolve({ ok: false, error: String((err && err.message) || err) }); } }
+    });
+  }
+  ['androidLocation', 'androidContact'].forEach((evt) => onHostEvent(evt, (data) => {
+    const fn = data && data.reqId ? nativePending.get(data.reqId) : null;
+    if (!fn) return;
+    nativePending.delete(data.reqId);
+    fn(data);
+  }));
+  function requestLocation() { return invokeAndroidNative('requestLocation', 60000); }
+  function pickContact() { return invokeAndroidNative('pickContact', 600000); }
+
   async function httpFetch(url, options) {
     const opts = options || {};
     if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.httpFetch === 'function') {
@@ -714,6 +735,7 @@
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
+    requestLocation, pickContact,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, widgetPopupClosed,
