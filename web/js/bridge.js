@@ -569,17 +569,28 @@
 
   // Android pickers (attachment menu > location / contact): the answer comes back as a host event with the request id
   const nativePending = new Map();
-  function invokeAndroidNative(method, timeoutMs) {
+  function invokeAndroidNative(method, timeoutMs, ...args) {
     return new Promise((resolve) => {
       if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid[method] !== 'function') { resolve({ ok: false, error: 'unsupported' }); return; }
       const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       const timer = setTimeout(() => { if (nativePending.delete(id)) resolve({ ok: false, error: 'timeout' }); }, timeoutMs);
       nativePending.set(id, (val) => { clearTimeout(timer); resolve(val || { ok: false }); });
-      try { global.ByteNotesAndroid[method](id); }
+      try { global.ByteNotesAndroid[method](id, ...args); }
       catch (err) { if (nativePending.delete(id)) { clearTimeout(timer); resolve({ ok: false, error: String((err && err.message) || err) }); } }
     });
   }
-  ['androidLocation', 'androidContact'].forEach((evt) => onHostEvent(evt, (data) => {
+  // Contact number: call, SMS, WhatsApp / Signal message or call (number = international digits, no +)
+  function phoneAction(kind, number) {
+    if (isAndroid) return invokeAndroidNative('phoneAction', 120000, String(kind || ''), String(number || ''));
+    if (isDesktop) return invokeDesktop('phoneAction', { kind: String(kind || ''), number: String(number || '') });
+    return Promise.resolve({ ok: false, error: 'unsupported' });
+  }
+  // Location line: the map app chosen on the phone (geo: link)
+  function openGeo(lat, lng, label) {
+    try { if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.openGeo === 'function') { global.ByteNotesAndroid.openGeo(Number(lat), Number(lng), String(label || '')); return true; } } catch (_) {}
+    return false;
+  }
+  ['androidLocation', 'androidContact', 'androidPhoneResult'].forEach((evt) => onHostEvent(evt, (data) => {
     const fn = data && data.reqId ? nativePending.get(data.reqId) : null;
     if (!fn) return;
     nativePending.delete(data.reqId);
@@ -735,7 +746,7 @@
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
-    requestLocation, pickContact,
+    requestLocation, pickContact, phoneAction, openGeo,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, widgetPopupClosed,

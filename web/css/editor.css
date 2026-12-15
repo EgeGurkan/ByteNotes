@@ -1275,3 +1275,6 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
   .bn-voice-card, .bn-draw-card { touch-action: pan-y; }
   .bn-voice-card.drag-armed, .bn-draw-card.drag-armed { touch-action: none; }
 }
+/* Contact number / location line added from the attachment menu: tap to call, message or open a map */
+.act-overlay { border: none; border-bottom: 1.5px solid color-mix(in srgb, var(--accent, #3b82f6) 75%, transparent); padding: 0; margin: 0; font: inherit; color: transparent; -webkit-tap-highlight-color: transparent; }
+.act-overlay:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 1px; }

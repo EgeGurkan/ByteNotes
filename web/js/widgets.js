@@ -102,6 +102,9 @@
       slashDate: t('slashDate'), slashTime: t('slashTime'), slashCmd: t('slashCmd'), slashPs1: t('slashPs1'), slashBat: t('slashBat'),
       slashRun: t('slashRun'), slashReg: t('slashReg'), slashTimeline: t('slashTimeline'), slashCalc: t('slashCalc'),
       slashWeather: t('slashWeather'), slashSearch: t('slashSearch'), slashPoll: t('slashPoll'), pollCardHint: t('pollCardHint'),
+      phoneActionHint: t('phoneActionHint'), geoOpenHint: t('geoOpenHint'), phoneCall: t('phoneCall'), phoneSms: t('phoneSms'),
+      phoneWaMsg: t('phoneWaMsg'), phoneWaCall: t('phoneWaCall'), phoneSignalMsg: t('phoneSignalMsg'), phoneSignalCall: t('phoneSignalCall'),
+      phoneCallFallback: t('phoneCallFallback'), phoneAppMissing: t('phoneAppMissing'),
       blockEditTitle_code: t('blockEditTitle_code'), blockEditTitle_quote: t('blockEditTitle_quote'), blockEditTitle_spoiler: t('blockEditTitle_spoiler'),
       spoilerShow: t('spoilerShow'), spoilerHide: t('spoilerHide'),
       lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
@@ -464,8 +467,12 @@
       // Android: actions arriving while the app is open, plus one queued action from a cold start
       global.BN_BRIDGE.onHostEvent('widgetOpenNote', (p) => { if (p && p.noteId) ctx.openNote(p.noteId); });
       global.BN_BRIDGE.onHostEvent('widgetPickNote', (p) => { if (p && p.widgetId != null) ctx.openPicker((noteId) => assignWidget(p.widgetId, noteId)); });
+      // a contact number tapped in the home-screen widget: call / SMS / WhatsApp / Signal choice
+      const phoneSheet = (p) => { if (p && p.phone && global.BN_PHONE_ACTIONS) global.BN_PHONE_ACTIONS(String(p.phone), String(p.name || '')); };
+      global.BN_BRIDGE.onHostEvent('widgetPhoneAction', phoneSheet);
       try {
         const pending = JSON.parse(global.ByteNotesAndroid.takePendingWidgetAction() || 'null');
+        if (pending && pending.type === 'phone') setTimeout(() => phoneSheet(pending), 400);
         if (pending && pending.type === 'open' && pending.noteId) setTimeout(() => ctx.openNote(pending.noteId), 250);
         if (pending && pending.type === 'pick' && pending.widgetId != null) setTimeout(() => ctx.openPicker((noteId) => assignWidget(pending.widgetId, noteId)), 400);
       } catch (_) {}

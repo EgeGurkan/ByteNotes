@@ -15,6 +15,8 @@
     <!-- Attachment menu > Location (Google Maps link + coordinates). No camera permission: photos and videos come from the system camera app -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Only asked when a WhatsApp / Signal call is started from a contact number (to find that app's call entry) -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />

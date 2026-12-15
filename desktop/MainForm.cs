@@ -1572,6 +1572,14 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, new { text = gText, rtf = gRtf.Length > 4_000_000 ? "" : gRtf });
                     break;
                 }
+                case "phoneAction":
+                {
+                    var kind = payload.TryGetProperty("kind", out var pk) ? pk.GetString() ?? "" : "";
+                    var num = payload.TryGetProperty("number", out var pn) ? pn.GetString() ?? "" : "";
+                    var (ok, fallback) = WidgetPhoneActions.Run(kind, num);
+                    SendBridgeReply(id, true, new { ok, fallback });
+                    break;
+                }
                 case "openExternalUrl":
                 {
                     var url = payload.TryGetProperty("url", out var up) ? up.GetString() ?? "" : "";

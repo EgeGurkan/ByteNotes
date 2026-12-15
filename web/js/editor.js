@@ -62,6 +62,10 @@
   const TODO_ITEM_RE = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/;
   const GRID_LINE_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i;
   const BLOCK_LINE_RE = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
+  // A contact line ("👤 Name · +90 555 …") and a location line ("📍 Place: 41.0, 28.9") added from the attachment menu:
+  // the number / place is clickable (call, message, WhatsApp, Signal / open in a map app)
+  const PHONE_LINE_RE = /^([ \t\u00A0]*👤[ \t\u00A0]*(?:.*?[ \t\u00A0]·[ \t\u00A0]*)?)(\+?\d[\d \t().\-]{4,}\d)[ \t\u00A0]*$/u;
+  const GEO_LINE_RE = /^([ \t\u00A0]*📍[ \t\u00A0]*)((.*?):[ \t\u00A0]*(-?\d{1,2}(?:\.\d+)?),[ \t\u00A0]*(-?\d{1,3}(?:\.\d+)?))[ \t\u00A0]*$/u;
   const POLL_LINE_RE = /^[ \t\u00A0]*\/(?:poll|anket|oylama)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
   const VOICENOTE_LINE_RE = /^[ \t\u00A0]*\/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
   const DRAW_LINE_RE = /^[ \t\u00A0]*\/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i;
@@ -127,6 +131,7 @@
   }
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
+  let onPhoneAction = null, onGeoAction = null;
   let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null, onRenderBlockInline = null, onRenderVoiceNoteInline = null, onRenderDrawInline = null, onOpenVoiceNote = null, onOpenDraw = null, onRenderLinkCard = null, onOpenLink = null, onLinkMenu = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
@@ -237,6 +242,8 @@
     onRenderTodoInline = callbacks && callbacks.onRenderTodoInline;
     onPlaceGridInline = callbacks && callbacks.onPlaceGridInline;
     onRenderBlockInline = callbacks && callbacks.onRenderBlockInline;
+    onPhoneAction = callbacks && callbacks.onPhoneAction;
+    onGeoAction = callbacks && callbacks.onGeoAction;
     onRenderVoiceNoteInline = callbacks && callbacks.onRenderVoiceNoteInline;
     onRenderDrawInline = callbacks && callbacks.onRenderDrawInline;
     onOpenVoiceNote = callbacks && callbacks.onOpenVoiceNote;
@@ -557,6 +564,19 @@
           const obj = JSON.parse(m[1]);
           if (obj && obj.id) { out.push({ type: 'draw', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
         } catch (_) {}
+      }
+      m = PHONE_LINE_RE.exec(line);
+      if (m) {
+        const ls = end - line.length, st = ls + m[1].length;
+        const name = m[1].replace(/^[ \t\u00A0]*👤[ \t\u00A0]*/u, '').replace(/[ \t\u00A0]*·[ \t\u00A0]*$/u, '').trim();
+        out.push({ type: 'phone', phone: m[2].trim(), name, start: st, end: st + m[2].length, lineIdx: i, lineStart: ls });
+        continue;
+      }
+      m = GEO_LINE_RE.exec(line);
+      if (m && Math.abs(Number(m[4])) <= 90 && Math.abs(Number(m[5])) <= 180) {
+        const ls = end - line.length, st = ls + m[1].length;
+        out.push({ type: 'geo', lat: Number(m[4]), lng: Number(m[5]), label: m[3].trim(), start: st, end: st + m[2].length, lineIdx: i, lineStart: ls });
+        continue;
       }
       // /poll cards are drawn like the /code, /quote, /spoiler cards
       m = POLL_LINE_RE.exec(line);
@@ -984,6 +1004,36 @@
         mask.style.height = Math.max(20, Math.round(a.lh)) + 'px';
         if (typeof onRenderLinkCard === 'function') onRenderLinkCard(mask, ch.url, ch.lineIdx, a.lh, ch.raw);
         frag.appendChild(mask);
+        return;
+      }
+      if (ch.type === 'phone' || ch.type === 'geo') {
+        // the number / place stays as text; a clickable overlay over it asks what to do (phone) or opens a map (geo)
+        const { a, z } = measureSpan(ch.start, ch.end);
+        const pieces = [];
+        if (Math.abs(a.y - z.y) < 2) pieces.push({ x: a.x, y: a.y, w: z.x - a.x, h: a.lh });
+        else {
+          pieces.push({ x: a.x, y: a.y, w: Math.max(8, width - a.x), h: a.lh });
+          for (let yy = a.y + a.lh; yy < z.y - 1; yy += a.lh) pieces.push({ x: 0, y: yy, w: width, h: a.lh });
+          pieces.push({ x: 0, y: z.y, w: z.x, h: z.lh || a.lh });
+        }
+        pieces.forEach((pc) => {
+          if (pc.w < 2) return;
+          const el = document.createElement('button');
+          el.type = 'button';
+          el.className = 'link-overlay act-overlay act-' + ch.type;
+          el.title = global.BN_I18N.t(ch.type === 'phone' ? 'phoneActionHint' : 'geoOpenHint');
+          el.setAttribute('aria-label', el.title);
+          el.style.left = Math.round(pc.x) + 'px';
+          el.style.top = Math.round(pc.y) + 'px';
+          el.style.width = Math.ceil(pc.w) + 'px';
+          el.style.height = Math.max(14, Math.round(pc.h)) + 'px';
+          el.addEventListener('click', (ev) => {
+            ev.preventDefault(); ev.stopPropagation();
+            if (ch.type === 'phone') { if (typeof onPhoneAction === 'function') onPhoneAction(ch.phone, ch.name); }
+            else if (typeof onGeoAction === 'function') onGeoAction(ch.lat, ch.lng, ch.label);
+          });
+          frag.appendChild(el);
+        });
         return;
       }
       if (ch.type === 'link') {

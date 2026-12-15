@@ -42,6 +42,9 @@ public class NoteWidgetProvider extends AppWidgetProvider {
     static final String EXTRA_OPEN_NOTE = "bn_open_note";
     static final String EXTRA_PICK_WIDGET = "bn_widget_pick";
     static final String EXTRA_OPEN_URL = "bn_open_url";
+    // A contact number / location line tapped in the widget (number + "\n" + name, lat + "," + lng + "\n" + place)
+    static final String EXTRA_PHONE = "bn_phone";
+    static final String EXTRA_GEO = "bn_geo";
     private static final long PIN_WINDOW_MS = 3 * 60 * 1000L;
 
     static SharedPreferences prefs(Context ctx) {

@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -1353,6 +1353,56 @@ internal sealed class WidgetWeatherPill : Control
 }
 
 /// <summary>Opaque line cover + rounded link pill replacing a standalone http(s) URL, with outer top-right × delete badge.</summary>
+/// <summary>Contact number actions (app and widgets): phone, SMS, WhatsApp / Signal message or call.
+/// WhatsApp and Signal have no public "start a call" link on Windows, so their calls open the chat (fallback = true).</summary>
+internal static class WidgetPhoneActions
+{
+    public static readonly (string kind, string key, string en, string tr)[] Items =
+    {
+        ("call", "phoneCall", "Call", "Ara"), ("sms", "phoneSms", "Send SMS", "SMS Gönder"),
+        ("wa_msg", "phoneWaMsg", "WhatsApp Message", "WhatsApp Mesajı"), ("wa_call", "phoneWaCall", "WhatsApp Call", "WhatsApp Araması"),
+        ("signal_msg", "phoneSignalMsg", "Signal Message", "Signal Mesajı"), ("signal_call", "phoneSignalCall", "Signal Call", "Signal Araması")
+    };
+    /// <summary>International digits without "+": "+90 555…", "0090 555…", "0555…" (Turkish) -> "90555…".</summary>
+    public static string Digits(string phone, bool tr)
+    {
+        var raw = (phone ?? "").Trim();
+        var d = new string(raw.Where(char.IsDigit).ToArray());
+        if (d.Length == 0) return "";
+        if (raw.StartsWith("+")) return d;
+        if (d.StartsWith("00")) return d.Substring(2);
+        if (d.StartsWith("0") && tr) return "90" + d.Substring(1);
+        return d;
+    }
+    private static bool Registered(string scheme)
+    {
+        try { using var k = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(scheme); return k != null && k.GetValue("URL Protocol") != null; }
+        catch { return false; }
+    }
+    private static bool Open(string uri)
+    {
+        var scheme = uri.Substring(0, Math.Max(0, uri.IndexOf(':')));
+        if (!scheme.Equals("https", StringComparison.OrdinalIgnoreCase) && !Registered(scheme)) return false;
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true }); return true; }
+        catch { return false; }
+    }
+    public static (bool ok, bool fallback) Run(string kind, string digits)
+    {
+        digits = new string((digits ?? "").Where(char.IsDigit).ToArray());
+        if (digits.Length < 5 || digits.Length > 15) return (false, false);
+        return kind switch
+        {
+            "call" => (Open("tel:+" + digits), false),
+            "sms" => (Open("sms:+" + digits), false),
+            "wa_msg" => (Open("whatsapp://send?phone=" + digits) || Open("https://wa.me/" + digits), false),
+            "wa_call" => (Open("whatsapp://send?phone=" + digits) || Open("https://wa.me/" + digits), true),
+            "signal_msg" => (Open("sgnl://signal.me/#p/+" + digits) || Open("https://signal.me/#p/+" + digits), false),
+            "signal_call" => (Open("sgnl://signal.me/#p/+" + digits) || Open("https://signal.me/#p/+" + digits), true),
+            _ => (false, false)
+        };
+    }
+}
+
 internal sealed class WidgetLinkPill : Control
 {
     private readonly Color _cover;
@@ -1369,9 +1419,9 @@ internal sealed class WidgetLinkPill : Control
     public event Action? OpenRequested;
     public event Action? DeleteRequested;
 
-    public WidgetLinkPill(string label, Color cover, Color accent, bool dark, int firstLineH = 22, bool canDelete = true)
+    public WidgetLinkPill(string label, Color cover, Color accent, bool dark, int firstLineH = 22, bool canDelete = true, string prefix = "🔗 ")
     {
-        _text = "🔗 " + label;
+        _text = (prefix ?? "") + label;
         _cover = cover;
         _accent = accent;
         _dark = dark;
@@ -2495,6 +2545,19 @@ internal sealed class WidgetBlockCard : Control
     public List<string[]> Rows { get; }
     public event Action<Point>? Clicked;
     public event Action? DeleteRequested;
+    // poll cards: drag the bottom-right corner to resize, right-click for the full width
+    public event Action<Size>? ResizeFinished;
+    public event Action? FullWidthRequested;
+    public int MaxWidth;
+    public int MinHeight = 40;
+    private bool _resizing;
+    private Point _downScreen;
+    private Size _origSize;
+    private bool Resizable => Kind == "poll" && _canEdit;
+    private Rectangle ResizeRect => new(Math.Max(0, Width - 14), Math.Max(0, Height - 14), 14, 14);
+
+    /// <summary>Height of a poll card: question, one row per option, status line.</summary>
+    public static int MeasurePollHeight(int optionCount) => 10 + 22 + Math.Max(1, optionCount) * 24 + 20;
 
     public WidgetBlockCard(string kind, string text, bool open, List<string[]> rows, WidgetTheme theme, Color cover, bool canEdit)
     {
@@ -2509,8 +2572,37 @@ internal sealed class WidgetBlockCard : Control
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; _hoverDel = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Right && Resizable && MaxWidth > 0)
+        {
+            Width = MaxWidth;
+            Invalidate();
+            FullWidthRequested?.Invoke();
+            return;
+        }
+        if (e.Button == MouseButtons.Left && Resizable && ResizeRect.Contains(e.Location))
+        {
+            _resizing = true;
+            _downScreen = PointToScreen(e.Location);
+            _origSize = Size;
+            Capture = true;
+            BringToFront();
+        }
+    }
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (_resizing)
+        {
+            var cur = PointToScreen(e.Location);
+            int maxW = MaxWidth > 0 ? MaxWidth : int.MaxValue;
+            Size = new Size(Math.Max(140, Math.Min(maxW, _origSize.Width + cur.X - _downScreen.X)),
+                            Math.Max(MinHeight, Math.Min(900, _origSize.Height + cur.Y - _downScreen.Y)));
+            Invalidate();
+            return;
+        }
+        Cursor = Resizable && ResizeRect.Contains(e.Location) ? Cursors.SizeNWSE : Cursors.Hand;
         bool d = _canEdit && DelRect.Contains(e.Location);
         if (d != _hoverDel) { _hoverDel = d; Invalidate(); }
         base.OnMouseMove(e);
@@ -2518,6 +2610,13 @@ internal sealed class WidgetBlockCard : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (_resizing)
+        {
+            _resizing = false;
+            Capture = false;
+            ResizeFinished?.Invoke(Size);
+            return;
+        }
         if (e.Button != MouseButtons.Left) return;
         if (_canEdit && DelRect.Contains(e.Location)) { DeleteRequested?.Invoke(); return; }
         Clicked?.Invoke(e.Location);
@@ -2564,13 +2663,49 @@ internal sealed class WidgetBlockCard : Control
         }
         else if (Kind == "poll")
         {
-            // first line: the question; then one line per option (with results when this person may see them) and the status
-            var parts = BodyText.Split('\n');
+            // question, then one row per option under each other (a bar shows the share when results may be seen), status last
+            var parts = BodyText.Replace("\r\n", "\n").Split('\n');
+            var one = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
             using var hf = new Font("Segoe UI Semibold", 9.5f);
-            TextRenderer.DrawText(g, parts.Length > 0 ? parts[0] : "", hf, new Rectangle(inner.X, inner.Y, inner.Width, 20), _theme.Accent,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             using var bf = new Font("Segoe UI", 9f);
-            TextRenderer.DrawText(g, string.Join("\n", parts.Skip(1)), bf, new Rectangle(inner.X, inner.Y + 21, inner.Width, Math.Max(10, inner.Height - 21)), _theme.Fore, flags);
+            using var sf = new Font("Segoe UI", 8.25f);
+            int w = Math.Max(10, Width - 30);
+            TextRenderer.DrawText(g, parts.Length > 0 ? parts[0] : "", hf, new Rectangle(inner.X, inner.Y, w, 20), _theme.Accent, one);
+            int y = inner.Y + 23;
+            for (int i = 1; i < parts.Length; i++)
+            {
+                bool status = i == parts.Length - 1 && parts.Length > 2;
+                if (status)
+                {
+                    if (y + 16 <= Height - 2) TextRenderer.DrawText(g, parts[i], sf, new Rectangle(inner.X, y, w, 16), _theme.Muted, one);
+                    break;
+                }
+                var row = new RectangleF(inner.X - 2, y, w + 4, 21);
+                if (row.Bottom > Height - 3) break;
+                using (var rp = WidgetDrawUtil.RoundedRect(row, 5f))
+                {
+                    using (var rb = new SolidBrush(_theme.Dark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(12, 15, 23, 42))) g.FillPath(rb, rp);
+                    var pm = Regex.Match(parts[i], @"(\d{1,3})% \(");
+                    if (pm.Success)
+                    {
+                        float pct = Math.Clamp(int.Parse(pm.Groups[1].Value) / 100f, 0f, 1f);
+                        if (pct > 0)
+                        {
+                            g.SetClip(new RectangleF(row.X, row.Y, row.Width * pct, row.Height));
+                            using (var ab = new SolidBrush(Color.FromArgb(_theme.Dark ? 70 : 55, _theme.Accent))) g.FillPath(ab, rp);
+                            g.ResetClip();
+                        }
+                    }
+                }
+                TextRenderer.DrawText(g, parts[i], bf, new Rectangle(inner.X + 4, y, w - 6, 21), _theme.Fore, one);
+                y += 24;
+            }
+            if (Resizable && _hover)
+            {
+                using var gp = new Pen(Color.FromArgb(150, _theme.Muted), 1.2f);
+                g.DrawLine(gp, Width - 4, Height - 10, Width - 10, Height - 4);
+                g.DrawLine(gp, Width - 4, Height - 6, Width - 6, Height - 4);
+            }
         }
         else if (Kind == "grid")
         {
@@ -2882,6 +3017,8 @@ internal sealed class NoteWidgetForm : Form
     private List<(string name, string kind)> _attachments = new();
     private Dictionary<string, string> _inlineAssets = new(StringComparer.Ordinal);
     private Dictionary<string, string> _pollViews = new(StringComparer.Ordinal);
+    // poll cards resized in this widget (key: the question line)
+    private readonly Dictionary<string, Size> _pollCustomSizes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Size> _voiceDrawCustomSizes = new(StringComparer.Ordinal);
     private List<string[]> _gridRows = new();
     private readonly HashSet<string> _spoilerOpen = new(StringComparer.Ordinal);
@@ -3221,7 +3358,7 @@ internal sealed class NoteWidgetForm : Form
         new WidgetSlashItem { Id = "h2", Trigger = "/h2", Aliases = new[] { "/baslik2", "/başlık2" }, LabelKey = "slashH2", LabelEn = "Heading 2", LabelTr = "Başlık 2", BuildInsert = _ => "## ", LineStart = true },
         new WidgetSlashItem { Id = "quote", Trigger = "/quote", Aliases = new[] { "/alinti", "/alıntı" }, LabelKey = "slashQuote", LabelEn = "Blockquote", LabelTr = "Alıntı", BuildInsert = tr => "/quote " + JsonStr(tr ? "Alıntı" : "Quote") + "\n\n", LineStart = true },
         new WidgetSlashItem { Id = "spoiler", Trigger = "/spoiler", Aliases = new[] { "/gizli", "/spoyler" }, LabelKey = "slashSpoiler", LabelEn = "Spoiler (Hidden Text)", LabelTr = "Spoiler (Gizli Metin)", BuildInsert = tr => "/spoiler " + JsonStr(tr ? "Gizli metin" : "Hidden text") + "\n\n", LineStart = true },
-        new WidgetSlashItem { Id = "poll", Trigger = "/poll", Aliases = new[] { "/anket", "/oylama" }, LabelKey = "slashPoll", LabelEn = "Poll", LabelTr = "Anket", BuildInsert = tr => "/poll {\"q\":" + JsonStr(tr ? "Ne düşünüyorsun?" : "What do you think?") + ",\"o\":[" + JsonStr(tr ? "Seçenek 1" : "Option 1") + "," + JsonStr(tr ? "Seçenek 2" : "Option 2") + "],\"m\":0,\"c\":1,\"p\":0,\"x\":0,\"e\":\"\",\"by\":\"\",\"v\":{}}\n\n", LineStart = true },
+        new WidgetSlashItem { Id = "poll", Trigger = "/poll", Aliases = new[] { "/anket", "/oylama" }, LabelKey = "slashPoll", LabelEn = "Poll", LabelTr = "Anket", BuildInsert = tr => "/poll {\"q\":" + JsonStr(tr ? "Ne düşünüyorsun?" : "What do you think?") + ",\"o\":[" + JsonStr(tr ? "Seçenek 1" : "Option 1") + "," + JsonStr(tr ? "Seçenek 2" : "Option 2") + "],\"m\":0,\"c\":1,\"p\":0,\"x\":0,\"e\":\"\",\"by\":\"\",\"v\":{}}\n\n\n\n\n\n", LineStart = true },
         new WidgetSlashItem { Id = "hr", Trigger = "/hr", Aliases = new[] { "/cizgi", "/çizgi", "/ayirici", "/ayırıcı" }, LabelKey = "slashHr", LabelEn = "Divider", LabelTr = "Ayırıcı Çizgi", BuildInsert = _ => "\n---\n" },
         new WidgetSlashItem { Id = "date", Trigger = "/date", Aliases = new[] { "/tarih" }, LabelKey = "slashDate", LabelEn = "Current Date", LabelTr = "Bugünün Tarihi", BuildInsert = _ => DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) },
         new WidgetSlashItem { Id = "time", Trigger = "/time", Aliases = new[] { "/saat" }, LabelKey = "slashTime", LabelEn = "Current Time", LabelTr = "Şu Anki Saat", BuildInsert = _ => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture) },
@@ -4109,6 +4246,21 @@ internal sealed class NoteWidgetForm : Form
                 // never over text: only the line itself and the empty lines reserved under it
                 int lines = Math.Max(1, Math.Min(wantLines, 1 + bl.blanks));
                 int cardH = Math.Max(linePitch, lines * linePitch);
+                int cardW = availW;
+                string pollKey = "";
+                if (bl.kind == "poll")
+                {
+                    // a poll shows all its options under each other; a resized poll keeps its size
+                    int optCount = Math.Max(1, bl.text.Split('\n').Length - 2);
+                    int pollMinH = WidgetBlockCard.MeasurePollHeight(Math.Min(optCount, 2));
+                    cardH = WidgetBlockCard.MeasurePollHeight(optCount);
+                    pollKey = bl.text.Split('\n')[0];
+                    if (_pollCustomSizes.TryGetValue(pollKey, out var ps))
+                    {
+                        cardW = Math.Max(140, Math.Min(availW, ps.Width));
+                        cardH = Math.Max(pollMinH, Math.Min(900, ps.Height));
+                    }
+                }
                 if (y + Math.Max(cardH, coverH) < 0 || y > _view.Height) continue;
                 var blMask = new WidgetLineMask(cover) { Bounds = new Rectangle(x, y, availW, Math.Max(cardH, coverH)) };
                 _view.Controls.Add(blMask);
@@ -4116,8 +4268,16 @@ internal sealed class NoteWidgetForm : Form
                 _cmdButtons.Add(blMask);
                 var card = new WidgetBlockCard(bl.kind, bl.text, open, _gridRows, _theme, cover, canDel)
                 {
-                    Bounds = new Rectangle(x, y, availW, cardH)
+                    Bounds = new Rectangle(x, y, cardW, cardH),
+                    MaxWidth = availW,
+                    MinHeight = bl.kind == "poll" ? WidgetBlockCard.MeasurePollHeight(Math.Min(Math.Max(1, bl.text.Split('\n').Length - 2), 2)) : 40
                 };
+                if (bl.kind == "poll")
+                {
+                    string pk = pollKey;
+                    card.ResizeFinished += sz => { _pollCustomSizes[pk] = sz; };
+                    card.FullWidthRequested += () => { if (_pollCustomSizes.TryGetValue(pk, out var cur)) _pollCustomSizes[pk] = new Size(availW, cur.Height); };
+                }
                 int lIdx = bl.lineIdx; string kind = bl.kind, txt = bl.text;
                 card.Clicked += pt =>
                 {
@@ -4430,6 +4590,77 @@ internal sealed class NoteWidgetForm : Form
                 catch { }
             }
         }
+
+        // 4b. Contact number ("👤 Name · +90 …") and location ("📍 Place: 41.0, 28.9") lines from the app's attachment menu:
+        // a click asks call / SMS / WhatsApp / Signal, or opens the place on a map
+        {
+            var acLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
+            int acOff = 0;
+            for (int i = 0; i < acLines.Length; i++)
+            {
+                string ln = acLines[i];
+                int lineStart = acOff;
+                acOff += ln.Length + 1;
+                var pm = PhoneLineRx.Match(ln);
+                var gm = pm.Success ? Match.Empty : GeoLineRx.Match(ln);
+                if (!pm.Success && !gm.Success) continue;
+                try
+                {
+                    var p1 = _editor.GetPositionFromCharIndex(Math.Min(lineStart, Math.Max(0, _editor.TextLength - 1)));
+                    int lineH = Math.Max(18, _editor.Font.Height);
+                    int x = _editor.Left + Math.Max(0, p1.X - 2);
+                    int y = Math.Max(0, _editor.Top + p1.Y);
+                    int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 2, _view.ClientSize.Width - x - PAD_X));
+                    if (y + lineH < 0 || y > _view.Height) continue;
+                    var pill = new WidgetLinkPill(ln.Trim(), cover, _theme.Accent, _theme.Dark, lineH, canDel, "") { Bounds = new Rectangle(x, y, availW, lineH) };
+                    int capLine = i;
+                    if (pm.Success)
+                    {
+                        string phone = pm.Groups[2].Value.Trim();
+                        _cardTip.SetToolTip(pill, _theme.T("phoneActionHint", "Call or Message"));
+                        pill.OpenRequested += () => ShowPhoneMenu(pill, phone);
+                    }
+                    else
+                    {
+                        string q = gm.Groups[3].Value + "," + gm.Groups[4].Value;
+                        _cardTip.SetToolTip(pill, _theme.T("geoOpenHint", "Open in Maps"));
+                        pill.OpenRequested += () =>
+                        {
+                            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://www.google.com/maps/search/?api=1&query=" + Uri.EscapeDataString(q)) { UseShellExecute = true }); } catch { }
+                        };
+                    }
+                    pill.DeleteRequested += () => ReplaceWidgetTodoLine(capLine, "");
+                    _view.Controls.Add(pill);
+                    pill.BringToFront();
+                    _cmdButtons.Add(pill);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static readonly Regex PhoneLineRx = new(@"^[ \t\u00A0]*👤[ \t\u00A0]*(?:(.*?)[ \t\u00A0]·[ \t\u00A0]*)?(\+?\d[\d \t().\-]{4,}\d)[ \t\u00A0]*$", RegexOptions.Compiled);
+    private static readonly Regex GeoLineRx = new(@"^[ \t\u00A0]*📍[ \t\u00A0]*(.*?):[ \t\u00A0]*(-?\d{1,2}(?:\.\d+)?),[ \t\u00A0]*(-?\d{1,3}(?:\.\d+)?)[ \t\u00A0]*$", RegexOptions.Compiled);
+
+    private void ShowPhoneMenu(Control anchor, string phone)
+    {
+        bool tr = _theme.Lang == "tr";
+        string digits = WidgetPhoneActions.Digits(phone, tr);
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        foreach (var it in WidgetPhoneActions.Items)
+        {
+            var kind = it.kind;
+            var mi = new ToolStripMenuItem(_theme.T(it.key, tr ? it.tr : it.en));
+            mi.Click += (_, _) =>
+            {
+                var (ok, fallback) = WidgetPhoneActions.Run(kind, digits);
+                if (!ok || fallback)
+                    _cardTip.Show(_theme.T(ok ? "phoneCallFallback" : "phoneAppMissing", ok ? "Opening the chat; start the call from there." : "No app on this computer can do this."), anchor, 0, -24, 2600);
+            };
+            menu.Items.Add(mi);
+        }
+        menu.Closed += (_, _) => BeginInvoke(new Action(menu.Dispose));
+        menu.Show(anchor, new Point(0, anchor.Height));
     }
 
     private void OnBgPicked(string bgKey)

@@ -162,6 +162,8 @@
       onRenderTodoInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineTodoCard(host, lineIdx, rawText, lineHeightPx),
       onPlaceGridInline: (mask, lineIdx, lineHeightPx) => placeGridInline(mask, lineIdx, lineHeightPx),
       onRenderBlockInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineBlockCard(host, lineIdx, rawText, lineHeightPx),
+      onPhoneAction: (phone, name) => openPhoneActions(phone, name),
+      onGeoAction: (lat, lng, label) => openGeoLocation(lat, lng, label),
       onRenderVoiceNoteInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineVoiceNoteCard(host, lineIdx, rawText, lineHeightPx),
       onRenderDrawInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineDrawCard(host, lineIdx, rawText, lineHeightPx),
       onOpenVoiceNote: (insert) => openVoiceNoteModal(insert),
@@ -7189,16 +7191,217 @@
     if (big.length) showMiniPopup(t('appName'), t('attachTooLarge', { size: Math.round(big[0].size / 1048576), max: Math.round(CAPTURE_MAX_BYTES / 1048576) }), 'error');
     if (ok.length) handleAttachmentsAdded(ok);
   }
+  // "📍 Place: lat, lng" + a Google Maps link under it (the place line opens a map app when tapped)
+  function insertLocationLine(lat, lng, label) {
+    const la = Number(lat).toFixed(6), ln = Number(lng).toFixed(6);
+    const name = String(label || '').replace(/[\r\n:]+/g, ' ').replace(/\s+/g, ' ').trim() || t('locLabel');
+    insertCardLineInActiveNote(`📍 ${name}: ${la}, ${ln}\nhttps://www.google.com/maps?q=${la},${ln}\n`);
+  }
+  // This device's position: the APK asks Android, elsewhere the browser's location service
+  async function currentPosition() {
+    if (global.BN_BRIDGE.isAndroid && global.BN_BRIDGE.requestLocation) return global.BN_BRIDGE.requestLocation();
+    if (!navigator.geolocation) return { ok: false, error: 'unavailable' };
+    return new Promise((resolve) => navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ ok: true, lat: p.coords.latitude, lng: p.coords.longitude }),
+      (e) => resolve({ ok: false, error: e && e.code === 1 ? 'denied' : 'unavailable' }),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 }));
+  }
+  const locErrorText = (r) => t(r && r.error === 'denied' ? 'locDenied' : r && r.error === 'off' ? 'locOff' : 'locFailed');
   async function insertLocationIntoNote() {
     showMiniPopup(t('appName'), t('locFinding'), 'info');
-    const r = await global.BN_BRIDGE.requestLocation();
-    if (!r || !r.ok || !isFinite(Number(r.lat)) || !isFinite(Number(r.lng))) {
-      const err = r && r.error;
-      showMiniPopup(t('appName'), t(err === 'denied' ? 'locDenied' : err === 'off' ? 'locOff' : 'locFailed'), 'error');
+    const r = await currentPosition();
+    if (!r || !r.ok || !isFinite(Number(r.lat)) || !isFinite(Number(r.lng))) { showMiniPopup(t('appName'), locErrorText(r), 'error'); return; }
+    insertLocationLine(r.lat, r.lng, '');
+  }
+  function openOptionSheet(title, opts, onPick, extraClass) {
+    const esc = global.BN_SEARCH.escapeHtml;
+    const host = $('confirmModal');
+    host.innerHTML = `<div class="modal-dialog compact bn-attach-menu"><div class="modal-header"><h3 class="modal-title">${esc(title)}</h3><button type="button" class="icon-btn" id="btnOptSheetClose" title="${esc(t('a11yClose'))}" aria-label="${esc(t('a11yClose'))}">✕</button></div>` +
+      `<div class="modal-body"><div class="bn-attach-grid${extraClass ? ' ' + extraClass : ''}">` +
+      opts.map(([k, ico, lbl, desc]) => `<button type="button" class="bn-attach-opt" data-opt="${k}"><span class="bn-attach-ico" aria-hidden="true">${ico}</span><span class="bn-attach-lbl">${esc(t(lbl))}</span>${desc ? `<span class="bn-attach-desc">${esc(t(desc))}</span>` : ''}</button>`).join('') +
+      `</div></div></div>`;
+    openModal('confirmModal');
+    const close = () => closeModal('confirmModal');
+    $('btnOptSheetClose').addEventListener('click', close);
+    host.querySelectorAll('[data-opt]').forEach((b) => b.addEventListener('click', () => { const k = b.getAttribute('data-opt'); close(); onPick(k); }));
+  }
+  function openLocationSourceMenu() {
+    openOptionSheet('📍 ' + t('attachLocation'), [
+      ['current', '📡', 'locCurrent', 'locCurrentDesc'],
+      ['map', '🗺️', 'locPickMap', 'locPickMapDesc']
+    ], (k) => { if (k === 'current') insertLocationIntoNote(); else openMapPicker(); }, 'two');
+  }
+  // Tapping a location line: Android opens Google Maps or the installed map app; elsewhere Google Maps in the browser
+  function openGeoLocation(lat, lng, label) {
+    if (!isFinite(lat) || !isFinite(lng)) return;
+    if (global.BN_BRIDGE.isAndroid && global.BN_BRIDGE.openGeo) { global.BN_BRIDGE.openGeo(lat, lng, label || ''); return; }
+    openLinkExternal(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`);
+  }
+  // Phone number in international digits (no +): "+90 555…" / "0090 555…" / "0555…" (Turkey) -> "90555…"
+  function phoneDigits(phone) {
+    const raw = String(phone || '').trim();
+    let d = raw.replace(/[^\d]/g, '');
+    if (!d) return '';
+    if (raw.startsWith('+')) return d;
+    if (d.startsWith('00')) return d.slice(2);
+    const trLocale = global.BN_I18N.getLanguage() === 'tr' || /^tr/i.test(navigator.language || '');
+    if (d.startsWith('0') && trLocale) return '90' + d.slice(1);
+    return d;
+  }
+  async function runPhoneAction(kind, phone) {
+    const d = phoneDigits(phone);
+    if (d.length < 5) return;
+    const B = global.BN_BRIDGE;
+    if ((B.isAndroid || B.isDesktop) && B.phoneAction) {
+      let r = null;
+      try { r = await B.phoneAction(kind, d); } catch (_) { r = null; }
+      if (r && r.fallback) showMiniPopup(t('appName'), t('phoneCallFallback'), 'info');
+      else if (!r || r.ok === false) showMiniPopup(t('appName'), t('phoneAppMissing'), 'error');
       return;
     }
-    const lat = Number(r.lat).toFixed(6), lng = Number(r.lng).toFixed(6);
-    insertCardLineInActiveNote(`📍 ${t('locLabel')}: ${lat}, ${lng}\nhttps://www.google.com/maps?q=${lat},${lng}\n`);
+    // web: phone links for calls and SMS; WhatsApp and Signal open their chat page (a call starts from the chat)
+    if (kind === 'call' || kind === 'sms') { try { window.location.href = (kind === 'call' ? 'tel:+' : 'sms:+') + d; } catch (_) {} return; }
+    if (kind === 'wa_call' || kind === 'signal_call') showMiniPopup(t('appName'), t('phoneCallFallback'), 'info');
+    openLinkExternal(kind.startsWith('wa') ? 'https://wa.me/' + d : 'https://signal.me/#p/+' + d);
+  }
+  function openPhoneActions(phone, name) {
+    const title = '📞 ' + (name ? name + ' · ' : '') + String(phone || '').trim();
+    openOptionSheet(title, [
+      ['call', '📞', 'phoneCall', ''],
+      ['sms', '💬', 'phoneSms', ''],
+      ['wa_msg', '🟢', 'phoneWaMsg', ''],
+      ['wa_call', '🟢', 'phoneWaCall', ''],
+      ['signal_msg', '🔵', 'phoneSignalMsg', ''],
+      ['signal_call', '🔵', 'phoneSignalCall', '']
+    ], (k) => runPhoneAction(k, phone));
+  }
+  global.BN_PHONE_ACTIONS = openPhoneActions;
+  // ---- Location picker on a map (OpenStreetMap data, CARTO tiles; drag, zoom, search, "my location") ----
+  function openMapPicker() {
+    const esc = global.BN_SEARCH.escapeHtml;
+    const tr = global.BN_I18N.getLanguage() === 'tr';
+    let lat = tr ? 41.0082 : 48.8566, lng = tr ? 28.9784 : 2.3522, zoom = tr ? 11 : 4, placeName = '';
+    try { const s = JSON.parse(global.localStorage.getItem('bn_map_last') || 'null'); if (s && isFinite(s.lat) && isFinite(s.lng)) { lat = s.lat; lng = s.lng; zoom = Math.max(3, Math.min(18, s.z || 13)); } } catch (_) {}
+    const host = $('confirmModal');
+    host.innerHTML = `<div class="modal-dialog bn-map-dialog"><div class="modal-header"><h3 class="modal-title">🗺️ ${esc(t('locPickMap'))}</h3><button type="button" class="icon-btn" id="btnMapClose" title="${esc(t('a11yClose'))}" aria-label="${esc(t('a11yClose'))}">✕</button></div>` +
+      `<div class="modal-body bn-map-body"><div class="bn-map-search"><input id="mapSearchInput" class="bn-input" type="search" autocomplete="off" placeholder="${esc(t('weatherSearchPh'))}" /><div id="mapSearchList" class="bn-map-results"></div></div>` +
+      `<div class="bn-map" id="bnMap"><div class="bn-map-tiles" id="bnMapTiles"></div><div class="bn-map-pin" aria-hidden="true">📍</div>` +
+      `<div class="bn-map-ctrls"><button type="button" class="bn-map-btn" data-zoom="1" title="${esc(t('mapZoomIn'))}" aria-label="${esc(t('mapZoomIn'))}">+</button><button type="button" class="bn-map-btn" data-zoom="-1" title="${esc(t('mapZoomOut'))}" aria-label="${esc(t('mapZoomOut'))}">−</button><button type="button" class="bn-map-btn" id="btnMapMyLoc" title="${esc(t('locCurrent'))}" aria-label="${esc(t('locCurrent'))}">◎</button></div>` +
+      `<div class="bn-map-attr">© OpenStreetMap · © CARTO</div></div>` +
+      `<div class="bn-map-coords" id="mapCoords"></div></div>` +
+      `<div class="modal-footer"><button type="button" class="bn-btn" id="btnMapCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnMapUse">${esc(t('locUseThis'))}</button></div></div>`;
+    openModal('confirmModal');
+    const mapEl = $('bnMap'), layer = $('bnMapTiles'), coordsEl = $('mapCoords');
+    const TS = 256, tiles = new Map();
+    const retina = (global.devicePixelRatio || 1) > 1.4 ? '@2x' : '';
+    const ws = (z) => TS * Math.pow(2, z);
+    const project = (la, ln, z) => { const s = Math.sin(Math.max(-85.05, Math.min(85.05, la)) * Math.PI / 180); return { x: (ln + 180) / 360 * ws(z), y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * ws(z) }; };
+    const unproject = (x, y, z) => { const n = Math.PI - 2 * Math.PI * y / ws(z); return { lat: 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))), lng: x / ws(z) * 360 - 180 }; };
+    const norm = () => { lat = Math.max(-85, Math.min(85, lat)); lng = ((lng + 180) % 360 + 360) % 360 - 180; };
+    let raf = 0;
+    const draw = () => {
+      raf = 0;
+      if (!mapEl.isConnected) return;
+      const w = mapEl.clientWidth, h = mapEl.clientHeight, n = Math.pow(2, zoom);
+      const c = project(lat, lng, zoom), x0 = c.x - w / 2, y0 = c.y - h / 2;
+      const want = new Set();
+      for (let ty = Math.max(0, Math.floor(y0 / TS)); ty <= Math.min(n - 1, Math.floor((y0 + h) / TS)); ty++) {
+        for (let tx = Math.floor(x0 / TS); tx <= Math.floor((x0 + w) / TS); tx++) {
+          const wx = ((tx % n) + n) % n, key = zoom + '/' + tx + '/' + ty;
+          want.add(key);
+          let img = tiles.get(key);
+          if (!img) {
+            img = new Image(); img.className = 'bn-map-tile'; img.alt = ''; img.draggable = false; img.decoding = 'async';
+            img.src = `https://${'abcd'[(wx + ty) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${wx}/${ty}${retina}.png`;
+            img.onerror = () => { if (!img.dataset.fb) { img.dataset.fb = '1'; img.src = `https://tile.openstreetmap.org/${zoom}/${wx}/${ty}.png`; } };
+            tiles.set(key, img); layer.appendChild(img);
+          }
+          img.style.transform = `translate(${Math.round(tx * TS - x0)}px, ${Math.round(ty * TS - y0)}px)`;
+        }
+      }
+      tiles.forEach((img, k) => { if (!want.has(k)) { img.remove(); tiles.delete(k); } });
+      coordsEl.textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}` + (placeName ? ' · ' + placeName : '');
+    };
+    const render = () => { if (!raf) raf = requestAnimationFrame(draw); };
+    const zoomBy = (d) => { const z = Math.max(2, Math.min(19, zoom + d)); if (z !== zoom) { zoom = z; render(); } };
+    // drag to move; two fingers pinch to zoom
+    const pts = new Map(); let pinch0 = 0;
+    mapEl.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.bn-map-btn')) return;
+      try { mapEl.setPointerCapture(e.pointerId); } catch (_) {}
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); }
+    });
+    mapEl.addEventListener('pointermove', (e) => {
+      const prev = pts.get(e.pointerId);
+      if (!prev) return;
+      const cur = { x: e.clientX, y: e.clientY };
+      pts.set(e.pointerId, cur);
+      if (pts.size >= 2) {
+        const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (pinch0 && d / pinch0 > 1.45) { zoomBy(1); pinch0 = d; } else if (pinch0 && d / pinch0 < 0.69) { zoomBy(-1); pinch0 = d; }
+        return;
+      }
+      const c = project(lat, lng, zoom);
+      const ll = unproject(c.x - (cur.x - prev.x), c.y - (cur.y - prev.y), zoom);
+      lat = ll.lat; lng = ll.lng; norm(); placeName = ''; render();
+    });
+    const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch0 = 0; };
+    mapEl.addEventListener('pointerup', up); mapEl.addEventListener('pointercancel', up);
+    let wheelAt = 0;
+    mapEl.addEventListener('wheel', (e) => { e.preventDefault(); if (Date.now() - wheelAt < 140) return; wheelAt = Date.now(); zoomBy(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+    mapEl.addEventListener('dblclick', (e) => { e.preventDefault(); zoomBy(1); });
+    host.querySelectorAll('[data-zoom]').forEach((b) => b.addEventListener('click', () => zoomBy(Number(b.getAttribute('data-zoom')))));
+    $('btnMapMyLoc').addEventListener('click', async () => {
+      showMiniPopup(t('appName'), t('locFinding'), 'info');
+      const r = await currentPosition();
+      if (!r || !r.ok || !isFinite(Number(r.lat))) { showMiniPopup(t('appName'), locErrorText(r), 'error'); return; }
+      lat = Number(r.lat); lng = Number(r.lng); zoom = Math.max(zoom, 16); placeName = ''; render();
+    });
+    // place search (same service as the weather search)
+    const input = $('mapSearchInput'), list = $('mapSearchList');
+    let seq = 0, timer = 0;
+    const search = async (q) => {
+      const my = ++seq;
+      if (q.length < 2) { list.innerHTML = ''; return; }
+      try {
+        // OpenStreetMap search (Photon), places near the map's centre first; the weather search's service as a fallback
+        let items = [];
+        try {
+          const j = await httpJson('https://photon.komoot.io/api/?q=' + encodeURIComponent(q) + '&limit=8&lat=' + lat.toFixed(4) + '&lon=' + lng.toFixed(4));
+          items = (j && Array.isArray(j.features) ? j.features : []).map((f) => {
+            const p = f.properties || {}, c = (f.geometry && f.geometry.coordinates) || [];
+            return { name: p.name || p.street || '', sub: [p.district, p.city, p.state, p.country].filter((x, k, a) => x && a.indexOf(x) === k && x !== p.name).join(', '), lat: Number(c[1]), lng: Number(c[0]) };
+          }).filter((r) => r.name && isFinite(r.lat) && isFinite(r.lng))
+            .filter((r, k, a) => a.findIndex((x) => x.name === r.name && x.sub === r.sub) === k); // one row per place name
+        } catch (_) { items = []; }
+        if (!items.length) {
+          const j = await httpJson('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q.split(',')[0].trim()) + '&count=8&language=' + (tr ? 'tr' : 'en') + '&format=json');
+          items = ((j && Array.isArray(j.results)) ? j.results : []).map((r) => ({ name: r.name || '', sub: [r.admin1, r.country].filter(Boolean).join(', '), lat: Number(r.latitude), lng: Number(r.longitude), pop: Number(r.population) || 0 }))
+            .filter((r) => isFinite(r.lat) && isFinite(r.lng)).sort((a, b) => b.pop - a.pop);
+        }
+        if (my !== seq) return;
+        list.innerHTML = items.length ? items.map((r, i) => `<button type="button" class="bn-map-result" data-i="${i}"><b>${esc(r.name)}</b> <span>${esc(r.sub)}</span></button>`).join('') : `<div class="bn-map-empty">${esc(t('weatherNoResults'))}</div>`;
+        list.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => {
+          const r = items[Number(b.getAttribute('data-i'))];
+          lat = r.lat; lng = r.lng; zoom = 14; placeName = r.name;
+          list.innerHTML = ''; input.value = placeName; render();
+        }));
+      } catch (_) { if (my === seq) list.innerHTML = `<div class="bn-map-empty">${esc(t('weatherError'))}</div>`; }
+    };
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => search(input.value.trim()), 350); });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); search(input.value.trim()); } });
+    const close = () => closeModal('confirmModal');
+    $('btnMapClose').addEventListener('click', close);
+    $('btnMapCancel').addEventListener('click', close);
+    $('btnMapUse').addEventListener('click', () => {
+      try { global.localStorage.setItem('bn_map_last', JSON.stringify({ lat, lng, z: zoom })); } catch (_) {}
+      const la = lat, ln = lng, name = placeName;
+      close();
+      insertLocationLine(la, ln, name);
+    });
+    requestAnimationFrame(draw);
+    global.addEventListener('resize', render);
   }
   async function insertContactIntoNote() {
     const r = await global.BN_BRIDGE.pickContact();
@@ -7207,6 +7410,25 @@
     const phone = String(r.phone || '').replace(/[\r\n]+/g, ' ').trim();
     if (!name && !phone) { showMiniPopup(t('appName'), t('contactFailed'), 'error'); return; }
     insertCardLineInActiveNote(`👤 ${[name, phone].filter(Boolean).join(' · ')}\n`);
+  }
+  // Attachment menu > Voice recording: the same recorder as /voicenote, kept as an audio attachment instead of a card
+  function recordVoiceAttachment() {
+    openVoiceNoteModal((line) => {
+      const m = /"id":"([^"]+)"/.exec(String(line || ''));
+      const note = global.BN_STORAGE.getActiveNote();
+      if (!m || !note || !Array.isArray(note.attachments)) return;
+      const d = new Date(), pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}.${pad(d.getMinutes())}.${pad(d.getSeconds())}`;
+      const next = note.attachments.map((a) => {
+        if (!a || a.id !== m[1]) return a;
+        const c = Object.assign({}, a, { name: `${t('attachVoiceName')} ${stamp}.wav` });
+        delete c.inline;
+        return c;
+      });
+      global.BN_STORAGE.updateNote(note.id, { attachments: next });
+      renderAttachmentsBar();
+      scheduleEditSync();
+    });
   }
   function openAttachSourceMenu() {
     const note = global.BN_STORAGE.getActiveNote();
@@ -7217,6 +7439,7 @@
       ['gallery', '🖼️', 'attachGallery', 'attachGalleryDesc'],
       ['location', '📍', 'attachLocation', 'attachLocationDesc'],
       ['contact', '👤', 'attachContact', 'attachContactDesc'],
+      ['voice', '🎙️', 'attachVoice', 'attachVoiceDesc'],
       ['document', '📄', 'attachDocument', 'attachDocumentDesc']
     ];
     const host = $('confirmModal');
@@ -7233,8 +7456,9 @@
       if (src === 'camera') $('attachCameraInput').click();
       else if (src === 'gallery') $('attachGalleryInput').click();
       else if (src === 'document') $('attachmentFileInput').click();
-      else if (src === 'location') insertLocationIntoNote();
+      else if (src === 'location') openLocationSourceMenu();
       else if (src === 'contact') insertContactIntoNote();
+      else if (src === 'voice') recordVoiceAttachment();
     }));
   }
 
@@ -10394,7 +10618,17 @@
       btn.classList.remove('spinning'); btn.disabled = false;
       if (txt && latest !== null) txt.textContent = latest ? t('updateNewVersion', { v: latest }) : t('updateUpToDate');
       else if (txt) txt.textContent = t('updateCheckFailed');
+      // "New vX" opens the download prompt
+      if (txt) {
+        const has = !!latest;
+        txt.classList.toggle('has-update', has);
+        if (has) { txt.setAttribute('role', 'button'); txt.tabIndex = 0; txt.title = t('updateDownload'); }
+        else { txt.removeAttribute('role'); txt.removeAttribute('tabindex'); txt.removeAttribute('title'); }
+      }
     };
+    const openUpdatePrompt = () => { const txt = $('settingsVersionText'); if (txt && txt.classList.contains('has-update')) checkForUpdate(true, { keepOpen: true }); };
+    $('settingsVersionText').addEventListener('click', openUpdatePrompt);
+    $('settingsVersionText').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openUpdatePrompt(); } });
     $('btnCheckUpdate').addEventListener('click', () => runVersionCheck(false));
     if (!noAnimClass) setTimeout(() => runVersionCheck(true), 250);
     host.querySelectorAll('[data-stab]').forEach((b) => b.addEventListener('click', () => { recordingHotkey = false; settingsTab = b.getAttribute('data-stab'); renderSettingsModal(false); }));

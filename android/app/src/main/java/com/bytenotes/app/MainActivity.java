@@ -190,6 +190,77 @@ public class MainActivity extends AppCompatActivity {
                 dispatchToWeb("androidContact", o);
             });
 
+    // ---- Contact number actions: call, SMS, WhatsApp / Signal message or call ----
+    private volatile String pendingPhoneReqId = "", pendingPhoneKind = "", pendingPhoneNumber = "";
+
+    private void sendPhoneResult(String reqId, boolean ok, boolean fallback) {
+        JSONObject o = new JSONObject();
+        try { o.put("reqId", reqId == null ? "" : reqId); o.put("ok", ok); o.put("fallback", fallback); } catch (Exception ignored) {}
+        dispatchToWeb("androidPhoneResult", o);
+    }
+
+    private boolean startSafely(Intent i) {
+        try { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); return true; } catch (Exception e) { return false; }
+    }
+
+    /** Contacts row that WhatsApp / Signal add for a voice call with this number (needs the contacts permission). */
+    private long findMessengerCallRow(String mime, String digits) {
+        String tail = digits.length() > 10 ? digits.substring(digits.length() - 10) : digits;
+        try (android.database.Cursor c = getContentResolver().query(android.provider.ContactsContract.Data.CONTENT_URI,
+                new String[]{android.provider.ContactsContract.Data._ID, android.provider.ContactsContract.Data.DATA1, android.provider.ContactsContract.Data.DATA3},
+                android.provider.ContactsContract.Data.MIMETYPE + "=?", new String[]{mime}, null)) {
+            if (c == null) return -1;
+            while (c.moveToNext()) {
+                String d1 = c.getString(1) == null ? "" : c.getString(1).replaceAll("[^0-9]", "");
+                String d3 = c.getString(2) == null ? "" : c.getString(2).replaceAll("[^0-9]", "");
+                if ((!d1.isEmpty() && d1.endsWith(tail)) || (!d3.isEmpty() && d3.endsWith(tail))) return c.getLong(0);
+            }
+        } catch (Exception ignored) {}
+        return -1;
+    }
+
+    private void runPhoneAction(String reqId, String kind, String digits) {
+        boolean ok;
+        boolean fallback = false;
+        switch (kind) {
+            case "call":
+                ok = startSafely(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:+" + digits)));
+                break;
+            case "sms":
+                ok = startSafely(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:+" + digits)));
+                break;
+            case "wa_msg":
+                ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + digits)));
+                break;
+            case "signal_msg":
+                ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("https://signal.me/#p/+" + digits)));
+                break;
+            case "wa_call":
+            case "signal_call": {
+                boolean wa = "wa_call".equals(kind);
+                String mime = wa ? "vnd.android.cursor.item/vnd.com.whatsapp.voip.call" : "vnd.android.cursor.item/vnd.org.thoughtcrime.securesms.call";
+                long row = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+                        ? findMessengerCallRow(mime, digits) : -1;
+                ok = false;
+                if (row >= 0) {
+                    Intent call = new Intent(Intent.ACTION_VIEW);
+                    call.setDataAndType(Uri.withAppendedPath(android.provider.ContactsContract.Data.CONTENT_URI, String.valueOf(row)), mime);
+                    call.setPackage(wa ? "com.whatsapp" : "org.thoughtcrime.securesms");
+                    ok = startSafely(call);
+                }
+                if (!ok) {
+                    // not in the contacts (or no permission): open the chat, the call button is one tap away there
+                    fallback = true;
+                    ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse(wa ? "https://wa.me/" + digits : "https://signal.me/#p/+" + digits)));
+                }
+                break;
+            }
+            default:
+                ok = false;
+        }
+        sendPhoneResult(reqId, ok, fallback);
+    }
+
     private void dispatchToWeb(String event, JSONObject data) {
         final String js = "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH(" + JSONObject.quote(event) + ", " + escapeJsPayload(data.toString()) + ");";
         if (webView != null) webView.post(() -> webView.evaluateJavascript(js, null));
@@ -601,6 +672,11 @@ public class MainActivity extends AppCompatActivity {
             if (granted) req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
             else req.deny();
         }
+        if (requestCode == 1004) {
+            String reqId = pendingPhoneReqId, kind = pendingPhoneKind, num = pendingPhoneNumber;
+            pendingPhoneReqId = ""; pendingPhoneKind = ""; pendingPhoneNumber = "";
+            if (!kind.isEmpty()) runPhoneAction(reqId, kind, num);
+        }
         if (requestCode == 1003) {
             boolean any = false;
             if (grantResults != null) for (int g : grantResults) if (g == PackageManager.PERMISSION_GRANTED) { any = true; break; }
@@ -720,9 +796,35 @@ public class MainActivity extends AppCompatActivity {
         handleWidgetIntent(intent);
     }
 
+    private static String widgetEventName(String type) {
+        if ("open".equals(type)) return "widgetOpenNote";
+        if ("phone".equals(type)) return "widgetPhoneAction";
+        return "widgetPickNote";
+    }
+
     /** Home-screen widget taps: open the bound note, or let the user pick a note for an empty widget. */
     private void handleWidgetIntent(Intent intent) {
         if (intent == null) return;
+        // A location line tapped in the widget: the map app, without opening the note
+        if (intent.hasExtra(NoteWidgetProvider.EXTRA_GEO)) {
+            String g = intent.getStringExtra(NoteWidgetProvider.EXTRA_GEO);
+            intent.removeExtra(NoteWidgetProvider.EXTRA_GEO);
+            intent.removeExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE);
+            try {
+                String[] parts = (g == null ? "" : g).split("\n", 2);
+                String[] ll = parts[0].split(",");
+                double lat = Double.parseDouble(ll[0].trim()), lng = Double.parseDouble(ll[1].trim());
+                if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                    boolean wasHidden = !webAppReady;
+                    String pos = String.format(Locale.US, "%.6f,%.6f", lat, lng);
+                    String label = parts.length > 1 ? parts[1].trim() : "";
+                    boolean ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + pos + "?q=" + pos + (label.isEmpty() ? "" : "(" + Uri.encode(label) + ")"))));
+                    if (!ok) ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=" + pos)));
+                    if (ok && wasHidden) moveTaskToBack(true);
+                }
+            } catch (Exception ignored) {}
+            return;
+        }
         // A link line tapped in the home-screen widget: open it in the browser (only http/https addresses)
         if (intent.hasExtra(NoteWidgetProvider.EXTRA_OPEN_URL)) {
             String url = intent.getStringExtra(NoteWidgetProvider.EXTRA_OPEN_URL);
@@ -739,7 +841,13 @@ public class MainActivity extends AppCompatActivity {
         }
         try {
             JSONObject action = null;
-            if (intent.hasExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE)) {
+            if (intent.hasExtra(NoteWidgetProvider.EXTRA_PHONE)) {
+                // a contact number tapped in the widget: the app asks call / SMS / WhatsApp / Signal
+                String[] parts = String.valueOf(intent.getStringExtra(NoteWidgetProvider.EXTRA_PHONE)).split("\n", 2);
+                action = new JSONObject().put("type", "phone").put("phone", parts[0]).put("name", parts.length > 1 ? parts[1] : "");
+                intent.removeExtra(NoteWidgetProvider.EXTRA_PHONE);
+                intent.removeExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE);
+            } else if (intent.hasExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE)) {
                 action = new JSONObject().put("type", "open").put("noteId", intent.getStringExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE));
                 intent.removeExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE);
             } else if (intent.hasExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET)) {
@@ -748,7 +856,7 @@ public class MainActivity extends AppCompatActivity {
             }
             if (action == null) return;
             if (!webAppReady) { pendingWidgetAction = action.toString(); return; }
-            String evt = "open".equals(action.optString("type")) ? "widgetOpenNote" : "widgetPickNote";
+            String evt = widgetEventName(action.optString("type"));
             String js = "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('" + evt + "', " + action.toString() + ");";
             webView.post(() -> webView.evaluateJavascript(js, null));
         } catch (Exception ignored) {
@@ -1177,6 +1285,35 @@ public class MainActivity extends AppCompatActivity {
                 boolean coarse = ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
                 if (fine || coarse) fetchLocation();
                 else ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 1003);
+            });
+        }
+
+        // A tapped contact number: kind = call | sms | wa_msg | wa_call | signal_msg | signal_call, number = international digits
+        @JavascriptInterface
+        public void phoneAction(String reqId, String kind, String number) {
+            final String digits = number == null ? "" : number.replaceAll("[^0-9]", "");
+            final String k = kind == null ? "" : kind;
+            runOnUiThread(() -> {
+                if (digits.length() < 5) { sendPhoneResult(reqId, false, false); return; }
+                boolean needsContacts = ("wa_call".equals(k) || "signal_call".equals(k))
+                        && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED;
+                if (needsContacts) {
+                    pendingPhoneReqId = reqId == null ? "" : reqId; pendingPhoneKind = k; pendingPhoneNumber = digits;
+                    ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.READ_CONTACTS}, 1004);
+                    return;
+                }
+                runPhoneAction(reqId, k, digits);
+            });
+        }
+
+        // A tapped location line: Google Maps or another installed map app (the phone asks which one when there are several)
+        @JavascriptInterface
+        public void openGeo(double lat, double lng, String label) {
+            runOnUiThread(() -> {
+                String ll = String.format(Locale.US, "%.6f,%.6f", lat, lng);
+                String q = ll + (label == null || label.trim().isEmpty() ? "" : "(" + Uri.encode(label.trim()) + ")");
+                if (!startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + ll + "?q=" + q))))
+                    startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=" + ll)));
             });
         }
 

@@ -45,6 +45,12 @@ public class NoteWidgetService extends RemoteViewsService {
         return android.text.TextUtils.join("|", list);
     }
 
+    // Lines added from the app's attachment menu: "👤 Name · +90 555 …" and "📍 Place: 41.0, 28.9"
+    private static final java.util.regex.Pattern PHONE_LINE = java.util.regex.Pattern.compile(
+            "^([ \\t\\u00A0]*\\x{1F464}[ \\t\\u00A0]*(?:(.*?)[ \\t\\u00A0]\u00B7[ \\t\\u00A0]*)?)(\\+?\\d[\\d \\t().\\-]{4,}\\d)[ \\t\\u00A0]*$");
+    private static final java.util.regex.Pattern GEO_LINE = java.util.regex.Pattern.compile(
+            "^([ \\t\\u00A0]*\\x{1F4CD}[ \\t\\u00A0]*)((.*?):[ \\t\\u00A0]*(-?\\d{1,2}(?:\\.\\d+)?),[ \\t\\u00A0]*(-?\\d{1,3}(?:\\.\\d+)?))[ \\t\\u00A0]*$");
+
     static String linkHref(String raw) {
         String low = raw.toLowerCase(java.util.Locale.ROOT);
         return (low.startsWith("http://") || low.startsWith("https://")) ? raw : "https://" + raw;
@@ -55,6 +61,8 @@ public class NoteWidgetService extends RemoteViewsService {
         private final int widgetId;
         private final List<CharSequence> lines = new ArrayList<>();
         private final java.util.Map<Integer, String> urls = new java.util.HashMap<>();
+        private final java.util.Map<Integer, String> phones = new java.util.HashMap<>();
+        private final java.util.Map<Integer, String> geos = new java.util.HashMap<>();
         private int textColor = Color.parseColor("#D4D4D4");
         private float fontSizeSp = 15f;
         private String noteId = "";
@@ -80,6 +88,8 @@ public class NoteWidgetService extends RemoteViewsService {
         private void loadData() {
             lines.clear();
             urls.clear();
+            phones.clear();
+            geos.clear();
             SharedPreferences p = NoteWidgetProvider.prefs(ctx);
             noteId = p.getString("w_" + widgetId, "");
             JSONObject theme, labels, note = null;
@@ -146,7 +156,18 @@ public class NoteWidgetService extends RemoteViewsService {
                     // A web address alone on its line (https://…, www.… or a bare domain such as google.com):
                     // shown like the app's link card ("🔗 site name"), and a tap opens it in the browser
                     java.util.regex.Matcher lm = LINK_LINE.matcher(seg.toString());
-                    if (lm.matches()) {
+                    java.util.regex.Matcher pm = PHONE_LINE.matcher(seg.toString());
+                    java.util.regex.Matcher gm = GEO_LINE.matcher(seg.toString());
+                    if (pm.matches() || gm.matches()) {
+                        // the number / place looks like a link; a tap asks what to do (phone) or opens a map app (place)
+                        SpannableStringBuilder sb = new SpannableStringBuilder(seg);
+                        int s0 = pm.matches() ? pm.start(3) : gm.start(2), e0 = pm.matches() ? pm.end(3) : gm.end(2);
+                        sb.setSpan(new android.text.style.ForegroundColorSpan(linkColor), s0, e0, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(new android.text.style.UnderlineSpan(), s0, e0, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        if (pm.matches()) phones.put(lines.size(), pm.group(3).trim() + "\n" + (pm.group(2) == null ? "" : pm.group(2).trim()));
+                        else geos.put(lines.size(), gm.group(4) + "," + gm.group(5) + "\n" + gm.group(3).trim());
+                        lines.add(sb);
+                    } else if (lm.matches()) {
                         String href = linkHref(lm.group(1));
                         String host = href;
                         try { host = android.net.Uri.parse(href).getHost(); if (host == null) host = href; host = host.replaceFirst("^www\\.", ""); } catch (Exception ignored) {}
@@ -184,7 +205,10 @@ public class NoteWidgetService extends RemoteViewsService {
 
             Intent fillIn = new Intent();
             String url = urls.get(position);
+            String phone = phones.get(position), geo = geos.get(position);
             if (url != null && !pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_OPEN_URL, url);
+            else if (phone != null && !pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_PHONE, phone);
+            else if (geo != null && !pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_GEO, geo);
             else if (pickMode) fillIn.putExtra(NoteWidgetProvider.EXTRA_PICK_WIDGET, widgetId);
             else if (!noteId.isEmpty()) fillIn.putExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE, noteId);
             rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn);
