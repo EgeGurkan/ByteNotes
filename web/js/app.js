@@ -206,6 +206,7 @@
     initSidebarHoverPeek();
     initPullToRefresh();
     initMobileEdgeSwipe();
+    initTouchSliders();
     initFocusVisibilitySync();
     initUpdateCheck();
     // Google Client ID fields: a pasted link ("https://….apps.googleusercontent.com") becomes the bare ID at once
@@ -2228,8 +2229,8 @@
     const customTags = (note.tags || []).filter((tg) => !findServiceTag(tg)).slice(0, 2).map((tg) => `<span class="tag-chip-sm">#${global.BN_SEARCH.escapeHtml(tg)}</span>`).join('');
     const locked = isNoteLocked(note);
     const cardsView = isCardsView() && !$('sidebar').classList.contains('tabs-mode');
-    // The card view already lists the reminders, so the bell icon is only for the list view
-    const statusHtml = noteStatusIconsHtml(note, !cardsView);
+    // The bell shows in both views; the card view also lists the reminder details at its bottom
+    const statusHtml = noteStatusIconsHtml(note, true);
     const metaHtml = (note.pinned ? '<span class="pin-dot">★</span>' : '') + customTags + (statusHtml ? `<span class="note-status-icons">${statusHtml}</span>` : '');
     if (cardsView) {
       // Card view: title in bold with tags aligned on the right, body preview, and reminder/lock chips
@@ -2252,8 +2253,9 @@
       return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="${!touchPrimary}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
         (showHead ? `<div class="note-card-head">${(hasTitle || !body) ? `<span class="note-card-title-wrap">${nIcon}<span class="note-card-title">${titleHtml}</span></span>` : ''}${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` : '') +
         (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (richBody ? `<div class="note-card-body rich">${richBody}</div>` : body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
-        remsHtml +
         (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
+        // reminder rows always close the card, wherever the reminder was added in the note
+        remsHtml +
         `</div>`;
     }
     const touchPrimaryList = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
@@ -9005,6 +9007,103 @@
     updateWebCookieBanner();
   }
 
+  // Touch sliders (all range inputs): the slider takes over only after a short hold, so a scroll that starts on it
+  // never changes a value; each step ticks with a light vibration; moving the finger away above or below the slider
+  // makes it finer (½, ¼, 1/10 of the normal speed). A quick tap still jumps to the tapped point.
+  function initTouchSliders() {
+    const HOLD_MS = 140, SLOP = 9;
+    let g = null, bubble = null, clearTimer = 0;
+    const tick = (ms) => { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_) {} };
+    const num = (v, d) => { const n = parseFloat(v); return isNaN(n) ? d : n; };
+    const bounds = (el) => ({ min: num(el.min, 0), max: num(el.max, 100), step: el.step === 'any' ? 0 : num(el.step, 1) });
+    const fineScale = (dist) => (dist < 48 ? 1 : dist < 110 ? 0.5 : dist < 180 ? 0.25 : 0.1);
+    const FINE_LABEL = { 0.5: '½×', 0.25: '¼×', 0.1: '⅒×' };
+    const setVal = (el, raw) => {
+      const b = bounds(el);
+      let c = Math.min(b.max, Math.max(b.min, raw));
+      if (b.step > 0) c = Math.min(b.max, b.min + Math.round((c - b.min) / b.step) * b.step);
+      const dec = b.step > 0 ? (String(el.step).split('.')[1] || '').length : 4;
+      const s = String(Number(c.toFixed(dec)));
+      if (Math.abs(num(el.value, NaN) - Number(s)) < 1e-9) return false;
+      g.cur = s; g.own = true;
+      el.value = s;
+      try { el.dispatchEvent(new Event('input', { bubbles: true })); } finally { if (g) g.own = false; }
+      return true;
+    };
+    const fire = (el, type) => { if (!g) return; g.own = true; try { el.dispatchEvent(new Event(type, { bubbles: true })); } finally { if (g) g.own = false; } };
+    const showBubble = (el, scale) => {
+      if (scale >= 1) { if (bubble) bubble.classList.remove('show'); return; }
+      if (!bubble) { bubble = document.createElement('div'); bubble.className = 'bn-range-fine'; document.body.appendChild(bubble); }
+      const r = el.getBoundingClientRect(), b = bounds(el);
+      const frac = b.max > b.min ? (num(el.value, b.min) - b.min) / (b.max - b.min) : 0;
+      bubble.textContent = t('sliderFine', { x: FINE_LABEL[scale] || '' });
+      bubble.style.left = Math.round(r.left + 9 + frac * Math.max(0, r.width - 18)) + 'px';
+      bubble.style.top = Math.round(r.top - 8) + 'px';
+      bubble.classList.add('show');
+    };
+    // Native slider moves during a gesture are undone: only the values set here count
+    const guard = (e) => {
+      if (!g || e.target !== g.el || g.own) return;
+      e.stopImmediatePropagation();
+      g.el.value = g.cur;
+    };
+    document.addEventListener('input', guard, true);
+    document.addEventListener('change', guard, true);
+    const activate = () => {
+      if (!g || g.active || g.scroll) return;
+      g.active = true; g.lastX = g.x; g.acc = num(g.cur, 0);
+      g.el.classList.add('bn-range-active');
+      tick(10);
+    };
+    const finish = (cancelled) => {
+      if (!g || g.ended) return;
+      const s = g; s.ended = true;
+      clearTimeout(s.timer);
+      if (!s.active && !s.scroll && !s.moved && !cancelled && Date.now() - s.t0 < 600) {
+        // a plain tap: jump to the tapped point, like a normal slider
+        const r = s.el.getBoundingClientRect(), b = bounds(s.el);
+        const frac = Math.min(1, Math.max(0, (s.x - r.left - 9) / Math.max(1, r.width - 18)));
+        if (setVal(s.el, b.min + frac * (b.max - b.min))) { tick(6); fire(s.el, 'change'); }
+      } else if (s.active) fire(s.el, 'change');
+      s.el.classList.remove('bn-range-active');
+      if (bubble) bubble.classList.remove('show');
+      // the guard stays a moment longer: the browser's own late slider events after the finger lifts are undone too
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => { if (g === s) g = null; }, 350);
+    };
+    document.addEventListener('touchstart', (e) => {
+      if (!e.touches || e.touches.length !== 1) { if (g) finish(true); return; }
+      const el = e.target && e.target.closest ? e.target.closest('input[type="range"]') : null;
+      if (!el || el.disabled) return;
+      clearTimeout(clearTimer);
+      const pt = e.touches[0];
+      g = { el, x0: pt.clientX, y0: pt.clientY, x: pt.clientX, y: pt.clientY, lastX: pt.clientX, cur: el.value, acc: num(el.value, 0), active: false, scroll: false, moved: false, own: false, ended: false, t0: Date.now() };
+      g.timer = setTimeout(activate, HOLD_MS);
+    }, { capture: true, passive: true });
+    document.addEventListener('touchmove', (e) => {
+      if (!g || g.ended || !e.touches || e.touches.length !== 1) return;
+      const pt = e.touches[0];
+      g.x = pt.clientX; g.y = pt.clientY;
+      const dx = pt.clientX - g.x0, dy = pt.clientY - g.y0;
+      if (!g.active) {
+        if (g.scroll) return;
+        // mostly up/down before the hold ended: this is a page scroll, the slider stays where it was
+        if (Math.abs(dy) > SLOP && Math.abs(dy) >= Math.abs(dx)) { g.scroll = true; clearTimeout(g.timer); return; }
+        if (Math.abs(dx) > SLOP) { g.moved = true; if (e.cancelable) e.preventDefault(); }
+        return;
+      }
+      if (e.cancelable) e.preventDefault();
+      const r = g.el.getBoundingClientRect(), b = bounds(g.el);
+      const scale = fineScale(Math.abs(pt.clientY - (r.top + r.height / 2)));
+      g.acc = Math.min(b.max, Math.max(b.min, g.acc + ((pt.clientX - g.lastX) / Math.max(40, r.width - 18)) * (b.max - b.min) * scale));
+      g.lastX = pt.clientX;
+      if (setVal(g.el, g.acc)) tick(4);
+      showBubble(g.el, scale);
+    }, { capture: true, passive: false });
+    document.addEventListener('touchend', () => finish(false), { capture: true, passive: true });
+    document.addEventListener('touchcancel', () => finish(true), { capture: true, passive: true });
+  }
+
   function initPullToRefresh() {
     if (ptrBound) return;
     ptrBound = true;
@@ -9843,7 +9942,7 @@
     ];
     const noAnimClass = host.classList.contains('open') ? ' no-enter-anim' : '';
     // Version + refresh sit next to the "Settings" title; opening the settings checks for an update right away
-    host.innerHTML = `<div class="modal-dialog settings-fixed${noAnimClass}"><div class="modal-header"><div class="settings-title-wrap"><h2 class="modal-title">${t('settingsTitle')}</h2><div class="settings-version"><span id="settingsVersionText">${global.BN_SEARCH.escapeHtml(t('appVersionLabel', { v: parseVersion(APP_VERSION) ? APP_VERSION : 'dev' }))}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}"><span class="ver-spin-icon">⟳</span></button></div></div><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}</nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
+    host.innerHTML = `<div class="modal-dialog settings-fixed${noAnimClass}"><div class="modal-header"><div class="settings-title-wrap"><h2 class="modal-title">${t('settingsTitle')}</h2><div class="settings-version"><span class="settings-version-num">v${global.BN_SEARCH.escapeHtml(parseVersion(APP_VERSION) ? APP_VERSION : 'dev')}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}"><span class="ver-spin-icon">⟳</span></button><span id="settingsVersionText"></span></div></div><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}</nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
     $('btnCloseSettings').addEventListener('click', () => { recordingHotkey = false; closeModal('settingsModal'); });
     const runVersionCheck = async (silent) => {
       const btn = $('btnCheckUpdate'), txt = $('settingsVersionText');
@@ -9857,7 +9956,7 @@
       await minSpin;
       if (!btn.isConnected) return;
       btn.classList.remove('spinning'); btn.disabled = false;
-      if (txt && latest !== null) txt.textContent = latest ? t('updateNewVersion', { v: latest }) : t('updateUpToDate', { v: APP_VERSION });
+      if (txt && latest !== null) txt.textContent = latest ? t('updateNewVersion', { v: latest }) : t('updateUpToDate');
       else if (txt) txt.textContent = t('updateCheckFailed');
     };
     $('btnCheckUpdate').addEventListener('click', () => runVersionCheck(false));
