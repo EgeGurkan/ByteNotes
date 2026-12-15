@@ -2206,6 +2206,8 @@
     sync: NOTE_STATUS_SVG('<path d="M4 12a8 8 0 0 1 14.4-4.8"/><path d="M19 3.5v4h-4"/><path d="M20 12a8 8 0 0 1-14.4 4.8"/><path d="M5 20.5v-4h4"/>'),
     shared: NOTE_STATUS_SVG('<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.2 10.8l7.6-4.1"/><path d="M8.2 13.2l7.6 4.1"/>'),
     // Bell with a small clock; the bell outline stops short of the clock instead of crossing it
+    lock: NOTE_STATUS_SVG('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.6v2"/>'),
+    unlocked: NOTE_STATUS_SVG('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 7.6-1.75"/><path d="M12 14.6v2"/>'),
     reminder: NOTE_STATUS_SVG('<path d="M4.5 17V11.5a6.5 6.5 0 0 1 7.63-6.4"/><path d="M17.5 13.4V17l1.5 1.5H3L4.5 17"/><path d="M11 5V3.2"/>' +
       '<path d="M9.2 21a1.9 1.9 0 0 0 3.6 0"/><circle cx="17" cy="8" r="4.2"/><path d="M17 6.2v2l1.4 1"/>')
   };
@@ -2216,6 +2218,12 @@
     const escB = global.BN_SEARCH.escapeHtml;
     const icon = (kind, title) => `<span class="note-status-ico ${kind}" title="${escB(title)}" aria-label="${escB(title)}">${NOTE_STATUS_ICONS[kind]}</span>`;
     let html = '';
+    // Locked note: a closed padlock; opened in this session: an open padlock button that locks it again
+    if (isNoteLocked(note)) {
+      html += (NL() && NL().hasSession(note.id))
+        ? `<button type="button" class="note-status-ico lock unlocked" data-relock-note="${note.id}" title="${escB(t('lockRelockNow'))}" aria-label="${escB(t('lockRelockNow'))}">${NOTE_STATUS_ICONS.unlocked}</button>`
+        : icon('lock', t('lockedSnippet'));
+    }
     if (!isLocal) html += icon('sync', t('syncTagLabel'));
     if (isShared) html += icon('shared', t('sharedTagLabel'));
     if (withReminder && cardRemindersOf(note).length) html += icon('reminder', t('noteHasReminder'));
@@ -2247,7 +2255,7 @@
         return `<div class="note-card-rem"><span class="note-card-rem-icon">${r.icon}</span><span class="note-card-rem-when">${escB(formatReminderChip(r.ms))}</span>` +
           (txt ? `<span class="note-card-rem-text">${escB(txt)}</span>` : '') + `</div>`;
       }).join('') + (cardRems.length > 2 ? `<div class="note-card-rem peek" aria-hidden="true"><span class="note-card-rem-icon">${cardRems[2].icon}</span></div>` : '') + `</div>` : '';
-      const chips = locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '';
+      const chips = locked ? `<span class="note-card-chip">${escB(t('lockedSnippet'))}</span>` : '';
       const showHead = hasTitle || !body || !!metaHtml;
       const touchPrimary = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
         !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
@@ -2261,12 +2269,8 @@
     }
     const touchPrimaryList = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
       !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
-    const unlockedNow = !!(locked && NL() && NL().hasSession(note.id));
-    const lockMarkHtml = !locked ? '' : (unlockedNow
-      ? `<button type="button" class="note-lock-mark unlocked" data-relock-note="${note.id}" title="${escB(t('lockRelockNow'))}" aria-label="${escB(t('lockRelockNow'))}">🔓</button>`
-      : '<span class="note-lock-mark" aria-hidden="true">🔒</span>');
     return `<div class="note-item ${active ? 'active' : ''}" draggable="${!touchPrimaryList}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
-      `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span>${lockMarkHtml}</span>` +
+      `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span></span>` +
       `${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` +
       `${snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : ''}</div>`;
   }
@@ -9958,7 +9962,7 @@
     ];
     const noAnimClass = host.classList.contains('open') ? ' no-enter-anim' : '';
     // Version + refresh sit next to the "Settings" title; opening the settings checks for an update right away
-    host.innerHTML = `<div class="modal-dialog settings-fixed${noAnimClass}"><div class="modal-header"><div class="settings-title-wrap"><h2 class="modal-title">${t('settingsTitle')}</h2><div class="settings-version"><span class="settings-version-num">v${global.BN_SEARCH.escapeHtml(parseVersion(APP_VERSION) ? APP_VERSION : 'dev')}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}"><span class="ver-spin-icon">⟳</span></button><span id="settingsVersionText"></span></div></div><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}</nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
+    host.innerHTML = `<div class="modal-dialog settings-fixed${noAnimClass}"><div class="modal-header"><div class="settings-title-wrap"><h2 class="modal-title">${t('settingsTitle')}</h2><div class="settings-version"><span class="settings-version-num">v${global.BN_SEARCH.escapeHtml(parseVersion(APP_VERSION) ? APP_VERSION : 'dev')}</span><button type="button" class="settings-version-btn" id="btnCheckUpdate" title="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}" aria-label="${global.BN_SEARCH.escapeHtml(t('updateCheckNow'))}"><svg class="ver-spin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4.5h-4.5"/></svg></button><span id="settingsVersionText"></span></div></div><button type="button" class="icon-btn" id="btnCloseSettings">✕</button></div><div class="settings-layout"><nav class="settings-nav">${tabs.map((tb) => `<button type="button" class="settings-nav-btn ${tb.id === settingsTab ? 'active' : ''}" data-stab="${tb.id}">${tb.label}</button>`).join('')}</nav><div class="settings-content" id="settingsTabBody"></div></div></div>`;
     $('btnCloseSettings').addEventListener('click', () => { recordingHotkey = false; closeModal('settingsModal'); });
     const runVersionCheck = async (silent) => {
       const btn = $('btnCheckUpdate'), txt = $('settingsVersionText');

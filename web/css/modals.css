@@ -868,13 +868,16 @@ body.is-android .sync-popup {
   padding: 2px 4px; border-radius: 6px; flex-shrink: 0;
 }
 .settings-version-btn:hover { background: var(--modal-card); color: var(--modal-text); }
-.settings-version-btn .ver-spin-icon { display: inline-block; line-height: 1; }
+.settings-version-btn { display: inline-flex; align-items: center; justify-content: center; }
+/* a vector icon turns exactly around its own centre (a text glyph's box is off-centre and wobbles) */
+.settings-version-btn .ver-spin-icon { display: block; width: 13px; height: 13px; transform-origin: 50% 50%; }
 .settings-version-btn.spinning .ver-spin-icon { animation: bnVerSpin 0.8s linear infinite; }
 @media (hover: none), (pointer: coarse) {
   .settings-version-btn:hover { background: transparent; }
   /* finger-sized targets: the close button and the refresh button */
   #btnCloseSettings { width: 40px; height: 40px; font-size: 17px; flex-shrink: 0; margin-right: -8px; }
-  .settings-version-btn { padding: 8px 9px; margin: -6px 0; font-size: 15px; }
+  .settings-version-btn { padding: 8px 9px; margin: -6px 0; }
+  .settings-version-btn .ver-spin-icon { width: 15px; height: 15px; }
 }
 @keyframes bnVerSpin { to { transform: rotate(360deg); } }
 
