@@ -994,7 +994,11 @@ button.note-lock-mark.unlocked:hover { background: color-mix(in srgb, var(--acce
 .note-card-rem-when { flex-shrink: 0; font-weight: 600; white-space: nowrap; }
 .note-card-rem-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card-rem-text::before { content: '·'; margin-right: 5px; opacity: 0.6; }
-.note-card-rem.more { padding-left: 15px; font-weight: 700; letter-spacing: 1px; }
+/* more than 2 reminders: the 3rd one only peeks in, the top half of its icon fading out, so the list clearly goes on */
+.note-card-rem.peek {
+  height: 0.72em; overflow: hidden; align-items: flex-start; margin-bottom: -2px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, transparent 100%); mask-image: linear-gradient(to bottom, #000 0%, transparent 100%);
+}
 
 /* Upcoming reminder: every 30 s a very light shake, then a slow, calm red glow (blush in, fade out) */
 .rem-nudge { animation: bnRemShake 0.9s ease-in-out, bnRemGlow 3s cubic-bezier(0.45, 0, 0.55, 1); }

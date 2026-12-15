@@ -353,6 +353,18 @@
     if (isDesktop) { try { const r = await invokeDesktop('getClipboardText', {}); return String((r && r.text) || ''); } catch (_) {} }
     try { return await navigator.clipboard.readText(); } catch (_) { return ''; }
   }
+  // Very light touch feedback ("tick" for buttons and slider steps, "grab" when something is picked up).
+  // The Android app uses the phone's own light haptic tick; phone browsers get the shortest possible vibration.
+  let lastHapticAt = 0;
+  function haptic(kind) {
+    const now = Date.now();
+    if (now - lastHapticAt < 30) return;
+    lastHapticAt = now;
+    try {
+      if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.haptic === 'function') { global.ByteNotesAndroid.haptic(kind === 'grab' ? 'grab' : 'tick'); return; }
+      if (navigator.vibrate) navigator.vibrate(kind === 'grab' ? 3 : 1);
+    } catch (_) {}
+  }
   async function writeClipboardText(text) {
     const s = String(text || '');
     if (isAndroid && typeof global.ByteNotesAndroid.writeClipboardText === 'function') {
@@ -698,7 +710,7 @@
   }
 
   global.BN_BRIDGE = {
-    isDesktop, isAndroid, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
+    isDesktop, isAndroid, haptic, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,

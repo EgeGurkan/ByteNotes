@@ -962,6 +962,33 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private class AndroidBridge {
+        // Very light touch feedback: "tick" for buttons and slider steps, "grab" when a slider or card is picked up
+        @JavascriptInterface
+        public void haptic(String kind) {
+            try {
+                android.os.Vibrator vib;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    android.os.VibratorManager vm = (android.os.VibratorManager) getSystemService(VIBRATOR_MANAGER_SERVICE);
+                    vib = vm == null ? null : vm.getDefaultVibrator();
+                } else {
+                    vib = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+                }
+                if (vib == null || !vib.hasVibrator()) return;
+                boolean grab = "grab".equals(kind);
+                if (Build.VERSION.SDK_INT >= 30 && vib.areAllPrimitivesSupported(android.os.VibrationEffect.Composition.PRIMITIVE_TICK)) {
+                    vib.vibrate(android.os.VibrationEffect.startComposition()
+                            .addPrimitive(android.os.VibrationEffect.Composition.PRIMITIVE_TICK, grab ? 0.45f : 0.2f).compose());
+                } else if (Build.VERSION.SDK_INT >= 29) {
+                    vib.vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK));
+                } else if (Build.VERSION.SDK_INT >= 26) {
+                    int amp = vib.hasAmplitudeControl() ? (grab ? 60 : 30) : android.os.VibrationEffect.DEFAULT_AMPLITUDE;
+                    vib.vibrate(android.os.VibrationEffect.createOneShot(grab ? 8 : 4, amp));
+                } else {
+                    vib.vibrate(grab ? 8 : 4);
+                }
+            } catch (Exception ignored) { }
+        }
+
         // Clipboard for the to-do list's Copy / Paste buttons (the WebView's clipboard API cannot read on Android)
         @JavascriptInterface
         public String readClipboardText() {

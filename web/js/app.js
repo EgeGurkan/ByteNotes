@@ -207,6 +207,7 @@
     initPullToRefresh();
     initMobileEdgeSwipe();
     initTouchSliders();
+    initTapHaptics();
     initFocusVisibilitySync();
     initUpdateCheck();
     // Google Client ID fields: a pasted link ("https://….apps.googleusercontent.com") becomes the bare ID at once
@@ -2239,13 +2240,13 @@
       // Rich notes keep their look in the card (text colours, bold, …); sizes are evened out by CSS
       // (a note with card lines uses the plain preview, so no raw "/todo …" text shows through the formatting)
       const richBody = (!locked && body && global.BN_RICH && note.richHtml && global.BN_RICH.isRichValid(note) && !hasCardLines(note.content)) ? global.BN_RICH.sanitize(note.richHtml) : '';
-      // Up to 3 small reminder rows (time + text; a locked note shows only the time), then "…"
+      // Up to 2 reminder rows (time + text; a locked note shows only the time); a 3rd one only peeks in (half its icon, fading out)
       const cardRems = cardRemindersOf(note);
-      const remsHtml = cardRems.length ? `<div class="note-card-rems">` + cardRems.slice(0, 3).map((r) => {
+      const remsHtml = cardRems.length ? `<div class="note-card-rems">` + cardRems.slice(0, 2).map((r) => {
         const txt = locked ? '' : (hasTitle && r.text === note.title ? '' : r.text);
         return `<div class="note-card-rem"><span class="note-card-rem-icon">${r.icon}</span><span class="note-card-rem-when">${escB(formatReminderChip(r.ms))}</span>` +
           (txt ? `<span class="note-card-rem-text">${escB(txt)}</span>` : '') + `</div>`;
-      }).join('') + (cardRems.length > 3 ? `<div class="note-card-rem more">…</div>` : '') + `</div>` : '';
+      }).join('') + (cardRems.length > 2 ? `<div class="note-card-rem peek" aria-hidden="true"><span class="note-card-rem-icon">${cardRems[2].icon}</span></div>` : '') + `</div>` : '';
       const chips = locked ? `<span class="note-card-chip">🔒 ${escB(t('lockedSnippet'))}</span>` : '';
       const showHead = hasTitle || !body || !!metaHtml;
       const touchPrimary = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
@@ -2376,7 +2377,7 @@
           document.body.appendChild(ghost);
           el.classList.add('dragging', 'touch-drag-source');
           document.body.classList.add('touch-dragging');
-          try { if (navigator.vibrate) navigator.vibrate(15); } catch (_) {}
+          hapticFeedback('grab');
         }, TOUCH_DRAG_HOLD_MS);
       }, { passive: true });
       el.addEventListener('touchmove', (e) => {
@@ -3083,7 +3084,7 @@
       const fromIdx = gridFit.line >= 0 ? gridFit.line : (gridAnchorLines()[0] != null ? gridAnchorLines()[0] : -1);
       if (fromIdx < 0) return;
       let armed = !touch, dragging = false, target = fromIdx, dropLine = null, coords = null, armTimer = 0;
-      if (touch) armTimer = setTimeout(() => { armTimer = 0; armed = true; section.__dragArmed = true; section.classList.add('drag-armed'); try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {} }, 320);
+      if (touch) armTimer = setTimeout(() => { armTimer = 0; armed = true; section.__dragArmed = true; section.classList.add('drag-armed'); hapticFeedback('grab'); }, 320);
       const cleanup = () => {
         window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true);
         if (armTimer) { clearTimeout(armTimer); armTimer = 0; }
@@ -4917,7 +4918,7 @@
         if (touch && canDrag) {
           armTimer = setTimeout(() => {
             armTimer = 0; armed = true; card.__dragArmed = true; card.classList.add('drag-armed');
-            try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {}
+            hapticFeedback('grab');
           }, 320);
         }
         const cmdLayer = $('cmdRunLayer');
@@ -5162,7 +5163,7 @@
       const canDrag = !!(note && !note.protectEdit && global.BN_EDITOR && global.BN_EDITOR.moveLineText);
       const sx = ev.clientX, sy = ev.clientY, startTop = parseFloat(host.style.top) || 0;
       let dragging = false, target = lineIdx, dropLine = null, coords = null, armed = !touch, cancelled = false, armTimer = 0;
-      if (touch && canDrag) armTimer = setTimeout(() => { armTimer = 0; armed = true; card.__dragArmed = true; card.classList.add('drag-armed'); try { if (navigator.vibrate) navigator.vibrate(12); } catch (_) {} }, 320);
+      if (touch && canDrag) armTimer = setTimeout(() => { armTimer = 0; armed = true; card.__dragArmed = true; card.classList.add('drag-armed'); hapticFeedback('grab'); }, 320);
       const layer = $('cmdRunLayer');
       const cleanup = () => {
         window.removeEventListener('pointermove', mv, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true);
@@ -9010,10 +9011,25 @@
   // Touch sliders (all range inputs): the slider takes over only after a short hold, so a scroll that starts on it
   // never changes a value; each step ticks with a light vibration; moving the finger away above or below the slider
   // makes it finer (½, ¼, 1/10 of the normal speed). A quick tap still jumps to the tapped point.
+  function hapticFeedback(kind) { try { if (global.BN_BRIDGE && global.BN_BRIDGE.haptic) global.BN_BRIDGE.haptic(kind); } catch (_) {} }
+  // Touch screens: every tapped button, tab, chip, menu item or switch gives a very light tick
+  // (only real finger taps: a scroll over a button or a mouse click gives none)
+  function initTapHaptics() {
+    const TAP_SEL = 'button, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="switch"], a[href], ' +
+      'input[type="checkbox"], input[type="radio"], select, summary, label.switch, .note-item, .settings-nav-btn, .context-menu-item, .slash-item';
+    let touchAt = 0;
+    document.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') touchAt = Date.now(); }, true);
+    document.addEventListener('click', (e) => {
+      if (!touchAt || Date.now() - touchAt > 1200) return;
+      const el = e.target && e.target.closest ? e.target.closest(TAP_SEL) : null;
+      if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return;
+      hapticFeedback('tick');
+    }, true);
+  }
+
   function initTouchSliders() {
     const HOLD_MS = 140, SLOP = 9;
     let g = null, bubble = null, clearTimer = 0;
-    const tick = (ms) => { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_) {} };
     const num = (v, d) => { const n = parseFloat(v); return isNaN(n) ? d : n; };
     const bounds = (el) => ({ min: num(el.min, 0), max: num(el.max, 100), step: el.step === 'any' ? 0 : num(el.step, 1) });
     const fineScale = (dist) => (dist < 48 ? 1 : dist < 110 ? 0.5 : dist < 180 ? 0.25 : 0.1);
@@ -9053,7 +9069,7 @@
       if (!g || g.active || g.scroll) return;
       g.active = true; g.lastX = g.x; g.acc = num(g.cur, 0);
       g.el.classList.add('bn-range-active');
-      tick(10);
+      hapticFeedback('grab');
     };
     const finish = (cancelled) => {
       if (!g || g.ended) return;
@@ -9063,7 +9079,7 @@
         // a plain tap: jump to the tapped point, like a normal slider
         const r = s.el.getBoundingClientRect(), b = bounds(s.el);
         const frac = Math.min(1, Math.max(0, (s.x - r.left - 9) / Math.max(1, r.width - 18)));
-        if (setVal(s.el, b.min + frac * (b.max - b.min))) { tick(6); fire(s.el, 'change'); }
+        if (setVal(s.el, b.min + frac * (b.max - b.min))) { hapticFeedback('tick'); fire(s.el, 'change'); }
       } else if (s.active) fire(s.el, 'change');
       s.el.classList.remove('bn-range-active');
       if (bubble) bubble.classList.remove('show');
@@ -9097,7 +9113,7 @@
       const scale = fineScale(Math.abs(pt.clientY - (r.top + r.height / 2)));
       g.acc = Math.min(b.max, Math.max(b.min, g.acc + ((pt.clientX - g.lastX) / Math.max(40, r.width - 18)) * (b.max - b.min) * scale));
       g.lastX = pt.clientX;
-      if (setVal(g.el, g.acc)) tick(4);
+      if (setVal(g.el, g.acc)) hapticFeedback('tick');
       showBubble(g.el, scale);
     }, { capture: true, passive: false });
     document.addEventListener('touchend', () => finish(false), { capture: true, passive: true });
