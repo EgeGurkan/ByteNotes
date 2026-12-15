@@ -1353,15 +1353,12 @@ internal sealed class WidgetWeatherPill : Control
 }
 
 /// <summary>Opaque line cover + rounded link pill replacing a standalone http(s) URL, with outer top-right × delete badge.</summary>
-/// <summary>Contact number actions (app and widgets): phone, SMS, WhatsApp / Signal message or call.
-/// WhatsApp and Signal have no public "start a call" link on Windows, so their calls open the chat (fallback = true).</summary>
+/// <summary>Contact number actions (app and widgets): phone, SMS, or open the chat in WhatsApp / Telegram / Signal.</summary>
 internal static class WidgetPhoneActions
 {
-    public static readonly (string kind, string key, string en, string tr)[] Items =
+    public static readonly (string kind, string key, string en, string tr)[] Messengers =
     {
-        ("call", "phoneCall", "Call", "Ara"), ("sms", "phoneSms", "Send SMS", "SMS Gönder"),
-        ("wa_msg", "phoneWaMsg", "WhatsApp Message", "WhatsApp Mesajı"), ("wa_call", "phoneWaCall", "WhatsApp Call", "WhatsApp Araması"),
-        ("signal_msg", "phoneSignalMsg", "Signal Message", "Signal Mesajı"), ("signal_call", "phoneSignalCall", "Signal Call", "Signal Araması")
+        ("whatsapp", "phoneWhatsApp", "WhatsApp", "WhatsApp"), ("telegram", "phoneTelegram", "Telegram", "Telegram"), ("signal", "phoneSignal", "Signal", "Signal")
     };
     /// <summary>International digits without "+": "+90 555…", "0090 555…", "0555…" (Turkish) -> "90555…".</summary>
     public static string Digits(string phone, bool tr)
@@ -1386,19 +1383,18 @@ internal static class WidgetPhoneActions
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true }); return true; }
         catch { return false; }
     }
-    public static (bool ok, bool fallback) Run(string kind, string digits)
+    public static bool Run(string kind, string digits)
     {
         digits = new string((digits ?? "").Where(char.IsDigit).ToArray());
-        if (digits.Length < 5 || digits.Length > 15) return (false, false);
+        if (digits.Length < 5 || digits.Length > 15) return false;
         return kind switch
         {
-            "call" => (Open("tel:+" + digits), false),
-            "sms" => (Open("sms:+" + digits), false),
-            "wa_msg" => (Open("whatsapp://send?phone=" + digits) || Open("https://wa.me/" + digits), false),
-            "wa_call" => (Open("whatsapp://send?phone=" + digits) || Open("https://wa.me/" + digits), true),
-            "signal_msg" => (Open("sgnl://signal.me/#p/+" + digits) || Open("https://signal.me/#p/+" + digits), false),
-            "signal_call" => (Open("sgnl://signal.me/#p/+" + digits) || Open("https://signal.me/#p/+" + digits), true),
-            _ => (false, false)
+            "call" => Open("tel:+" + digits),
+            "sms" => Open("sms:+" + digits),
+            "whatsapp" => Open("whatsapp://send?phone=" + digits) || Open("https://wa.me/" + digits),
+            "telegram" => Open("tg://resolve?phone=" + digits) || Open("https://t.me/+" + digits),
+            "signal" => Open("sgnl://signal.me/#p/+" + digits) || Open("https://signal.me/#p/+" + digits),
+            _ => false
         };
     }
 }
@@ -4647,18 +4643,25 @@ internal sealed class NoteWidgetForm : Form
         bool tr = _theme.Lang == "tr";
         string digits = WidgetPhoneActions.Digits(phone, tr);
         var menu = new ContextMenuStrip { ShowImageMargin = false };
-        foreach (var it in WidgetPhoneActions.Items)
+        void Run(string kind)
         {
-            var kind = it.kind;
-            var mi = new ToolStripMenuItem(_theme.T(it.key, tr ? it.tr : it.en));
-            mi.Click += (_, _) =>
-            {
-                var (ok, fallback) = WidgetPhoneActions.Run(kind, digits);
-                if (!ok || fallback)
-                    _cardTip.Show(_theme.T(ok ? "phoneCallFallback" : "phoneAppMissing", ok ? "Opening the chat; start the call from there." : "No app on this computer can do this."), anchor, 0, -24, 2600);
-            };
-            menu.Items.Add(mi);
+            if (!WidgetPhoneActions.Run(kind, digits))
+                _cardTip.Show(_theme.T("phoneAppMissing", tr ? "Bu cihazda bunu yapabilecek bir uygulama yok." : "No app on this device can do this."), anchor, 0, -24, 2600);
         }
+        var call = new ToolStripMenuItem(_theme.T("phoneCall", tr ? "Ara" : "Call"));
+        call.Click += (_, _) => Run("call");
+        var sms = new ToolStripMenuItem(_theme.T("phoneSms", tr ? "SMS Gönder" : "Send SMS"));
+        sms.Click += (_, _) => Run("sms");
+        // "Other": open the chat in one of the messengers
+        var other = new ToolStripMenuItem(_theme.T("phoneOther", tr ? "Diğer" : "Other"));
+        foreach (var m in WidgetPhoneActions.Messengers)
+        {
+            var kind = m.kind;
+            var mi = new ToolStripMenuItem(_theme.T(m.key, tr ? m.tr : m.en));
+            mi.Click += (_, _) => Run(kind);
+            other.DropDownItems.Add(mi);
+        }
+        menu.Items.Add(call); menu.Items.Add(sms); menu.Items.Add(other);
         menu.Closed += (_, _) => BeginInvoke(new Action(menu.Dispose));
         menu.Show(anchor, new Point(0, anchor.Height));
     }

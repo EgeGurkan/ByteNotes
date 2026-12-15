@@ -190,13 +190,10 @@ public class MainActivity extends AppCompatActivity {
                 dispatchToWeb("androidContact", o);
             });
 
-    // ---- Contact number actions: call, SMS, WhatsApp / Signal message or call ----
-    private volatile String pendingPhoneReqId = "", pendingPhoneKind = "", pendingPhoneNumber = "";
-
-    private void sendPhoneResult(String reqId, boolean ok, String fallbackReason) {
+    // ---- Contact number actions: call, SMS, or open the chat in WhatsApp / Telegram / Signal ----
+    private void sendPhoneResult(String reqId, boolean ok) {
         JSONObject o = new JSONObject();
-        boolean fb = fallbackReason != null && !fallbackReason.isEmpty();
-        try { o.put("reqId", reqId == null ? "" : reqId); o.put("ok", ok); o.put("fallback", fb); o.put("reason", fb ? fallbackReason : ""); } catch (Exception ignored) {}
+        try { o.put("reqId", reqId == null ? "" : reqId); o.put("ok", ok); } catch (Exception ignored) {}
         dispatchToWeb("androidPhoneResult", o);
     }
 
@@ -204,53 +201,8 @@ public class MainActivity extends AppCompatActivity {
         try { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); return true; } catch (Exception e) { return false; }
     }
 
-    /**
-     * Contacts row that WhatsApp (or WhatsApp Business) / Signal add for a voice call with this number: the contact is
-     * found by its number first (newer WhatsApp rows hold an id without the number), then that contact's call row.
-     * Returns {rowId, mimeType, package} or null. Needs the contacts permission.
-     */
-    private String[] findMessengerCallRow(boolean wa, String digits) {
-        String[][] apps = wa
-                ? new String[][]{{"vnd.android.cursor.item/vnd.com.whatsapp.voip.call", "com.whatsapp"},
-                                 {"vnd.android.cursor.item/vnd.com.whatsapp.w4b.voip.call", "com.whatsapp.w4b"}}
-                : new String[][]{{"vnd.android.cursor.item/vnd.org.thoughtcrime.securesms.call", "org.thoughtcrime.securesms"}};
-        java.util.LinkedHashSet<Long> contactIds = new java.util.LinkedHashSet<>();
-        String national = digits.length() > 10 ? "0" + digits.substring(digits.length() - 10) : digits;
-        for (String q : new String[]{"+" + digits, national, digits}) {
-            Uri lookup = Uri.withAppendedPath(android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(q));
-            try (android.database.Cursor c = getContentResolver().query(lookup, new String[]{android.provider.ContactsContract.PhoneLookup._ID}, null, null, null)) {
-                while (c != null && c.moveToNext()) contactIds.add(c.getLong(0));
-            } catch (Exception ignored) {}
-        }
-        String tail = digits.length() > 9 ? digits.substring(digits.length() - 9) : digits;
-        for (String[] app : apps) {
-            // 1. a call row of a contact with this number
-            for (Long cid : contactIds) {
-                try (android.database.Cursor c = getContentResolver().query(android.provider.ContactsContract.Data.CONTENT_URI,
-                        new String[]{android.provider.ContactsContract.Data._ID},
-                        android.provider.ContactsContract.Data.CONTACT_ID + "=? AND " + android.provider.ContactsContract.Data.MIMETYPE + "=?",
-                        new String[]{String.valueOf(cid), app[0]}, null)) {
-                    if (c != null && c.moveToFirst()) return new String[]{String.valueOf(c.getLong(0)), app[0], app[1]};
-                } catch (Exception ignored) {}
-            }
-            // 2. older WhatsApp / Signal rows that hold the number themselves
-            try (android.database.Cursor c = getContentResolver().query(android.provider.ContactsContract.Data.CONTENT_URI,
-                    new String[]{android.provider.ContactsContract.Data._ID, android.provider.ContactsContract.Data.DATA1, android.provider.ContactsContract.Data.DATA3},
-                    android.provider.ContactsContract.Data.MIMETYPE + "=?", new String[]{app[0]}, null)) {
-                while (c != null && c.moveToNext()) {
-                    String d1 = c.getString(1) == null ? "" : c.getString(1).replaceAll("[^0-9]", "");
-                    String d3 = c.getString(2) == null ? "" : c.getString(2).replaceAll("[^0-9]", "");
-                    if ((d1.length() >= 7 && d1.endsWith(tail)) || (d3.length() >= 7 && d3.endsWith(tail)))
-                        return new String[]{String.valueOf(c.getLong(0)), app[0], app[1]};
-                }
-            } catch (Exception ignored) {}
-        }
-        return null;
-    }
-
     private void runPhoneAction(String reqId, String kind, String digits) {
         boolean ok;
-        String reason = "";
         switch (kind) {
             case "call":
                 ok = startSafely(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:+" + digits)));
@@ -258,35 +210,21 @@ public class MainActivity extends AppCompatActivity {
             case "sms":
                 ok = startSafely(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:+" + digits)));
                 break;
-            case "wa_msg":
+            case "whatsapp":
                 ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + digits)));
                 break;
-            case "signal_msg":
+            case "telegram":
+                // the Telegram app by number; its web link when the app is not installed
+                ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("tg://resolve?phone=" + digits)))
+                        || startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+" + digits)));
+                break;
+            case "signal":
                 ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse("https://signal.me/#p/+" + digits)));
                 break;
-            case "wa_call":
-            case "signal_call": {
-                boolean wa = "wa_call".equals(kind);
-                boolean allowed = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
-                String[] row = allowed ? findMessengerCallRow(wa, digits) : null;
-                ok = false;
-                if (row != null) {
-                    Intent call = new Intent(Intent.ACTION_VIEW);
-                    call.setDataAndType(Uri.withAppendedPath(android.provider.ContactsContract.Data.CONTENT_URI, row[0]), row[1]);
-                    call.setPackage(row[2]);
-                    ok = startSafely(call);
-                }
-                if (!ok) {
-                    // no contacts permission, or the number is not a WhatsApp / Signal contact on this phone: open the chat
-                    reason = !allowed ? "permission" : "notfound";
-                    ok = startSafely(new Intent(Intent.ACTION_VIEW, Uri.parse(wa ? "https://wa.me/" + digits : "https://signal.me/#p/+" + digits)));
-                }
-                break;
-            }
             default:
                 ok = false;
         }
-        sendPhoneResult(reqId, ok, reason);
+        sendPhoneResult(reqId, ok);
     }
 
     private void dispatchToWeb(String event, JSONObject data) {
@@ -699,11 +637,6 @@ public class MainActivity extends AppCompatActivity {
             boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (granted) req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
             else req.deny();
-        }
-        if (requestCode == 1004) {
-            String reqId = pendingPhoneReqId, kind = pendingPhoneKind, num = pendingPhoneNumber;
-            pendingPhoneReqId = ""; pendingPhoneKind = ""; pendingPhoneNumber = "";
-            if (!kind.isEmpty()) runPhoneAction(reqId, kind, num);
         }
         if (requestCode == 1003) {
             boolean any = false;
@@ -1316,20 +1249,13 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
-        // A tapped contact number: kind = call | sms | wa_msg | wa_call | signal_msg | signal_call, number = international digits
+        // A tapped contact number: kind = call | sms | whatsapp | telegram | signal, number = international digits
         @JavascriptInterface
         public void phoneAction(String reqId, String kind, String number) {
             final String digits = number == null ? "" : number.replaceAll("[^0-9]", "");
             final String k = kind == null ? "" : kind;
             runOnUiThread(() -> {
-                if (digits.length() < 5) { sendPhoneResult(reqId, false, ""); return; }
-                boolean needsContacts = ("wa_call".equals(k) || "signal_call".equals(k))
-                        && ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED;
-                if (needsContacts) {
-                    pendingPhoneReqId = reqId == null ? "" : reqId; pendingPhoneKind = k; pendingPhoneNumber = digits;
-                    ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.READ_CONTACTS}, 1004);
-                    return;
-                }
+                if (digits.length() < 5) { sendPhoneResult(reqId, false); return; }
                 runPhoneAction(reqId, k, digits);
             });
         }

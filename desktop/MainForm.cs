@@ -1576,8 +1576,8 @@ public sealed class MainForm : Form
                 {
                     var kind = payload.TryGetProperty("kind", out var pk) ? pk.GetString() ?? "" : "";
                     var num = payload.TryGetProperty("number", out var pn) ? pn.GetString() ?? "" : "";
-                    var (ok, fallback) = WidgetPhoneActions.Run(kind, num);
-                    SendBridgeReply(id, true, new { ok, fallback });
+                    var ok = WidgetPhoneActions.Run(kind, num);
+                    SendBridgeReply(id, true, new { ok });
                     break;
                 }
                 case "openExternalUrl":

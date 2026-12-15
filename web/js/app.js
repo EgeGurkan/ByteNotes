@@ -7250,6 +7250,7 @@
     if (d.startsWith('0') && trLocale) return '90' + d.slice(1);
     return d;
   }
+  // kind: call | sms | whatsapp | telegram | signal (the messengers only open the chat with this number)
   async function runPhoneAction(kind, phone) {
     const d = phoneDigits(phone);
     if (d.length < 5) return;
@@ -7257,28 +7258,32 @@
     if ((B.isAndroid || B.isDesktop) && B.phoneAction) {
       let r = null;
       try { r = await B.phoneAction(kind, d); } catch (_) { r = null; }
-      if (r && r.fallback) showMiniPopup(t('appName'), t(r.reason === 'permission' ? 'phoneCallNoPermission' : r.reason === 'notfound' ? 'phoneCallNotFound' : 'phoneCallFallback'), 'info');
-      else if (!r || r.ok === false) showMiniPopup(t('appName'), t('phoneAppMissing'), 'error');
+      if (!r || r.ok === false) showMiniPopup(t('appName'), t('phoneAppMissing'), 'error');
       return;
     }
-    // web: phone links for calls and SMS; WhatsApp and Signal open their chat page (a call starts from the chat)
+    // web: phone links for calls and SMS; the messengers' chat links
     if (kind === 'call' || kind === 'sms') { try { window.location.href = (kind === 'call' ? 'tel:+' : 'sms:+') + d; } catch (_) {} return; }
-    if (kind === 'wa_call' || kind === 'signal_call') showMiniPopup(t('appName'), t('phoneCallFallback'), 'info');
-    openLinkExternal(kind.startsWith('wa') ? 'https://wa.me/' + d : 'https://signal.me/#p/+' + d);
+    const url = kind === 'whatsapp' ? 'https://wa.me/' + d : kind === 'telegram' ? 'https://t.me/+' + d : kind === 'signal' ? 'https://signal.me/#p/+' + d : '';
+    if (url) openLinkExternal(url);
   }
   function openPhoneActions(phone, name) {
     const title = '📞 ' + (name ? name + ' · ' : '') + String(phone || '').trim();
     openOptionSheet(title, [
       ['call', '📞', 'phoneCall', ''],
       ['sms', '💬', 'phoneSms', ''],
-      ['wa_msg', '🟢', 'phoneWaMsg', ''],
-      ['wa_call', '🟢', 'phoneWaCall', ''],
-      ['signal_msg', '🔵', 'phoneSignalMsg', ''],
-      ['signal_call', '🔵', 'phoneSignalCall', '']
-    ], (k) => runPhoneAction(k, phone));
+      ['other', '💭', 'phoneOther', '']
+    ], (k) => {
+      if (k !== 'other') { runPhoneAction(k, phone); return; }
+      // "Other": which messenger opens the chat
+      setTimeout(() => openOptionSheet(t('phoneOtherTitle'), [
+        ['whatsapp', '🟢', 'phoneWhatsApp', ''],
+        ['telegram', '✈️', 'phoneTelegram', ''],
+        ['signal', '🔵', 'phoneSignal', '']
+      ], (m) => runPhoneAction(m, phone)), 60);
+    });
   }
   global.BN_PHONE_ACTIONS = openPhoneActions;
-  // ---- Location picker on a map (OpenStreetMap data, CARTO tiles; drag, zoom, search, "my location") ----
+  // ---- Location picker on a map (OpenStreetMap "Humanitarian" tiles; drag, zoom, search, "my location") ----
   function openMapPicker() {
     const esc = global.BN_SEARCH.escapeHtml;
     const tr = global.BN_I18N.getLanguage() === 'tr';

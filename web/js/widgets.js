@@ -103,8 +103,8 @@
       slashRun: t('slashRun'), slashReg: t('slashReg'), slashTimeline: t('slashTimeline'), slashCalc: t('slashCalc'),
       slashWeather: t('slashWeather'), slashSearch: t('slashSearch'), slashPoll: t('slashPoll'), pollCardHint: t('pollCardHint'),
       phoneActionHint: t('phoneActionHint'), geoOpenHint: t('geoOpenHint'), phoneCall: t('phoneCall'), phoneSms: t('phoneSms'),
-      phoneWaMsg: t('phoneWaMsg'), phoneWaCall: t('phoneWaCall'), phoneSignalMsg: t('phoneSignalMsg'), phoneSignalCall: t('phoneSignalCall'),
-      phoneCallFallback: t('phoneCallFallback'), phoneAppMissing: t('phoneAppMissing'),
+      phoneOther: t('phoneOther'), phoneWhatsApp: t('phoneWhatsApp'), phoneTelegram: t('phoneTelegram'), phoneSignal: t('phoneSignal'),
+      phoneAppMissing: t('phoneAppMissing'),
       blockEditTitle_code: t('blockEditTitle_code'), blockEditTitle_quote: t('blockEditTitle_quote'), blockEditTitle_spoiler: t('blockEditTitle_spoiler'),
       spoilerShow: t('spoilerShow'), spoilerHide: t('spoilerHide'),
       lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
