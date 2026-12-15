@@ -10052,38 +10052,43 @@
   const UPDATE_VERSION_URL = 'https://egegurkan.github.io/ByteNotes/version.json';
   let releaseInFlight = null;
   function readReleaseCache() { try { return JSON.parse(global.localStorage.getItem(RELEASE_CACHE_KEY) || 'null'); } catch (_) { return null; } }
+  // Newest release, asked from two places at once; the higher version wins, so one place that is behind
+  // (the web site's version file is published a few minutes after a release) never hides an update.
+  // force (the check button): no cached answer at all.
   function fetchLatestRelease(force) {
     const cached = readReleaseCache();
-    if (cached && cached.tag && Date.now() - (Number(cached.at) || 0) < (force ? 60000 : 10 * 60000)) return Promise.resolve(cached);
-    if (releaseInFlight) return releaseInFlight;
-    releaseInFlight = (async () => {
+    if (!force && cached && cached.tag && Date.now() - (Number(cached.at) || 0) < 10 * 60000) return Promise.resolve(cached);
+    if (releaseInFlight && !force) return releaseInFlight;
+    const native = !!(global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid);
+    const dl = (name) => ({ name, url: 'https://github.com/' + UPDATE_REPO + '/releases/latest/download/' + name });
+    const latestAssets = () => [dl('ByteNotes.apk'), dl('ByteNotes.exe')];
+    // the web site's version file (no request limit)
+    const fromPages = async () => {
+      const res = await global.BN_BRIDGE.httpFetch(UPDATE_VERSION_URL + '?t=' + Date.now(), { headers: { Accept: 'application/json' }, responseType: 'text', maxBytes: 4000 });
+      const v = res && res.ok ? String((JSON.parse(res.body || '{}') || {}).version || '') : '';
+      return parseVersion(v) ? { tag: 'v' + v, html: 'https://github.com/' + UPDATE_REPO + '/releases/latest', assets: latestAssets() } : null;
+    };
+    // GitHub's releases feed (no request limit; the app reads it through its own connection)
+    const fromFeed = async () => {
+      const res = await global.BN_BRIDGE.httpFetch('https://github.com/' + UPDATE_REPO + '/releases.atom?t=' + Date.now(), { headers: { Accept: 'application/atom+xml' }, responseType: 'text', maxBytes: 200000 });
+      const m = res && res.ok && /<entry>[\s\S]*?\/releases\/tag\/(v?[\d.]+)/i.exec(String(res.body || ''));
+      return m ? { tag: m[1], html: 'https://github.com/' + UPDATE_REPO + '/releases/tag/' + m[1], assets: latestAssets() } : null;
+    };
+    // the GitHub API (60 requests an hour without sign-in)
+    const fromApi = async () => {
+      const res = await global.BN_BRIDGE.httpFetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+      if (!res || !res.ok) return null;
+      const rel = JSON.parse(res.body || '{}');
+      if (!rel || !rel.tag_name || rel.draft || rel.prerelease) return null;
+      const assets = Array.isArray(rel.assets) ? rel.assets.map((a) => ({ name: a && a.name, url: a && a.browser_download_url })) : [];
+      return { tag: String(rel.tag_name), html: rel.html_url || '', assets };
+    };
+    const safe = (fn) => fn().catch(() => null);
+    const p = (async () => {
+      const answers = (await Promise.all([safe(fromPages), native ? safe(fromFeed) : safe(fromApi)])).filter((x) => x && parseVersion(x.tag));
+      if (!answers.length) { const more = native ? await safe(fromApi) : null; if (more && parseVersion(more.tag)) answers.push(more); }
       let found = null;
-      const dl = (name) => ({ name, url: 'https://github.com/' + UPDATE_REPO + '/releases/latest/download/' + name });
-      // 1. The web site's version file (no request limit); download links point at the latest release
-      try {
-        const res = await global.BN_BRIDGE.httpFetch(UPDATE_VERSION_URL + '?t=' + Date.now(), { headers: { Accept: 'application/json' }, responseType: 'text', maxBytes: 4000 });
-        const v = res && res.ok ? String((JSON.parse(res.body || '{}') || {}).version || '') : '';
-        if (parseVersion(v)) found = { tag: 'v' + v, html: 'https://github.com/' + UPDATE_REPO + '/releases/latest', assets: [dl('ByteNotes.apk'), dl('ByteNotes.exe')] };
-      } catch (_) {}
-      // 2. The GitHub API (60 requests an hour without sign-in)
-      if (!found) try {
-        const res = await global.BN_BRIDGE.httpFetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
-        if (res && res.ok) {
-          const rel = JSON.parse(res.body || '{}');
-          if (rel && rel.tag_name && !rel.draft && !rel.prerelease) {
-            const assets = Array.isArray(rel.assets) ? rel.assets.map((a) => ({ name: a && a.name, url: a && a.browser_download_url })) : [];
-            found = { tag: String(rel.tag_name), html: rel.html_url || '', assets };
-          }
-        }
-      } catch (_) {}
-      if (!found && (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid)) {
-        // Not rate-limited: the releases feed lists the newest tag first
-        try {
-          const res = await global.BN_BRIDGE.httpFetch('https://github.com/' + UPDATE_REPO + '/releases.atom', { headers: { Accept: 'application/atom+xml' }, responseType: 'text', maxBytes: 200000 });
-          const m = res && res.ok && /<entry>[\s\S]*?\/releases\/tag\/(v?[\d.]+)/i.exec(String(res.body || ''));
-          if (m) found = { tag: m[1], html: 'https://github.com/' + UPDATE_REPO + '/releases/tag/' + m[1], assets: [] };
-        } catch (_) {}
-      }
+      answers.forEach((a) => { if (!found || isNewerVersion(a.tag, found.tag)) found = a; });
       if (found) {
         found.at = Date.now();
         try { global.localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify(found)); } catch (_) {}
@@ -10091,15 +10096,15 @@
       }
       return cached && cached.tag ? cached : null;
     })();
-    const p = releaseInFlight;
-    p.then(() => { releaseInFlight = null; }, () => { releaseInFlight = null; });
+    releaseInFlight = p;
+    p.then(() => { if (releaseInFlight === p) releaseInFlight = null; }, () => { if (releaseInFlight === p) releaseInFlight = null; });
     return p;
   }
   async function checkForUpdate(manual, opts) {
     if (!parseVersion(APP_VERSION)) return null; // unbuilt source: no version to compare
     if (opts && opts.silent) {
       // Settings opened: only refresh the version text, never pop a dialog
-      const r = await fetchLatestRelease(false);
+      const r = await fetchLatestRelease(!!(opts && opts.fresh));
       if (!r) return null;
       return isNewerVersion(r.tag, APP_VERSION) ? String(r.tag).replace(/^v/i, '') : '';
     }
@@ -10612,7 +10617,7 @@
       let latest = null;
       // The icon keeps turning at least 0.8 s, so a quick (cached) answer still shows that a check happened
       const minSpin = new Promise((r) => setTimeout(r, 800));
-      try { latest = await checkForUpdate(true, { keepOpen: true, silent: silent === true }); } catch (_) { latest = null; }
+      try { latest = await checkForUpdate(true, { keepOpen: true, silent: silent === true, fresh: true }); } catch (_) { latest = null; }
       await minSpin;
       if (!btn.isConnected) return;
       btn.classList.remove('spinning'); btn.disabled = false;
