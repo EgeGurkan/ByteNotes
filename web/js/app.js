@@ -3761,21 +3761,26 @@
     if (!global.BN_BRIDGE.isDesktop) { showMiniPopup(t('appName'), t('cmdDesktopOnly'), 'info'); return; }
     const go = () => global.BN_BRIDGE.runCommand(cmd.kind, cmd.command)
       .catch((err) => showMiniPopup(t('appName'), t('cmdFailed', { err: (err && err.message) || String(err) }), 'error'));
+    // A shared note can be written by someone else: its commands always ask first, whatever "don't ask" says
+    const activeNote = global.BN_STORAGE.getActiveNote && global.BN_STORAGE.getActiveNote();
+    const fromShared = !!(activeNote && (() => { const b = originBadge(activeNote); return b.svc && b.svc.provider === 'shared'; })());
     let noAsk = false;
     try { noAsk = global.localStorage.getItem(CMD_NOASK_KEY) === '1'; } catch (_) {}
-    if (noAsk) { go(); return; }
+    if (noAsk && !fromShared) { go(); return; }
     const esc = global.BN_SEARCH.escapeHtml;
     const where = t(cmd.kind === 'ps1' ? 'cmdWherePs' : cmd.kind === 'run' ? 'cmdWhereRun' : cmd.kind === 'reg' ? 'cmdWhereReg' : 'cmdWhereCmd');
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">▶ ${esc(t('cmdConfirmTitle'))}</h3><button type="button" class="icon-btn" id="btnCmdClose">✕</button></div>` +
       `<div class="modal-body"><p style="margin:0 0 8px;font-size:13px;">${esc(t('cmdConfirmBody', { where }))}</p>` +
       `<pre class="cmd-preview">${esc(cmd.command)}</pre>` +
-      `<label class="bn-check-row"><input type="checkbox" id="cmdNoAskChk" /> <span>${esc(t('cmdDontAsk'))}</span></label></div>` +
+      (fromShared
+        ? `<p class="cmd-shared-warn" style="margin:8px 0 0;font-size:12.5px;line-height:1.45;color:var(--danger,#e5484d);">⚠ ${esc(t('cmdSharedWarn'))}</p></div>`
+        : `<label class="bn-check-row"><input type="checkbox" id="cmdNoAskChk" /> <span>${esc(t('cmdDontAsk'))}</span></label></div>`) +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnCmdCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnCmdRun">▶ ${esc(t('cmdRunBtn'))}</button></div></div>`;
     const close = () => closeModal('confirmModal');
     $('btnCmdClose').addEventListener('click', close);
     $('btnCmdCancel').addEventListener('click', close);
     $('btnCmdRun').addEventListener('click', () => {
-      if ($('cmdNoAskChk').checked) { try { global.localStorage.setItem(CMD_NOASK_KEY, '1'); } catch (_) {} }
+      if ($('cmdNoAskChk') && $('cmdNoAskChk').checked) { try { global.localStorage.setItem(CMD_NOASK_KEY, '1'); } catch (_) {} }
       close();
       go();
     });
@@ -6351,6 +6356,13 @@
     return { key: key.trim(), model: (model.trim() || AI_SEARCH_DEFAULT_MODEL).replace(/^models\//, '') };
   }
   function openLinkExternal(url) {
+    // Only web and mail links leave the app (no javascript:, data:, file: or custom protocols)
+    url = String(url || '').trim();
+    if (!/^(https?:\/\/|mailto:)/i.test(url)) {
+      const hasScheme = /^[a-z][a-z0-9+-]*:/i.test(url) && !/^[^:/\s]+:\d/.test(url);
+      if (hasScheme || !/^[^\s/]+[.:][^\s]+/.test(url)) return;
+      url = 'https://' + url;
+    }
     if (global.BN_BRIDGE.isDesktop) { global.BN_BRIDGE.openExternalUrl(url).catch(() => {}); return; }
     try { window.open(url, '_blank', 'noopener'); } catch (_) {}
   }

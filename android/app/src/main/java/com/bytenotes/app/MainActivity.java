@@ -35,6 +35,7 @@ import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -242,6 +243,29 @@ public class MainActivity extends AppCompatActivity {
 
         webView.addJavascriptInterface(new AndroidBridge(), "ByteNotesAndroid");
         webView.setWebViewClient(new WebViewClient() {
+            // The web view only ever shows the app itself: a link must never load a web page inside it
+            // (that page would reach the ByteNotesAndroid bridge). Web and mail links go to the browser / mail app.
+            private boolean keepOrOpenOutside(String url) {
+                if (url == null) return true;
+                if (url.startsWith("file:///android_asset/")) return false;
+                if (url.matches("(?i)^(https?:|mailto:).+")) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
+                }
+                return true;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request == null || !request.isForMainFrame()) return false;
+                return keepOrOpenOutside(request.getUrl() == null ? null : request.getUrl().toString());
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return keepOrOpenOutside(url);
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
@@ -558,9 +582,10 @@ public class MainActivity extends AppCompatActivity {
                 deliverPendingOAuthResult();
                 return;
             }
-            String escaped = data.toString().replace("'", "\\'");
+            // JSON-quoted (escapes \ " and control characters): a crafted bytenotes:// link cannot break out of the string
+            final String quoted = escapeJsPayload(org.json.JSONObject.quote(data.toString()));
             webView.post(() -> webView.evaluateJavascript(
-                    "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('oauthCallback', {url:'" + escaped + "'});",
+                    "window.BN_BRIDGE_DISPATCH && window.BN_BRIDGE_DISPATCH('oauthCallback', {url:" + quoted + "});",
                     null
             ));
         }

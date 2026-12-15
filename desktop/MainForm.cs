@@ -1164,6 +1164,8 @@ public sealed class MainForm : Form
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         string id = "";
+        // Only the app's own page may talk to the host (never a page the web view was led to)
+        if (!(e.Source ?? "").StartsWith("https://appassets.bytenotes.local/", StringComparison.OrdinalIgnoreCase)) return;
         try
         {
             using var doc = JsonDocument.Parse(e.TryGetWebMessageAsString());
