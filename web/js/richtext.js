@@ -1114,6 +1114,8 @@
   function relabelBar() {
     if (!bar || !global.BN_I18N) return;
     bar.querySelectorAll('[data-i18n-title]').forEach((b) => { b.title = global.BN_I18N.t(b.getAttribute('data-i18n-title')); });
+    const sizeIn = bar.querySelector('.rfb-size-input');
+    if (sizeIn) sizeIn.setAttribute('aria-label', global.BN_I18N.t('a11yFontSize'));
   }
 
   function currentSelectionRect() {

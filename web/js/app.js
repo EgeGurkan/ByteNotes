@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v2.1 — Main Application Controller
+   Byte Notes — Main Application Controller
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -1810,7 +1810,7 @@
     $('btnSyncNow').title = t('tooltipSync');
     $('btnSettings').title = t('tooltipSettings');
     if ($('btnMobileActionsToggle')) { $('btnMobileActionsToggle').title = t('actionsMenu'); $('btnMobileActionsToggle').setAttribute('aria-label', t('actionsMenu')); }
-    [['btnSidebarCloseMobile', 'a11yToggleSidebar', 1], ['sidebar', 'a11yNotesSidebar', 0], ['btnSearchClear', 'a11yClear', 0], ['sidebarResizer', 'a11yResizeSidebar', 1], ['btnMatchPrev', 'a11yPrevMatch', 1], ['btnMatchNext', 'a11yNextMatch', 1], ['btnSearchPrev', 'a11yPrevMatch', 1], ['btnSearchNext', 'a11yNextMatch', 1], ['btnMatchClose', 'a11yClearHighlight', 1], ['noteStylePopover', 'a11yStyleNote', 0], ['btnWebCookieDismiss', 'a11yDismiss', 0], ['iconPickerPopover', 'a11yChooseIcon', 0], ['noteBgPickerPopover', 'a11yChangeBg', 0], ['btnSyncPopupClose', 'a11yClose', 0]].forEach(([id, key, withTitle]) => {
+    [['btnSidebarCloseMobile', 'a11yToggleSidebar', 1], ['sidebar', 'a11yNotesSidebar', 0], ['btnSearchClear', 'a11yClear', 0], ['sidebarResizer', 'a11yResizeSidebar', 1], ['btnMatchPrev', 'a11yPrevMatch', 1], ['btnMatchNext', 'a11yNextMatch', 1], ['btnSearchPrev', 'a11yPrevMatch', 1], ['btnSearchNext', 'a11yNextMatch', 1], ['btnMatchClose', 'a11yClearHighlight', 1], ['noteStylePopover', 'a11yStyleNote', 0], ['btnWebCookieDismiss', 'a11yDismiss', 0], ['iconPickerPopover', 'a11yChooseIcon', 0], ['noteBgPickerPopover', 'a11yChangeBg', 0], ['btnSyncPopupClose', 'a11yClose', 0], ['zenRevealBtn', 'a11yToggleSidebar', 0], ['emojiPickerPopover', 'emojiPickerTitle', 0]].forEach(([id, key, withTitle]) => {
       const el = $(id); if (!el) return;
       el.setAttribute('aria-label', t(key));
       if (withTitle || el.hasAttribute('title')) el.title = t(key);
@@ -2204,6 +2204,7 @@
   const NOTE_STATUS_SVG = (body, extra) => `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${extra || ''}>${body}</svg>`;
   const NOTE_STATUS_ICONS = {
     sync: NOTE_STATUS_SVG('<path d="M4 12a8 8 0 0 1 14.4-4.8"/><path d="M19 3.5v4h-4"/><path d="M20 12a8 8 0 0 1-14.4 4.8"/><path d="M5 20.5v-4h4"/>'),
+    local: NOTE_STATUS_SVG('<path d="M5 3.5h11.3l4.2 4.2V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5z"/><path d="M8 3.5v3.8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V3.5"/><path d="M13.2 5.2v1.2"/><path d="M7 20.5v-6.7a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v6.7"/><path d="M9.7 15.6h4.6"/><path d="M9.7 18.2h4.6"/>'),
     shared: NOTE_STATUS_SVG('<circle cx="18" cy="5.5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="18.5" r="2.5"/><path d="M8.2 10.8l7.6-4.1"/><path d="M8.2 13.2l7.6 4.1"/>'),
     // Bell with a small clock; the bell outline stops short of the clock instead of crossing it
     lock: NOTE_STATUS_SVG('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.6v2"/>'),
@@ -2224,10 +2225,10 @@
         ? `<button type="button" class="note-status-ico lock unlocked" data-relock-note="${note.id}" title="${escB(t('lockRelockNow'))}" aria-label="${escB(t('lockRelockNow'))}">${NOTE_STATUS_ICONS.unlocked}</button>`
         : icon('lock', t('lockedSnippet'));
     }
-    // Right to left: sync, reminder, shared, lock (lock is leftmost, sync is rightmost)
+    // Right to left: sync or local (same slot), reminder, shared, lock
     if (isShared) html += icon('shared', t('sharedTagLabel'));
     if (withReminder && cardRemindersOf(note).length) html += icon('reminder', t('noteHasReminder'));
-    if (!isLocal) html += icon('sync', t('syncTagLabel'));
+    html += isLocal ? icon('local', t('modeLocal')) : icon('sync', t('syncTagLabel'));
     return html;
   }
   function renderNoteListItem(note, snippetHtml, activeNoteId) {
@@ -3631,7 +3632,7 @@
     gate.innerHTML = `<form class="lock-gate-card" autocomplete="off">` +
       `<div class="lock-gate-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"></rect><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"></path><circle cx="12" cy="15.5" r="1.2" fill="currentColor"></circle></svg></div>` +
       `<div class="lock-gate-title">${esc(t('lockedTitle'))}</div><div class="lock-gate-desc">${esc(t('lockedDesc'))}</div>` +
-      `<div class="lock-gate-row"><div class="pw-input-wrap"><input id="lockGateInput" class="bn-input" type="password" autocomplete="current-password" placeholder="${esc(t('lockPw'))}" /><button type="button" class="pw-eye-btn" id="lockGateEye" aria-label="Show password" aria-pressed="false">${PW_EYE_OFF_SVG}</button></div><button type="submit" class="bn-btn primary" id="lockGateBtn">${esc(t('lockOpenBtn'))}</button></div>` +
+      `<div class="lock-gate-row"><div class="pw-input-wrap"><input id="lockGateInput" class="bn-input" type="password" autocomplete="current-password" placeholder="${esc(t('lockPw'))}" /><button type="button" class="pw-eye-btn" id="lockGateEye" aria-label="${esc(t('pwShow'))}" title="${esc(t('pwShow'))}" aria-pressed="false">${PW_EYE_OFF_SVG}</button></div><button type="submit" class="bn-btn primary" id="lockGateBtn">${esc(t('lockOpenBtn'))}</button></div>` +
       `<div class="lock-gate-dur-row"><label for="lockGateDuration">${esc(t('lockDurationLabel'))}</label><select id="lockGateDuration" class="bn-select"><option value="0">${esc(t('lockDurUnlimited'))}</option><option value="1">${esc(t('lockDurMin', { n: 1 }))}</option><option value="5">${esc(t('lockDurMin', { n: 5 }))}</option><option value="15">${esc(t('lockDurMin', { n: 15 }))}</option><option value="30">${esc(t('lockDurMin', { n: 30 }))}</option><option value="60">${esc(t('lockDurMin', { n: 60 }))}</option></select></div>` +
       `<div id="lockGateErr" class="lock-gate-err" aria-live="polite"></div></form>`;
     const anchor = $('editorBodyWrap');
@@ -3684,7 +3685,7 @@
     const esc = global.BN_SEARCH.escapeHtml;
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🔒 ${esc(t('lockSetTitle'))}</h3><button type="button" class="icon-btn" id="btnLockClose">✕</button></div>` +
       `<div class="modal-body"><p class="setting-desc" style="margin:0 0 10px;line-height:1.5;">${esc(t('lockSetDesc'))}</p>` +
-      `<label class="setting-label" for="lockPw1">${esc(t('lockPw'))}</label><div class="pw-input-wrap"><input id="lockPw1" class="bn-input" type="password" autocomplete="new-password" /><button type="button" class="pw-eye-btn" id="btnLockPwEye" aria-label="Show password" aria-pressed="false">${PW_EYE_OFF_SVG}</button></div>` +
+      `<label class="setting-label" for="lockPw1">${esc(t('lockPw'))}</label><div class="pw-input-wrap"><input id="lockPw1" class="bn-input" type="password" autocomplete="new-password" /><button type="button" class="pw-eye-btn" id="btnLockPwEye" aria-label="${esc(t('pwShow'))}" title="${esc(t('pwShow'))}" aria-pressed="false">${PW_EYE_OFF_SVG}</button></div>` +
       `<div id="lockPw2Wrap" class="pw-confirm-wrap"><label class="setting-label" for="lockPw2">${esc(t('lockPw2'))}</label><input id="lockPw2" class="bn-input" type="password" autocomplete="new-password" /></div>` +
       `<div id="lockErr" class="setting-desc" style="color:var(--danger);min-height:1.3em;margin-top:6px;"></div></div>` +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnLockCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnLockSave">🔒 ${esc(t('lockSetBtn'))}</button></div></div>`;
@@ -7476,7 +7477,7 @@
             `<div style="display:flex;gap:6px;align-items:center;margin-top:8px;"><input class="bn-input mono" readonly value="${esc(res.sheetId)}" id="shareCodeOut" style="flex:1;min-width:0;cursor:pointer;" />` +
             `<button type="button" class="bn-btn" id="btnShareCopyCode" style="flex:0 0 auto;">${esc(t('shareCopyCode'))}</button></div>`;
           const foot = host.querySelector('.modal-footer');
-          foot.innerHTML = `<button type="button" class="bn-btn primary" id="btnShareOk">OK</button>`;
+          foot.innerHTML = `<button type="button" class="bn-btn primary" id="btnShareOk">${t('btnOk')}</button>`;
           const copyField = (inputId, btnId, value, label) => {
             const o = $(inputId), b = $(btnId);
             const doCopy = () => {

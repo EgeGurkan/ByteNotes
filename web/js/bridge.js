@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v2.1 — Unified Platform Bridge (Windows WebView2 / Android / Web)
+   Byte Notes — Unified Platform Bridge (Windows WebView2 / Android / Web)
    ========================================================================== */
 (function (global) {
   'use strict';

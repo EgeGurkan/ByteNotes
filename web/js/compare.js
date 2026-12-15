@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v2.2 — Split-View Note & Folder Compare Engine
+   Byte Notes — Split-View Note & Folder Compare Engine
    LCS line diff, intra-line word diff, L<->R transfers, Undo, Export .diff,
    Two-Folder SHA-256 (crypto.subtle + pure-JS fallback) + Size comparison.
    Strictly Local-Only (never synced to Cloud).
@@ -563,7 +563,7 @@
   function baseName(p) { return String(p || '').split(/[\\/]/).filter(Boolean).pop() || String(p || ''); }
 
   function updateFolderTitle(job) {
-    job.title = `${baseName(job.leftFolderPath) || 'Left'} vs ${baseName(job.rightFolderPath) || 'Right'}`;
+    job.title = `${baseName(job.leftFolderPath) || global.BN_I18N.t('cmpLeft')} vs ${baseName(job.rightFolderPath) || global.BN_I18N.t('cmpRight')}`;
   }
 
   async function loadFolderSide(job, side, folderPath) {
@@ -984,17 +984,17 @@
             ${job.kind === 'notes' ? `
               <label class="compare-toggle-lbl"><input type="checkbox" id="cmpIgnoreWs" ${job.ignoreWhitespace ? 'checked' : ''} />${t('cmpIgnoreWs')}</label>
               <label class="compare-toggle-lbl"><input type="checkbox" id="cmpIgnoreCase" ${job.ignoreCase ? 'checked' : ''} />${t('cmpIgnoreCase')}</label>
-              <button type="button" class="canvas-chip-btn" id="btnCmpPrev" title="Prev Diff">▲</button>
-              <button type="button" class="canvas-chip-btn" id="btnCmpNext" title="Next Diff">▼</button>
-              <button type="button" class="canvas-chip-btn" id="btnCmpCopyAllLR" title="${t('cmpCopyAllLR')}">All →</button>
-              <button type="button" class="canvas-chip-btn" id="btnCmpCopyAllRL" title="${t('cmpCopyAllRL')}">← All</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpPrev" title="${global.BN_I18N.t('cmpPrevDiff')}">▲</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpNext" title="${global.BN_I18N.t('cmpNextDiff')}">▼</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpCopyAllLR" title="${t('cmpCopyAllLR')}">${t('cmpAllShort')} →</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpCopyAllRL" title="${t('cmpCopyAllRL')}">← ${t('cmpAllShort')}</button>
               <button type="button" class="canvas-chip-btn" id="btnCmpUndo" ${rt.undoStack.length ? '' : 'disabled'} title="${t('cmpUndo')} (Ctrl+Z)">↶</button>
               <button type="button" class="canvas-chip-btn" id="btnCmpRedo" ${rt.redoStack.length ? '' : 'disabled'} title="${t('noteRedo')} (Ctrl+Y)">↷</button>
-              <button type="button" class="canvas-chip-btn" id="btnCmpExportDiff">.diff</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpExportDiff" title="${t('cmpExportDiff')}">.diff</button>
             ` : `
               <input id="cmpFolderSearch" class="bn-input" style="height:27px;width:160px;" placeholder="${t('searchPlaceholder')}" value="${esc(job.folderSearch || '')}" />
-              <button type="button" class="canvas-chip-btn" id="btnCmpFolderAllLR">All →</button>
-              <button type="button" class="canvas-chip-btn" id="btnCmpFolderAllRL">← All</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpFolderAllLR" title="${t('cmpCopyAllLR')}">${t('cmpAllShort')} →</button>
+              <button type="button" class="canvas-chip-btn" id="btnCmpFolderAllRL" title="${t('cmpCopyAllRL')}">← ${t('cmpAllShort')}</button>
             `}
           </div>
         </div>
@@ -1091,7 +1091,7 @@
     const colLbl = global.BN_OFFICE && global.BN_OFFICE.colLetter
       ? global.BN_OFFICE.colLetter
       : (idx) => String.fromCharCode(65 + (idx % 26));
-    if (!rows.length) return `<div style="padding:28px;text-align:center;opacity:0.6;">No matching lines.</div>`;
+    if (!rows.length) return `<div style="padding:28px;text-align:center;opacity:0.6;">${global.BN_I18N.t('cmpNoMatches')}</div>`;
 
     const parsed = rows.map((r) => ({
       row: r,
@@ -1110,9 +1110,9 @@
       colHdrsR += `<th>${ch}</th>`;
     }
     const banner = (leftLabel || rightLabel)
-      ? `<tr><th class="csv-side-banner" colspan="${maxCols + 1}">${esc(leftLabel || 'Left')}</th>` +
+      ? `<tr><th class="csv-side-banner" colspan="${maxCols + 1}">${esc(leftLabel || global.BN_I18N.t('cmpLeft'))}</th>` +
         (withTransfers ? `<th class="diff-mid"></th>` : '') +
-        `<th class="csv-side-banner" colspan="${maxCols + 1}">${esc(rightLabel || 'Right')}</th></tr>`
+        `<th class="csv-side-banner" colspan="${maxCols + 1}">${esc(rightLabel || global.BN_I18N.t('cmpRight'))}</th></tr>`
       : '';
 
     let diffCounter = 0;
@@ -1133,8 +1133,8 @@
       }
       const midCell = withTransfers
         ? `<td class="diff-mid">${isDiff
-            ? `<button type="button" class="diff-xfer-btn" data-xfer="lr" data-ridx="${idx}" title="Left → Right">→</button>` +
-              `<button type="button" class="diff-xfer-btn" data-xfer="rl" data-ridx="${idx}" title="Right → Left">←</button>`
+            ? `<button type="button" class="diff-xfer-btn" data-xfer="lr" data-ridx="${idx}" title="${global.BN_I18N.t('cmpXferLR')}">→</button>` +
+              `<button type="button" class="diff-xfer-btn" data-xfer="rl" data-ridx="${idx}" title="${global.BN_I18N.t('cmpXferRL')}">←</button>`
             : '·'}</td>`
         : '';
       return `<tr class="diff-row-${r.type} ${isActive ? 'diff-row-active' : ''}" data-diff-row="${isDiff ? '1' : '0'}">` +
@@ -1148,7 +1148,7 @@
 
   function renderNotesDiffTable(rows, activeDiffPos, editable) {
     const esc = global.BN_SEARCH.escapeHtml;
-    if (!rows.length) return `<div style="padding:28px;text-align:center;opacity:0.6;">No matching lines.</div>`;
+    if (!rows.length) return `<div style="padding:28px;text-align:center;opacity:0.6;">${global.BN_I18N.t('cmpNoMatches')}</div>`;
     const ed = editable || {};
     // Each text cell is directly editable; data-cline = line index on that side (-1 = no line yet,
     // typing there inserts a new line at data-cins)
@@ -1168,8 +1168,8 @@
         leftHtml = wd.leftHtml; rightHtml = wd.rightHtml;
       }
       const midBtns = isDiff
-        ? `<button type="button" class="diff-xfer-btn" data-xfer="lr" data-ridx="${idx}" title="Left → Right">→</button>` +
-          `<button type="button" class="diff-xfer-btn" data-xfer="rl" data-ridx="${idx}" title="Right → Left">←</button>`
+        ? `<button type="button" class="diff-xfer-btn" data-xfer="lr" data-ridx="${idx}" title="${global.BN_I18N.t('cmpXferLR')}">→</button>` +
+          `<button type="button" class="diff-xfer-btn" data-xfer="rl" data-ridx="${idx}" title="${global.BN_I18N.t('cmpXferRL')}">←</button>`
         : '·';
       return `<tr class="diff-row-${r.type} ${isActive ? 'diff-row-active' : ''}" data-diff-row="${isDiff ? '1' : '0'}">` +
         `<td class="diff-ln">${r.lIdx >= 0 ? r.lIdx + 1 : ''}</td>` +
@@ -1216,8 +1216,8 @@
         return nm;
       };
       const xfer = r.status !== 'same'
-        ? `${r.left ? `<button type="button" class="diff-xfer-btn" data-fxfer="lr" data-fidx="${it.fileIdx}" title="Copy Left → Right">→</button>` : ''}` +
-          `${r.right ? `<button type="button" class="diff-xfer-btn" data-fxfer="rl" data-fidx="${it.fileIdx}" title="Copy Right → Left">←</button>` : ''}`
+        ? `${r.left ? `<button type="button" class="diff-xfer-btn" data-fxfer="lr" data-fidx="${it.fileIdx}" title="${global.BN_I18N.t('cmpCopyLR')}">→</button>` : ''}` +
+          `${r.right ? `<button type="button" class="diff-xfer-btn" data-fxfer="rl" data-fidx="${it.fileIdx}" title="${global.BN_I18N.t('cmpCopyRL')}">←</button>` : ''}`
         : `<span class="fidx-status same" title="${statusLbl.same}">✓</span>`;
       trs.push(`<tr class="fidx-row diff-row-${r.status}">` +
         `<td class="fidx-cell fidx-left ${r.left ? '' : 'fidx-missing'}" ${indent} title="${r.left ? esc(r.relPath) + ' · SHA-256 ' + r.left.sha256 : ''}">${fileCell(r.left)}</td>` +

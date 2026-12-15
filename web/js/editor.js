@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v2.1 — Hybrid Editor Engine & Free-Positioned Photo Layer
+   Byte Notes — Hybrid Editor Engine & Free-Positioned Photo Layer
    Smooth Enter-key spring glide, luminous caret, pixel-exact search highlight
    mirror, slash commands, and free-positioned draggable/resizable photos.
    ========================================================================== */

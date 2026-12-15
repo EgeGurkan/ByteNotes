@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v2.1 — Google OAuth 2.0 (PKCE) + Drive v3 (ByteNotes\Media) + Sheets v4
+   Byte Notes — Google OAuth 2.0 (PKCE) + Drive v3 (ByteNotes\Media) + Sheets v4
    Strictly Private Drive storage (NO public permissions ever).
    - Native cloud notes -> Notes!A1:R (including tags_json, media_json, archived, group_id)
    - External service notes -> style metadata + reference only (content strictly "")

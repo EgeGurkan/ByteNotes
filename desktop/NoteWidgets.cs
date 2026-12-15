@@ -1069,7 +1069,7 @@ internal static class WidgetWeatherCache
             catch
             {
                 if (!_cache.ContainsKey(k))
-                    _cache[k] = (DateTime.UtcNow, lang == "tr" ? "⚠ Hava alınamadı" : "⚠ Weather unavailable", true);
+                    _cache[k] = (DateTime.UtcNow, lang == "tr" ? "⚠ Hava Durumu Alınamadı" : "⚠ Weather Unavailable", true);
             }
             finally
             {
@@ -1084,17 +1084,17 @@ internal static class WidgetWeatherCache
         var (icon, desc) = code switch
         {
             0 => ("☀", tr ? "Açık" : "Clear"),
-            1 => ("🌤", tr ? "Çoğunlukla açık" : "Mostly clear"),
-            2 => ("⛅", tr ? "Parçalı bulutlu" : "Partly cloudy"),
+            1 => ("🌤", tr ? "Çoğunlukla Açık" : "Mostly Clear"),
+            2 => ("⛅", tr ? "Parçalı Bulutlu" : "Partly Cloudy"),
             3 => ("☁", tr ? "Kapalı" : "Overcast"),
             45 or 48 => ("🌫", tr ? "Sisli" : "Fog"),
-            51 or 53 or 55 => ("🌦", tr ? "Çiseleyen" : "Drizzle"),
-            56 or 57 or 66 or 67 => ("🧊", tr ? "Dondurucu" : "Freezing"),
+            51 or 53 or 55 => ("🌦", tr ? "Çisenti" : "Drizzle"),
+            56 or 57 or 66 or 67 => ("🧊", tr ? "Dondurucu Yağmur" : "Freezing Rain"),
             61 or 63 or 65 => ("🌧", tr ? "Yağmurlu" : "Rain"),
             71 or 73 or 75 or 77 => ("🌨", tr ? "Karlı" : "Snow"),
             80 or 81 or 82 => ("🌦", tr ? "Sağanak" : "Showers"),
-            85 or 86 => ("🌨", tr ? "Kar sağanağı" : "Snow showers"),
-            95 or 96 or 99 => ("⛈", tr ? "Gök gürültülü" : "Thunderstorm"),
+            85 or 86 => ("🌨", tr ? "Kar Sağanağı" : "Snow Showers"),
+            95 or 96 or 99 => ("⛈", tr ? "Gök Gürültülü Fırtına" : "Thunderstorm"),
             _ => ("🌡", "")
         };
         if (!isDay && (code == 0 || code == 1)) icon = "🌙";
@@ -2423,7 +2423,7 @@ internal sealed class WidgetUnlockDialog : Form
         var pw = _pwBox.Text ?? "";
         if (string.IsNullOrEmpty(pw)) { _pwBox.Focus(); return; }
         _errLbl.ForeColor = _theme.Muted;
-        _errLbl.Text = _theme.Lang == "tr" ? "Kontrol ediliyor…" : "Checking…";
+        _errLbl.Text = _theme.Lang == "tr" ? "Kontrol Ediliyor" : "Checking";
         _unlockBtn.Enabled = false;
         SubmitRequested?.Invoke(pw, _durSelect.SelectedValue);
     }

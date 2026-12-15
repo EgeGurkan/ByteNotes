@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Byte Notes v2.1 — Hierarchical Groups, Notes, Archive, Tags, Media & Lifecycle
+   Byte Notes — Hierarchical Groups, Notes, Archive, Tags, Media & Lifecycle
    ========================================================================== */
 (function (global) {
   'use strict';
