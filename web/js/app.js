@@ -5807,7 +5807,7 @@
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnDrawCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnDrawSave">${esc(t('save'))}</button></div></div>`;
     openModal('confirmModal');
 
-    const canvas = $('drawCanvas'), stage = $('drawStage'), ctx = canvas.getContext('2d');
+    const canvas = $('drawCanvas'), stage = $('drawStage'), ctx = canvas.getContext('2d', { willReadFrequently: true });
     // Match the canvas to the stage shape so strokes never look stretched (phones have a tall stage)
     const stageRect = stage.getBoundingClientRect();
     const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
@@ -9286,30 +9286,70 @@
   let updateCheckAt = 0;
   // Returns the newer version (prompt shown), '' when this is the newest, null when the check failed
   let startupPromptDone = false;
+  // Newest release, looked up at most once a minute and one request at a time. GitHub allows only 60 API
+  // calls an hour without sign-in, so repeated clicks reuse the last answer; when the API refuses (limit hit)
+  // the public release feed is read instead, and as a last resort the last known answer is used.
+  const RELEASE_CACHE_KEY = 'bn_latest_release';
+  const UPDATE_VERSION_URL = 'https://egegurkan.github.io/ByteNotes/version.json';
+  let releaseInFlight = null;
+  function readReleaseCache() { try { return JSON.parse(global.localStorage.getItem(RELEASE_CACHE_KEY) || 'null'); } catch (_) { return null; } }
+  function fetchLatestRelease(force) {
+    const cached = readReleaseCache();
+    if (cached && cached.tag && Date.now() - (Number(cached.at) || 0) < (force ? 60000 : 10 * 60000)) return Promise.resolve(cached);
+    if (releaseInFlight) return releaseInFlight;
+    releaseInFlight = (async () => {
+      let found = null;
+      const dl = (name) => ({ name, url: 'https://github.com/' + UPDATE_REPO + '/releases/latest/download/' + name });
+      // 1. The web site's version file (no request limit); download links point at the latest release
+      try {
+        const res = await global.BN_BRIDGE.httpFetch(UPDATE_VERSION_URL + '?t=' + Date.now(), { headers: { Accept: 'application/json' }, responseType: 'text', maxBytes: 4000 });
+        const v = res && res.ok ? String((JSON.parse(res.body || '{}') || {}).version || '') : '';
+        if (parseVersion(v)) found = { tag: 'v' + v, html: 'https://github.com/' + UPDATE_REPO + '/releases/latest', assets: [dl('ByteNotes.apk'), dl('ByteNotes.exe')] };
+      } catch (_) {}
+      // 2. The GitHub API (60 requests an hour without sign-in)
+      if (!found) try {
+        const res = await global.BN_BRIDGE.httpFetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+        if (res && res.ok) {
+          const rel = JSON.parse(res.body || '{}');
+          if (rel && rel.tag_name && !rel.draft && !rel.prerelease) {
+            const assets = Array.isArray(rel.assets) ? rel.assets.map((a) => ({ name: a && a.name, url: a && a.browser_download_url })) : [];
+            found = { tag: String(rel.tag_name), html: rel.html_url || '', assets };
+          }
+        }
+      } catch (_) {}
+      if (!found && (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid)) {
+        // Not rate-limited: the releases feed lists the newest tag first
+        try {
+          const res = await global.BN_BRIDGE.httpFetch('https://github.com/' + UPDATE_REPO + '/releases.atom', { headers: { Accept: 'application/atom+xml' }, responseType: 'text', maxBytes: 200000 });
+          const m = res && res.ok && /<entry>[\s\S]*?\/releases\/tag\/(v?[\d.]+)/i.exec(String(res.body || ''));
+          if (m) found = { tag: m[1], html: 'https://github.com/' + UPDATE_REPO + '/releases/tag/' + m[1], assets: [] };
+        } catch (_) {}
+      }
+      if (found) {
+        found.at = Date.now();
+        try { global.localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify(found)); } catch (_) {}
+        return found;
+      }
+      return cached && cached.tag ? cached : null;
+    })();
+    const p = releaseInFlight;
+    p.then(() => { releaseInFlight = null; }, () => { releaseInFlight = null; });
+    return p;
+  }
   async function checkForUpdate(manual, opts) {
     if (!parseVersion(APP_VERSION)) return null; // unbuilt source: no version to compare
     if (opts && opts.silent) {
       // Settings opened: only refresh the version text, never pop a dialog
-      try {
-        const res = await global.BN_BRIDGE.httpFetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
-        if (!res || !res.ok) return null;
-        const rel = JSON.parse(res.body || '{}');
-        if (!rel || !rel.tag_name) return null;
-        return (rel.draft || rel.prerelease || !isNewerVersion(rel.tag_name, APP_VERSION)) ? '' : String(rel.tag_name).replace(/^v/i, '');
-      } catch (_) { return null; }
+      const r = await fetchLatestRelease(false);
+      if (!r) return null;
+      return isNewerVersion(r.tag, APP_VERSION) ? String(r.tag).replace(/^v/i, '') : '';
     }
     if (!manual && Date.now() - updateCheckAt < 6 * 3600000) return null;
     updateCheckAt = Date.now();
-    let rel = null;
-    try {
-      const res = await global.BN_BRIDGE.httpFetch('https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest', {
-        headers: { Accept: 'application/vnd.github+json' }
-      });
-      if (!res || !res.ok) return null;
-      rel = JSON.parse(res.body || '{}');
-    } catch (_) { return null; }
-    if (!rel || !rel.tag_name) return null;
-    if (rel.draft || rel.prerelease || !isNewerVersion(rel.tag_name, APP_VERSION)) return '';
+    const relInfo = await fetchLatestRelease(!!manual);
+    if (!relInfo) return null;
+    const rel = { tag_name: relInfo.tag, html_url: relInfo.html, assets: (relInfo.assets || []).map((a) => ({ name: a.name, browser_download_url: a.url })) };
+    if (!isNewerVersion(rel.tag_name, APP_VERSION)) return '';
     const latest = String(rel.tag_name).replace(/^v/i, '');
     let seen = {};
     try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
@@ -9809,8 +9849,12 @@
       const btn = $('btnCheckUpdate'), txt = $('settingsVersionText');
       if (!btn || btn.disabled) return;
       btn.classList.add('spinning'); btn.disabled = true;
+      if (txt) txt.textContent = t('updateChecking');
       let latest = null;
+      // The icon keeps turning at least 0.8 s, so a quick (cached) answer still shows that a check happened
+      const minSpin = new Promise((r) => setTimeout(r, 800));
       try { latest = await checkForUpdate(true, { keepOpen: true, silent: silent === true }); } catch (_) { latest = null; }
+      await minSpin;
       if (!btn.isConnected) return;
       btn.classList.remove('spinning'); btn.disabled = false;
       if (txt && latest !== null) txt.textContent = latest ? t('updateNewVersion', { v: latest }) : t('updateUpToDate', { v: APP_VERSION });

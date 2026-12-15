@@ -860,7 +860,8 @@ body.is-android .sync-popup {
   display: flex; align-items: center; gap: 4px; padding: 2px 0 0; min-width: 0;
   font-family: var(--font-mono); font-size: 10.5px; color: var(--modal-muted); opacity: 0.8;
 }
-.settings-version span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Fixed width, so the refresh button never jumps when the text changes */
+.settings-version span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 19ch; }
 .settings-version-btn {
   border: none; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1;
   padding: 2px 4px; border-radius: 6px; flex-shrink: 0;

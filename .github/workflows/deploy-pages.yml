@@ -38,6 +38,8 @@ jobs:
           cp index.html _site/index.html
           # Privacy policy and terms (linked from the Google OAuth consent screen)
           cp site/privacy.html site/terms.html site/legal.css _site/
+          # Newest app version for the in-app update check (Pages has no API rate limit, unlike api.github.com)
+          python3 -c "import re, json; v = re.search(r'versionName\s+\x22([0-9.]+)\x22', open('android/app/build.gradle').read()).group(1); json.dump({'version': v}, open('_site/version.json', 'w'))"
 
       # Built-in web "Sign in with Google" (Web application client ID from a repository secret; no secret on the web)
       - name: Add built-in web Google sign-in
