@@ -5626,7 +5626,9 @@
     global.BN_STORAGE.persist();
   }
   function insertCardLineInActiveNote(lineText) {
-    const note = global.BN_STORAGE.getActiveNote();
+    let note = global.BN_STORAGE.getActiveNote();
+    // Nothing typed yet (empty page after start): the first location, contact, card … creates the note, like an attachment does
+    if (!note && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas()) note = materializeBlankNote({ title: '', content: '' });
     if (!note || editBlocked(note)) return;
     const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
     const ta = $('noteContentInput');
@@ -7287,7 +7289,7 @@
       `<div class="modal-body bn-map-body"><div class="bn-map-search"><input id="mapSearchInput" class="bn-input" type="search" autocomplete="off" placeholder="${esc(t('weatherSearchPh'))}" /><div id="mapSearchList" class="bn-map-results"></div></div>` +
       `<div class="bn-map" id="bnMap"><div class="bn-map-tiles" id="bnMapTiles"></div><div class="bn-map-pin" aria-hidden="true">📍</div>` +
       `<div class="bn-map-ctrls"><button type="button" class="bn-map-btn" data-zoom="1" title="${esc(t('mapZoomIn'))}" aria-label="${esc(t('mapZoomIn'))}">+</button><button type="button" class="bn-map-btn" data-zoom="-1" title="${esc(t('mapZoomOut'))}" aria-label="${esc(t('mapZoomOut'))}">−</button><button type="button" class="bn-map-btn" id="btnMapMyLoc" title="${esc(t('locCurrent'))}" aria-label="${esc(t('locCurrent'))}">◎</button></div>` +
-      `<div class="bn-map-attr">© Esri · © OpenStreetMap</div></div>` +
+      `<div class="bn-map-attr">© OpenStreetMap · HOT</div></div>` +
       `<div class="bn-map-coords" id="mapCoords"></div></div>` +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnMapCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnMapUse">${esc(t('locUseThis'))}</button></div></div>`;
     openModal('confirmModal');
@@ -7311,9 +7313,10 @@
           let img = tiles.get(key);
           if (!img) {
             img = new Image(); img.className = 'bn-map-tile'; img.alt = ''; img.draggable = false; img.decoding = 'async';
-            // Esri street map (no key, works without a Referer, unlike CARTO inside the APK); OpenStreetMap as the fallback
-            img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${wx}`;
-            img.onerror = () => { if (!img.dataset.fb) { img.dataset.fb = '1'; img.src = `https://tile.openstreetmap.org/${zoom}/${wx}/${ty}.png`; } };
+            // OpenStreetMap "Humanitarian" style (natural colours; works inside the APK, where the standard OSM servers
+            // block apps); Esri's street map when a tile cannot be loaded
+            img.src = `https://${'abc'[(wx + ty) % 3]}.tile.openstreetmap.fr/hot/${zoom}/${wx}/${ty}.png`;
+            img.onerror = () => { if (!img.dataset.fb) { img.dataset.fb = '1'; img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${wx}`; } };
             tiles.set(key, img); layer.appendChild(img);
           }
           img.style.transform = `translate(${Math.round(tx * TS - x0)}px, ${Math.round(ty * TS - y0)}px)`;
@@ -7534,7 +7537,8 @@
 
   // Reminder on a note: the full calendar reminder editor (every repeat option), linked to the note
   function openReminderModal(noteId) {
-    const note = (typeof noteId === 'string' && noteId) ? global.BN_STORAGE.getNoteById(noteId) : global.BN_STORAGE.getActiveNote();
+    let note = (typeof noteId === 'string' && noteId) ? global.BN_STORAGE.getNoteById(noteId) : global.BN_STORAGE.getActiveNote();
+    if (!note && !noteId && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas()) note = materializeBlankNote({ title: '', content: '' });
     if (!note) return;
     if (global.BN_CALENDAR) { global.BN_CALENDAR.openEditor(null, null, { noteId: note.id, title: note.title || '' }); return; }
     openLegacyReminderModal(note);

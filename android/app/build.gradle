@@ -10,8 +10,8 @@ android {
         applicationId "com.bytenotes.app"
         minSdk 24
         targetSdk 35
-        versionCode 146
-        versionName "3.8.3"
+        versionCode 147
+        versionName "3.8.4"
         // Built-in Google sign-in: only the release workflow sets these (from repository secrets); never in the source
         buildConfigField "String", "BN_GOOGLE_CLIENT_ID", "\"${(System.getenv('BN_GOOGLE_CLIENT_ID') ?: '').trim()}\""
         buildConfigField "String", "BN_GOOGLE_CLIENT_KEY", "\"${(System.getenv('BN_GOOGLE_CLIENT_KEY') ?: '').trim()}\""
