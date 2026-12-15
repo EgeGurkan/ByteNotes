@@ -2224,9 +2224,10 @@
         ? `<button type="button" class="note-status-ico lock unlocked" data-relock-note="${note.id}" title="${escB(t('lockRelockNow'))}" aria-label="${escB(t('lockRelockNow'))}">${NOTE_STATUS_ICONS.unlocked}</button>`
         : icon('lock', t('lockedSnippet'));
     }
-    if (!isLocal) html += icon('sync', t('syncTagLabel'));
+    // Right to left: sync, reminder, shared, lock (lock is leftmost, sync is rightmost)
     if (isShared) html += icon('shared', t('sharedTagLabel'));
     if (withReminder && cardRemindersOf(note).length) html += icon('reminder', t('noteHasReminder'));
+    if (!isLocal) html += icon('sync', t('syncTagLabel'));
     return html;
   }
   function renderNoteListItem(note, snippetHtml, activeNoteId) {
