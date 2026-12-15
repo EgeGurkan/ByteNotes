@@ -7191,11 +7191,11 @@
     if (big.length) showMiniPopup(t('appName'), t('attachTooLarge', { size: Math.round(big[0].size / 1048576), max: Math.round(CAPTURE_MAX_BYTES / 1048576) }), 'error');
     if (ok.length) handleAttachmentsAdded(ok);
   }
-  // "📍 Place: lat, lng" + a Google Maps link under it (the place line opens a map app when tapped)
+  // "📍 Place: lat, lng" (tapping the line opens Google Maps or another map app)
   function insertLocationLine(lat, lng, label) {
     const la = Number(lat).toFixed(6), ln = Number(lng).toFixed(6);
     const name = String(label || '').replace(/[\r\n:]+/g, ' ').replace(/\s+/g, ' ').trim() || t('locLabel');
-    insertCardLineInActiveNote(`📍 ${name}: ${la}, ${ln}\nhttps://www.google.com/maps?q=${la},${ln}\n`);
+    insertCardLineInActiveNote(`📍 ${name}: ${la}, ${ln}\n`);
   }
   // This device's position: the APK asks Android, elsewhere the browser's location service
   async function currentPosition() {
@@ -7255,7 +7255,7 @@
     if ((B.isAndroid || B.isDesktop) && B.phoneAction) {
       let r = null;
       try { r = await B.phoneAction(kind, d); } catch (_) { r = null; }
-      if (r && r.fallback) showMiniPopup(t('appName'), t('phoneCallFallback'), 'info');
+      if (r && r.fallback) showMiniPopup(t('appName'), t(r.reason === 'permission' ? 'phoneCallNoPermission' : r.reason === 'notfound' ? 'phoneCallNotFound' : 'phoneCallFallback'), 'info');
       else if (!r || r.ok === false) showMiniPopup(t('appName'), t('phoneAppMissing'), 'error');
       return;
     }
@@ -7287,14 +7287,13 @@
       `<div class="modal-body bn-map-body"><div class="bn-map-search"><input id="mapSearchInput" class="bn-input" type="search" autocomplete="off" placeholder="${esc(t('weatherSearchPh'))}" /><div id="mapSearchList" class="bn-map-results"></div></div>` +
       `<div class="bn-map" id="bnMap"><div class="bn-map-tiles" id="bnMapTiles"></div><div class="bn-map-pin" aria-hidden="true">📍</div>` +
       `<div class="bn-map-ctrls"><button type="button" class="bn-map-btn" data-zoom="1" title="${esc(t('mapZoomIn'))}" aria-label="${esc(t('mapZoomIn'))}">+</button><button type="button" class="bn-map-btn" data-zoom="-1" title="${esc(t('mapZoomOut'))}" aria-label="${esc(t('mapZoomOut'))}">−</button><button type="button" class="bn-map-btn" id="btnMapMyLoc" title="${esc(t('locCurrent'))}" aria-label="${esc(t('locCurrent'))}">◎</button></div>` +
-      `<div class="bn-map-attr">© OpenStreetMap · © CARTO</div></div>` +
+      `<div class="bn-map-attr">© Esri · © OpenStreetMap</div></div>` +
       `<div class="bn-map-coords" id="mapCoords"></div></div>` +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnMapCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnMapUse">${esc(t('locUseThis'))}</button></div></div>`;
     openModal('confirmModal');
     const mapEl = $('bnMap'), layer = $('bnMapTiles'), coordsEl = $('mapCoords');
     const TS = 256, tiles = new Map();
-    const retina = (global.devicePixelRatio || 1) > 1.4 ? '@2x' : '';
-    const ws = (z) => TS * Math.pow(2, z);
+   const ws = (z) => TS * Math.pow(2, z);
     const project = (la, ln, z) => { const s = Math.sin(Math.max(-85.05, Math.min(85.05, la)) * Math.PI / 180); return { x: (ln + 180) / 360 * ws(z), y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * ws(z) }; };
     const unproject = (x, y, z) => { const n = Math.PI - 2 * Math.PI * y / ws(z); return { lat: 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))), lng: x / ws(z) * 360 - 180 }; };
     const norm = () => { lat = Math.max(-85, Math.min(85, lat)); lng = ((lng + 180) % 360 + 360) % 360 - 180; };
@@ -7312,7 +7311,8 @@
           let img = tiles.get(key);
           if (!img) {
             img = new Image(); img.className = 'bn-map-tile'; img.alt = ''; img.draggable = false; img.decoding = 'async';
-            img.src = `https://${'abcd'[(wx + ty) % 4]}.basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${wx}/${ty}${retina}.png`;
+            // Esri street map (no key, works without a Referer, unlike CARTO inside the APK); OpenStreetMap as the fallback
+            img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${zoom}/${ty}/${wx}`;
             img.onerror = () => { if (!img.dataset.fb) { img.dataset.fb = '1'; img.src = `https://tile.openstreetmap.org/${zoom}/${wx}/${ty}.png`; } };
             tiles.set(key, img); layer.appendChild(img);
           }
