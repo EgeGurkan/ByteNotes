@@ -24,8 +24,6 @@
 Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, icons and fonts) is bundled into one `index.html`. The same file runs in the browser, inside a WebView2 window on Windows and inside a WebView on Android. Your notes stay on your device. If you want sync, they go only to **your own Google Drive**. There is no Byte Notes server.
 
 <!-- Screenshots -->
-<img width="1078" height="718" alt="1" src="https://github.com/user-attachments/assets/cd335193-b4ce-43e2-a27c-b6a01e3c97bc" />
-<img width="1078" height="718" alt="2" src="https://github.com/user-attachments/assets/b9e455f8-e5a9-4de1-a761-42d2e7f61814" />
 
 ## Contents
 
@@ -33,6 +31,9 @@ Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, 
 - [Features](#features)
   - [Writing & editing](#writing--editing)
   - [Organizing notes](#organizing-notes)
+  - [Second Brain Atlas](#second-brain-atlas)
+  - [Polls](#polls)
+  - [Attachments, location & contacts](#attachments-location--contacts)
   - [Files, Office documents & spreadsheets](#files-office-documents--spreadsheets)
   - [Compare](#compare)
   - [Look & feel](#look--feel)
@@ -53,7 +54,7 @@ Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, 
 
 ## Downloads
 
-All builds are attached to the [**latest release**](https://github.com/EgeGurkan/ByteNotes/releases/latest), tagged with the app version (for example `v3.7.0`). Only the newest release is kept. The Windows and Android apps check GitHub Releases on their own and show a popup with a download button when a newer version is out; the web app offers a reload.
+All builds are attached to the [**latest release**](https://github.com/EgeGurkan/ByteNotes/releases/latest), tagged with the app version (for example `v3.8.11`). Only the newest release is kept. The Windows and Android apps check for updates on their own and show a popup with a download button when a newer version is out; the web app offers a reload. The **Check For Updates** button in Settings always asks GitHub directly, skipping any cache, and clicking the **New: vX** label opens the download popup.
 
 | Platform | File | Notes |
 |---|---|---|
@@ -70,8 +71,8 @@ Both Windows builds are portable single-file executables. They need the Microsof
 
 - **Distraction-free canvas.** The title is centered in the top bar, and the page scrolls together with the text.
 - **Slash commands.** Type `/` to insert a code block, to-do item, Heading 1/2, quote, divider, current date, emoji, spreadsheet grid or reminder. The menu opens above or below the cursor, whichever has room, and also works in formatted notes. A command typed after text on the same line moves to a new line by itself.
-- **Cards inside the text.** `/todo` (to-do list), `/timeline`, `/grid` (spreadsheet), `/code`, `/quote` and `/spoiler` (text that opens and closes) are cards that sit on their own line in the note. Each one can be moved by dragging, resized smoothly from its corner (right-click the corner for full width), scrolls inside itself and is removed with its ✕. Moving or resizing a card never touches the lines with text, and no extra blank lines pile up. On phones, press and hold to move. A new card always starts at the default size; a 5 × 5 grid starts where you typed `/grid`.
-- **Links.** Web addresses in a note are clickable and show a small preview with the page's tab title and icon (YouTube, Spotify and most sites). Right-click a link for *Open*, *Copy*, *Remove Preview* (the link stays clickable) or *Remove Link* (back to plain text).
+- **Cards inside the text.** `/todo` (to-do list), `/timeline`, `/poll` (see *Polls*), `/grid` (spreadsheet), `/code`, `/quote` and `/spoiler` (text that opens and closes) are cards that sit on their own line in the note. Each one can be moved by dragging, resized smoothly from its corner (right-click the corner for full width), scrolls inside itself and is removed with its ✕. Moving or resizing a card never touches the lines with text, and no extra blank lines pile up. On phones, press and hold to move. A new card always starts at the default size; a 5 × 5 grid starts where you typed `/grid`.
+- **Links.** Web addresses in a note are clickable and show a small preview with the page's real title and icon (YouTube, Spotify, Reddit posts and most other sites). When a site only answers with its own name, Byte Notes asks again the way link-preview bots do, and shows the address instead of a vague title if that fails too. Previews are cached for 7 days. Right-click a link for *Open*, *Copy*, *Remove Preview* (the link stays clickable) or *Remove Link* (back to plain text).
 - **Undo / redo buttons** appear at the right end of the tag row after a change and fade out after 5 seconds; hover to bring them back. **Ctrl+Z** outside the text (no text field in use) restores the last deleted note from the trash.
 - **Scroll memory.** A note you come back to within 5 minutes opens where you left it (1, 5, 10 or 15 minutes in Settings).
 - **Command lines** (Windows app). A line that starts with `/cmd`, `/bat`, `/ps1` or `/run` gets a small ▶ button over its prefix. `/cmd` and `/bat` run in CMD, `/ps1` in PowerShell, and `/run` works like the Win+R box: `/run notepad`, `/run https://…`, `/run ms-settings:` or a full path to a program, with or without quotes and with arguments, for example `/run C:\Program Files\App\app.exe --flag`. Byte Notes asks before running a command (you can turn the question off).
@@ -106,6 +107,33 @@ Both Windows builds are portable single-file executables. They need the Microsof
 - **Search** across titles and content. Matches are highlighted in the open note (formatted notes too), in Compare and in the Calendar; while searching, the sidebar also lists matching reminders and compares. With more than one match, **‹ ›** next to the clear button (or **Enter** / **Shift+Enter**) step through the matches and on to the next matching note.
 - **First launch** opens a welcome note right under *Notes*, with no empty group.
 - **Local-only notes and groups** that never leave the device, even in Sync mode.
+- **Status icons** at the right of each note in the sidebar, from right to left: sync (or a floppy disk for a local-only note), reminder, shared and lock.
+- **Tablets** keep the sidebar docked next to the open note, like the desktop app. Phones and tablets can be used in portrait or landscape (following the device's auto-rotate setting).
+
+### Second Brain Atlas
+
+A graph view of your notes, opened with the constellation button right of the card-view button in the sidebar.
+
+- Every note is a star, linked to its group hub, its tags and the notes it mentions.
+- **Mentions:** `[[Title]]` always links two notes. A title of two or more words (for example *Bank Account*) also links when it is written as a whole phrase in another note. A one-word title (*Market*, *Info*) is an everyday word, so it links only through `[[Market]]`.
+- **Locked notes are never read.** They show only inside their group and are never linked to other notes.
+- Search, show or hide note names (**Aa**) and tags (**#**), fit to screen, drag to pan, scroll or pinch to zoom. Tap a note to open it, tap a group to focus it.
+- Light motion in a sci-fi HUD style, in light and dark themes. Above 250 notes the layout is computed more lightly to stay smooth; the motion follows the animation setting.
+
+### Polls
+
+`/poll` (TR: `/anket`, `/oylama`) inserts a poll card that works like the other cards: it can be moved, resized and shown in widgets.
+
+- Single or multiple choice, and voters can change their vote.
+- Results can be shown before voting, only after voting, or **only to the person who created the poll**.
+- Optional **voting end date**; when it passes, voting closes and the results are shown.
+- Everyone votes in the same popup; only the creator sees the poll settings. Votes made on two devices at the same time are merged voter by voter. A voter is stored as a short hash, never as an e-mail address.
+
+### Attachments, location & contacts
+
+- **Attachment menu** (Android): Camera (photo or video), Gallery, Location, Contact, Voice recording and Document. On tablets the menu is three icons wide. Everything added from here is stored as a note attachment (up to 25 MB per file).
+- **Location:** use the current location or **pick a place on a map** (OpenStreetMap Humanitarian style, with place search). The note gets a `📍 Name: latitude, longitude` line; tapping it opens Google Maps or another installed map app. This also works in a brand-new note before anything is typed.
+- **Contacts:** tapping a phone number in a note or a widget offers **Call**, **SMS** and **Other**, which opens a chat in WhatsApp, Telegram or Signal.
 
 ### Files, Office documents & spreadsheets
 
@@ -156,6 +184,7 @@ A built-in, local-only diff workspace.
 
 - **Windows desktop widgets.** Right-click a note and choose *Add as Widget* to show it in a small floating window. You can edit the text directly (it saves in about 1 second), keep the widget always on top, adjust opacity from 50 to 100 %, and double-click the title to open the note.
 - **Android home-screen widgets.** Pick any note for the widget. Tap it to open the note.
+- Poll cards show their options stacked with result bars (resizable on the desktop), and phone numbers and locations in a widget are tappable, just like in the note.
 - Widget theme (follow app, light, dark), text size and title visibility can be changed. The custom background image also applies to widgets.
 
 ### Sync & backup
@@ -204,7 +233,11 @@ A built-in, local-only diff workspace.
 
 [Privacy Policy](https://egegurkan.github.io/ByteNotes/privacy.html) · [Terms of Service](https://egegurkan.github.io/ByteNotes/terms.html)
 
-- **No Byte Notes server.** The app talks to Google APIs only when you turn on Google Sync. Two optional commands make their own requests, only when you use them: `/weather` asks Open-Meteo for the chosen coordinates, and `/search` sends the query to the Google Gemini API with your own key.
+- **No Byte Notes server.** The app talks to Google APIs only when you turn on Google Sync. Some optional features make their own requests, only when you use them:
+  - `/weather` asks Open-Meteo for the chosen coordinates, and `/search` sends the query to the Google Gemini API with your own key.
+  - The map picker loads map tiles from OpenStreetMap (Humanitarian style, with Esri as a fallback) and sends place searches to Photon (komoot) or Open-Meteo geocoding.
+  - Link previews fetch the linked page itself (Reddit posts through Reddit's oEmbed). In the web version, where the browser cannot read other sites, the address is sent to microlink.io instead.
+- **Location and contacts** are read only when you choose them in the attachment menu, and are written only into the note you are editing. The Android app asks for location permission the first time; contacts come from the system picker, so no contacts permission is needed.
 - **Least-privilege Google scopes:** `openid`, `email`, `profile` and `drive.file`. Byte Notes can see only the files it created, so your `ByteNotes` folder and Sheet stay private to your account. The Drive permissions API is used only by *Share & co-edit*, and only to give **one named Google account** edit access to that one shared note's spreadsheet; nothing is ever made public or link-shared. The Sheets scope (`spreadsheets`) is requested only after you share or join a co-edited note, because opening a sheet someone else created needs it.
 - **Synced notes are not stored on the device for good.** Google Drive notes (shared notes included) live only for the session (desktop: a Temp cache deleted on exit; browser: the tab's session storage) and come back from Drive on the next sync. Without a connection, a freshly started app shows only local notes.
 - **OAuth 2.0 with PKCE and a random 128-bit `state` value** checked on web, desktop loopback and Android callbacks to block CSRF.
@@ -293,7 +326,7 @@ web/                 Source of the web app
   index.template.html  Page template
   css/                 Layout, editor, modal, compare and theme styles
   js/                  app, editor, storage, googleSync, compare, office,
-                       backgrounds, widgets, plugins, parsers, search, i18n, bridge
+                       backgrounds, widgets, atlas, plugins, parsers, search, i18n, bridge
 desktop/             Windows app (.NET 10 WinForms + WebView2): window, tray, widgets, XLSX storage
 android/             Android app (Java WebView + home-screen widget)
 assets/              App icon source (simge_source.png.b64) and icon.png; build.py makes every icon from it
@@ -323,6 +356,7 @@ Byte Notes bundles or depends on the following components. They are covered by t
 | [Microsoft Edge WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2) | Windows app web host | Microsoft WebView2 SDK license |
 | [.NET](https://github.com/dotnet/runtime) | Windows app runtime | MIT |
 | [AndroidX](https://developer.android.com/jetpack/androidx) (appcompat, activity, core) | Android app | Apache License 2.0 |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) map data, [Humanitarian OSM Team](https://www.hotosm.org/) tile style | Map picker (loaded online, not bundled) | Data © OpenStreetMap contributors, ODbL 1.0 |
 
 Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, Apple Notes, Notion, Obsidian, Joplin, Evernote, Yahoo, Yandex and Proton are trademarks of their respective owners. Byte Notes is not affiliated with or endorsed by them.
 
@@ -341,8 +375,15 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 
 **Öne çıkanlar:**
 - **Yazma:** `/` komutları (kod, yapılacak, başlık, tarih, emoji, tablo, `/hatirlat` hatırlatıcı), `.json` `.xml` `.md` `.bat` `.cmd` `.ps1` `.reg` için renklendirme, satır numarası, fotoğraf ve dosya ekleme.
-- **Kartlar:** `/todo`, `/timeline`, `/grid`, `/code`, `/quote` ve `/spoiler` metnin içinde kart olarak durur; sürüklenir, köşesinden yeniden boyutlandırılır, kendi içinde kayar, ✕ ile silinir. Kartlar yazılı satırlara dokunmaz, boş satır biriktirmez.
-- **Bağlantılar:** tıklanabilir, sekme başlığı ve simgesiyle önizleme gösterir; sağ tıkla önizleme veya köprü kaldırılır.
+- **Kartlar:** `/todo`, `/timeline`, `/anket`, `/grid`, `/code`, `/quote` ve `/spoiler` metnin içinde kart olarak durur; sürüklenir, köşesinden yeniden boyutlandırılır, kendi içinde kayar, ✕ ile silinir. Kartlar yazılı satırlara dokunmaz, boş satır biriktirmez.
+- **Anket:** `/anket` (`/poll`, `/oylama`) tek veya çok seçimli anket ekler; oy değiştirilebilir. Sonuçlar oy vermeden önce, oy verdikten sonra ya da **yalnızca anketi ekleyene** gösterilebilir. İsteğe bağlı bitiş tarihi geçince oylama kapanır ve sonuçlar açılır. Widget'larda da çalışır. Oy veren kişi e-posta olarak değil, kısa bir özet kodla saklanır.
+- **İkinci Beyin Atlas:** kenar çubuğunda kart görünümü butonunun sağındaki butonla açılan grafik görünümü. Her not bir yıldızdır; grubuna, etiketlerine ve andığı notlara bağlanır. `[[Başlık]]` her zaman bağlar; iki veya daha fazla kelimelik bir başlık (ör. *İş Bankası*) başka notta bütün olarak geçince de bağlanır. Tek kelimelik başlıklar (*Market*, *Info*) yalnızca `[[Market]]` ile bağlanır. **Kilitli notlar hiç okunmaz ve hiçbir nota bağlanmaz.** Arama, not isimlerini ve etiketleri gösterme/gizleme, ekrana sığdırma ve yakınlaştırma vardır; açık ve koyu temada hafif hareketli bir HUD görünümü kullanır, 250 notun üzerinde hesaplamayı hafifletir.
+- **Ek menüsü (Android):** Kamera (fotoğraf veya video), Galeri, Konum, Kişi, Ses Kaydı ve Belge; tablette 3 sütun. Eklenen her şey nota ek olarak kaydedilir (dosya başına en fazla 25 MB).
+- **Konum:** mevcut konum ya da **haritadan seçilen yer** (OpenStreetMap Humanitarian görünümü, yer aramalı). Notta `📍 Ad: enlem, boylam` satırı oluşur; dokununca Google Maps veya yüklü harita uygulaması açılır. Henüz hiçbir şey yazılmamış yeni sayfada da çalışır.
+- **Kişiler:** nottaki veya widget'taki telefon numarasına dokununca **Ara**, **SMS** ve **Diğer** seçenekleri çıkar; *Diğer* WhatsApp, Telegram veya Signal'de sohbeti açar.
+- **Bağlantılar:** tıklanabilir, sayfanın gerçek başlığı ve simgesiyle önizleme gösterir (Reddit gönderileri dahil); sağ tıkla önizleme veya köprü kaldırılır.
+- **Durum simgeleri:** kenar çubuğunda notun sağında, sağdan sola: senkron (yerel notta disket), hatırlatıcı, paylaşılan, kilit.
+- **Tablet ve döndürme:** tablette kenar çubuğu not açıkken de masaüstündeki gibi açık kalır. Telefon ve tablet dikey veya yatay kullanılabilir (cihazın otomatik döndürme ayarına göre).
 - **Kodlama:** sağ alttaki **UTF-8** yazısına tıklayıp UTF-8, ANSI, Windows-1254 veya OEM 857 seçilir; dosya o kodlamayla kaydedilir, seçim notla birlikte eşitlenir.
 - **Arama:** biçimli notlarda, Karşılaştırma'da ve Takvim'de de vurgular; birden fazla sonuçta ‹ › okları (veya Enter / Shift+Enter) sonuçlar ve notlar arasında gezer.
 - **F5:** not alanındayken açık notu yeniler (dosyadan açılmışsa diskten yeniden okur, eşitlenen notta senkron başlatır); kenar çubuğundayken tüm arayüzü yeniler ve senkronlar.
@@ -350,7 +391,7 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 - **Kilit:** not metni parolayla şifrelenir (AES-GCM). İkinci açılıştan itibaren "Bu oturumda tekrar sorma" seçilebilir.
 - **Koruma:** sağ tık › *Silinmeye Karşı Koru* (not silinemez, düzenlenebilir) ve *Düzenlemeye Karşı Koru* (not salt okunur olur, silinebilir).
 - **Oturum:** Windows ve Android uygulaması Google erişim anahtarını süresi dolmadan sessizce yeniler; 1 saat sonra 401 hatasıyla oturum düşmez, paylaşılan notlar da bağlı kalır. Google Cloud'da uygulamanın yayın durumu **In production** olmalı (Testing'de Google 7 günde bir yeniden giriş ister).
-- **Güncelleme:** uygulama GitHub Releases'ı kendisi kontrol eder; yeni sürüm varsa indirme düğmeli bir bildirim açılır.
+- **Güncelleme:** uygulama yeni sürümü kendisi kontrol eder; yeni sürüm varsa indirme düğmeli bir bildirim açılır. Ayarlardaki **Güncellemeleri Kontrol Et** butonu önbelleği atlayıp doğrudan GitHub'a sorar, **Yeni: vX** yazısına tıklamak indirme penceresini açar.
 - **Düzen:** iç içe gruplar, sabitleme, renkler, etiket, arşiv, çöp kutusu, kart görünümü, sekme görünümü, arama ve takvim. Sürükleyerek verilen sıra diğer cihazlara da eşitlenir.
 - **Office:** `.docx`, `.odt`, `.doc`, `.xlsx`, `.xls`, `.csv`, `.tsv` ve `.pptx` (salt okunur) açma; ayrıca `.ini`, `.inf`, `.log`, `.rtf`, `.css`, `.ics`, `.htm`, `.html`, `.js`, `.mjs`, `.php`. Çok sayfalı tablo (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`). `.docx`, `.xlsx` ve `.csv` olarak dışa aktarma.
 - **Karşılaştır:** not, dosya ve klasör karşılaştırma (SHA-256). Düzenlenen satırlar yan yana gelir, yalnızca değişen kelime işaretlenir, tek tarafta olan satırın karşısında tıklanamayan boşluk görünür. Aynı satırlar farklı sıradaysa yalnızca sırayı değiştiren yeniden sıralama önerilir. Hücrelerde doğrudan yazılır; Ctrl+Z / Ctrl+Y karşılaştırmanın kendi geçmişinde çalışır.
@@ -359,6 +400,6 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 - **Senkron:** Google Drive'daki `ByteNotes` tablosuna senkron. Yazmayı bıraktıktan 5 sn sonra gönderir, 15 sn'de bir değişiklik kontrol eder. Kota dostudur. Açık not başka cihazdan değişince anında yenilenir.
 - **Windows:** sistem tepsisi, başlangıçta açılma, genel kısayol tuşu, varsayılan düzenleyici olma ve script çalıştırma. Veriler `%LOCALAPPDATA%\ByteNotes\` altında tutulur.
 - **Android:** Android 15 tam ekran uyumu, klavyeye göre yeniden boyutlanma, kaydırma hareketleri ve aşağı çekip yenileme.
-- **Gizlilik:** en az yetkili Google izinleri (`drive.file`), PKCE ve CSRF koruması, tarayıcıda yalnızca `sessionStorage`, Windows'ta DPAPI şifreleme. Harici CDN kullanılmaz.
+- **Gizlilik:** en az yetkili Google izinleri (`drive.file`), PKCE ve CSRF koruması, tarayıcıda yalnızca `sessionStorage`, Windows'ta DPAPI şifreleme. Harici CDN kullanılmaz. İsteğe bağlı özellikler yalnızca kullanıldığında dışarıya istek yapar: harita (OpenStreetMap, Photon / Open-Meteo yer arama), `/hava` (Open-Meteo), `/ara` (Gemini) ve bağlantı önizlemesi (web sürümünde microlink.io). Konum ve kişi yalnızca ek menüsünden seçilince okunur; kişi izni gerekmez.
 
 **Lisans:** MIT, ayrıntılar [`LICENSE`](LICENSE) dosyasında. Paketlenen yazı tipleri ve kütüphaneler kendi lisanslarına tabidir; yukarıdaki *Third-party notices* bölümüne bakın.
