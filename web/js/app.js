@@ -1741,6 +1741,7 @@
     root.style.setProperty('--canvas-line-height', String(eff.lineHeight || 1.5)); root.style.setProperty('--canvas-max-width', (eff.maxWidth || 2000) + 'px');
     root.style.setProperty('--canvas-margin-x', (eff.marginX != null ? eff.marginX : 60) + 'px');
     root.style.setProperty('--card-gap', Math.max(0, Math.min(24, Number(eff.cardGap != null ? eff.cardGap : 5))) + 'px');
+    root.style.setProperty('--cmd-op', Math.round(Math.min(1, Math.max(0, Number(eff.cmdOpacity != null ? eff.cmdOpacity : 1))) * 100) + '%');
     root.style.setProperty('--acrylic-blur', (eff.acrylicBlur != null ? eff.acrylicBlur : 30) + 'px'); root.style.setProperty('--acrylic-opacity', String(eff.acrylicOpacity != null ? eff.acrylicOpacity : 0.75));
     document.body.classList.toggle('show-line-numbers', !!eff.showLineNumbers);
     document.body.classList.toggle('no-word-wrap', eff.wordWrap === false);
@@ -4649,6 +4650,69 @@
       return s ? { done, text: s } : null;
     }).filter(Boolean);
   }
+  const ROW_GRIP_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>';
+  // Rows of a list reorder by dragging their .bn-row-grip (mouse, pen and touch). The other rows slide aside while
+  // dragging, the list scrolls when the pointer nears its top or bottom edge, and onMove(from, to) gets the result.
+  function bindRowReorder(list, rowSel, onMove) {
+    const scroller = () => {
+      for (let el = list; el && el !== document.body; el = el.parentElement) {
+        const oy = getComputedStyle(el).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return el;
+      }
+      return null;
+    };
+    list.querySelectorAll(rowSel + ' .bn-row-grip').forEach((grip) => {
+      grip.addEventListener('pointerdown', (ev) => {
+        if (ev.button > 0) return;
+        const row = grip.closest(rowSel);
+        const rows = Array.from(list.querySelectorAll(rowSel));
+        const from = rows.indexOf(row);
+        if (!row || from < 0 || rows.length < 2) return;
+        ev.preventDefault();
+        if (document.activeElement && document.activeElement.blur && list.contains(document.activeElement)) document.activeElement.blur();
+        const sc = scroller();
+        const startY = ev.clientY, startScroll = sc ? sc.scrollTop : 0;
+        const tops = rows.map((r) => r.offsetTop);
+        const step = rows.length > 1 ? Math.max(8, tops[1] - tops[0]) : row.offsetHeight;
+        let to = from, lastY = ev.clientY, raf = 0;
+        row.classList.add('row-dragging');
+        list.classList.add('rows-reordering');
+        try { grip.setPointerCapture(ev.pointerId); } catch (_) {}
+        const paint = () => {
+          const dy = lastY - startY + ((sc ? sc.scrollTop : 0) - startScroll);
+          row.style.transform = `translateY(${dy}px)`;
+          to = Math.max(0, Math.min(rows.length - 1, from + Math.round(dy / step)));
+          rows.forEach((r, i) => {
+            if (r === row) return;
+            const shift = (from < to && i > from && i <= to) ? -step : (from > to && i < from && i >= to) ? step : 0;
+            r.style.transform = shift ? `translateY(${shift}px)` : '';
+          });
+        };
+        const autoScroll = () => {
+          raf = 0;
+          if (!sc) return;
+          const b = sc.getBoundingClientRect();
+          const edge = 36;
+          const v = lastY < b.top + edge ? -Math.ceil((b.top + edge - lastY) / 4) : lastY > b.bottom - edge ? Math.ceil((lastY - (b.bottom - edge)) / 4) : 0;
+          if (v) { sc.scrollTop += v; paint(); raf = requestAnimationFrame(autoScroll); }
+        };
+        const move = (e) => { lastY = e.clientY; paint(); if (!raf) raf = requestAnimationFrame(autoScroll); };
+        const end = () => {
+          grip.removeEventListener('pointermove', move);
+          grip.removeEventListener('pointerup', end);
+          grip.removeEventListener('pointercancel', end);
+          if (raf) cancelAnimationFrame(raf);
+          rows.forEach((r) => { r.style.transform = ''; });
+          row.classList.remove('row-dragging');
+          list.classList.remove('rows-reordering');
+          if (to !== from) { hapticFeedback('tick'); onMove(from, to); }
+        };
+        grip.addEventListener('pointermove', move);
+        grip.addEventListener('pointerup', end);
+        grip.addEventListener('pointercancel', end);
+      });
+    });
+  }
   function openTodoEditModal(lineIdx) {
     const note = global.BN_STORAGE.getActiveNote();
     if (!note || note.protectEdit) return;
@@ -4667,6 +4731,7 @@
       if (!list) return;
       list.innerHTML = items.map((it, idx) =>
         `<div class="bn-todo-edit-item" data-idx="${idx}">` +
+          `<span class="bn-row-grip" role="button" tabindex="-1" title="${esc(t('todoDragHint'))}" aria-label="${esc(t('todoDragHint'))}">${ROW_GRIP_SVG}</span>` +
           `<input type="text" class="bn-input bn-todo-edit-txt" value="${esc(it.text)}" placeholder="${esc(t('todoItemPlaceholder'))}" />` +
           `<button type="button" class="bn-tl-edit-remove" data-rm="${idx}" title="${esc(t('pillDelete'))}">×</button>` +
         `</div>`
@@ -4710,6 +4775,18 @@
             if (lastInp) { lastInp.focus(); const p = lastInp.value.length - after.length; lastInp.setSelectionRange(p, p); }
           });
           txt.addEventListener('keydown', (ev) => {
+            // Alt+↑ / Alt+↓ moves the task one place (same as dragging its grip)
+            if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) {
+              ev.preventDefault();
+              const to = idx + (ev.key === 'ArrowUp' ? -1 : 1);
+              if (to < 0 || to >= items.length) return;
+              const caret = txt.selectionStart;
+              items.splice(to, 0, items.splice(idx, 1)[0]);
+              renderRows();
+              const moved = list.querySelector(`.bn-todo-edit-item[data-idx="${to}"] .bn-todo-edit-txt`);
+              if (moved) { moved.focus(); try { moved.setSelectionRange(caret, caret); } catch (_) {} }
+              return;
+            }
             if (ev.key === 'Enter') {
               ev.preventDefault();
               items.splice(idx + 1, 0, { done: false, text: '' });
@@ -4720,6 +4797,10 @@
           });
         }
         if (rm) rm.addEventListener('click', () => { items.splice(idx, 1); renderRows(); });
+      });
+      bindRowReorder(list, '.bn-todo-edit-item', (from, to) => {
+        items.splice(to, 0, items.splice(from, 1)[0]);
+        renderRows();
       });
     };
     const copyIco = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
@@ -8517,7 +8598,8 @@
     const curLineRule = (note.lineRuleStyle === 'none' || note.lineRuleStyle === 'line' || note.lineRuleStyle === 'dots') ? note.lineRuleStyle : globalLineRule;
     const curLineNums = (typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers;
     const curWordWrap = (typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false);
-    const hasOverrides = !!(note.bgStyle || note.customBgDataUrl || note.customBgOpacity != null || note.fontFamily || note.fontColor || note.fontSize || note.lineRuleStyle != null || typeof note.showLineNumbers === 'boolean' || typeof note.wordWrap === 'boolean');
+    const curCmdOp = global.BN_STORAGE.getEffectiveStyle(realNote || undefined).cmdOpacity;
+    const hasOverrides = !!(note.bgStyle || note.customBgDataUrl || note.customBgOpacity != null || note.fontFamily || note.fontColor || note.fontSize || note.lineRuleStyle != null || typeof note.showLineNumbers === 'boolean' || typeof note.wordWrap === 'boolean' || note.cmdOpacity != null);
     const esc = global.BN_SEARCH.escapeHtml;
     const noteCustomImg = note.customBgDataUrl || g.customBgDataUrl || '';
     const noteCustomOp = note.customBgOpacity != null ? note.customBgOpacity : (g.customBgOpacity != null ? g.customBgOpacity : 0.5);
@@ -8557,7 +8639,9 @@
       `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('showLineNumbersLabel')}</span>` +
       `<label class="toggle"><input id="nspLineNumbers" type="checkbox" ${curLineNums ? 'checked' : ''} /><span class="toggle-track"></span></label></div>` +
       `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('wordWrapLabel')}</span>` +
-      `<label class="toggle"><input id="nspWordWrap" type="checkbox" ${curWordWrap ? 'checked' : ''} /><span class="toggle-track"></span></label></div>`;
+      `<label class="toggle"><input id="nspWordWrap" type="checkbox" ${curWordWrap ? 'checked' : ''} /><span class="toggle-track"></span></label></div>` +
+      `<div class="nsp-row nsp-cmdop-row" title="${esc(t('cmdOpacityDesc'))}"><span class="nsp-section-lbl" style="margin:0;">${t('cmdOpacityLabel')}</span>` +
+      `<span class="nsp-cmdop"><input id="nspCmdOpRange" type="range" min="0" max="1" step="0.01" value="${curCmdOp}" aria-label="${esc(t('cmdOpacityLabel'))}" /><span id="nspCmdOpVal" class="mono">${Math.round(curCmdOp * 100)}%</span></span></div>`;
 
     const patchNoteStyle = (patch, rerender) => {
       if (realNote) {
@@ -8577,7 +8661,7 @@
       $('nspResetBtn').addEventListener('click', (ev) => {
         ev.stopPropagation();
         if (realNote && realNote.customBgDriveId) global.BN_STORAGE.queueRemoteDriveDelete(realNote.customBgDriveId);
-        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null, wordWrap: null });
+        patchNoteStyle({ bgStyle: null, customBgDataUrl: null, customBgOpacity: null, customBgDriveId: '', customBgMime: '', fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null, wordWrap: null, cmdOpacity: null });
       });
     }
     pop.querySelectorAll('[data-nsp-bg]').forEach((b) => {
@@ -8659,6 +8743,15 @@
         ev.stopPropagation();
         patchNoteStyle({ wordWrap: !!ev.target.checked });
       });
+    }
+    if ($('nspCmdOpRange')) {
+      // live while dragging; the reset button shows up once the value is kept
+      $('nspCmdOpRange').addEventListener('input', (ev) => {
+        const op = Math.round(Number(ev.target.value) * 100) / 100;
+        if ($('nspCmdOpVal')) $('nspCmdOpVal').textContent = Math.round(op * 100) + '%';
+        patchNoteStyle({ cmdOpacity: op }, false);
+      });
+      $('nspCmdOpRange').addEventListener('change', () => { if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false); renderNoteStylePopover(); });
     }
   }
 
@@ -10711,6 +10804,7 @@
     const curColor = isNote ? (note.fontColor || g.fontColor) : g.fontColor, curSize = isNote ? (note.fontSize || g.fontSize) : g.fontSize;
     const curMargin = g.marginX != null ? g.marginX : 60;
     const curCardGap = g.cardGap != null ? g.cardGap : 5;
+    const curCmdOp = isNote ? global.BN_STORAGE.getEffectiveStyle(realNote || undefined).cmdOpacity : (g.cmdOpacity != null ? Number(g.cmdOpacity) : 1);
     const curCustomOp = g.customBgOpacity != null ? g.customBgOpacity : 0.5;
     const curSeason = g.seasonalMode || 'auto';
     const curPreset = FONT_PRESETS.find((f) => f.value === curFont) || { label: curFont.split(',')[0].replace(/['"]/g, ''), value: curFont };
@@ -10745,13 +10839,13 @@
       }).join('')}</div><input id="settingsBgColorPicker" type="color" value="${curBgHex}" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" /></div>
       ${customBgCardHtml}
       <div class="setting-card"><div class="setting-row font-family-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row font-custom-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
-      <div class="setting-card"><div class="setting-row slider-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="0" max="600" step="1" value="${curMargin}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="2500" step="20" value="${g.maxWidth}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.05" max="0.95" step="0.01" value="${g.acrylicOpacity}" /></div></div>
+      <div class="setting-card"><div class="setting-row slider-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="0" max="600" step="1" value="${curMargin}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row slider-row" title="${t('cmdOpacityDesc')}"><div class="setting-label">${t('cmdOpacityLabel')} (<span id="cmdOpVal">${Math.round(curCmdOp * 100)}%</span>)</div><input id="cmdOpRange" type="range" min="0" max="1" step="0.01" value="${curCmdOp}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="2500" step="20" value="${g.maxWidth}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.05" max="0.95" step="0.01" value="${g.acrylicOpacity}" /></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${(isNote ? ((typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers) : !!state.settings.showLineNumbers) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${(isNote ? ((typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false)) : (state.settings.wordWrap === true)) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
     $('scopeGlobalBtn').addEventListener('click', () => { styleScope = 'global'; renderSettingsAppearance(body); });
     $('scopeNoteBtn').addEventListener('click', () => { if (realNote && styleBlocked(realNote)) return; styleScope = 'note'; renderSettingsAppearance(body); });
     if ($('resetNoteStyleBtn')) $('resetNoteStyleBtn').addEventListener('click', () => {
-      if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null, wordWrap: null }); updateCanvasDates(); scheduleEditSync(); }
+      if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { bgStyle: null, fontFamily: null, fontColor: null, fontSize: null, lineRuleStyle: null, showLineNumbers: null, wordWrap: null, cmdOpacity: null }); updateCanvasDates(); scheduleEditSync(); }
       else { global.BN_STORAGE.resetBlankDraftStyle(); }
       applyCanvasStyle(); renderSettingsAppearance(body);
     });
@@ -10823,6 +10917,12 @@
     $('fontSizeRange').addEventListener('input', (e) => { const v = Number(e.target.value); $('fontSizeVal').textContent = v + 'px'; updateTargetStyle('fontSize', v, false); });
     $('lineHeightRange').addEventListener('input', (e) => { g.lineHeight = Math.round(Number(e.target.value) * 100) / 100; $('lineHeightVal').textContent = String(g.lineHeight); state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('marginXRange').addEventListener('input', (e) => { g.marginX = Number(e.target.value); $('marginXVal').textContent = g.marginX + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('cmdOpRange').addEventListener('input', (e) => {
+      const op = Math.round(Number(e.target.value) * 100) / 100;
+      $('cmdOpVal').textContent = Math.round(op * 100) + '%';
+      updateTargetStyle('cmdOpacity', op, false);
+    });
+    $('cmdOpRange').addEventListener('change', () => { if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false); });
     $('cardGapRange').addEventListener('input', (e) => { g.cardGap = Number(e.target.value); $('cardGapVal').textContent = g.cardGap + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('maxWidthRange').addEventListener('input', (e) => { g.maxWidth = Number(e.target.value); $('maxWidthVal').textContent = g.maxWidth + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });

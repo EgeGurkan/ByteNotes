@@ -32,6 +32,8 @@ internal sealed class WidgetTheme
     public bool ShowLineNumbers = false;
     public string LineRuleStyle = "none"; // "none" | "line" | "dots"
     public double LineRuleOpacity = 0.25;
+    // Background of the /todo, /timeline, /poll, /code... cards: 1 = as before, lower = the widget shows through
+    public double CmdOpacity = 1.0;
     public string BgStyle = "acrylic";
     public string Season = "winter";
     public string CustomBgBase64 = "";
@@ -157,10 +159,17 @@ internal sealed class WidgetTheme
     }
 
     /// <summary>Copy of this theme with per-widget right-click background overrides (null = follow app background).</summary>
+    public WidgetTheme WithCmdOpacity(double v)
+    {
+        var t = (WidgetTheme)MemberwiseClone();
+        t.CmdOpacity = Math.Clamp(v, 0.0, 1.0);
+        return t;
+    }
+
     public WidgetTheme WithOverrides(WidgetRecord rec)
     {
         var bgOv = rec.BgStyleOverride;
-        if (string.IsNullOrEmpty(bgOv) && !rec.OpacityOverride.HasValue && !rec.FontSizeOverride.HasValue && !rec.ShowTitleOverride.HasValue && !rec.ShowLineNumbersOverride.HasValue && string.IsNullOrEmpty(rec.LineRuleStyleOverride))
+        if (string.IsNullOrEmpty(bgOv) && !rec.OpacityOverride.HasValue && !rec.FontSizeOverride.HasValue && !rec.ShowTitleOverride.HasValue && !rec.ShowLineNumbersOverride.HasValue && string.IsNullOrEmpty(rec.LineRuleStyleOverride) && !rec.CmdOpacityOverride.HasValue)
             return this;
         var t = !string.IsNullOrEmpty(bgOv) ? WithBgStyle(bgOv) : (WidgetTheme)MemberwiseClone();
         if (rec.OpacityOverride.HasValue) t.Opacity = Math.Clamp(rec.OpacityOverride.Value, 0.4, 1.0);
@@ -168,6 +177,7 @@ internal sealed class WidgetTheme
         if (rec.ShowTitleOverride.HasValue) t.ShowTitle = rec.ShowTitleOverride.Value;
         if (rec.ShowLineNumbersOverride.HasValue) t.ShowLineNumbers = rec.ShowLineNumbersOverride.Value;
         if (!string.IsNullOrEmpty(rec.LineRuleStyleOverride)) t.LineRuleStyle = rec.LineRuleStyleOverride;
+        if (rec.CmdOpacityOverride.HasValue) t.CmdOpacity = Math.Clamp(rec.CmdOpacityOverride.Value, 0.0, 1.0);
         return t;
     }
 
@@ -189,6 +199,7 @@ internal sealed class WidgetTheme
             if (th.TryGetProperty("showLineNumbers", out var sln)) t.ShowLineNumbers = sln.ValueKind == JsonValueKind.True;
             if (th.TryGetProperty("lineRuleStyle", out var lrs) && lrs.GetString() is string lrstr) t.LineRuleStyle = lrstr;
             if (th.TryGetProperty("lineRuleOpacity", out var lro) && lro.TryGetDouble(out var lrop)) t.LineRuleOpacity = Math.Clamp(lrop, 0.05, 1.0);
+            if (th.TryGetProperty("cmdOpacity", out var cmo) && cmo.TryGetDouble(out var cmop)) t.CmdOpacity = Math.Clamp(cmop, 0.0, 1.0);
             if (th.TryGetProperty("bgStyle", out var bs) && bs.GetString() is string bstr) t.BgStyle = bstr;
             if (th.TryGetProperty("season", out var sn) && sn.GetString() is string sstr && !string.IsNullOrWhiteSpace(sstr)) t.Season = sstr;
             if (th.TryGetProperty("customBgBase64", out var cb) && cb.GetString() is string cstr) t.CustomBgBase64 = cstr;
@@ -247,6 +258,7 @@ internal sealed class WidgetNoteFormat
     public float Scale = 1f;
     public bool? ShowLineNumbers;
     public string? LineRuleStyle;
+    public double? CmdOpacity; // the note's own command-card opacity (null = general setting)
     // First sheet of the note's /grid table (preview card in the widget)
     public List<string[]> GridRows = new();
     public bool HasRuns => Colors.Count > 0 || Styles.Count > 0;
@@ -288,6 +300,7 @@ internal sealed class WidgetRecord
     public bool? ShowTitleOverride { get; set; }
     public bool? ShowLineNumbersOverride { get; set; }
     public string? LineRuleStyleOverride { get; set; }
+    public double? CmdOpacityOverride { get; set; }
 }
 
 /// <summary>Plain-text, borderless RichTextBox that never shows its own scrollbars (the widget scrolls it).</summary>
@@ -1119,6 +1132,9 @@ internal static class WidgetDrawUtil
         return path;
     }
 
+    /// <summary>Same colour with its alpha multiplied by k (0..1): the command-card opacity setting.</summary>
+    public static Color ScaleAlpha(Color c, double k) => Color.FromArgb((int)Math.Round(c.A * Math.Clamp(k, 0, 1)), c.R, c.G, c.B);
+
     public static Color Mix(Color a, Color b, double k)
     {
         k = Math.Clamp(k, 0, 1);
@@ -1139,6 +1155,7 @@ internal sealed class WidgetCmdPill : Control
     private readonly Color _accent;
     private readonly Color _ink;
     private readonly bool _canDelete;
+    private readonly double _cmdOpacity;
     private bool _hover;
     private bool _hoverDel;
     private bool _pressed;
@@ -1146,12 +1163,13 @@ internal sealed class WidgetCmdPill : Control
     public event Action? RunRequested;
     public event Action? DeleteRequested;
 
-    public WidgetCmdPill(string label, Color cover, Color accent, Color ink, bool canDelete = true)
+    public WidgetCmdPill(string label, Color cover, Color accent, Color ink, bool canDelete = true, double cmdOpacity = 1.0)
     {
         _label = label;
         _cover = cover;
         _accent = accent;
         _ink = ink;
+        _cmdOpacity = Math.Clamp(cmdOpacity, 0.0, 1.0);
         _canDelete = canDelete;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Cursor = Cursors.Hand;
@@ -1202,7 +1220,7 @@ internal sealed class WidgetCmdPill : Control
 
         var rect = PillRect;
         float radius = rect.Height / 2f;
-        var fill = WidgetDrawUtil.Mix(_cover, _accent, _pressed ? 0.42 : (_hover ? 0.34 : 0.22));
+        var fill = WidgetDrawUtil.Mix(_cover, _accent, (_pressed ? 0.42 : (_hover ? 0.34 : 0.22)) * _cmdOpacity);
         var border = WidgetDrawUtil.Mix(_cover, _accent, _hover ? 0.72 : 0.55);
         var fg = WidgetDrawUtil.Mix(_ink, _accent, 0.55);
 
@@ -1264,6 +1282,7 @@ internal sealed class WidgetWeatherPill : Control
     private readonly bool _bad;
     private readonly int _firstLineH;
     private readonly bool _canDelete;
+    private readonly double _cmdOpacity;
     private string _text;
     private bool _hover;
     private bool _hoverDel;
@@ -1273,13 +1292,14 @@ internal sealed class WidgetWeatherPill : Control
     public event Action? RefreshRequested;
     public event Action? DeleteRequested;
 
-    public WidgetWeatherPill(string text, Color cover, Color ink, bool dark, bool bad, int firstLineH = 22, bool canDelete = true)
+    public WidgetWeatherPill(string text, Color cover, Color ink, bool dark, bool bad, int firstLineH = 22, bool canDelete = true, double cmdOpacity = 1.0)
     {
         _text = text;
         _cover = cover;
         _ink = ink;
         _dark = dark;
         _bad = bad;
+        _cmdOpacity = Math.Clamp(cmdOpacity, 0.0, 1.0);
         _firstLineH = Math.Max(20, firstLineH);
         _canDelete = canDelete;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -1332,7 +1352,7 @@ internal sealed class WidgetWeatherPill : Control
         _delRect = new RectangleF(Math.Min(Width - 14.5f, rect.Right - 7f), Math.Max(0.5f, rect.Y - 4.5f), 13.5f, 13.5f);
 
         var accent = _bad ? Color.FromArgb(239, 68, 68) : Color.FromArgb(56, 189, 248);
-        var fill = WidgetDrawUtil.Mix(_cover, accent, _hover ? 0.30 : 0.20);
+        var fill = WidgetDrawUtil.Mix(_cover, accent, (_hover ? 0.30 : 0.20) * _cmdOpacity);
         var border = WidgetDrawUtil.Mix(_cover, accent, _hover ? 0.75 : 0.60);
         var fg = _dark ? Color.FromArgb(232, 237, 244) : Color.FromArgb(20, 28, 38);
 
@@ -1728,7 +1748,7 @@ internal sealed class WidgetTimelineCard : Control
                 ? WidgetDrawUtil.Mix(_cover, Color.FromArgb(239, 68, 68), 0.16)
                 : (tl.Warn ? WidgetDrawUtil.Mix(_cover, tl.AccentColor, 0.10)
                     : (hovered ? WidgetDrawUtil.Mix(_cover, _theme.Accent, 0.10)
-                        : (_theme.Dark ? WidgetDrawUtil.Mix(_cover, Color.White, 0.05) : WidgetDrawUtil.Mix(_cover, Color.Black, 0.03))));
+                        : (_theme.Dark ? WidgetDrawUtil.Mix(_cover, Color.White, 0.05 * _theme.CmdOpacity) : WidgetDrawUtil.Mix(_cover, Color.Black, 0.03 * _theme.CmdOpacity))));
             var cardBorder = (_dragging || _resizing) ? _theme.Accent
                 : (tl.Urgent || tl.Warn ? WidgetDrawUtil.Mix(_cover, tl.AccentColor, 0.55)
                     : (hovered ? WidgetDrawUtil.Mix(_cover, _theme.Accent, 0.45) : _theme.Border));
@@ -1989,7 +2009,7 @@ internal sealed class WidgetTodoCard : Control
         using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
 
         var cardRect = new Rectangle(0, 0, Math.Max(10, Width - 1), Math.Max(10, Height - 1));
-        var cardFill = _theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42);
+        var cardFill = WidgetDrawUtil.ScaleAlpha(_theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42), _theme.CmdOpacity);
         var cardBorder = (_dragging || _resizing) ? _theme.Accent : Color.FromArgb(_theme.Dark ? 70 : 55, _theme.Border);
         using (var path = WidgetDrawUtil.RoundedRect(cardRect, 8f))
         using (var br = new SolidBrush(cardFill))
@@ -2626,6 +2646,7 @@ internal sealed class WidgetBlockCard : Control
         var card = new RectangleF(0.5f, 0.5f, Math.Max(10, Width - 1.5f), Math.Max(10, Height - 1.5f));
         var fill = _theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42);
         if (Kind == "code") fill = _theme.Dark ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(18, 15, 23, 42);
+        fill = WidgetDrawUtil.ScaleAlpha(fill, _theme.CmdOpacity);
         using (var path = WidgetDrawUtil.RoundedRect(card, 8f))
         using (var br = new SolidBrush(fill))
         using (var pen = new Pen(_hover ? _theme.Accent : Color.FromArgb(_theme.Dark ? 70 : 55, _theme.Border), 1f))
@@ -2757,7 +2778,7 @@ internal sealed class WidgetCalcChip : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         e.Graphics.Clear(BackColor);
         using (var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 1.5f, Width - 1.5f, Height - 3f), 6f))
-        using (var br = new SolidBrush(Color.FromArgb(40, _theme.Accent)))
+        using (var br = new SolidBrush(WidgetDrawUtil.ScaleAlpha(Color.FromArgb(40, _theme.Accent), _theme.CmdOpacity)))
             e.Graphics.FillPath(br, path);
         using var f = new Font("Segoe UI Semibold", 9f);
         TextRenderer.DrawText(e.Graphics, Text, f, ClientRectangle, _theme.Accent, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
@@ -3056,7 +3077,8 @@ internal sealed class NoteWidgetForm : Form
     private readonly ToolStripControlHost _lineRulePickerHost;
     private readonly WidgetBgPickerPanel _bgPicker = new();
     private readonly ToolStripControlHost _bgPickerHost;
-    private readonly ToolStripMenuItem _miRunCmd = new(), _miOpen = new(), _miChange = new(), _miNew = new(), _miShowTitle = new(), _miLineNumbers = new(), _miResetBg = new(), _miTop = new(), _miClose = new();
+    private readonly ToolStripMenuItem _miRunCmd = new(), _miOpen = new(), _miChange = new(), _miNew = new(), _miShowTitle = new(), _miLineNumbers = new(), _miResetBg = new(), _miTop = new(), _miClose = new(), _miCmdOp = new();
+    private static readonly int[] CmdOpacitySteps = { 100, 75, 50, 25, 10, 0 };
     private readonly List<Control> _cmdButtons = new();
     private (string kind, string command)? _ctxCmd;
     private readonly WidgetFormatBar _formatBar = new();
@@ -3128,8 +3150,16 @@ internal sealed class NoteWidgetForm : Form
             Record.ShowTitleOverride = null;
             Record.ShowLineNumbersOverride = null;
             Record.LineRuleStyleOverride = null;
+            Record.CmdOpacityOverride = null;
             CustomizationChanged?.Invoke(this);
         };
+        // Command-card opacity of this widget only (the note keeps its own value)
+        foreach (var pct in CmdOpacitySteps)
+        {
+            var mi = new ToolStripMenuItem($"%{pct}") { Tag = pct };
+            mi.Click += (_, _) => { Record.CmdOpacityOverride = pct / 100.0; CustomizationChanged?.Invoke(this); };
+            _miCmdOp.DropDownItems.Add(mi);
+        }
         _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
         _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
         _tlPulseTimer.Tick += (_, _) =>
@@ -3179,7 +3209,7 @@ internal sealed class NoteWidgetForm : Form
         _menu.Items.AddRange(new ToolStripItem[] {
             _miOpen, _miChange, _miNew,
             new ToolStripSeparator(),
-            _miShowTitle, _miLineNumbers, _lineRulePickerHost,
+            _miShowTitle, _miLineNumbers, _lineRulePickerHost, _miCmdOp,
             new ToolStripSeparator(),
             _bgPickerHost, _miResetBg,
             new ToolStripSeparator(),
@@ -3323,7 +3353,24 @@ internal sealed class NoteWidgetForm : Form
         _miShowTitle.Text = (_theme.ShowTitle ? "✓  " : "") + _theme.LShowTitle;
         _miLineNumbers.Text = (_theme.ShowLineNumbers ? "✓  " : "") + _theme.LLineNumbers;
         _miResetBg.Text = _theme.LResetCustomize;
-        _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride);
+        _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride) || Record.CmdOpacityOverride.HasValue;
+        int curPct = (int)Math.Round(_theme.CmdOpacity * 100);
+        bool tr = string.Equals(_theme.Lang, "tr", StringComparison.OrdinalIgnoreCase);
+        _miCmdOp.Text = _theme.T("widgetCmdOpacity", tr ? "Komut Opaklığı" : "Command Opacity") + (tr ? $" (%{curPct})" : $" ({curPct}%)");
+        // the sub-menu looks like the widget menu (same renderer, ✓ like the other items, no empty icon column)
+        if (_miCmdOp.DropDown is ToolStripDropDownMenu dd)
+        {
+            dd.ShowImageMargin = false; dd.ShowCheckMargin = false;
+            dd.Renderer = _menu.Renderer;
+            dd.Font = _menu.Font;
+        }
+        foreach (ToolStripItem it in _miCmdOp.DropDownItems)
+            if (it is ToolStripMenuItem mi && mi.Tag is int p)
+            {
+                mi.Checked = false;
+                mi.Padding = new Padding(10, 6, 14, 6);
+                mi.Text = (p == curPct ? "✓  " : "      ") + (tr ? $"%{p}" : $"{p}%");
+            }
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
     }
@@ -3336,6 +3383,7 @@ internal sealed class NoteWidgetForm : Form
         _ctxCmd = null;
         _miRunCmd.Available = false;
         ModernTrayMenu.SetTheme(_menu, _theme.Dark);
+        _miCmdOp.DropDown.Renderer = _menu.Renderer;
         _lineRulePicker.Configure(_theme, Record.LineRuleStyleOverride ?? _theme.LineRuleStyle);
         _bgPicker.Configure(_theme, Record.BgStyleOverride ?? _theme.BgStyle);
     }
@@ -4060,7 +4108,7 @@ internal sealed class NoteWidgetForm : Form
                 int h = Math.Max(18, Math.Min(21, (int)Math.Round(_fontPx * 1.25f))) + WidgetCmdPill.PadTop;
                 int y = _editor.Top + p1.Y + Math.Max(0, (_editor.Font.Height - (h - WidgetCmdPill.PadTop)) / 2) - WidgetCmdPill.PadTop;
                 if (y + h < 0 || y > _view.Height) continue;
-                var pill = new WidgetCmdPill(c.kind, cover, _theme.Accent, _theme.Fore, canDel)
+                var pill = new WidgetCmdPill(c.kind, cover, _theme.Accent, _theme.Fore, canDel, _theme.CmdOpacity)
                 {
                     Bounds = new Rectangle(x, Math.Max(0, y), w, h)
                 };
@@ -4510,7 +4558,7 @@ internal sealed class NoteWidgetForm : Form
                     string text = !string.IsNullOrEmpty(shortPlace)
                         ? (cached.found ? $"{shortPlace} · {cached.text}" : $"{shortPlace} · …")
                         : (cached.found ? cached.text : "…");
-                    var wp = new WidgetWeatherPill(text, cover, _theme.Fore, _theme.Dark, cached.found && cached.bad, lineH, canDel)
+                    var wp = new WidgetWeatherPill(text, cover, _theme.Fore, _theme.Dark, cached.found && cached.bad, lineH, canDel, _theme.CmdOpacity)
                     {
                         Bounds = new Rectangle(x, y, availW, coverH)
                     };
@@ -6210,7 +6258,7 @@ internal sealed class NoteWidgetForm : Form
 
                     var cardFill = tl.Urgent
                         ? WidgetDrawUtil.Mix(baseBg, Color.FromArgb(239, 68, 68), 0.16)
-                        : (tl.Warn ? WidgetDrawUtil.Mix(baseBg, tl.AccentColor, 0.10) : (_theme.Dark ? WidgetDrawUtil.Mix(baseBg, Color.White, 0.05) : WidgetDrawUtil.Mix(baseBg, Color.Black, 0.03)));
+                        : (tl.Warn ? WidgetDrawUtil.Mix(baseBg, tl.AccentColor, 0.10) : (_theme.Dark ? WidgetDrawUtil.Mix(baseBg, Color.White, 0.05 * _theme.CmdOpacity) : WidgetDrawUtil.Mix(baseBg, Color.Black, 0.03 * _theme.CmdOpacity)));
                     var cardBorder = tl.Urgent || tl.Warn ? WidgetDrawUtil.Mix(baseBg, tl.AccentColor, 0.55) : _theme.Border;
                     using (var path = WidgetDrawUtil.RoundedRect(new RectangleF(dr.X, dr.Y, dr.Width - 1, dr.Height - 1), 8f))
                     using (var cbr = new SolidBrush(cardFill))
@@ -6861,6 +6909,8 @@ internal sealed class NoteWidgetManager
                         th.ShowLineNumbers = rr.ShowLineNumbers.Value;
                     if (string.IsNullOrEmpty(f.Record.LineRuleStyleOverride) && !string.IsNullOrEmpty(rr.LineRuleStyle))
                         th.LineRuleStyle = rr.LineRuleStyle;
+                    if (!f.Record.CmdOpacityOverride.HasValue && rr.CmdOpacity.HasValue)
+                        th = th.WithCmdOpacity(rr.CmdOpacity.Value);
                 }
                 f.SetData(th, n.title, n.content, n.missing, n.readOnly, n.useCustomBg, _runs.TryGetValue(f.Record.NoteId, out var rr2) ? rr2 : null, n.locked);
             }
@@ -6974,6 +7024,8 @@ internal sealed class NoteWidgetManager
                     fmt.ShowLineNumbers = nsln.ValueKind == JsonValueKind.True;
                 if (n.TryGetProperty("lineRuleStyle", out var nlrs) && nlrs.ValueKind == JsonValueKind.String && nlrs.GetString() is string nlrsStr && !string.IsNullOrWhiteSpace(nlrsStr))
                     fmt.LineRuleStyle = nlrsStr;
+                if (n.TryGetProperty("cmdOpacity", out var ncmo) && ncmo.ValueKind == JsonValueKind.Number && ncmo.TryGetDouble(out var ncmop))
+                    fmt.CmdOpacity = Math.Clamp(ncmop, 0.0, 1.0);
                 if (n.TryGetProperty("attachments", out var ata) && ata.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var a in ata.EnumerateArray())

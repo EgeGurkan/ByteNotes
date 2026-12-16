@@ -503,6 +503,19 @@ function check(cond, msg) {
   check(MT('x', 'old edit', 'new edit', true) === 'new edit', 'the same non-empty line rewritten on both: the newer text wins (the other is a version)');
   check(MT('a\n\nb', 'a\nfirst\nb', 'a\nsecond\nb', true) === 'a\nfirst\nsecond\nb', 'an empty line in the middle filled on both devices keeps both');
 
+  console.log('Command-card opacity: the note\'s own value syncs, clearing it goes back to the general setting');
+  const CO = web.S.createNote({ title: 'cards', content: '/todo ([ ] "a")', tags: ['GoogleDrive'], select: false }).id;
+  await sleep(3); await syncAll([web, phone, desk]);
+  check([phone, desk].every((d) => d.note(CO).cmdOpacity === undefined) && desk.S.getEffectiveStyle(desk.note(CO)).cmdOpacity === 1, 'a note without its own value follows the general setting (100%)');
+  web.S.updateNote(CO, { cmdOpacity: 0.35 }); await sleep(3);
+  await syncAll([web, phone, desk]);
+  check([phone, desk].every((d) => d.note(CO).cmdOpacity === 0.35 && d.S.getEffectiveStyle(d.note(CO)).cmdOpacity === 0.35), 'the note\'s 35% reaches the phone and the desktop');
+  desk.S.getState().settings.globalStyle.cmdOpacity = 0.8;
+  check(desk.S.getEffectiveStyle(desk.note(CO)).cmdOpacity === 0.35 && desk.S.getEffectiveStyle(desk.note(B) || {}).cmdOpacity === 0.8, 'the note\'s own value wins over the general one; other notes use the general one');
+  phone.S.updateNote(CO, { cmdOpacity: null }); await sleep(3);
+  await syncAll([phone, web, desk]);
+  check([web, desk].every((d) => d.note(CO).cmdOpacity == null) && web.S.getEffectiveStyle(web.note(CO)).cmdOpacity === 1, 'clearing it on the phone clears it everywhere');
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 

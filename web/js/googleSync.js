@@ -854,6 +854,11 @@
   // itself is the self-describing "BNENC1:" envelope.
   // Position inside its group ("o") travels only after a manual reorder ("oa" = when), so untouched
   // rows stay byte-identical to what older versions write.
+  function normCmdOpacity(v) {
+    if (v == null || v === '') return null;
+    const n = Number(v);
+    return isFinite(n) ? Math.min(1, Math.max(0, Math.round(n * 100) / 100)) : null;
+  }
   function metaCell(note) {
     const hasOrder = !!note.orderAt && typeof note.order === 'number' && isFinite(note.order);
     // "pd" / "pe": protected against deletion / editing (right-click menu), only written when on
@@ -862,7 +867,9 @@
     // "lr" / "ln" / "ww": the note's own line style, line numbers, word wrap (missing = follows the general setting)
     const lr = (note.lineRuleStyle === 'none' || note.lineRuleStyle === 'line' || note.lineRuleStyle === 'dots') ? note.lineRuleStyle : '';
     const ln = typeof note.showLineNumbers === 'boolean', ww = typeof note.wordWrap === 'boolean';
-    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww) return '';
+    // "co": the note's own command-card opacity (missing = follows the general setting)
+    const co = normCmdOpacity(note.cmdOpacity);
+    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww && co == null) return '';
     const o = { id: note.id || '' };
     if (note.color) o.c = String(note.color);
     if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
@@ -872,6 +879,7 @@
     if (lr) o.lr = lr;
     if (ln) o.ln = note.showLineNumbers ? 1 : 0;
     if (ww) o.ww = note.wordWrap ? 1 : 0;
+    if (co != null) o.co = co;
     return JSON.stringify(o);
   }
   function parseMetaCell(raw, id) {
@@ -882,7 +890,8 @@
         const res = { color: typeof o.c === 'string' ? o.c : '', protectDelete: !!o.pd, protectEdit: !!o.pe, encoding: typeof o.en === 'string' ? o.en : '',
           lineRuleStyle: (o.lr === 'none' || o.lr === 'line' || o.lr === 'dots') ? o.lr : null,
           showLineNumbers: (o.ln === 0 || o.ln === 1) ? !!o.ln : null,
-          wordWrap: (o.ww === 0 || o.ww === 1) ? !!o.ww : null };
+          wordWrap: (o.ww === 0 || o.ww === 1) ? !!o.ww : null,
+          cmdOpacity: normCmdOpacity(o.co) };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
         return res;
       }
@@ -993,7 +1002,7 @@
       color: meta.color,
       protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
       encoding: meta.encoding,
-      lineRuleStyle: meta.lineRuleStyle, showLineNumbers: meta.showLineNumbers, wordWrap: meta.wordWrap,
+      lineRuleStyle: meta.lineRuleStyle, showLineNumbers: meta.showLineNumbers, wordWrap: meta.wordWrap, ...(meta.cmdOpacity != null ? { cmdOpacity: meta.cmdOpacity } : {}),
       order: meta.order, orderAt: meta.orderAt,
       versions: global.BN_STORAGE.cleanVersions ? global.BN_STORAGE.cleanVersions(parseVersionsCell(row[22], row[0] || '')) : [],
       tags: Array.isArray(tags) ? tags : [],
@@ -1288,7 +1297,7 @@
         if (rNote.protectDelete !== undefined) lNote.protectDelete = !!rNote.protectDelete;
         if (rNote.protectEdit !== undefined) lNote.protectEdit = !!rNote.protectEdit;
         if (rNote.encoding !== undefined) lNote.encoding = rNote.encoding || '';
-        if (rNote.lineRuleStyle !== undefined) { lNote.lineRuleStyle = rNote.lineRuleStyle; lNote.showLineNumbers = rNote.showLineNumbers; lNote.wordWrap = rNote.wordWrap; }
+        if (rNote.lineRuleStyle !== undefined) { lNote.lineRuleStyle = rNote.lineRuleStyle; lNote.showLineNumbers = rNote.showLineNumbers; lNote.wordWrap = rNote.wordWrap; if (rNote.cmdOpacity != null) lNote.cmdOpacity = rNote.cmdOpacity; else delete lNote.cmdOpacity; }
         lNote.tags = rNote.tags;
         if (rNote.groupId) lNote.groupId = rNote.groupId;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
@@ -1779,7 +1788,7 @@
     const n = deserializeRowToNote(rows[0]);
     // the shared row always has the meta_json header: an empty cell means "no color / no own line style"
     if (n.color === undefined && !rows[0][21] && (res.values[0] || [])[21] === 'meta_json') {
-      n.color = ''; n.protectDelete = false; n.protectEdit = false; n.encoding = ''; n.lineRuleStyle = null; n.showLineNumbers = null; n.wordWrap = null;
+      n.color = ''; n.protectDelete = false; n.protectEdit = false; n.encoding = ''; n.lineRuleStyle = null; n.showLineNumbers = null; n.wordWrap = null; delete n.cmdOpacity;
     }
     return n;
   }
@@ -1792,7 +1801,7 @@
     if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
     if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
     if (remote.encoding !== undefined) local.encoding = remote.encoding || '';
-    if (remote.lineRuleStyle !== undefined) { local.lineRuleStyle = remote.lineRuleStyle; local.showLineNumbers = remote.showLineNumbers; local.wordWrap = remote.wordWrap; }
+    if (remote.lineRuleStyle !== undefined) { local.lineRuleStyle = remote.lineRuleStyle; local.showLineNumbers = remote.showLineNumbers; local.wordWrap = remote.wordWrap; if (remote.cmdOpacity != null) local.cmdOpacity = remote.cmdOpacity; else delete local.cmdOpacity; }
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
     if (remote.customBgSheetKey || !remote.customBgDriveId) {
       // picture kept in the shared sheet (all accounts can read it)
@@ -1842,7 +1851,7 @@
     // The note's look goes along: background (also a custom picture), font, color, encoding
     if (srcNote) {
       ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize',
-        'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'color', 'encoding'].forEach((k) => {
+        'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'color', 'encoding'].forEach((k) => {
         if (srcNote[k] !== undefined && srcNote[k] !== null && srcNote[k] !== '') note[k] = srcNote[k];
       });
       note.customBgDriveId = '';

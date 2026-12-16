@@ -367,6 +367,9 @@ body.compact-ui .modal-dialog {
 .nsp-bg-btn .bg-preview { height: 20px; }
 .nsp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .nsp-size-stepper { display: inline-flex; align-items: center; gap: 4px; }
+.nsp-cmdop { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 170px; min-width: 0; }
+.nsp-cmdop input[type="range"] { flex: 1 1 auto; min-width: 70px; }
+.nsp-cmdop .mono { min-width: 36px; text-align: right; font-size: 12px; opacity: 0.85; }
 .nsp-size-val { font-family: var(--font-mono); font-size: 12px; min-width: 36px; text-align: center; }
 .nsp-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .nsp-seg-btn {

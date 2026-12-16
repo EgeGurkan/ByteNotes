@@ -782,7 +782,7 @@
   // Empty canvas (app start): no note is open until the user picks or creates one.
   // Local-only draft customizations live in localStorage until content/media starts a real note.
   const BLANK_DRAFT_KEY = 'bytenotes_blank_draft_style_v1';
-  const BLANK_DRAFT_KEYS = ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize', 'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'pinned'];
+  const BLANK_DRAFT_KEYS = ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize', 'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'pinned'];
   let blankDraftStyle = {};
   (function loadBlankDraftStyle() {
     try {
@@ -975,6 +975,8 @@
       lineRuleStyle: (o.lineRuleStyle === 'none' || o.lineRuleStyle === 'line' || o.lineRuleStyle === 'dots') ? o.lineRuleStyle : null,
       showLineNumbers: typeof o.showLineNumbers === 'boolean' ? o.showLineNumbers : null,
       wordWrap: typeof o.wordWrap === 'boolean' ? o.wordWrap : null,
+      // written only when the note has its own value (no empty field on every note)
+      ...(cmdOpacityOrNull(o.cmdOpacity) != null ? { cmdOpacity: cmdOpacityOrNull(o.cmdOpacity) } : {}),
       pinned: !!o.pinned,
       archived: !!o.archived,
       deleted: false,
@@ -1089,6 +1091,7 @@
       customBgOpacity: src.customBgOpacity != null ? src.customBgOpacity : null,
       customBgDriveId: src.customBgDriveId || '',
       customBgMime: src.customBgMime || '',
+      ...(cmdOpacityOrNull(src.cmdOpacity) != null ? { cmdOpacity: cmdOpacityOrNull(src.cmdOpacity) } : {}),
       fontFamily: src.fontFamily,
       fontColor: src.fontColor,
       fontSize: src.fontSize,
@@ -1366,6 +1369,11 @@
     return 'Local';
   }
 
+  function cmdOpacityOrNull(v) {
+    if (v == null || v === '') return null;
+    const x = Number(v);
+    return isFinite(x) ? Math.min(1, Math.max(0, Math.round(x * 100) / 100)) : null;
+  }
   function getEffectiveStyle(note) {
     const g = state.settings.globalStyle;
     const n = note || getActiveNote() || (isBlankCanvas() ? blankDraftStyle : null);
@@ -1382,6 +1390,8 @@
       showLineRules: lineRuleStyle !== 'none',
       showLineNumbers,
       wordWrap,
+      // /todo, /timeline, /poll, /code... cards: background opacity, the note's own value first
+      cmdOpacity: cmdOpacityOrNull(n && n.cmdOpacity) != null ? cmdOpacityOrNull(n.cmdOpacity) : (cmdOpacityOrNull(g.cmdOpacity) != null ? cmdOpacityOrNull(g.cmdOpacity) : 1),
       lineHeight: g.lineHeight,
       maxWidth: g.maxWidth,
       marginX: g.marginX != null ? g.marginX : defaultMarginX(),

@@ -79,7 +79,10 @@ public class NoteWidgetProvider extends AppWidgetProvider {
     @Override
     public void onDeleted(Context context, int[] appWidgetIds) {
         SharedPreferences.Editor ed = prefs(context).edit();
-        for (int id : appWidgetIds) ed.remove("w_" + id);
+        for (int id : appWidgetIds) {
+            ed.remove("w_" + id);
+            ed.remove("w_op_" + id);
+        }
         ed.apply();
         pruneNoteCache(context);
     }
@@ -285,7 +288,10 @@ public class NoteWidgetProvider extends AppWidgetProvider {
             bg = mixColor(bg, tint, dark ? 0.24f : 0.20f);
             border = mixColor(border, tint, 0.55f);
         }
-        double opacity = Math.max(0.4, Math.min(1.0, theme.optDouble("opacity", 0.85)));
+        float widgetOpOverride = p.getFloat("w_op_" + widgetId, -1f);
+        double opacity = widgetOpOverride >= 0f
+                ? Math.max(0.0, Math.min(1.0, widgetOpOverride))
+                : Math.max(0.0, Math.min(1.0, theme.optDouble("opacity", 0.85)));
         float fontSize = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 15)));
         boolean showTitle = theme.optBoolean("showTitle", true);
         String customBgB64 = theme.optString("customBgBase64", "");
