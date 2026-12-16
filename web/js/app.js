@@ -785,7 +785,7 @@
     bindExternalDropAndPaste();
     if (window.matchMedia) {
       window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-        if (global.BN_STORAGE.getState().settings.theme === 'system') applyTheme();
+        if (isSystemTheme()) { applyTheme(); applyCanvasStyle(); renderSidebar(); }
       });
     }
   }
@@ -1716,11 +1716,12 @@
   // ------------------------------------------------------------------------
   function clampRuleOpacity(v) { const n = Number(v); return isFinite(n) && n > 0 ? Math.min(1, Math.max(0.05, n)) : 0.15; }
   function resolveTheme(pref) { const p = (!pref || pref === 'pixels') ? 'system' : pref; return p === 'system' ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : p; }
+  function isSystemTheme() { const p = global.BN_STORAGE.getState().settings.theme; return !p || p === 'pixels' || p === 'system'; }
   function applyTheme() {
     const resolved = resolveTheme(global.BN_STORAGE.getState().settings.theme);
     document.documentElement.setAttribute('data-theme', resolved);
     if (document.body) document.body.setAttribute('data-theme', resolved);
-    global.BN_BRIDGE.setBackdrop(global.BN_STORAGE.getEffectiveStyle().bgStyle, resolved);
+    global.BN_BRIDGE.setBackdrop(global.BN_STORAGE.getEffectiveStyle().bgStyle, resolved, isSystemTheme());
   }
 
   function applyCanvasStyle() {
@@ -1764,7 +1765,7 @@
         animIntensity: state.settings.animationIntensity || 'full'
       });
     }
-    global.BN_BRIDGE.setBackdrop(eff.bgStyle || 'acrylic', resolvedTheme);
+    global.BN_BRIDGE.setBackdrop(eff.bgStyle || 'acrylic', resolvedTheme, isSystemTheme());
     syncAndroidStatusBarPolarity();
     global.BN_EDITOR.autoResize(); global.BN_EDITOR.updateCaretPosition();
     if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
@@ -2006,6 +2007,8 @@
     global.BN_ATLAS.open({
       t,
       escape: global.BN_SEARCH.escapeHtml,
+      theme: resolveTheme(S.getState().settings.theme),
+      motion: (S.getState().settings.animationIntensity || 'full') !== 'off',
       getNotes: () => S.getActiveNotes(),
       getGroup: (id) => S.getGroupById(id),
       groupLabel: (g) => (!g ? t('folderDefault') : (g.id === S.ROOT_GROUP_ID ? t('notesUngrouped') : (g.name || (g.system ? t('folderDefault') : t('folderDefault'))))),

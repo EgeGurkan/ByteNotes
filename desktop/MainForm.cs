@@ -318,7 +318,7 @@ public sealed class MainForm : Form
     {
         if (_initialized) return;
         _initialized = true;
-        ApplyRoundedCornersAndTheme(dark: true, acrylic: false);
+        ApplyRoundedCornersAndTheme(dark: IsWindowsAppDark(), acrylic: false, followSystem: true);
         if (!Program.IsIsolated) RegisterShortcut("Alt+Space");
         StartSingleInstancePipeServer();
 
@@ -624,7 +624,18 @@ public sealed class MainForm : Form
             : "<html><body><h2>Byte Notes assets missing.</h2></body></html>";
     }
 
-    private void ApplyRoundedCornersAndTheme(bool dark, bool acrylic)
+    /// <summary>Windows "app mode" (Settings > Personalization > Colors): dark unless apps use the light theme.</summary>
+    internal static bool IsWindowsAppDark()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return !(k?.GetValue("AppsUseLightTheme") is int v && v != 0);
+        }
+        catch { return true; }
+    }
+
+    private void ApplyRoundedCornersAndTheme(bool dark, bool acrylic, bool followSystem = false)
     {
         try
         {
@@ -638,9 +649,10 @@ public sealed class MainForm : Form
             {
                 if (_webView.CoreWebView2?.Profile != null)
                 {
-                    _webView.CoreWebView2.Profile.PreferredColorScheme = dark
-                        ? CoreWebView2PreferredColorScheme.Dark
-                        : CoreWebView2PreferredColorScheme.Light;
+                    // "System" theme: the page keeps following Windows (Auto); otherwise the chosen theme
+                    _webView.CoreWebView2.Profile.PreferredColorScheme = followSystem
+                        ? CoreWebView2PreferredColorScheme.Auto
+                        : dark ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
                 }
             }
             catch { }
@@ -1439,7 +1451,8 @@ public sealed class MainForm : Form
                 {
                     var bgStyle = payload.TryGetProperty("bgStyle", out var bg) ? bg.GetString() ?? "white" : "white";
                     var theme = payload.TryGetProperty("theme", out var th) ? th.GetString() ?? "dark" : "dark";
-                    ApplyRoundedCornersAndTheme(theme is "dark" or "oled", bgStyle == "acrylic");
+                    var followSystem = payload.TryGetProperty("system", out var sy) && sy.ValueKind == JsonValueKind.True;
+                    ApplyRoundedCornersAndTheme(theme is "dark" or "oled", bgStyle == "acrylic", followSystem);
                     ModernTrayMenu.SetTheme(_trayMenu, theme is "dark" or "oled");
                     SendBridgeReply(id, true, new { ok = true });
                     break;

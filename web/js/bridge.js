@@ -267,10 +267,12 @@
 
   function windowAction(cmd) { if (isDesktop) invokeDesktop('windowAction', { cmd }).catch(() => {}); }
 
-  function setBackdrop(bgStyle, theme) {
+  // followSystem: the "System" theme is chosen, so the window must keep following Windows (never be pinned
+  // to the theme it showed a moment ago, or it would stay light after Windows turns dark)
+  function setBackdrop(bgStyle, theme, followSystem) {
     if (isDesktop) {
       document.body.classList.toggle('native-acrylic', bgStyle === 'acrylic');
-      invokeDesktop('setBackdrop', { bgStyle, theme }).catch(() => {});
+      invokeDesktop('setBackdrop', { bgStyle, theme, system: !!followSystem }).catch(() => {});
     } else {
       document.body.classList.remove('native-acrylic');
     }

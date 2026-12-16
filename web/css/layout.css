@@ -1086,4 +1086,20 @@ button:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible), .mo
   .bn-atlas-search { order: 3; width: 100%; margin-left: 0; }
   .bn-atlas-tools { margin-left: auto; }
   .bn-atlas-hint { display: none; }
-}
+}/* Atlas: sci-fi HUD corner frame and the light theme */
+.bn-atlas-frame { position: absolute; inset: 10px; pointer-events: none; }
+.bn-atlas-frame i { position: absolute; width: 22px; height: 22px; border-color: rgba(120, 160, 220, 0.35); border-style: solid; border-width: 0; }
+.bn-atlas-frame i:nth-child(1) { left: 0; top: 0; border-left-width: 1.5px; border-top-width: 1.5px; }
+.bn-atlas-frame i:nth-child(2) { right: 0; top: 0; border-right-width: 1.5px; border-top-width: 1.5px; }
+.bn-atlas-frame i:nth-child(3) { right: 0; bottom: 0; border-right-width: 1.5px; border-bottom-width: 1.5px; }
+.bn-atlas-frame i:nth-child(4) { left: 0; bottom: 0; border-left-width: 1.5px; border-bottom-width: 1.5px; }
+.bn-atlas.light { background: #eef2f7; }
+.bn-atlas.light .bn-atlas-title { color: #1e293b; }
+.bn-atlas.light .bn-atlas-stats, .bn-atlas.light .bn-atlas-hint { color: #64748b; }
+.bn-atlas.light .bn-atlas-search, .bn-atlas.light .bn-atlas-btn { background: rgba(255, 255, 255, 0.86); color: #1e293b; border-color: rgba(100, 116, 139, 0.3); }
+.bn-atlas.light .bn-atlas-btn:hover { color: #0f172a; border-color: rgba(51, 65, 85, 0.5); }
+.bn-atlas.light .bn-atlas-leg { background: rgba(255, 255, 255, 0.72); color: #334155; }
+.bn-atlas.light .bn-atlas-leg:hover { background: #fff; color: #0f172a; }
+.bn-atlas.light .bn-atlas-empty { color: #475569; }
+.bn-atlas.light .bn-atlas-frame i { border-color: rgba(60, 90, 150, 0.3); }
+.bn-atlas-btn[hidden] { display: none; }
