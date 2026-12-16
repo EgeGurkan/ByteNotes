@@ -1057,3 +1057,33 @@ button:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible), .mo
   .icon-btn:hover { background: transparent; }
   .icon-btn:hover { color: var(--sidebar-muted); }
 }
+
+/* Second Brain Atlas: full-screen star map of the notes */
+.sidebar.tabs-mode #btnSidebarAtlas { display: none; }
+.bn-atlas { position: fixed; inset: 0; z-index: 9000; background: #08090d; opacity: 0; transition: opacity 160ms ease; overflow: hidden; }
+.bn-atlas.shown { opacity: 1; }
+.bn-atlas-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.bn-atlas-top { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 12px; padding: calc(12px + var(--safe-top, 0px)) 14px 12px; pointer-events: none; }
+.bn-atlas-top > * { pointer-events: auto; }
+.bn-atlas-head { min-width: 0; }
+.bn-atlas-title { font: 700 13px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0.14em; text-transform: uppercase; color: #e2e8f0; white-space: nowrap; }
+.bn-atlas-stats { font: 500 11px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0.06em; color: #64748b; white-space: nowrap; }
+.bn-atlas-search { margin-left: auto; width: min(260px, 38vw); height: 32px; box-sizing: border-box; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(15, 17, 24, 0.78); color: #e2e8f0; font: 13px/1 var(--font-ui, system-ui); outline: none; }
+.bn-atlas-search:focus { border-color: var(--accent, #60a5fa); }
+.bn-atlas-tools { display: flex; gap: 6px; }
+.bn-atlas-btn { width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(15, 17, 24, 0.78); color: #cbd5e1; font: 600 14px/1 var(--font-ui, system-ui); cursor: pointer; }
+.bn-atlas-btn:hover { color: #fff; border-color: rgba(203, 213, 225, 0.5); }
+.bn-atlas-btn[aria-pressed="true"] { color: var(--accent, #60a5fa); border-color: color-mix(in srgb, var(--accent, #60a5fa) 55%, transparent); }
+.bn-atlas-legend { position: absolute; left: 12px; bottom: calc(12px + var(--safe-bottom, 0px)); display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-height: 45vh; overflow: auto; }
+.bn-atlas-leg { display: inline-flex; align-items: center; gap: 7px; padding: 3px 8px; border: none; border-radius: 6px; background: rgba(8, 9, 13, 0.55); color: #cbd5e1; font: 500 11.5px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace; cursor: pointer; text-align: left; }
+.bn-atlas-leg:hover { color: #fff; background: rgba(30, 34, 46, 0.8); }
+.bn-atlas-leg span { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; box-shadow: 0 0 6px currentColor; }
+.bn-atlas-leg em { font-style: normal; color: #64748b; }
+.bn-atlas-hint { position: absolute; right: 14px; bottom: calc(12px + var(--safe-bottom, 0px)); font: 500 10.5px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: 0.08em; text-transform: uppercase; color: #475569; pointer-events: none; text-align: right; max-width: 50vw; }
+.bn-atlas-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 360px; text-align: center; color: #94a3b8; font: 14px/1.5 var(--font-ui, system-ui); }
+@media (max-width: 768px) {
+  .bn-atlas-top { flex-wrap: wrap; }
+  .bn-atlas-search { order: 3; width: 100%; margin-left: 0; }
+  .bn-atlas-tools { margin-left: auto; }
+  .bn-atlas-hint { display: none; }
+}

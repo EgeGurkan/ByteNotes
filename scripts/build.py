@@ -42,6 +42,7 @@ JS_FILES = [
     WEB_DIR / "js" / "office.js",
     WEB_DIR / "js" / "backgrounds.js",
     WEB_DIR / "js" / "widgets.js",
+    WEB_DIR / "js" / "atlas.js",
     WEB_DIR / "js" / "app.js",
 ]
 

@@ -398,6 +398,7 @@
     }
     $('btnSettings').addEventListener('click', () => openSettingsModal('appearance'));
     $('btnSidebarView').addEventListener('click', toggleSidebarView);
+    if ($('btnSidebarAtlas')) $('btnSidebarAtlas').addEventListener('click', openSecondBrainAtlas);
     $('zenRevealBtn').addEventListener('click', toggleSidebar);
     $('btnToggleSidebar').addEventListener('click', toggleSidebar);
     if ($('btnSidebarCloseMobile')) $('btnSidebarCloseMobile').addEventListener('click', toggleSidebar);
@@ -871,6 +872,7 @@
       renderSidebar(); renderActiveWorkspace(false);
     });
     global.BN_BRIDGE.onHostEvent('androidBack', () => {
+      if (global.BN_ATLAS && global.BN_ATLAS.isOpen()) { global.BN_ATLAS.close(); return; }
       for (const id of ['confirmModal', 'pluginsModal', 'settingsModal', 'onboardingModal']) { if ($(id).classList.contains('open')) { closeModal(id); return; } }
       if ($('contextMenu') && $('contextMenu').classList.contains('open')) { closeContextMenu(); return; }
       if ($('noteIoMenu') && $('noteIoMenu').classList.contains('open')) { closeNoteIoMenu(); return; }
@@ -1822,6 +1824,7 @@
     $('btnNavForward').title = t('tooltipForward');
     $('btnSyncNow').title = t('tooltipSync');
     $('btnSettings').title = t('tooltipSettings');
+    if ($('btnSidebarAtlas')) { $('btnSidebarAtlas').title = t('atlasTitle'); $('btnSidebarAtlas').setAttribute('aria-label', t('atlasTitle')); }
     if ($('btnMobileActionsToggle')) { $('btnMobileActionsToggle').title = t('actionsMenu'); $('btnMobileActionsToggle').setAttribute('aria-label', t('actionsMenu')); }
     [['btnSidebarCloseMobile', 'a11yToggleSidebar', 1], ['sidebar', 'a11yNotesSidebar', 0], ['btnSearchClear', 'a11yClear', 0], ['sidebarResizer', 'a11yResizeSidebar', 1], ['btnMatchPrev', 'a11yPrevMatch', 1], ['btnMatchNext', 'a11yNextMatch', 1], ['btnSearchPrev', 'a11yPrevMatch', 1], ['btnSearchNext', 'a11yNextMatch', 1], ['btnMatchClose', 'a11yClearHighlight', 1], ['noteStylePopover', 'a11yStyleNote', 0], ['btnWebCookieDismiss', 'a11yDismiss', 0], ['iconPickerPopover', 'a11yChooseIcon', 0], ['noteBgPickerPopover', 'a11yChangeBg', 0], ['btnSyncPopupClose', 'a11yClose', 0], ['zenRevealBtn', 'a11yToggleSidebar', 0], ['emojiPickerPopover', 'emojiPickerTitle', 0]].forEach(([id, key, withTitle]) => {
       const el = $(id); if (!el) return;
@@ -1995,6 +1998,24 @@
     global.BN_STORAGE.persist();
     renderSidebar();
     scheduleEditSync();
+  }
+  // Second Brain Atlas: all active notes as a star map (groups, tags, mentions); a tapped note opens
+  function openSecondBrainAtlas() {
+    if (!global.BN_ATLAS) return;
+    const S = global.BN_STORAGE;
+    global.BN_ATLAS.open({
+      t,
+      escape: global.BN_SEARCH.escapeHtml,
+      getNotes: () => S.getActiveNotes(),
+      getGroup: (id) => S.getGroupById(id),
+      groupLabel: (g) => (!g ? t('folderDefault') : (g.id === S.ROOT_GROUP_ID ? t('notesUngrouped') : (g.name || (g.system ? t('folderDefault') : t('folderDefault'))))),
+      isLocked: (n) => isNoteLocked(n),
+      isServiceTag: (tag) => !!findServiceTag(tag),
+      haptic: () => hapticFeedback('tick'),
+      openNote: (id) => {
+        handleSelectNote(id).then(() => { if (isPhoneLayout() && !S.getState().sidebarCollapsed) toggleSidebar(); });
+      }
+    });
   }
   // Card text: the note body (never for locked notes), checklists as boxes
   // Card lines (/todo, /timeline, /grid, /weather, /code, /quote, /spoiler) shown as a readable name in previews
@@ -6475,7 +6496,7 @@
   // ---- Links: clickable everywhere; a web address alone on its line shows a one-line preview card ----
   // Remove preview  -> the address is wrapped in < > (stays clickable).
   // Remove link     -> an invisible zero-width space after "://" makes it plain text (both kept in the text, so they sync).
-  const LINK_META_KEY = 'bn_link_meta_v2'; // v2: tab titles
+  const LINK_META_KEY = 'bn_link_meta_v3'; // v3: brand-only titles ("Reddit") are looked up again
   let linkMeta = (() => { try { return JSON.parse(localStorage.getItem(LINK_META_KEY) || '{}') || {}; } catch (_) { return {}; } })();
   const linkMetaLoading = new Set();
   function saveLinkMeta() {
@@ -6498,6 +6519,16 @@
         // YouTube shows a consent page to apps; its oEmbed answer has the real video title
         let host = '';
         try { host = new URL(url).hostname.replace(/^www\.|^m\./, ''); } catch (_) {}
+        // Reddit answers apps with a page titled only "Reddit"; its oEmbed has the post title
+        if (/(^|\.)reddit\.com$|^redd\.it$/i.test(host)) {
+          try {
+            const r = await get('https://www.reddit.com/oembed?url=' + encodeURIComponent(url), 'application/json');
+            const j = JSON.parse((r && r.body) || '{}');
+            const sub = /\/r\/([^/?#]+)/i.exec(url);
+            if (j && j.title) meta.title = clean(j.title) + (sub ? ' : r/' + sub[1] : ' - Reddit');
+          } catch (_) {}
+          meta.icon = 'https://www.redditstatic.com/shreddit/assets/favicon/192x192.png';
+        }
         if (/(^|\.)youtube\.com$|^youtu\.be$/i.test(host)) {
           try {
             const r = await get('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(url), 'application/json');
@@ -6515,7 +6546,10 @@
           const og = pick(/<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:title["']/i);
           const site = pick(/<meta[^>]+property=["']og:site_name["'][^>]*content=["']([^"']+)["']/i) || pick(/<meta[^>]+content=["']([^"']+)["'][^>]*property=["']og:site_name["']/i);
           const ic = pick(/<link[^>]+rel=["'][^"']*icon[^"']*["'][^>]*href=["']([^"']+)["']/i) || pick(/<link[^>]+href=["']([^"']+)["'][^>]*rel=["'][^"']*icon/i);
-          const weak = !tab || generic(tab) || /web player|güvenlik|security check|loading/i.test(tab) || (site && tab.toLowerCase() === site.toLowerCase()) || (og && tab.indexOf(og) < 0 && tab.length < 25);
+          const brand = String(host || '').split('.').slice(-2, -1)[0] || '';
+          const tabKey = String(tab || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          const brandOnly = !!brand && (tabKey === brand || /^(home|welcome to|the heart of the internet)/i.test(tab.replace(new RegExp('^' + brand + '\\s*[-–|:]\\s*', 'i'), '')));
+          const weak = !tab || brandOnly || generic(tab) || /web player|güvenlik|security check|loading/i.test(tab) || (site && tab.toLowerCase() === site.toLowerCase()) || (og && tab.indexOf(og) < 0 && tab.length < 25);
           let title = tab;
           if (weak && og) title = site && og.indexOf(site) < 0 ? og + ' - ' + site : og;
           return { title, weak: weak && !og, icon: ic };
@@ -6523,16 +6557,24 @@
         if (!meta.title) {
           const res = await get(url);
           let m1 = readMeta(String((res && res.body) || ''));
-          if (m1.weak) {
+          for (const bot of ['facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)', 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)']) {
+            if (!m1.weak) break;
             try {
-              const r2 = await global.BN_BRIDGE.httpFetch(url, { method: 'GET', maxBytes: 400000, headers: { 'Accept': 'text/html', 'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' }, responseType: 'text' });
+              const r2 = await global.BN_BRIDGE.httpFetch(url, { method: 'GET', maxBytes: 400000, headers: { 'Accept': 'text/html', 'User-Agent': bot }, responseType: 'text' });
               const m2 = readMeta(String((r2 && r2.body) || ''));
               if (m2.title && !m2.weak) m1 = { title: m2.title, weak: false, icon: m1.icon || m2.icon };
             } catch (_) {}
           }
-          meta.title = m1.title;
+          meta.title = m1.weak ? '' : m1.title;
           if (!meta.icon && m1.icon) { try { meta.icon = new URL(m1.icon, url).href; } catch (_) {} }
         }
+      } else {
+        // Web version: browsers cannot read other sites, so the title comes from Microlink's preview service
+        const r = await fetch('https://api.microlink.io/?url=' + encodeURIComponent(url), { headers: { Accept: 'application/json' } });
+        const j = r.ok ? await r.json() : null;
+        const d = j && j.status === 'success' ? (j.data || {}) : null;
+        if (d && d.title && !generic(d.title)) meta.title = clean(d.title);
+        if (d && d.logo && d.logo.url) meta.icon = String(d.logo.url);
       }
     } catch (_) {}
     linkMeta[url] = meta;
