@@ -6,7 +6,7 @@
 (function (global) {
   'use strict';
 
-  const DEFAULTS = { opacity: 0.85, fontSize: 15, showTitle: true };
+  const DEFAULTS = { opacity: 1, fontSize: 15, showTitle: true };
   const WIDGET_EDIT_LIMIT = 200000;
   let ctx = null;          // { t, openNote(id), resolveTheme(pref), openPicker(cb) }
   let lastSig = '';
@@ -59,7 +59,7 @@
       mode,
       appDark: mode !== 'light',
       dark: p.dark !== undefined ? p.dark : mode !== 'light',
-      opacity: Math.min(1, Math.max(0.4, Number(w.opacity) || 1)),
+      opacity: Math.min(1, Math.max(0.15, Number(w.opacity) || 1)),
       fontSize: Math.min(24, Math.max(10, Number(w.fontSize) || 14)),
       showTitle: w.showTitle !== false,
       showLineNumbers: !!s.showLineNumbers,
@@ -82,7 +82,7 @@
       rename: t('widgetRename'), format: t('widgetFormat'), customize: t('widgetCustomize'),
       followTheme: t('widgetFollowTheme'), light: t('widgetThemeLight'), dark: t('widgetThemeDark'), oled: t('widgetThemeOled'),
       opacity: t('widgetOpacity'), fontSize: t('widgetFontSize'), showTitle: t('widgetShowTitle'),
-      clearFormat: t('widgetClearFormat'), resetCustomize: t('widgetResetCustomize'), widgetCmdOpacity: t('widgetCmdOpacity'),
+      clearFormat: t('widgetClearFormat'), resetCustomize: t('widgetResetCustomize'), widgetCmdOpacity: t('widgetCmdOpacity'), widgetMenuOpacity: t('widgetMenuOpacity'),
       bold: t('widgetBold'), italic: t('widgetItalic'), underline: t('widgetUnderline'), strike: t('widgetStrike'),
       color: t('widgetColor'), defaultColor: t('widgetDefaultColor'),
       bgPaper: t('bgPaper'), bgWhite: t('bgWhite'), bgAcrylic: t('bgAcrylic'), bgBlack: t('bgBlack'),

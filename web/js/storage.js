@@ -112,7 +112,7 @@
         syncErrorPopupSec: 5,
         scrollMemoryMin: 5, // a note opened again within this many minutes returns to where it was scrolled
         email: { provider: 'gmail', customUrl: '', mode: 'text', format: 'txt', defaultTo: '' },
-        widget: { theme: 'app', opacity: 0.85, fontSize: 15, showTitle: true }, // 'app' follows the app theme
+        widget: { theme: 'app', opacity: 1, fontSize: 15, showTitle: true }, // 'app' follows the app theme
         globalStyle: {
           bgStyle: 'white',
           fontFamily: "'Aptos', 'Inter', 'Segoe UI', sans-serif",

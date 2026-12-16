@@ -26,7 +26,7 @@ internal sealed class WidgetTheme
     public Color Muted = Color.FromArgb(154, 164, 178);
     public Color Border = Color.FromArgb(52, 58, 68);
     public Color Accent = Color.FromArgb(99, 179, 255);
-    public double Opacity = 0.85;
+    public double Opacity = 1.0;
     public float FontSize = 15f;
     public bool ShowTitle = true;
     public bool ShowLineNumbers = false;
@@ -172,7 +172,7 @@ internal sealed class WidgetTheme
         if (string.IsNullOrEmpty(bgOv) && !rec.OpacityOverride.HasValue && !rec.FontSizeOverride.HasValue && !rec.ShowTitleOverride.HasValue && !rec.ShowLineNumbersOverride.HasValue && string.IsNullOrEmpty(rec.LineRuleStyleOverride) && !rec.CmdOpacityOverride.HasValue)
             return this;
         var t = !string.IsNullOrEmpty(bgOv) ? WithBgStyle(bgOv) : (WidgetTheme)MemberwiseClone();
-        if (rec.OpacityOverride.HasValue) t.Opacity = Math.Clamp(rec.OpacityOverride.Value, 0.4, 1.0);
+        if (rec.OpacityOverride.HasValue) t.Opacity = Math.Clamp(rec.OpacityOverride.Value, 0.15, 1.0);
         if (rec.FontSizeOverride.HasValue) t.FontSize = Math.Clamp(rec.FontSizeOverride.Value, 10f, 24f);
         if (rec.ShowTitleOverride.HasValue) t.ShowTitle = rec.ShowTitleOverride.Value;
         if (rec.ShowLineNumbersOverride.HasValue) t.ShowLineNumbers = rec.ShowLineNumbersOverride.Value;
@@ -193,7 +193,7 @@ internal sealed class WidgetTheme
             t.Muted = Hex(th, "muted", t.Muted);
             t.Border = Hex(th, "border", t.Border);
             t.Accent = Hex(th, "accent", t.Accent);
-            if (th.TryGetProperty("opacity", out var op) && op.TryGetDouble(out var o)) t.Opacity = Math.Clamp(o, 0.4, 1.0);
+            if (th.TryGetProperty("opacity", out var op) && op.TryGetDouble(out var o)) t.Opacity = Math.Clamp(o, 0.15, 1.0);
             if (th.TryGetProperty("fontSize", out var fs) && fs.TryGetDouble(out var f)) t.FontSize = (float)Math.Clamp(f, 10, 24);
             if (th.TryGetProperty("showTitle", out var st)) t.ShowTitle = st.ValueKind != JsonValueKind.False;
             if (th.TryGetProperty("showLineNumbers", out var sln)) t.ShowLineNumbers = sln.ValueKind == JsonValueKind.True;
@@ -502,10 +502,12 @@ internal sealed class WidgetLineRulePicker : Control
     }
 }
 
-/// <summary>Inline command-card transparency slider hosted directly inside the widget right-click menu (no detached 2nd popup).</summary>
+/// <summary>Inline desktop widget transparency slider hosted directly inside the widget right-click menu (mouse + Left/Right keyboard fine-tuning).</summary>
 internal sealed class WidgetCmdOpacityPicker : Control
 {
-    private string _label = "Komut Şeffaflığı";
+    private const double MinVal = 0.15;
+    private const double MaxVal = 1.0;
+    private string _label = "Widget Şeffaflığı";
     private bool _tr = true;
     private bool _dark = true;
     private double _value = 1.0;
@@ -516,6 +518,8 @@ internal sealed class WidgetCmdOpacityPicker : Control
     public WidgetCmdOpacityPicker()
     {
         DoubleBuffered = true;
+        SetStyle(ControlStyles.Selectable, true);
+        TabStop = true;
         Size = new Size(196, 40);
         Cursor = Cursors.Hand;
     }
@@ -524,30 +528,61 @@ internal sealed class WidgetCmdOpacityPicker : Control
     {
         _dark = theme.Dark;
         _tr = string.Equals(theme.Lang, "tr", StringComparison.OrdinalIgnoreCase);
-        _label = theme.T("widgetCmdOpacity", _tr ? "Komut Şeffaflığı" : "Command Transparency");
-        _value = Math.Clamp(value, 0.0, 1.0);
+        _label = theme.T("widgetMenuOpacity", _tr ? "Widget Şeffaflığı" : "Widget Transparency");
+        _value = Math.Clamp(value, MinVal, MaxVal);
         BackColor = _dark ? Color.FromArgb(39, 39, 41) : Color.FromArgb(249, 249, 249);
         Invalidate();
     }
 
     private Rectangle TrackRect => new(10, 25, Math.Max(40, Width - 20), 6);
 
-    private void UpdateFromX(int x)
+    private void SetValue(double next)
     {
-        var tr = TrackRect;
-        double ratio = Math.Clamp((x - tr.Left) / (double)Math.Max(1, tr.Width), 0.0, 1.0);
-        // snap to 1% steps for clean display and storage
-        double next = Math.Round(ratio * 100.0) / 100.0;
+        next = Math.Clamp(Math.Round(next * 100.0) / 100.0, MinVal, MaxVal);
         if (Math.Abs(next - _value) < 0.001) return;
         _value = next;
         Invalidate();
         OpacityChanged?.Invoke(_value);
     }
 
+    private void UpdateFromX(int x)
+    {
+        var tr = TrackRect;
+        double ratio = Math.Clamp((x - tr.Left) / (double)Math.Max(1, tr.Width), 0.0, 1.0);
+        SetValue(MinVal + ratio * (MaxVal - MinVal));
+    }
+
+    protected override bool IsInputKey(Keys keyData)
+    {
+        var k = keyData & Keys.KeyCode;
+        if (k == Keys.Left || k == Keys.Right || k == Keys.Home || k == Keys.End || k == Keys.PageUp || k == Keys.PageDown)
+            return true;
+        return base.IsInputKey(keyData);
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        var k = keyData & Keys.KeyCode;
+        if (k == Keys.Left) { SetValue(_value - 0.01); return true; }
+        if (k == Keys.Right) { SetValue(_value + 0.01); return true; }
+        if (k == Keys.PageDown) { SetValue(_value - 0.05); return true; }
+        if (k == Keys.PageUp) { SetValue(_value + 0.05); return true; }
+        if (k == Keys.Home) { SetValue(MinVal); return true; }
+        if (k == Keys.End) { SetValue(MaxVal); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        if (!Focused) Focus();
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
+        if (!Focused) Focus();
         _dragging = true;
         Capture = true;
         UpdateFromX(e.X);
@@ -572,6 +607,9 @@ internal sealed class WidgetCmdOpacityPicker : Control
         if (_hover) { _hover = false; Invalidate(); }
     }
 
+    protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+    protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -589,15 +627,16 @@ internal sealed class WidgetCmdOpacityPicker : Control
         using var fp = new Font("Consolas", 8.2f, FontStyle.Bold, GraphicsUnit.Point);
         TextRenderer.DrawText(g, _label, f, new Rectangle(8, 3, Width - 52, 16), textCol,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-        TextRenderer.DrawText(g, pctTxt, fp, new Rectangle(Width - 46, 3, 38, 16), mutedCol,
+        TextRenderer.DrawText(g, pctTxt, fp, new Rectangle(Width - 46, 3, 38, 16), Focused ? accent : mutedCol,
             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
 
         var tr = TrackRect;
+        double ratio = Math.Clamp((_value - MinVal) / (MaxVal - MinVal), 0.0, 1.0);
         using (var path = WidgetDrawUtil.RoundedRect(tr, 3f))
         using (var br = new SolidBrush(trackBg))
             g.FillPath(br, path);
 
-        int fillW = (int)Math.Round(tr.Width * _value);
+        int fillW = (int)Math.Round(tr.Width * ratio);
         if (fillW > 1)
         {
             using var fpath = WidgetDrawUtil.RoundedRect(new RectangleF(tr.X, tr.Y, fillW, tr.Height), 3f);
@@ -605,9 +644,9 @@ internal sealed class WidgetCmdOpacityPicker : Control
             g.FillPath(fbr, fpath);
         }
 
-        float thumbX = tr.X + (float)(tr.Width * _value);
+        float thumbX = tr.X + (float)(tr.Width * ratio);
         float thumbY = tr.Y + tr.Height / 2f;
-        float r = (_dragging || _hover) ? 6.5f : 5.5f;
+        float r = (_dragging || _hover || Focused) ? 6.5f : 5.5f;
         using (var tbr = new SolidBrush(accent))
         using (var tpen = new Pen(_dark ? Color.FromArgb(30, 32, 36) : Color.White, 1.5f))
         {
@@ -3273,7 +3312,8 @@ internal sealed class NoteWidgetForm : Form
         _cmdOpPickerHost = new ToolStripControlHost(_cmdOpPicker) { AutoSize = false, Size = _cmdOpPicker.Size };
         _cmdOpPicker.OpacityChanged += op =>
         {
-            Record.CmdOpacityOverride = op;
+            Record.OpacityOverride = op;
+            Opacity = Math.Clamp(op, 0.15, 1.0);
             CustomizationChanged?.Invoke(this);
         };
         _bgPickerHost = new ToolStripControlHost(_bgPicker) { AutoSize = false, Size = _bgPicker.Size };
@@ -3495,8 +3535,8 @@ internal sealed class NoteWidgetForm : Form
         _miShowTitle.Text = (_theme.ShowTitle ? "✓  " : "") + _theme.LShowTitle;
         _miLineNumbers.Text = (_theme.ShowLineNumbers ? "✓  " : "") + _theme.LLineNumbers;
         _miResetBg.Text = _theme.LResetCustomize;
-        _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride) || Record.CmdOpacityOverride.HasValue;
-        _cmdOpPicker.Configure(_theme, _theme.CmdOpacity);
+        _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.OpacityOverride.HasValue || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride) || Record.CmdOpacityOverride.HasValue;
+        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 1.0);
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
     }
@@ -3510,7 +3550,7 @@ internal sealed class NoteWidgetForm : Form
         _miRunCmd.Available = false;
         ModernTrayMenu.SetTheme(_menu, _theme.Dark);
         _lineRulePicker.Configure(_theme, Record.LineRuleStyleOverride ?? _theme.LineRuleStyle);
-        _cmdOpPicker.Configure(_theme, _theme.CmdOpacity);
+        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 1.0);
         _bgPicker.Configure(_theme, Record.BgStyleOverride ?? _theme.BgStyle);
     }
 
@@ -5215,7 +5255,7 @@ internal sealed class NoteWidgetForm : Form
             // Keep showing the temporarily unlocked plaintext until its timer expires; only refresh theme/background
             _theme = theme;
             _useCustomBg = useCustomBg;
-            Opacity = theme.Opacity;
+            Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 1.0;
             ModernTrayMenu.SetTheme(_menu, theme.Dark);
             UpdateMenuTexts();
             ApplyDwm();
@@ -5256,7 +5296,7 @@ internal sealed class NoteWidgetForm : Form
         _rawTitle = IsShowingLockedView ? "" : (title ?? "");
         _title = IsShowingLockedView ? "" : (string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!);
         var text = (missing ? theme.LMissing : (IsShowingLockedView ? "" : (content ?? ""))).Replace("\r\n", "\n");
-        Opacity = theme.Opacity;
+        Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 1.0;
         ModernTrayMenu.SetTheme(_menu, theme.Dark);
         UpdateMenuTexts();
         ApplyDwm();
