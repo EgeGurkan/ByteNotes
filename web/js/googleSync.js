@@ -1032,6 +1032,8 @@
       if (checkedModifiedTime && lastKnownRemoteModifiedTime && checkedModifiedTime === lastKnownRemoteModifiedTime) {
         let sharedUpdated = [];
         if (state.notes.some(isSharedNote)) { try { sharedUpdated = (await syncSharedNotes(undefined, '')).updated; } catch (_) {} }
+        state.google.lastSyncAt = new Date().toISOString();
+        global.BN_STORAGE.persist(false);
         return { ok: true, skippedUnchanged: sharedUpdated.length === 0, updatedNoteIds: sharedUpdated };
       }
     }

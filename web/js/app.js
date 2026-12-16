@@ -10298,10 +10298,16 @@
 
   function initFocusVisibilitySync() {
     const trigger = () => {
+      const isDesk = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
       if (document.hidden) {
         if (global.BN_STORAGE && global.BN_STORAGE.commitNoteSessions) global.BN_STORAGE.commitNoteSessions(null);
-        if (!global.BN_BRIDGE || !global.BN_BRIDGE.isDesktop) relockUntilClosedNotes();
-        if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
+        if (!isDesk) {
+          relockUntilClosedNotes();
+          if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
+        } else {
+          // Desktop stays alive in the tray: keep polling at the user's configured sync interval
+          restartPeriodicSync();
+        }
         return;
       }
       const st = global.BN_STORAGE.getState();
@@ -10339,13 +10345,27 @@
     if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
     const st = global.BN_STORAGE.getState();
     const mins = Number(st.settings.syncIntervalMin);
-    if (mins === 0 || document.hidden || bgSyncAuthPaused) return;
-    const delayMs = bgSyncBackoffMs > 0 ? bgSyncBackoffMs : 15000;
+    const isDesk = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
+    const canBgRefresh = !!(global.BN_GOOGLE_SYNC && global.BN_GOOGLE_SYNC.canSilentRefresh && global.BN_GOOGLE_SYNC.canSilentRefresh());
+    if (mins === 0) return;
+    if (document.hidden && !isDesk) return;
+    if (bgSyncAuthPaused && !(isDesk && canBgRefresh)) return;
+    const baseMs = document.hidden ? Math.max(1, mins || 5) * 60000 : 15000;
+    const delayMs = bgSyncBackoffMs > 0 ? Math.max(bgSyncBackoffMs, document.hidden ? baseMs : 0) : baseMs;
     periodicSyncTimer = setTimeout(async () => {
       periodicSyncTimer = null;
       const cur = global.BN_STORAGE.getState();
-      if (!document.hidden && !bgSyncAuthPaused && cur.mode === 'sync' && cur.google && cur.google.accessToken && Number(cur.settings.syncIntervalMin) !== 0) {
-        await runFullSync(false, { background: true });
+      const stillDesk = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
+      if ((!document.hidden || stillDesk) && cur.mode === 'sync' && cur.google && Number(cur.settings.syncIntervalMin) !== 0) {
+        if (bgSyncAuthPaused && stillDesk && global.BN_GOOGLE_SYNC && global.BN_GOOGLE_SYNC.canSilentRefresh && global.BN_GOOGLE_SYNC.canSilentRefresh()) {
+          try {
+            const ok = await global.BN_GOOGLE_SYNC.refreshAccessToken();
+            if (ok) bgSyncAuthPaused = false;
+          } catch (_) {}
+        }
+        if (!bgSyncAuthPaused && cur.google.accessToken) {
+          await runFullSync(false, { background: true });
+        }
       }
       restartPeriodicSync();
     }, delayMs);
