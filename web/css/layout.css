@@ -1071,7 +1071,7 @@ button:focus:not(:focus-visible), [role="button"]:focus:not(:focus-visible), .mo
 .bn-atlas-search { margin-left: auto; width: min(260px, 38vw); height: 32px; box-sizing: border-box; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(15, 17, 24, 0.78); color: #e2e8f0; font: 13px/1 var(--font-ui, system-ui); outline: none; }
 .bn-atlas-search:focus { border-color: var(--accent, #60a5fa); }
 .bn-atlas-tools { display: flex; gap: 6px; }
-.bn-atlas-btn { width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(15, 17, 24, 0.78); color: #cbd5e1; font: 600 14px/1 var(--font-ui, system-ui); cursor: pointer; }
+.bn-atlas-btn { width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.22); background: rgba(15, 17, 24, 0.78); color: #cbd5e1; font: 600 14px/1 var(--font-ui, system-ui); cursor: pointer; }
 .bn-atlas-btn:hover { color: #fff; border-color: rgba(203, 213, 225, 0.5); }
 .bn-atlas-btn[aria-pressed="true"] { color: var(--accent, #60a5fa); border-color: color-mix(in srgb, var(--accent, #60a5fa) 55%, transparent); }
 .bn-atlas-legend { position: absolute; left: 12px; bottom: calc(12px + var(--safe-bottom, 0px)); display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-height: 45vh; overflow: auto; }

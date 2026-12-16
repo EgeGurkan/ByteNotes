@@ -1,7 +1,7 @@
 /* ==========================================================================
    Byte Notes — Second Brain Atlas: every note as a star, linked by its group,
-   its tags and the notes it mentions ([[Title]] or the other note's title as a
-   whole word). Locked notes are never read and never linked to other notes.
+   its tags and the notes it mentions ([[Title]], or a title of two or more
+   words written as a whole phrase). Locked notes are never read and never linked to other notes.
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -70,18 +70,22 @@
         link(nn, tn, 'tag');
       });
     });
-    // mentions: another note's title (4+ letters) written as a whole word, or [[Title]]; locked notes on neither side
+    // mentions, locked notes on neither side:
+    //  - [[Title]] always links
+    //  - a title of 2+ words ("İş Bankası") links when it is written as a whole phrase
+    //  - a one-word title ("Market", "Info") is an everyday word, so it links only through [[Market]]
     const readable = notes.filter((n) => !o.isLocked(n));
     const untitled = o.t('untitled').toLocaleLowerCase();
-    const titled = readable.map((n) => ({ n, t: (n.title || '').trim().toLocaleLowerCase() })).filter((x) => x.t.length >= 4 && x.t !== untitled);
+    const titled = readable.map((n) => { const t = (n.title || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase(); return { n, t, multi: t.includes(' ') }; })
+      .filter((x) => x.t.length >= 4 && x.t !== untitled);
     let budget = 4000;
     for (const a of readable) {
       if (budget <= 0) break;
-      const text = String(a.content || '').slice(0, 20000).toLocaleLowerCase();
+      const text = String(a.content || '').slice(0, 20000).replace(/[ \t\u00a0]+/g, ' ').toLocaleLowerCase();
       if (!text) continue;
       for (const b of titled) {
         if (b.n === a) continue;
-        if (hasWord(text, b.t)) { link(byId.get('n:' + a.id), byId.get('n:' + b.n.id), 'mention'); if (--budget <= 0) break; }
+        if (b.multi ? hasWord(text, b.t) : text.includes('[[' + b.t + ']]')) { link(byId.get('n:' + a.id), byId.get('n:' + b.n.id), 'mention'); if (--budget <= 0) break; }
       }
     }
     const gList = nodes.filter((x) => x.kind === 'group');
@@ -364,8 +368,8 @@
       `<div class="bn-atlas-tools">` +
       `<button type="button" class="bn-atlas-btn" data-act="names" aria-pressed="true" title="${esc(t('atlasNames'))}" aria-label="${esc(t('atlasNames'))}">Aa</button>` +
       `<button type="button" class="bn-atlas-btn" data-act="tags" aria-pressed="true" title="${esc(t('atlasTags'))}" aria-label="${esc(t('atlasTags'))}">#</button>` +
-      `<button type="button" class="bn-atlas-btn" data-act="fit" title="${esc(t('atlasFit'))}" aria-label="${esc(t('atlasFit'))}">⤢</button>` +
-      `<button type="button" class="bn-atlas-btn" data-act="close" title="${esc(t('a11yClose'))}" aria-label="${esc(t('a11yClose'))}">✕</button></div></div>` +
+      `<button type="button" class="bn-atlas-btn" data-act="fit" title="${esc(t('atlasFit'))}" aria-label="${esc(t('atlasFit'))}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>` +
+      `<button type="button" class="bn-atlas-btn" data-act="close" title="${esc(t('a11yClose'))}" aria-label="${esc(t('a11yClose'))}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div></div>` +
       `<div class="bn-atlas-legend"></div>` +
       `<div class="bn-atlas-hint">${esc(t('atlasHint'))}</div>` +
       `<div class="bn-atlas-empty" hidden>${esc(t('atlasEmpty'))}</div>`;
