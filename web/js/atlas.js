@@ -359,7 +359,7 @@
     root.innerHTML =
       `<canvas class="bn-atlas-canvas"></canvas>` +
       `<div class="bn-atlas-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>` +
-      `<div class="bn-atlas-top"><div class="bn-atlas-head"><div class="bn-atlas-title">${esc(t('atlasTitle'))}</div><div class="bn-atlas-stats"></div></div>` +
+      `<div class="bn-atlas-top"><div class="bn-atlas-head"><div class="bn-atlas-title" lang="en">${esc(t('atlasTitle'))}</div><div class="bn-atlas-stats"></div></div>` +
       `<input type="search" class="bn-atlas-search" placeholder="${esc(t('atlasSearchPh'))}" aria-label="${esc(t('atlasSearchPh'))}" autocomplete="off" />` +
       `<div class="bn-atlas-tools">` +
       `<button type="button" class="bn-atlas-btn" data-act="names" aria-pressed="true" title="${esc(t('atlasNames'))}" aria-label="${esc(t('atlasNames'))}">Aa</button>` +
