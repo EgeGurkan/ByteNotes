@@ -502,6 +502,121 @@ internal sealed class WidgetLineRulePicker : Control
     }
 }
 
+/// <summary>Inline command-card transparency slider hosted directly inside the widget right-click menu (no detached 2nd popup).</summary>
+internal sealed class WidgetCmdOpacityPicker : Control
+{
+    private string _label = "Komut Şeffaflığı";
+    private bool _tr = true;
+    private bool _dark = true;
+    private double _value = 1.0;
+    private bool _dragging;
+    private bool _hover;
+    public event Action<double>? OpacityChanged;
+
+    public WidgetCmdOpacityPicker()
+    {
+        DoubleBuffered = true;
+        Size = new Size(196, 40);
+        Cursor = Cursors.Hand;
+    }
+
+    public void Configure(WidgetTheme theme, double value)
+    {
+        _dark = theme.Dark;
+        _tr = string.Equals(theme.Lang, "tr", StringComparison.OrdinalIgnoreCase);
+        _label = theme.T("widgetCmdOpacity", _tr ? "Komut Şeffaflığı" : "Command Transparency");
+        _value = Math.Clamp(value, 0.0, 1.0);
+        BackColor = _dark ? Color.FromArgb(39, 39, 41) : Color.FromArgb(249, 249, 249);
+        Invalidate();
+    }
+
+    private Rectangle TrackRect => new(10, 25, Math.Max(40, Width - 20), 6);
+
+    private void UpdateFromX(int x)
+    {
+        var tr = TrackRect;
+        double ratio = Math.Clamp((x - tr.Left) / (double)Math.Max(1, tr.Width), 0.0, 1.0);
+        // snap to 1% steps for clean display and storage
+        double next = Math.Round(ratio * 100.0) / 100.0;
+        if (Math.Abs(next - _value) < 0.001) return;
+        _value = next;
+        Invalidate();
+        OpacityChanged?.Invoke(_value);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        _dragging = true;
+        Capture = true;
+        UpdateFromX(e.X);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (!_hover) { _hover = true; Invalidate(); }
+        if (_dragging) UpdateFromX(e.X);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (_dragging) { _dragging = false; Capture = false; Invalidate(); }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (_hover) { _hover = false; Invalidate(); }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+
+        var textCol = _dark ? Color.FromArgb(232, 236, 242) : Color.FromArgb(28, 32, 38);
+        var mutedCol = _dark ? Color.FromArgb(160, 168, 180) : Color.FromArgb(95, 104, 118);
+        var accent = _dark ? Color.FromArgb(99, 179, 255) : Color.FromArgb(37, 99, 235);
+        var trackBg = _dark ? Color.FromArgb(68, 72, 82) : Color.FromArgb(214, 220, 228);
+
+        int pct = (int)Math.Round(_value * 100);
+        string pctTxt = _tr ? $"%{pct}" : $"{pct}%";
+        using var f = new Font("Segoe UI", 8.2f, FontStyle.Regular, GraphicsUnit.Point);
+        using var fp = new Font("Consolas", 8.2f, FontStyle.Bold, GraphicsUnit.Point);
+        TextRenderer.DrawText(g, _label, f, new Rectangle(8, 3, Width - 52, 16), textCol,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, pctTxt, fp, new Rectangle(Width - 46, 3, 38, 16), mutedCol,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+        var tr = TrackRect;
+        using (var path = WidgetDrawUtil.RoundedRect(tr, 3f))
+        using (var br = new SolidBrush(trackBg))
+            g.FillPath(br, path);
+
+        int fillW = (int)Math.Round(tr.Width * _value);
+        if (fillW > 1)
+        {
+            using var fpath = WidgetDrawUtil.RoundedRect(new RectangleF(tr.X, tr.Y, fillW, tr.Height), 3f);
+            using var fbr = new SolidBrush(accent);
+            g.FillPath(fbr, fpath);
+        }
+
+        float thumbX = tr.X + (float)(tr.Width * _value);
+        float thumbY = tr.Y + tr.Height / 2f;
+        float r = (_dragging || _hover) ? 6.5f : 5.5f;
+        using (var tbr = new SolidBrush(accent))
+        using (var tpen = new Pen(_dark ? Color.FromArgb(30, 32, 36) : Color.White, 1.5f))
+        {
+            g.FillEllipse(tbr, thumbX - r, thumbY - r, r * 2, r * 2);
+            g.DrawEllipse(tpen, thumbX - r, thumbY - r, r * 2, r * 2);
+        }
+    }
+}
+
 /// <summary>Inline 3x3 background selector hosted directly inside the widget right-click menu (no 2nd popup):
 /// Paper, White, Acrylic, Black, Seasons, Matrix, Pixels, Custom, and Colorwheel.</summary>
 internal sealed class WidgetBgPickerPanel : Control
@@ -1212,15 +1327,20 @@ internal sealed class WidgetCmdPill : Control
         base.OnMouseUp(e);
     }
 
+    public Action<Graphics, Control>? PaintBackdrop;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(_cover);
+        if (PaintBackdrop != null) PaintBackdrop(g, this);
+        else g.Clear(_cover);
 
         var rect = PillRect;
         float radius = rect.Height / 2f;
-        var fill = WidgetDrawUtil.Mix(_cover, _accent, (_pressed ? 0.42 : (_hover ? 0.34 : 0.22)) * _cmdOpacity);
+        var fill = PaintBackdrop != null
+            ? WidgetDrawUtil.ScaleAlpha(Color.FromArgb(_pressed ? 108 : (_hover ? 88 : 56), _accent), _cmdOpacity)
+            : WidgetDrawUtil.Mix(_cover, _accent, (_pressed ? 0.42 : (_hover ? 0.34 : 0.22)) * _cmdOpacity);
         var border = WidgetDrawUtil.Mix(_cover, _accent, _hover ? 0.72 : 0.55);
         var fg = WidgetDrawUtil.Mix(_ink, _accent, 0.55);
 
@@ -1334,12 +1454,15 @@ internal sealed class WidgetWeatherPill : Control
         base.OnMouseDown(e);
     }
 
+    public Action<Graphics, Control>? PaintBackdrop;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         // Opaque mask covers every wrapped visual line of "/weather Place @lat,lon"
-        g.Clear(_cover);
+        if (PaintBackdrop != null) PaintBackdrop(g, this);
+        else g.Clear(_cover);
 
         using var f = new Font("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         // The pill must fit inside its own text line, otherwise its bottom is cut off and the next line covers it
@@ -1352,7 +1475,9 @@ internal sealed class WidgetWeatherPill : Control
         _delRect = new RectangleF(Math.Min(Width - 14.5f, rect.Right - 7f), Math.Max(0.5f, rect.Y - 4.5f), 13.5f, 13.5f);
 
         var accent = _bad ? Color.FromArgb(239, 68, 68) : Color.FromArgb(56, 189, 248);
-        var fill = WidgetDrawUtil.Mix(_cover, accent, (_hover ? 0.30 : 0.20) * _cmdOpacity);
+        var fill = PaintBackdrop != null
+            ? WidgetDrawUtil.ScaleAlpha(Color.FromArgb(_hover ? 76 : 52, accent), _cmdOpacity)
+            : WidgetDrawUtil.Mix(_cover, accent, (_hover ? 0.30 : 0.20) * _cmdOpacity);
         var border = WidgetDrawUtil.Mix(_cover, accent, _hover ? 0.75 : 0.60);
         var fg = _dark ? Color.FromArgb(232, 237, 244) : Color.FromArgb(20, 28, 38);
 
@@ -1475,11 +1600,14 @@ internal sealed class WidgetLinkPill : Control
         base.OnMouseDown(e);
     }
 
+    public Action<Graphics, Control>? PaintBackdrop;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(_cover);
+        if (PaintBackdrop != null) PaintBackdrop(g, this);
+        else g.Clear(_cover);
 
         using var f = new Font("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         int pillH = Math.Clamp(Math.Min(_firstLineH, Height) - 2, 16, 22);
@@ -1726,11 +1854,14 @@ internal sealed class WidgetTimelineCard : Control
             EditRequested?.Invoke(LineIdx);
     }
 
+    public Action<Graphics, Control>? PaintBackdrop;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(_cover);
+        if (PaintBackdrop != null) PaintBackdrop(g, this);
+        else g.Clear(_cover);
         using var lf = new Font("Segoe UI Semibold", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         using var sf = new Font("Segoe UI", 9f, FontStyle.Bold, GraphicsUnit.Pixel);
         using var df = new Font("Segoe UI", 8.5f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -1748,7 +1879,9 @@ internal sealed class WidgetTimelineCard : Control
                 ? WidgetDrawUtil.Mix(_cover, Color.FromArgb(239, 68, 68), 0.16)
                 : (tl.Warn ? WidgetDrawUtil.Mix(_cover, tl.AccentColor, 0.10)
                     : (hovered ? WidgetDrawUtil.Mix(_cover, _theme.Accent, 0.10)
-                        : (_theme.Dark ? WidgetDrawUtil.Mix(_cover, Color.White, 0.05 * _theme.CmdOpacity) : WidgetDrawUtil.Mix(_cover, Color.Black, 0.03 * _theme.CmdOpacity))));
+                        : (PaintBackdrop != null
+                            ? WidgetDrawUtil.ScaleAlpha(_theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42), _theme.CmdOpacity)
+                            : (_theme.Dark ? WidgetDrawUtil.Mix(_cover, Color.White, 0.05 * _theme.CmdOpacity) : WidgetDrawUtil.Mix(_cover, Color.Black, 0.03 * _theme.CmdOpacity)))));
             var cardBorder = (_dragging || _resizing) ? _theme.Accent
                 : (tl.Urgent || tl.Warn ? WidgetDrawUtil.Mix(_cover, tl.AccentColor, 0.55)
                     : (hovered ? WidgetDrawUtil.Mix(_cover, _theme.Accent, 0.45) : _theme.Border));
@@ -2002,11 +2135,14 @@ internal sealed class WidgetTodoCard : Control
         if (_canEdit && ClientRectangle.Contains(e.Location)) EditRequested?.Invoke(LineIdx);
     }
 
+    public Action<Graphics, Control>? PaintBackdrop;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
+        if (PaintBackdrop != null) PaintBackdrop(g, this);
+        else using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
 
         var cardRect = new Rectangle(0, 0, Math.Max(10, Width - 1), Math.Max(10, Height - 1));
         var cardFill = WidgetDrawUtil.ScaleAlpha(_theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42), _theme.CmdOpacity);
@@ -2638,11 +2774,14 @@ internal sealed class WidgetBlockCard : Control
         Clicked?.Invoke(e.Location);
     }
 
+    public Action<Graphics, Control>? PaintBackdrop;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
+        if (PaintBackdrop != null) PaintBackdrop(g, this);
+        else using (var bg = new SolidBrush(_cover)) g.FillRectangle(bg, ClientRectangle);
         var card = new RectangleF(0.5f, 0.5f, Math.Max(10, Width - 1.5f), Math.Max(10, Height - 1.5f));
         var fill = _theme.Dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42);
         if (Kind == "code") fill = _theme.Dark ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(18, 15, 23, 42);
@@ -2773,10 +2912,13 @@ internal sealed class WidgetCalcChip : Control
         Text = text; _theme = theme; BackColor = cover; Cursor = Cursors.Hand;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
     }
+    public Action<Graphics, Control>? PaintBackdrop;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.Clear(BackColor);
+        if (PaintBackdrop != null) PaintBackdrop(e.Graphics, this);
+        else e.Graphics.Clear(BackColor);
         using (var path = WidgetDrawUtil.RoundedRect(new RectangleF(0.5f, 1.5f, Width - 1.5f, Height - 3f), 6f))
         using (var br = new SolidBrush(WidgetDrawUtil.ScaleAlpha(Color.FromArgb(40, _theme.Accent), _theme.CmdOpacity)))
             e.Graphics.FillPath(br, path);
@@ -3075,10 +3217,11 @@ internal sealed class NoteWidgetForm : Form
     private readonly ContextMenuStrip _menu = new();
     private readonly WidgetLineRulePicker _lineRulePicker = new();
     private readonly ToolStripControlHost _lineRulePickerHost;
+    private readonly WidgetCmdOpacityPicker _cmdOpPicker = new();
+    private readonly ToolStripControlHost _cmdOpPickerHost;
     private readonly WidgetBgPickerPanel _bgPicker = new();
     private readonly ToolStripControlHost _bgPickerHost;
-    private readonly ToolStripMenuItem _miRunCmd = new(), _miOpen = new(), _miChange = new(), _miNew = new(), _miShowTitle = new(), _miLineNumbers = new(), _miResetBg = new(), _miTop = new(), _miClose = new(), _miCmdOp = new();
-    private static readonly int[] CmdOpacitySteps = { 100, 75, 50, 25, 10, 0 };
+    private readonly ToolStripMenuItem _miRunCmd = new(), _miOpen = new(), _miChange = new(), _miNew = new(), _miShowTitle = new(), _miLineNumbers = new(), _miResetBg = new(), _miTop = new(), _miClose = new();
     private readonly List<Control> _cmdButtons = new();
     private (string kind, string command)? _ctxCmd;
     private readonly WidgetFormatBar _formatBar = new();
@@ -3127,6 +3270,12 @@ internal sealed class NoteWidgetForm : Form
             Record.LineRuleStyleOverride = mode;
             CustomizationChanged?.Invoke(this);
         };
+        _cmdOpPickerHost = new ToolStripControlHost(_cmdOpPicker) { AutoSize = false, Size = _cmdOpPicker.Size };
+        _cmdOpPicker.OpacityChanged += op =>
+        {
+            Record.CmdOpacityOverride = op;
+            CustomizationChanged?.Invoke(this);
+        };
         _bgPickerHost = new ToolStripControlHost(_bgPicker) { AutoSize = false, Size = _bgPicker.Size };
         _bgPicker.BackgroundPicked += OnBgPicked;
 
@@ -3153,13 +3302,6 @@ internal sealed class NoteWidgetForm : Form
             Record.CmdOpacityOverride = null;
             CustomizationChanged?.Invoke(this);
         };
-        // Command-card opacity of this widget only (the note keeps its own value)
-        foreach (var pct in CmdOpacitySteps)
-        {
-            var mi = new ToolStripMenuItem($"%{pct}") { Tag = pct };
-            mi.Click += (_, _) => { Record.CmdOpacityOverride = pct / 100.0; CustomizationChanged?.Invoke(this); };
-            _miCmdOp.DropDownItems.Add(mi);
-        }
         _miTop.Click += (_, _) => { TopMost = !TopMost; Record.TopMost = TopMost; UpdateMenuTexts(); LayoutChangedByUser?.Invoke(this); };
         _miClose.Click += (_, _) => CloseRequested?.Invoke(this);
         _tlPulseTimer.Tick += (_, _) =>
@@ -3209,7 +3351,7 @@ internal sealed class NoteWidgetForm : Form
         _menu.Items.AddRange(new ToolStripItem[] {
             _miOpen, _miChange, _miNew,
             new ToolStripSeparator(),
-            _miShowTitle, _miLineNumbers, _lineRulePickerHost, _miCmdOp,
+            _miShowTitle, _miLineNumbers, _lineRulePickerHost, _cmdOpPickerHost,
             new ToolStripSeparator(),
             _bgPickerHost, _miResetBg,
             new ToolStripSeparator(),
@@ -3354,23 +3496,7 @@ internal sealed class NoteWidgetForm : Form
         _miLineNumbers.Text = (_theme.ShowLineNumbers ? "✓  " : "") + _theme.LLineNumbers;
         _miResetBg.Text = _theme.LResetCustomize;
         _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride) || Record.CmdOpacityOverride.HasValue;
-        int curPct = (int)Math.Round(_theme.CmdOpacity * 100);
-        bool tr = string.Equals(_theme.Lang, "tr", StringComparison.OrdinalIgnoreCase);
-        _miCmdOp.Text = _theme.T("widgetCmdOpacity", tr ? "Komut Opaklığı" : "Command Opacity") + (tr ? $" (%{curPct})" : $" ({curPct}%)");
-        // the sub-menu looks like the widget menu (same renderer, ✓ like the other items, no empty icon column)
-        if (_miCmdOp.DropDown is ToolStripDropDownMenu dd)
-        {
-            dd.ShowImageMargin = false; dd.ShowCheckMargin = false;
-            dd.Renderer = _menu.Renderer;
-            dd.Font = _menu.Font;
-        }
-        foreach (ToolStripItem it in _miCmdOp.DropDownItems)
-            if (it is ToolStripMenuItem mi && mi.Tag is int p)
-            {
-                mi.Checked = false;
-                mi.Padding = new Padding(10, 6, 14, 6);
-                mi.Text = (p == curPct ? "✓  " : "      ") + (tr ? $"%{p}" : $"{p}%");
-            }
+        _cmdOpPicker.Configure(_theme, _theme.CmdOpacity);
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
     }
@@ -3383,8 +3509,8 @@ internal sealed class NoteWidgetForm : Form
         _ctxCmd = null;
         _miRunCmd.Available = false;
         ModernTrayMenu.SetTheme(_menu, _theme.Dark);
-        _miCmdOp.DropDown.Renderer = _menu.Renderer;
         _lineRulePicker.Configure(_theme, Record.LineRuleStyleOverride ?? _theme.LineRuleStyle);
+        _cmdOpPicker.Configure(_theme, _theme.CmdOpacity);
         _bgPicker.Configure(_theme, Record.BgStyleOverride ?? _theme.BgStyle);
     }
 
@@ -4077,7 +4203,8 @@ internal sealed class NoteWidgetForm : Form
     {
         foreach (var b in _cmdButtons) { _view.Controls.Remove(b); b.Dispose(); }
         _cmdButtons.Clear();
-        if (_missing || IsShowingLockedView || _lockAnimActive || (HasCustomBg && !_editingCustomBg)) { _weatherTimer.Stop(); return; }
+        if (_missing || IsShowingLockedView || _lockAnimActive) { _weatherTimer.Stop(); return; }
+        if (!_editor.IsHandleCreated) _ = _editor.Handle;
         var cover = HasCustomBg ? _bgAvgColor : _theme.Back;
         bool canDel = !_readOnly && !_missing;
 
@@ -4679,6 +4806,28 @@ internal sealed class NoteWidgetForm : Form
                     _cmdButtons.Add(pill);
                 }
                 catch { }
+            }
+        }
+
+        // On custom-background widgets (when not actively typing in RichTextBox), each card paints the
+        // exact slice of the widget's custom background behind itself so lower Command Transparency
+        // reveals the background image instead of a flat solid rectangle (and never reverts to raw /todo text).
+        if (HasCustomBg && !_editingCustomBg && _bgComposite != null)
+        {
+            Action<Graphics, Control> paintBg = (g, ctrl) =>
+            {
+                if (_bgComposite != null)
+                    g.DrawImageUnscaled(_bgComposite, -(_view.Left + ctrl.Left), -(_view.Top + ctrl.Top));
+            };
+            foreach (var c in _cmdButtons)
+            {
+                if (c is WidgetTodoCard tc) tc.PaintBackdrop = paintBg;
+                else if (c is WidgetBlockCard bc) bc.PaintBackdrop = paintBg;
+                else if (c is WidgetTimelineCard tlc) tlc.PaintBackdrop = paintBg;
+                else if (c is WidgetCmdPill cp) cp.PaintBackdrop = paintBg;
+                else if (c is WidgetWeatherPill wp) wp.PaintBackdrop = paintBg;
+                else if (c is WidgetLinkPill lp) lp.PaintBackdrop = paintBg;
+                else if (c is WidgetCalcChip cc) cc.PaintBackdrop = paintBg;
             }
         }
     }
