@@ -1289,7 +1289,7 @@
       cmdRunBtn: 'Çalıştır',
       cmdDontAsk: 'Bu Cihazda Bir Daha Sorma',
       cmdSharedWarn: 'Bu paylaşılan bir not: bu komutu başka biri yazmış olabilir. Yalnızca güveniyorsan çalıştır.',
-      atlasTitle: 'Second Brain Atlas',
+      atlasTitle: 'İkinci Beyin Atlas',
       atlasStats: '{n} Not · {l} Bağlantı',
       atlasGroupCount: '{n} Not',
       atlasSearchPh: 'Not Ara',
