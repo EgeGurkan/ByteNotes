@@ -3540,7 +3540,7 @@ internal sealed class NoteWidgetForm : Form
         _miLineNumbers.Text = (_theme.ShowLineNumbers ? "✓  " : "") + _theme.LLineNumbers;
         _miResetBg.Text = _theme.LResetCustomize;
         _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.OpacityOverride.HasValue || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride) || Record.CmdOpacityOverride.HasValue;
-        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 0.75);
+        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? _theme.Opacity);
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
     }
@@ -3554,7 +3554,7 @@ internal sealed class NoteWidgetForm : Form
         _miRunCmd.Available = false;
         ModernTrayMenu.SetTheme(_menu, _theme.Dark);
         _lineRulePicker.Configure(_theme, Record.LineRuleStyleOverride ?? _theme.LineRuleStyle);
-        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 0.75);
+        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? _theme.Opacity);
         _bgPicker.Configure(_theme, Record.BgStyleOverride ?? _theme.BgStyle);
     }
 
@@ -5259,7 +5259,7 @@ internal sealed class NoteWidgetForm : Form
             // Keep showing the temporarily unlocked plaintext until its timer expires; only refresh theme/background
             _theme = theme;
             _useCustomBg = useCustomBg;
-            Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 0.75;
+            Opacity = Math.Clamp(_theme.Opacity, 0.15, 1.0);
             ModernTrayMenu.SetTheme(_menu, theme.Dark);
             UpdateMenuTexts();
             ApplyDwm();
@@ -5300,7 +5300,7 @@ internal sealed class NoteWidgetForm : Form
         _rawTitle = IsShowingLockedView ? "" : (title ?? "");
         _title = IsShowingLockedView ? "" : (string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!);
         var text = (missing ? theme.LMissing : (IsShowingLockedView ? "" : (content ?? ""))).Replace("\r\n", "\n");
-        Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 0.75;
+        Opacity = Math.Clamp(_theme.Opacity, 0.15, 1.0);
         ModernTrayMenu.SetTheme(_menu, theme.Dark);
         UpdateMenuTexts();
         ApplyDwm();
