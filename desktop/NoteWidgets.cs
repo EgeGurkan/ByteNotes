@@ -3312,9 +3312,13 @@ internal sealed class NoteWidgetForm : Form
         _cmdOpPickerHost = new ToolStripControlHost(_cmdOpPicker) { AutoSize = false, Size = _cmdOpPicker.Size };
         _cmdOpPicker.OpacityChanged += op =>
         {
-            Record.OpacityOverride = op;
-            Opacity = Math.Clamp(op, 0.15, 1.0);
-            CustomizationChanged?.Invoke(this);
+            double clamped = Math.Clamp(op, 0.15, 1.0);
+            Record.OpacityOverride = clamped;
+            _theme.Opacity = clamped;
+            Opacity = clamped;
+            _miResetBg.Available = true;
+            // Save without re-running SetData/RichTextBox formatting (which caused select-all/deselect flashes)
+            LayoutChangedByUser?.Invoke(this);
         };
         _bgPickerHost = new ToolStripControlHost(_bgPicker) { AutoSize = false, Size = _bgPicker.Size };
         _bgPicker.BackgroundPicked += OnBgPicked;
