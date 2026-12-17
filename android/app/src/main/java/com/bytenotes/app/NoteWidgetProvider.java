@@ -291,7 +291,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
         float widgetOpOverride = p.getFloat("w_op_" + widgetId, -1f);
         double opacity = widgetOpOverride >= 0f
                 ? Math.max(0.0, Math.min(1.0, widgetOpOverride))
-                : Math.max(0.0, Math.min(1.0, theme.optDouble("opacity", 0.85)));
+                : Math.max(0.0, Math.min(1.0, theme.optDouble("opacity", 0.75)));
         float fontSize = (float) Math.max(10, Math.min(24, theme.optDouble("fontSize", 15)));
         boolean showTitle = theme.optBoolean("showTitle", true);
         String customBgB64 = theme.optString("customBgBase64", "");

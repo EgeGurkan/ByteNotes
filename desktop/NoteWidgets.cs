@@ -26,7 +26,7 @@ internal sealed class WidgetTheme
     public Color Muted = Color.FromArgb(154, 164, 178);
     public Color Border = Color.FromArgb(52, 58, 68);
     public Color Accent = Color.FromArgb(99, 179, 255);
-    public double Opacity = 1.0;
+    public double Opacity = 0.75;
     public float FontSize = 15f;
     public bool ShowTitle = true;
     public bool ShowLineNumbers = false;
@@ -3540,7 +3540,7 @@ internal sealed class NoteWidgetForm : Form
         _miLineNumbers.Text = (_theme.ShowLineNumbers ? "✓  " : "") + _theme.LLineNumbers;
         _miResetBg.Text = _theme.LResetCustomize;
         _miResetBg.Available = !string.IsNullOrEmpty(Record.BgStyleOverride) || Record.OpacityOverride.HasValue || Record.ShowTitleOverride.HasValue || Record.ShowLineNumbersOverride.HasValue || !string.IsNullOrEmpty(Record.LineRuleStyleOverride) || Record.CmdOpacityOverride.HasValue;
-        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 1.0);
+        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 0.75);
         _miTop.Text = (TopMost ? "✓  " : "") + _theme.LOnTop;
         _miClose.Text = _theme.LClose;
     }
@@ -3554,7 +3554,7 @@ internal sealed class NoteWidgetForm : Form
         _miRunCmd.Available = false;
         ModernTrayMenu.SetTheme(_menu, _theme.Dark);
         _lineRulePicker.Configure(_theme, Record.LineRuleStyleOverride ?? _theme.LineRuleStyle);
-        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 1.0);
+        _cmdOpPicker.Configure(_theme, Record.OpacityOverride ?? 0.75);
         _bgPicker.Configure(_theme, Record.BgStyleOverride ?? _theme.BgStyle);
     }
 
@@ -5259,7 +5259,7 @@ internal sealed class NoteWidgetForm : Form
             // Keep showing the temporarily unlocked plaintext until its timer expires; only refresh theme/background
             _theme = theme;
             _useCustomBg = useCustomBg;
-            Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 1.0;
+            Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 0.75;
             ModernTrayMenu.SetTheme(_menu, theme.Dark);
             UpdateMenuTexts();
             ApplyDwm();
@@ -5300,7 +5300,7 @@ internal sealed class NoteWidgetForm : Form
         _rawTitle = IsShowingLockedView ? "" : (title ?? "");
         _title = IsShowingLockedView ? "" : (string.IsNullOrWhiteSpace(title) ? theme.LUntitled : title!);
         var text = (missing ? theme.LMissing : (IsShowingLockedView ? "" : (content ?? ""))).Replace("\r\n", "\n");
-        Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 1.0;
+        Opacity = Record.OpacityOverride.HasValue ? Math.Clamp(Record.OpacityOverride.Value, 0.15, 1.0) : 0.75;
         ModernTrayMenu.SetTheme(_menu, theme.Dark);
         UpdateMenuTexts();
         ApplyDwm();

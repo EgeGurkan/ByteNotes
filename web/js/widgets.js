@@ -6,7 +6,7 @@
 (function (global) {
   'use strict';
 
-  const DEFAULTS = { opacity: 1, fontSize: 15, showTitle: true };
+  const DEFAULTS = { opacity: 0.75, fontSize: 15, showTitle: true };
   const WIDGET_EDIT_LIMIT = 200000;
   let ctx = null;          // { t, openNote(id), resolveTheme(pref), openPicker(cb) }
   let lastSig = '';
@@ -59,7 +59,7 @@
       mode,
       appDark: mode !== 'light',
       dark: p.dark !== undefined ? p.dark : mode !== 'light',
-      opacity: Math.min(1, Math.max(0.15, Number(w.opacity) || 1)),
+      opacity: Math.min(1, Math.max(0.15, Number(w.opacity) || 0.75)),
       fontSize: Math.min(24, Math.max(10, Number(w.fontSize) || 14)),
       showTitle: w.showTitle !== false,
       showLineNumbers: !!s.showLineNumbers,

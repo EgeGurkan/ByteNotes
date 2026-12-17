@@ -54,7 +54,7 @@ public class NoteWidgetConfigActivity extends AppCompatActivity {
         setTitle(tr ? "Widget Opaklığı" : "Widget Opacity");
 
         float savedOp = prefs.getFloat("w_op_" + appWidgetId, -1f);
-        double defaultOp = Math.max(0.0, Math.min(1.0, theme.optDouble("opacity", 0.85)));
+        double defaultOp = Math.max(0.0, Math.min(1.0, theme.optDouble("opacity", 0.75)));
         int initialPct = (int) Math.round((savedOp >= 0f ? Math.max(0.0, Math.min(1.0, savedOp)) : defaultOp) * 100.0);
 
         int pad = dp(20);
