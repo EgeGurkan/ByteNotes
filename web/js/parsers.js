@@ -320,11 +320,13 @@
     }) : []);
     const toItem = (n, meta) => ({
       _bytenotesBackup: true,
+      _backupExportedAt: meta && typeof meta.exportedAt === 'string' ? meta.exportedAt : '',
       _backupGroups: meta && Array.isArray(meta.groups) ? meta.groups : null,
       _calendarContent: meta && typeof meta.calendarContent === 'string' ? meta.calendarContent : '',
       _calendarReminders: meta && Array.isArray(meta.calendarReminders) ? meta.calendarReminders : null,
       _backupCompareJobs: meta && Array.isArray(meta.compareJobs) ? meta.compareJobs : null,
       _backupSettings: meta && meta.settings && typeof meta.settings === 'object' ? meta.settings : null,
+      _backupSharedNotes: meta && Array.isArray(meta.sharedNotes) ? meta.sharedNotes : null,
       origId: typeof n.id === 'string' ? n.id : '',
       title: String(n.title || ''),
       content: String(n.content || ''),
@@ -358,6 +360,7 @@
       richHtml: typeof n.richHtml === 'string' ? n.richHtml : null,
       richFor: typeof n.richFor === 'string' ? n.richFor : '',
       customBgDataUrl: typeof n.customBgDataUrl === 'string' ? n.customBgDataUrl : null,
+      customBgDriveId: (typeof n.customBgDriveId === 'string' && !n.customBgDataUrl) ? n.customBgDriveId : '',
       customBgMime: typeof n.customBgMime === 'string' ? n.customBgMime : '',
       customBgOpacity: n.customBgOpacity != null ? Number(n.customBgOpacity) : null,
       customBgSheetKey: typeof n.customBgSheetKey === 'string' ? n.customBgSheetKey : '',
@@ -377,19 +380,23 @@
       const calendarReminders = Array.isArray(data.calendarReminders) ? data.calendarReminders : null;
       const compareJobs = Array.isArray(data.compareJobs) ? data.compareJobs : null;
       const settings = (data.settings && typeof data.settings === 'object') ? data.settings : null;
-      const meta = { groups, calendarContent, calendarReminders, compareJobs, settings };
+      const exportedAt = typeof data.exportedAt === 'string' ? data.exportedAt : '';
+      const sharedNotes = Array.isArray(data.sharedNotes) ? data.sharedNotes : null;
+      const meta = { exportedAt, groups, calendarContent, calendarReminders, compareJobs, settings, sharedNotes };
       const items = data.notes
         .filter((n) => n && typeof n === 'object' && !n.deleted && !n.isCompare && n.id !== 'bn_calendar' && !isSharedNoteData(n))
         .map((n, idx) => toItem(n, idx === 0 ? meta : null));
-      if (!items.length && (calendarContent || (calendarReminders && calendarReminders.length) || (compareJobs && compareJobs.length) || settings)) {
+      if (!items.length && ((groups && groups.length) || calendarContent || (calendarReminders && calendarReminders.length) || (compareJobs && compareJobs.length) || settings || (sharedNotes && sharedNotes.length))) {
         items.push({
           _bytenotesBackup: true,
           _calendarOnly: true,
+          _backupExportedAt: exportedAt,
           _backupGroups: groups,
           _calendarContent: calendarContent,
           _calendarReminders: calendarReminders,
           _backupCompareJobs: compareJobs,
-          _backupSettings: settings
+          _backupSettings: settings,
+          _backupSharedNotes: sharedNotes
         });
       }
       return items;

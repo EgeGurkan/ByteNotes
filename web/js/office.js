@@ -417,8 +417,8 @@
     return { title: String(filename || 'Document').replace(/\.[^.]+$/, ''), content: text.trim(), legacyWarning: true };
   }
 
-  function normalizeSheetRows(rows) {
-    const minRows = 5, minCols = 5; // a new table is 5 x 5
+  function normalizeSheetRows(rows, minR, minC) {
+    const minRows = typeof minR === 'number' ? minR : 5, minCols = typeof minC === 'number' ? minC : 5; // a new table is 5 x 5
     const rCount = Math.max(minRows, Math.min(5000, rows.length));
     let cCount = minCols;
     for (let r = 0; r < rows.length; r++) {
@@ -790,7 +790,7 @@
     if (grid && Array.isArray(grid.sheets) && grid.sheets.length) {
       const sh = grid.sheets[Math.min(grid.sheets.length - 1, Math.max(0, Number(grid.activeSheet) || 0))];
       const trimmed = trimTrailingEmpty(sh.rows || []);
-      if (trimmed.length && trimmed[0].some((x) => x !== '')) {
+      if (trimmed.length && trimmed.some((row) => row.some((x) => x !== ''))) {
         const tblRows = trimmed.map((row) =>
           `<w:tr>${row.map((cell) => `<w:tc><w:p><w:r><w:t xml:space="preserve">${escXml(evalCellDisplay(cell, sh.rows || []))}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`
         ).join('');
@@ -981,7 +981,8 @@
     const activeIdx = Math.min(grid.sheets.length - 1, Math.max(0, Number(grid.activeSheet) || 0));
     grid.activeSheet = activeIdx;
     const sheet = grid.sheets[activeIdx];
-    sheet.rows = normalizeSheetRows(sheet.rows || []);
+    const hasRows = Array.isArray(sheet.rows) && sheet.rows.length > 0;
+    sheet.rows = normalizeSheetRows(sheet.rows || [], hasRows ? 1 : 5, hasRows ? 1 : 5);
     const rowCount = sheet.rows.length;
     const colCount = sheet.rows[0].length;
 

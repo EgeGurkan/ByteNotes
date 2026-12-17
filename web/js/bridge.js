@@ -12,7 +12,7 @@
 
   function emitHostEvent(type, payload) {
     const list = eventListeners.get(type);
-    if (list) list.forEach((fn) => fn(payload));
+    if (list) list.slice().forEach((fn) => { try { fn(payload); } catch (e) { console.error('Bridge event listener error:', e); } });
   }
 
   function onHostEvent(type, fn) {
@@ -51,7 +51,13 @@
         resolve: (val) => { if (timer) clearTimeout(timer); resolve(val); },
         reject: (err) => { if (timer) clearTimeout(timer); reject(err); }
       });
-      global.chrome.webview.postMessage(JSON.stringify({ id, action, payload: payload || {} }));
+      try {
+        global.chrome.webview.postMessage(JSON.stringify({ id, action, payload: payload || {} }));
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -104,13 +110,14 @@
         clone.google.tokenExpiry = 0;
         clone.google.clientSecret = '';
       }
-      // Synced cloud notes are kept apart in the synced-note cache (SYNC_CACHE_KEY), not in the main state
-      if (clone && clone.mode === 'sync' && Array.isArray(clone.notes)) {
+      // Synced cloud notes are kept apart in the synced-note cache (SYNC_CACHE_KEY), not in the main state,
+      // ONLY when a Google session is active; otherwise keep them in main state so signed-out edits are never lost.
+      if (clone && clone.mode === 'sync' && hasGoogleSession(clone) && Array.isArray(clone.notes)) {
         clone.notes = clone.notes.filter((n) => !isCloudSyncedNote(n));
       }
       return JSON.stringify(clone);
     } catch (_) {
-      return '{}';
+      return null;
     }
   }
 
@@ -148,22 +155,37 @@
       (n) => Object.assign({}, n, {
         media: (n.media || []).map((m) => (m && m.driveFileId ? Object.assign({}, m, { dataUrl: '' }) : m)),
         attachments: (n.attachments || []).map((a) => (a && a.driveFileId ? Object.assign({}, a, { dataUrl: '' }) : a)),
+        customBgDataUrl: n.customBgDriveId ? '' : n.customBgDataUrl,
         versions: n.share ? n.versions : []
+      }),
+      (n) => Object.assign({}, n, {
+        media: (n.media || []).map((m) => (m && m.driveFileId ? Object.assign({}, m, { dataUrl: '' }) : m)),
+        attachments: (n.attachments || []).map((a) => (a && a.driveFileId ? Object.assign({}, a, { dataUrl: '' }) : a)),
+        customBgDataUrl: n.customBgDriveId ? '' : n.customBgDataUrl,
+        richHtml: null,
+        richFor: '',
+        versions: []
       })
     ];
     for (const map of attempts) {
       try { localStorage.setItem(SYNC_CACHE_KEY, JSON.stringify(cloudNotes.map(map))); return true; } catch (_) {}
     }
-    try { localStorage.removeItem(SYNC_CACHE_KEY); } catch (_) {}
+    try { global.dispatchEvent && global.dispatchEvent(new CustomEvent('bn-storage-quota', { detail: { area: 'syncCache' } })); } catch (_) {}
     return false;
   }
 
   async function loadPortableState() {
     if (isDesktop) {
-      try {
-        const data = await invokeDesktop('loadState', {});
-        if (data && data.json) return JSON.parse(data.json);
-      } catch (e) { console.warn('Desktop loadState fallback:', e); }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const data = await invokeDesktop('loadState', {});
+          if (data && data.json) return JSON.parse(data.json);
+          break;
+        } catch (e) {
+          console.warn('Desktop loadState attempt ' + (attempt + 1) + ' failed:', e);
+          if (attempt === 0) await new Promise((r) => setTimeout(r, 350));
+        }
+      }
     }
     try {
       const raw = localStorage.getItem('bytenotes_state_v1');
@@ -212,10 +234,12 @@
     // Never write raw OAuth accessToken, tokenExpiry, clientSecret, or synced cloud notes to localStorage
     const sanitizedJson = sanitizeStateForLocalStorage(stateObj);
     let mainSaved = false;
-    try { localStorage.setItem('bytenotes_state_v1', sanitizedJson); mainSaved = true; } catch (_) {}
-    if (!mainSaved) {
-      // Storage full: this device's own notes come first, the synced-note cache can be rebuilt from Drive
-      try { localStorage.removeItem(SYNC_CACHE_KEY); localStorage.setItem('bytenotes_state_v1', sanitizedJson); mainSaved = true; } catch (_) {}
+    if (sanitizedJson !== null) {
+      try { localStorage.setItem('bytenotes_state_v1', sanitizedJson); mainSaved = true; } catch (_) {}
+      if (!mainSaved) {
+        // Storage full: this device's own notes come first, the synced-note cache can be rebuilt from Drive
+        try { localStorage.removeItem(SYNC_CACHE_KEY); localStorage.setItem('bytenotes_state_v1', sanitizedJson); mainSaved = true; } catch (_) {}
+      }
     }
     if (!isDesktop) {
       if (stateObj && stateObj.mode === 'sync' && hasGoogleSession(stateObj) && Array.isArray(stateObj.notes)) {
@@ -650,14 +674,31 @@
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
       fetchBody = arr;
     }
-    const resp = await fetch(url, { method: opts.method || 'GET', headers: opts.headers || {}, body: fetchBody });
-    if (opts.responseType === 'base64') {
-      const buf = new Uint8Array(await resp.arrayBuffer());
-      let bin = '';
-      for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-      return { status: resp.status, ok: resp.ok, body: btoa(bin) };
+    const timeoutMs = typeof opts.timeoutMs === 'number' ? opts.timeoutMs : 45000;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = (ctrl && timeoutMs > 0) ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs) : null;
+    let resp;
+    try {
+      resp = await fetch(url, { method: opts.method || 'GET', headers: opts.headers || {}, body: fetchBody, signal: ctrl ? ctrl.signal : undefined });
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      if (err && err.name === 'AbortError') throw new Error('Network request timed out.');
+      throw err;
     }
-    return { status: resp.status, ok: resp.ok, body: await resp.text() };
+    try {
+      if (opts.responseType === 'base64' && resp.ok) {
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        let bin = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < buf.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, buf.subarray(i, i + chunk));
+        }
+        return { status: resp.status, ok: resp.ok, body: btoa(bin) };
+      }
+      return { status: resp.status, ok: resp.ok, body: await resp.text() };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   // Built-in Google sign-in: the app build may carry a Google Client ID (from the repository secrets, never the source).

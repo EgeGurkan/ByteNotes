@@ -1482,6 +1482,12 @@
   function insertTextAt(pos, str) {
     if (!textarea || str == null) return;
     const v = textarea.value, p = Math.max(0, Math.min(v.length, Number(pos) || 0)), s = String(str);
+    const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && typeof global.BN_RICH.replaceSpan === 'function');
+    if (richOn) {
+      global.BN_RICH.replaceSpan(p, p, s);
+      scheduleCommandButtons();
+      return;
+    }
     const a = textarea.selectionStart, b = textarea.selectionEnd, focused = document.activeElement === textarea;
     textarea.value = v.slice(0, p) + s + v.slice(p);
     const shift = (x) => (x >= p ? x + s.length : x);
@@ -2085,12 +2091,17 @@
     if (e < v.length && v[e] === '\n') e++;
     else if (s > 0 && v[s - 1] === '\n') s--;
     const next = v.slice(0, s) + v.slice(e);
-    textarea.value = next;
     const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && global.BN_RICH.element);
     if (richOn) {
-      global.BN_RICH.show(global.BN_RICH.plainToHtml(next));
-      global.BN_RICH.emit();
+      if (typeof global.BN_RICH.replaceSpan === 'function') {
+        global.BN_RICH.replaceSpan(s, e, '');
+      } else {
+        textarea.value = next;
+        global.BN_RICH.show(global.BN_RICH.plainToHtml(next));
+        global.BN_RICH.emit();
+      }
     } else {
+      textarea.value = next;
       textarea.setSelectionRange(s, s);
       handleInput();
     }

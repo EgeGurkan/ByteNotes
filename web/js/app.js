@@ -595,12 +595,14 @@
       const parsed = await global.BN_PARSERS.parseFiles(files, pendingImportService);
       const state = global.BN_STORAGE.getState();
       const existingGroupMap = new Map((state.groups || []).filter((g) => g && g.id).map((g) => [g.id, g]));
-      const existingIds = new Set((state.notes || []).filter((n) => n && !n.deleted).map((n) => n.id));
+      const existingIds = new Set((state.notes || []).filter((n) => n && n.id).map((n) => n.id));
       const existingBodies = new Set((state.notes || []).filter((n) => n && !n.deleted).map((n) => String(n.title || '') + '\0' + String(n.content || '')));
       const existingCompareIds = new Set((state.compareJobs || []).filter((j) => j && j.id).map((j) => j.id));
+      const noteTombstones = (state.deletedNoteTombstones && typeof state.deletedNoteTombstones === 'object') ? state.deletedNoteTombstones : {};
       let count = 0;
       let calendarRestored = false;
       let settingsRestored = false;
+      let backupSettingsTs = '';
       let comparesRestored = false;
       parsed.forEach((item) => {
         if (item._bytenotesBackup && Array.isArray(item._backupGroups)) {
@@ -611,6 +613,8 @@
               if (g.name && !prevG.name) prevG.name = String(g.name);
               if (g.icon && !prevG.icon) prevG.icon = String(g.icon);
               if (g.color && !prevG.color) prevG.color = String(g.color);
+              prevG._fromBackup = true;
+              if (item._backupExportedAt && !prevG._backupExportedAt) prevG._backupExportedAt = item._backupExportedAt;
               return;
             }
             const nextG = {
@@ -620,7 +624,10 @@
               order: Number(g.order) || state.groups.length,
               icon: String(g.icon || ''),
               color: String(g.color || ''),
-              collapsed: false
+              collapsed: false,
+              updatedAt: typeof g.updatedAt === 'string' ? g.updatedAt : '',
+              _fromBackup: true,
+              _backupExportedAt: item._backupExportedAt || ''
             };
             existingGroupMap.set(nextG.id, nextG);
             state.groups.push(nextG);
@@ -641,7 +648,9 @@
           item._backupCompareJobs.forEach((j) => {
             if (!j || !j.id || j.kind !== 'notes' || existingCompareIds.has(j.id)) return;
             existingCompareIds.add(j.id);
-            state.compareJobs.push(JSON.parse(JSON.stringify(j)));
+            const copy = JSON.parse(JSON.stringify(j));
+            copy._fromBackup = true;
+            state.compareJobs.push(copy);
             comparesRestored = true;
           });
         }
@@ -653,6 +662,9 @@
             'syncErrorPopupSec', 'scrollMemoryMin', 'cmdOpacity'].forEach((k) => {
             if (bs[k] !== undefined) cur[k] = bs[k];
           });
+          if (typeof bs.versionsClearedAt === 'string' && (Date.parse(bs.versionsClearedAt) || 0) > (Date.parse(cur.versionsClearedAt || 0) || 0)) {
+            cur.versionsClearedAt = bs.versionsClearedAt;
+          }
           if (bs.email && typeof bs.email === 'object') cur.email = Object.assign({}, cur.email || {}, bs.email);
           if (bs.widget && typeof bs.widget === 'object') cur.widget = Object.assign({}, cur.widget || {}, bs.widget);
           if (bs.globalStyle && typeof bs.globalStyle === 'object') {
@@ -660,11 +672,12 @@
             if (gs.customBgDataUrl) gs.customBgDriveId = '';
             cur.globalStyle = gs;
           }
+          backupSettingsTs = bs.updatedAt || item._backupExportedAt || '';
           settingsRestored = true;
         }
         if (item._calendarOnly) return;
         const bodyKey = String(item.title || '') + '\0' + String(item.content || '');
-        if (item._bytenotesBackup && ((item.origId && existingIds.has(item.origId)) || existingBodies.has(bodyKey))) {
+        if (item._bytenotesBackup && ((item.origId && (existingIds.has(item.origId) || (noteTombstones[item.origId] && (Date.parse(noteTombstones[item.origId]) || 0) >= (Date.parse(item.updatedAt || 0) || 0)))) || existingBodies.has(bodyKey))) {
           return;
         }
         const tagList = item._bytenotesBackup
@@ -679,6 +692,7 @@
           order: item._bytenotesBackup && typeof item.order === 'number' ? item.order : undefined,
           bgStyle: item._bytenotesBackup ? item.bgStyle : undefined,
           customBgDataUrl: item._bytenotesBackup ? item.customBgDataUrl : undefined,
+          customBgDriveId: item._bytenotesBackup ? item.customBgDriveId : undefined,
           customBgMime: item._bytenotesBackup ? item.customBgMime : undefined,
           customBgOpacity: item._bytenotesBackup ? item.customBgOpacity : undefined,
           fontFamily: item._bytenotesBackup ? item.fontFamily : undefined,
@@ -712,6 +726,8 @@
           existingBodies.add(bodyKey);
         }
         if (item._bytenotesBackup && created) {
+          created._fromBackup = true;
+          if (item._backupExportedAt) created._backupExportedAt = item._backupExportedAt;
           if (item.orderAt) created.orderAt = item.orderAt;
           if (item.protectDelete) created.protectDelete = true;
           if (item.protectEdit) created.protectEdit = true;
@@ -723,7 +739,7 @@
         count++;
       });
       if (settingsRestored) {
-        if (state.settings) state.settings.updatedAt = new Date().toISOString();
+        if (state.settings) state.settings.updatedAt = backupSettingsTs || '';
         if (global.BN_STORAGE && typeof global.BN_STORAGE.notifyCloudDirty === 'function') global.BN_STORAGE.notifyCloudDirty();
         if (state.settings && state.settings.language) global.BN_I18N.setLanguage(state.settings.language);
         applyAllAppearance();
@@ -2443,20 +2459,20 @@
     if (!dragPayload) return;
     if (dragPayload.kind === 'note') {
       const movedFromCloudToLocal = global.BN_STORAGE.moveNoteToGroup(dragPayload.id, gid);
-      if (movedFromCloudToLocal) {
-        showMiniPopup(t('appName'), t('localFileMovedToast'), 'info');
-        scheduleEditSync();
-      }
+      if (movedFromCloudToLocal) showMiniPopup(t('appName'), t('localFileMovedToast'), 'info');
+      scheduleEditSync();
     } else if (dragPayload.kind === 'group' && dragPayload.id !== gid && gid !== global.BN_STORAGE.ROOT_GROUP_ID) {
       const pos = relY <= 0.25 ? 'above' : relY >= 0.75 ? 'below' : 'inside';
       global.BN_STORAGE.moveGroup(dragPayload.id, gid, pos);
+      scheduleEditSync();
     }
     finishSidebarDrop();
   }
   function dropOnNoteItem(nid, pos) {
     if (!dragPayload || dragPayload.kind !== 'note' || dragPayload.id === nid) { dragPayload = null; return; }
     const movedToLocal = global.BN_STORAGE.reorderNote(dragPayload.id, nid, pos);
-    if (movedToLocal) { showMiniPopup(t('appName'), t('localFileMovedToast'), 'info'); scheduleEditSync(); }
+    if (movedToLocal) showMiniPopup(t('appName'), t('localFileMovedToast'), 'info');
+    scheduleEditSync();
     finishSidebarDrop();
   }
 
@@ -3573,7 +3589,7 @@
         if (!env || !note || !isNoteLocked(note)) break;
         const curGen = NL().getGen ? NL().getGen(noteId) : 0;
         if (curGen !== startGen) { lockSealAgain.add(noteId); continue; }
-        NL().markSealed(noteId, env);
+        NL().markSealed(noteId, env, startGen);
         recentSelfSealed.set(noteId, Date.now());
         global.BN_STORAGE.updateNote(noteId, { content: env, richHtml: null, richFor: '' }, { ignoreProtect: true });
         scheduleEditSync();
@@ -9579,11 +9595,12 @@
           openIconPickerPopover(anchorPos, grp.icon || '', (picked) => {
             global.BN_STORAGE.setGroupIcon(groupId, picked);
             renderSidebar();
+            scheduleEditSync();
           });
         }
         else if (act === 'sub') openCreateGroupDialog(groupId);
         else if (act === 'ren') openRenameGroupDialog(grp);
-        else if (act === 'del') { global.BN_STORAGE.deleteGroup(groupId); renderSidebar(); updateCanvasChips(); }
+        else if (act === 'del') { global.BN_STORAGE.deleteGroup(groupId); renderSidebar(); updateCanvasChips(); scheduleEditSync(); }
       });
     });
     positionContextMenu(ev);
@@ -9768,7 +9785,7 @@
   function openCreateGroupDialog(parentId) {
     const host = $('confirmModal');
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${parentId ? t('ctxAddSubgroup') : t('newGroup')}</h3><button type="button" class="icon-btn" id="btnCloseGrpDlg">✕</button></div><div class="modal-body"><input id="grpNameInput" class="bn-input" placeholder="${t('groupNamePlaceholder')}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelGrp">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveGrp">${t('save')}</button></div></div>`;
-    const commit = () => { const v = $('grpNameInput').value.trim(); if (v) { global.BN_STORAGE.createGroup(v, parentId); renderSidebar(); } closeModal('confirmModal'); };
+    const commit = () => { const v = $('grpNameInput').value.trim(); if (v) { global.BN_STORAGE.createGroup(v, parentId); renderSidebar(); scheduleEditSync(); } closeModal('confirmModal'); };
     $('btnCloseGrpDlg').addEventListener('click', () => closeModal('confirmModal'));
     $('btnCancelGrp').addEventListener('click', () => closeModal('confirmModal'));
     $('btnSaveGrp').addEventListener('click', commit);
@@ -9779,7 +9796,7 @@
   function openRenameGroupDialog(grp) {
     const host = $('confirmModal');
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('ctxRenameGroup')}</h3><button type="button" class="icon-btn" id="btnCloseGrpDlg">✕</button></div><div class="modal-body"><input id="grpNameInput" class="bn-input" value="${global.BN_SEARCH.escapeHtml(groupLabel(grp))}" placeholder="${global.BN_SEARCH.escapeHtml(grp.system ? t('folderDefault') : '')}" /></div><div class="modal-footer"><button type="button" class="bn-btn" id="btnCancelGrp">${t('cancel')}</button><button type="button" class="bn-btn primary" id="btnSaveGrp">${t('save')}</button></div></div>`;
-    const commit = () => { let v = $('grpNameInput').value.trim(); if (grp.system && v === t('folderDefault') && !grp.name) v = ''; if (v || grp.system) { global.BN_STORAGE.renameGroup(grp.id, v); renderSidebar(); updateCanvasChips(); } closeModal('confirmModal'); };
+    const commit = () => { let v = $('grpNameInput').value.trim(); if (grp.system && v === t('folderDefault') && !grp.name) v = ''; if (v || grp.system) { global.BN_STORAGE.renameGroup(grp.id, v); renderSidebar(); updateCanvasChips(); scheduleEditSync(); } closeModal('confirmModal'); };
     $('btnCloseGrpDlg').addEventListener('click', () => closeModal('confirmModal'));
     $('btnCancelGrp').addEventListener('click', () => closeModal('confirmModal'));
     $('btnSaveGrp').addEventListener('click', commit);
@@ -9794,7 +9811,8 @@
     host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('folderModalTitle')}</h3><button type="button" class="icon-btn" id="btnCloseFolderDlg">✕</button></div><div class="modal-body"><div style="display:flex;flex-wrap:wrap;gap:6px;">${groups.map((g) => `<button type="button" class="bn-btn sm ${note.groupId === g.id ? 'primary' : ''}" data-pick-grp="${g.id}">${global.BN_SEARCH.escapeHtml(groupLabel(g))}</button>`).join('')}</div><div style="display:flex;gap:8px;margin-top:6px;"><input id="newFolderNameInput" class="bn-input" style="flex:1;" placeholder="${t('folderNamePlaceholder')}" /><button type="button" class="bn-btn primary sm" id="btnCreateFolder">${t('newFolder')}</button></div></div></div>`;
     const moveTo = (gid) => {
       const movedFromCloud = global.BN_STORAGE.moveNoteToGroup(note.id, gid);
-      if (movedFromCloud) { showMiniPopup(t('appName'), t('localFileMovedToast'), 'info'); scheduleEditSync(); }
+      if (movedFromCloud) showMiniPopup(t('appName'), t('localFileMovedToast'), 'info');
+      scheduleEditSync();
       renderSidebar(); updateCanvasChips(); renderInlineTagBar(); closeModal('confirmModal');
     };
     $('btnCloseFolderDlg').addEventListener('click', () => closeModal('confirmModal'));
@@ -11414,12 +11432,13 @@
     if ($('btnCopyOriginUri')) $('btnCopyOriginUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(webOrigin); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnCopyRedirectUri')) $('btnCopyRedirectUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(liveUri); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnSaveLocalProf')) $('btnSaveLocalProf').addEventListener('click', () => { state.localProfile = { name: $('localProfName').value.trim(), email: $('localProfEmail').value.trim() }; global.BN_STORAGE.persist(true); showMiniPopup(t('appName'), t('accountLocalSavedToast'), 'info'); });
-    $('chkSyncAfterEdit').addEventListener('change', (e) => { s.syncAfterEdit = e.target.checked; global.BN_STORAGE.persist(); });
-    $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
-    $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); global.BN_STORAGE.persist(); restartPeriodicSync(); });
-    if ($('selAndroidBgSyncHours')) $('selAndroidBgSyncHours').addEventListener('change', (e) => { const v = Number(e.target.value); s.androidBgSyncHours = [0, 1, 3, 6, 9, 12, 24].includes(v) ? v : 1; global.BN_STORAGE.persist(true); syncAndroidBackgroundConfig(); });
-    if ($('selScrollMemoryMin')) $('selScrollMemoryMin').addEventListener('change', (e) => { s.scrollMemoryMin = Number(e.target.value) || 5; global.BN_STORAGE.persist(); });
-    $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); global.BN_STORAGE.persist(); });
+    const touchSyncSetting = (immediate) => { s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(!!immediate); };
+    $('chkSyncAfterEdit').addEventListener('change', (e) => { s.syncAfterEdit = e.target.checked; touchSyncSetting(false); });
+    $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 5); touchSyncSetting(false); });
+    $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); touchSyncSetting(false); restartPeriodicSync(); });
+    if ($('selAndroidBgSyncHours')) $('selAndroidBgSyncHours').addEventListener('change', (e) => { const v = Number(e.target.value); s.androidBgSyncHours = [0, 1, 3, 6, 9, 12, 24].includes(v) ? v : 1; touchSyncSetting(true); syncAndroidBackgroundConfig(); });
+    if ($('selScrollMemoryMin')) $('selScrollMemoryMin').addEventListener('change', (e) => { s.scrollMemoryMin = Number(e.target.value) || 5; touchSyncSetting(false); });
+    $('numPopupSec').addEventListener('change', (e) => { s.syncErrorPopupSec = Math.max(1, Number(e.target.value) || 5); touchSyncSetting(false); });
     $('btnManualSyncNow').addEventListener('click', () => runFullSync(true));
     $('btnOpenPluginsFromSettings').addEventListener('click', () => { closeModal('settingsModal'); openPluginsModal(); });
     $('btnJoinSharedSettings').addEventListener('click', () => { closeModal('settingsModal'); openJoinSharedModal(readPendingJoin()); });

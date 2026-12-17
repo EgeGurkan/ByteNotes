@@ -509,6 +509,9 @@ body.compact-ui .compare-empty-hint { margin: 16px 6px; padding: 14px 12px; font
 .cal-days { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
 .cal-day-chip { min-width: 42px; padding: 5px 8px; border-radius: 999px; border: 1px solid var(--modal-border, rgba(127,127,127,0.35)); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
 .cal-day-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cal-short-warn { margin: 4px 0 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.10); font-size: 12.5px; line-height: 1.4; }
+.cal-short-warn-text { margin-bottom: 6px; }
+.cal-short-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 textarea.bn-input { resize: vertical; font-family: inherit; }
 /* Sidebar section */
 .calendar-header.active { background: var(--sidebar-active); border-radius: 8px; }

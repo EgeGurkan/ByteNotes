@@ -740,14 +740,18 @@
     const isGridBacked = !!note.grid && !(note.content && String(note.content).trim());
     if (isGridBacked && global.BN_OFFICE && typeof global.BN_OFFICE.parseCsvText === 'function') {
       const delim = getNoteDelim(note, d.content);
-      const nextGrid = global.BN_OFFICE.parseCsvText(d.content, delim);
-      if (note.grid.sheets && note.grid.sheets[0] && nextGrid.sheets[0]) {
-        nextGrid.sheets[0].name = note.grid.sheets[0].name || nextGrid.sheets[0].name;
+      const parsedGrid = global.BN_OFFICE.parseCsvText(d.content, delim);
+      const clonedGrid = JSON.parse(JSON.stringify(note.grid));
+      const activeIdx = Math.min(Math.max(0, Number(clonedGrid.activeSheet) || 0), Math.max(0, (clonedGrid.sheets || []).length - 1));
+      if (!Array.isArray(clonedGrid.sheets) || !clonedGrid.sheets.length) {
+        clonedGrid.sheets = parsedGrid.sheets;
+      } else if (parsedGrid.sheets && parsedGrid.sheets[0]) {
+        clonedGrid.sheets[activeIdx].rows = parsedGrid.sheets[0].rows;
       }
-      global.BN_STORAGE.updateNote(note.id, { grid: nextGrid });
+      global.BN_STORAGE.updateNote(note.id, { grid: clonedGrid });
       if (note.localFilePath && global.BN_BRIDGE.isDesktop) {
         try {
-          await global.BN_BRIDGE.saveLocalFile(note.localFilePath, global.BN_OFFICE.buildDelimitedText(nextGrid, delim, false));
+          await global.BN_BRIDGE.saveLocalFile(note.localFilePath, global.BN_OFFICE.buildDelimitedText(clonedGrid, delim, false));
           global.BN_STORAGE.updateNote(note.id, { dirty: false });
         } catch (_) {}
       }
@@ -1594,7 +1598,14 @@
     const rt = getRuntime(job.id);
     const t = global.BN_I18N.t;
     container.querySelectorAll('[data-cmode]').forEach((b) => b.addEventListener('click', () => {
-      job.kind = b.getAttribute('data-cmode'); global.BN_STORAGE.persist(); renderCompareView(job, callbacks);
+      const nextKind = b.getAttribute('data-cmode');
+      if (nextKind === job.kind) return;
+      guardReplace(job, ['left', 'right'], () => {
+        job.kind = nextKind;
+        global.BN_STORAGE.persist();
+        global.BN_STORAGE.notifyCloudDirty();
+        renderCompareView(job, callbacks);
+      }, callbacks);
     }));
     container.querySelectorAll('[data-cfilter]').forEach((b) => b.addEventListener('click', () => {
       job.filter = b.getAttribute('data-cfilter'); global.BN_STORAGE.persist(); if (job.kind === 'notes') global.BN_STORAGE.notifyCloudDirty(); renderCompareView(job, callbacks);

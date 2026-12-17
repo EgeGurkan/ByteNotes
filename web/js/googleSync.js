@@ -27,6 +27,8 @@
 
   let ensureFolderPromise = null;
   let ensureSheetPromise = null;
+  let syncInFlightPromise = null;
+  let syncEpoch = 0;
   const ensureSubfolderPromises = Object.create(null);
 
   function resetRemoteSyncCache() {
@@ -34,14 +36,52 @@
     hasLocalUnsyncedChanges = false;
   }
 
-  function clearDriveCache(state) {
+  function purgeAccountCloudData(state) {
     const st = state || global.BN_STORAGE.getState();
+    if (!st) return;
+    const calId = global.BN_STORAGE && global.BN_STORAGE.CALENDAR_NOTE_ID;
+    const isKeepLocal = (n) => !!(n && !n.compareMirror && !(n.share && n.share.sheetId) && n.id !== calId && (n.isLocalOnly || n.localFilePath));
+    st.notes = (st.notes || []).filter(isKeepLocal);
+    const usedGroupIds = new Set(st.notes.map((n) => n && n.groupId).filter(Boolean));
+    if (Array.isArray(st.groups)) {
+      st.groups = st.groups.filter((g) => g && (g.system || usedGroupIds.has(g.id)));
+    }
+    if (Array.isArray(st.compareJobs)) {
+      st.compareJobs = st.compareJobs.filter((j) => j && j.kind === 'folders');
+    }
+    if (st.activeCompareId && !(st.compareJobs || []).some((j) => j.id === st.activeCompareId)) {
+      st.activeCompareId = null;
+    }
+    if (st.activeNoteId && !st.notes.some((n) => n && n.id === st.activeNoteId && !n.deleted)) {
+      const next = st.notes.find((n) => n && !n.deleted && !n.archived);
+      st.activeNoteId = next ? next.id : null;
+    }
+  }
+
+  function clearDriveCache(state, opts) {
+    const st = state || global.BN_STORAGE.getState();
+    const keepPending = !!(opts && opts.keepPendingDeletes);
     if (st && st.google) {
       st.google.folderId = '';
       st.google.mediaFolderId = '';
       st.google.attachmentsFolderId = '';
       st.google.customizationFolderId = '';
       st.google.spreadsheetId = '';
+      if (!keepPending) {
+        st.google.lastSyncAt = '';
+        st.google.syncedNoteStamps = null;
+        st.google.syncedNoteBases = null;
+        st.google.groupsBase = null;
+        st.google.comparesBase = null;
+        st.google.sharedDetached = {};
+        st.google.shareScopeGranted = false;
+      }
+    }
+    if (st && !keepPending) {
+      st.pendingRemoteDeletes = [];
+      st.pendingRemoteDriveDeletes = [];
+      st.deletedNoteTombstones = {};
+      st.deletedGroupTombstones = {};
     }
     ensureFolderPromise = null;
     ensureSheetPromise = null;
@@ -50,12 +90,14 @@
   }
 
   function onAfterSignIn(prevClientId, prevEmail) {
+    syncEpoch++;
     const st = global.BN_STORAGE.getState();
     const curEmail = String((st.google && st.google.email) || '').trim().toLowerCase();
     const prevE = String(prevEmail || '').trim().toLowerCase();
     const clientChanged = !!(prevClientId && st.google.clientId && prevClientId !== st.google.clientId);
     const emailChanged = !!(prevE && curEmail && prevE !== curEmail);
     if (clientChanged || emailChanged) {
+      purgeAccountCloudData(st);
       clearDriveCache(st);
       st.google.joinPending = true;
       global.BN_STORAGE.persist(true);
@@ -107,14 +149,27 @@
   }
   // ---- Group sync -------------------------------------------------------------------------------
   const GROUPS_ROW = 'Settings!A5:B5';
+  const DELETED_NOTES_ROW = 'Settings!C2:D2';
+  const TOMBSTONE_TTL_MS = 90 * 86400000;
   const PERSONAL_GID = () => global.BN_STORAGE.PERSONAL_GROUP_ID;
   const groupRecord = (g) => ({ name: String(g.name || ''), parentId: g.parentId || null, order: Number(g.order) || 0, icon: String(g.icon || ''), color: String(g.color || '') });
   const sameRecord = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && a.parentId === b.parentId && a.order === b.order && a.icon === b.icon && (a.color || '') === (b.color || ''));
-  function parseGroupsRaw(raw) {
+  function pruneTombstoneMap(map, maxEntries) {
+    const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+    const pairs = Object.entries(map || {})
+      .filter(([id, ts]) => id && typeof ts === 'string' && (Date.parse(ts) || 0) >= cutoff)
+      .sort((a, b) => (Date.parse(b[1]) || 0) - (Date.parse(a[1]) || 0))
+      .slice(0, maxEntries || 500);
+    const out = {};
+    pairs.sort((a, b) => a[0].localeCompare(b[0])).forEach(([id, ts]) => { out[id] = ts; });
+    return out;
+  }
+  function parseGroupsPayload(raw) {
     if (!raw) return null;
     try {
       const obj = JSON.parse(raw);
       const out = {};
+      const updated = {};
       const legacy = !obj || obj.v !== 2;
       (Array.isArray(obj && obj.groups) ? obj.groups : []).forEach((g) => {
         if (!g || typeof g.id !== 'string' || !g.id) return;
@@ -122,29 +177,65 @@
         // Pre-3.4.5 devices wrote the default group as 'Personal'; it is now unnamed (localized label)
         if (legacy && g.id === PERSONAL_GID() && rec.name === 'Personal') rec.name = '';
         out[g.id] = rec;
+        if (typeof g.updatedAt === 'string' && g.updatedAt) updated[g.id] = g.updatedAt;
       });
-      return out;
+      const deleted = (obj && obj.deleted && typeof obj.deleted === 'object' && !Array.isArray(obj.deleted)) ? pruneTombstoneMap(obj.deleted, 250) : {};
+      return { groups: out, updated, deleted };
     } catch (_) { return null; }
   }
   // base = groups as this device last saw them in the cloud. Per group: unchanged here -> take the cloud
-  // version (incl. deletion); changed here -> keep ours. System groups (Personal) are never removed.
+  // version (incl. deletion); changed here -> keep ours. When joining a sheet with no prior base (e.g. a
+  // new device that loaded an older backup), remote changes and group tombstones win over stale backup data.
   function mergeGroups(state, raw, sheetId) {
-    const remote = parseGroupsRaw(raw);
+    const parsedRemote = parseGroupsPayload(raw);
+    const remote = parsedRemote ? parsedRemote.groups : null;
+    const remoteUpdated = parsedRemote ? parsedRemote.updated : {};
+    const remoteDeleted = parsedRemote ? parsedRemote.deleted : {};
     const baseBox = state.google.groupsBase;
-    const base = (baseBox && baseBox.sheet === sheetId && baseBox.groups && typeof baseBox.groups === 'object') ? baseBox.groups : {};
+    const hasBase = !!(baseBox && baseBox.sheet === sheetId && baseBox.groups && typeof baseBox.groups === 'object');
+    const base = hasBase ? baseBox.groups : {};
+    const localDeleted = (state.deletedGroupTombstones && typeof state.deletedGroupTombstones === 'object') ? state.deletedGroupTombstones : {};
+    const mergedDeleted = {};
+    new Set([...Object.keys(localDeleted), ...Object.keys(remoteDeleted)]).forEach((id) => {
+      const lt = Date.parse(localDeleted[id] || 0) || 0;
+      const rt = Date.parse(remoteDeleted[id] || 0) || 0;
+      if (lt || rt) mergedDeleted[id] = lt >= rt ? localDeleted[id] : remoteDeleted[id];
+    });
     const local = {};
     const localById = new Map();
     (state.groups || []).forEach((g) => { if (g && g.id) { local[g.id] = groupRecord(g); localById.set(g.id, g); } });
     const merged = {};
+    const mergedUpdated = {};
     if (remote) {
       const ids = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base)]);
       ids.forEach((id) => {
         const l = local[id], r = remote[id], b = base[id];
         const lg = localById.get(id);
+        const delTs = Date.parse(mergedDeleted[id] || 0) || 0;
+        const lTs = Date.parse((lg && (lg.updatedAt || lg._backupExportedAt)) || 0) || 0;
+        const rTs = Date.parse(remoteUpdated[id] || 0) || 0;
         const untouchedSystem = !b && !!r && !!(lg && lg.system) && !!l && !l.name && !l.icon && !l.color && !l.parentId;
-        let pick = (sameRecord(l, b) || untouchedSystem) ? r : l;
+        let pick;
+        if (!hasBase) {
+          // Joining device (no prior sync base): never resurrect groups deleted remotely after backup,
+          // and prefer remote over stale backup-restored definitions on ID conflict.
+          if (l && !r && !(lg && lg.system) && delTs > 0 && (delTs >= lTs || (lg && lg._fromBackup))) {
+            pick = undefined;
+          } else if (l && r) {
+            pick = (untouchedSystem || (lg && lg._fromBackup) || (rTs >= lTs && !(lTs > rTs))) ? r : l;
+          } else {
+            pick = r || l;
+          }
+        } else {
+          pick = (sameRecord(l, b) || untouchedSystem) ? r : l;
+        }
         if (!pick && lg && lg.system) pick = l;
-        if (pick) merged[id] = pick;
+        if (pick) {
+          merged[id] = pick;
+          const ts = pick === r ? (remoteUpdated[id] || (lg && lg.updatedAt) || '') : ((lg && lg.updatedAt) || remoteUpdated[id] || '');
+          if (ts) mergedUpdated[id] = ts;
+          if (delTs > 0 && (Date.parse(ts || 0) || 0) > delTs) delete mergedDeleted[id];
+        }
       });
     } else Object.assign(merged, local);
     // Parent must exist and must not create a cycle
@@ -152,26 +243,36 @@
       let p = merged[id].parentId, guard = 0;
       while (p && guard++ < 40) { if (p === id || !merged[p]) { merged[id] = Object.assign({}, merged[id], { parentId: null }); break; } p = merged[p].parentId; }
     });
+    const cleanDeleted = pruneTombstoneMap(mergedDeleted, 250);
+    state.deletedGroupTombstones = cleanDeleted;
     let localChanged = false;
     const nextGroups = [];
     Object.keys(merged).forEach((id) => {
       const rec = merged[id];
       const prev = localById.get(id);
       if (!prev || !sameRecord(local[id], rec)) localChanged = true;
-      nextGroups.push(Object.assign({}, prev || { collapsed: false }, { id }, rec));
+      const nextObj = Object.assign({}, prev || { collapsed: false }, { id }, rec);
+      if (mergedUpdated[id]) nextObj.updatedAt = mergedUpdated[id];
+      delete nextObj._fromBackup;
+      delete nextObj._backupExportedAt;
+      nextGroups.push(nextObj);
     });
     if (nextGroups.length !== localById.size) localChanged = true;
     if (localChanged) {
       state.groups = nextGroups.sort((a, b) => (a.order || 0) - (b.order || 0));
+    } else {
+      (state.groups || []).forEach((g) => { if (g) { delete g._fromBackup; delete g._backupExportedAt; } });
     }
-    const list = state.groups.map((g) => Object.assign({ id: g.id }, groupRecord(g), g.system ? { system: g.system } : {}));
-    const nextRaw = JSON.stringify({ v: 2, groups: list });
+    const list = state.groups.map((g) => Object.assign({ id: g.id }, groupRecord(g), g.system ? { system: g.system } : {}, g.updatedAt ? { updatedAt: g.updatedAt } : {}));
+    const payload = Object.keys(cleanDeleted).length ? { v: 2, groups: list, deleted: cleanDeleted } : { v: 2, groups: list };
+    const nextRaw = JSON.stringify(payload);
     const nextMap = {};
     list.forEach((g) => { nextMap[g.id] = groupRecord(g); });
     let push = !remote;
     if (remote) {
       const rk = Object.keys(remote), nk = Object.keys(nextMap);
-      push = rk.length !== nk.length || nk.some((id) => !sameRecord(remote[id], nextMap[id]));
+      const delChanged = JSON.stringify(remoteDeleted) !== JSON.stringify(cleanDeleted);
+      push = delChanged || rk.length !== nk.length || nk.some((id) => !sameRecord(remote[id], nextMap[id]));
     }
     // hint: where vanished groups used to hang (for re-homing their notes under the nearest surviving parent)
     const hint = Object.assign({}, local, remote || {}, base);
@@ -218,16 +319,20 @@
   function mergeCompares(state, rows, sheetId, haveRows) {
     const remote = haveRows ? parseCompareRows(rows) : null;
     const baseBox = state.google.comparesBase;
-    const base = (baseBox && baseBox.sheet === sheetId && baseBox.jobs && typeof baseBox.jobs === 'object') ? baseBox.jobs : {};
+    const hasBase = !!(baseBox && baseBox.sheet === sheetId && baseBox.jobs && typeof baseBox.jobs === 'object');
+    const base = hasBase ? baseBox.jobs : {};
     const jobs = state.compareJobs || (state.compareJobs = []);
     const local = {};
-    jobs.forEach((j) => { if (j && j.kind === 'notes' && j.id) local[j.id] = compareRecord(state, j); });
+    const localJobById = new Map();
+    jobs.forEach((j) => { if (j && j.kind === 'notes' && j.id) { local[j.id] = compareRecord(state, j); localJobById.set(j.id, j); } });
     let localChanged = false;
     if (remote) {
       const ids = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base)]);
       ids.forEach((id) => {
         const l = local[id], r = remote[id], b = base[id];
-        if (!sameCmp(l, b) || sameCmp(l, r)) return; // changed here (keep ours) or already equal
+        const lJob = localJobById.get(id);
+        const backupYieldsToRemote = !hasBase && !!r && !!(lJob && lJob._fromBackup);
+        if ((!sameCmp(l, b) && !backupYieldsToRemote) || sameCmp(l, r)) return; // changed here (keep ours) or already equal
         localChanged = true;
         if (!r) { // removed on another device
           state.compareJobs = state.compareJobs.filter((j) => j.id !== id);
@@ -244,9 +349,11 @@
         job.title = String(rec.title || ''); job.icon = String(rec.icon || '');
         job.leftNoteId = rec.l || ''; job.rightNoteId = rec.r || '';
         job.ignoreWhitespace = !!rec.ws; job.ignoreCase = !!rec.ic; job.filter = rec.f || 'all';
+        delete job._fromBackup;
         applyCompareSide(state, job.leftNoteId, r[1], true);
         applyCompareSide(state, job.rightNoteId, r[2], true);
       });
+      (state.compareJobs || []).forEach((j) => { if (j) delete j._fromBackup; });
       // Mirror notes that no compare uses any more (job removed elsewhere) are cleaned up
       const used = new Set();
       state.compareJobs.forEach((j) => { if (j.kind === 'notes') { used.add(j.leftNoteId); used.add(j.rightNoteId); } });
@@ -335,7 +442,7 @@
 
   async function apiRequest(url, options) {
     const state = global.BN_STORAGE.getState();
-    if (state.google.accessToken && tokenNeedsRefresh()) await refreshAccessToken();
+    if ((!state.google.accessToken || tokenNeedsRefresh()) && canSilentRefresh()) await refreshAccessToken();
     const token = state.google.accessToken;
     if (!token) throw new Error('Not signed in to Google.');
     const opts = options || {};
@@ -648,7 +755,12 @@
           return;
         }
         storeExpectedOAuthState('');
-        state.google.accessToken = params.get('access_token');
+        const returnedToken = params.get('access_token');
+        if (!returnedToken) {
+          reject(new Error('Google sign-in did not return an access token.'));
+          return;
+        }
+        state.google.accessToken = returnedToken;
         state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
         refreshDeadUntil = 0;
         global.BN_STORAGE.persist(true);
@@ -662,8 +774,13 @@
         finishHash(ev.data.hash);
       }
       global.addEventListener('message', onMsg);
+      const popupStartMs = Date.now();
       timer = setInterval(() => {
         try {
+          if (Date.now() - popupStartMs > 300000) {
+            if (!settled) { settled = true; cleanup(); storeExpectedOAuthState(''); try { popup.close(); } catch (_) {} reject(new Error('Google sign-in timed out.')); }
+            return;
+          }
           if (popup.closed) {
             if (!settled) { settled = true; cleanup(); storeExpectedOAuthState(''); reject(new Error('Google sign-in popup was closed.')); }
             return;
@@ -677,10 +794,15 @@
   }
 
   function signOut() {
+    syncEpoch++;
     const state = global.BN_STORAGE.getState();
     state.google.accessToken = ''; state.google.tokenExpiry = 0;
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
+    state.google.hasSignedInBefore = true;
+    state.google.signedOutAt = new Date().toISOString();
+    purgeAccountCloudData(state);
     clearDriveCache(state);
+    state.mode = 'local';
     state.google.joinPending = true; // the next sign-in joins this device's notes to the account again
     storeExpectedOAuthState('');
     if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
@@ -703,7 +825,7 @@
 
   async function countSheetNoteRows(sheetId) {
     try {
-      const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/Notes!A1:A50`);
+      const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/Notes!A:A`);
       const vals = Array.isArray(res && res.values) ? res.values : [];
       return vals.slice(1).filter((r) => r && String(r[0] || '').trim()).length;
     } catch (_) {
@@ -892,16 +1014,74 @@
     return btoa(bin);
   }
 
+  async function ensureRequiredTabs(sheetId) {
+    const meta = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets(properties(sheetId,title))`);
+    const sheets = Array.isArray(meta && meta.sheets) ? meta.sheets : [];
+    const hasNotes = sheets.some((s) => s && s.properties && s.properties.title === 'Notes');
+    const hasSettings = sheets.some((s) => s && s.properties && s.properties.title === 'Settings');
+    const requests = [];
+    if (!hasNotes) {
+      if (sheets.length > 0 && sheets[0].properties && sheets[0].properties.title === 'Sheet1') {
+        requests.push({ updateSheetProperties: { properties: { sheetId: sheets[0].properties.sheetId, title: 'Notes' }, fields: 'title' } });
+      } else {
+        requests.push({ addSheet: { properties: { title: 'Notes' } } });
+      }
+    }
+    if (!hasSettings) {
+      requests.push({ addSheet: { properties: { title: 'Settings' } } });
+    }
+    if (requests.length) {
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${encodeURIComponent(sheetId)}:batchUpdate`, {
+        method: 'POST', body: { requests }
+      });
+    }
+  }
+
+  async function uploadTextOverflowToDrive(text, fileName, folderId) {
+    const bytes = new TextEncoder().encode(String(text || ''));
+    const rand = Math.random().toString(36).slice(2, 10);
+    const boundary = 'bn_txt_' + Date.now().toString(36) + '_' + rand;
+    const enc = new TextEncoder();
+    const metaJson = JSON.stringify({ name: fileName, mimeType: 'text/plain', parents: [folderId] });
+    const part1 = enc.encode(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metaJson}\r\n--${boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n`);
+    const part2 = enc.encode(`\r\n--${boundary}--`);
+    const bodyBytes = concatUint8Arrays([part1, bytes, part2]);
+    const uploaded = await apiRequest(`${apiHost()}/upload/drive/v3/files?uploadType=multipart&fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      bodyBase64: uint8ToBase64(bodyBytes)
+    });
+    return (uploaded && uploaded.id) || '';
+  }
+
+  async function downloadTextOverflowFromDrive(driveFileId) {
+    const b64 = await apiRequest(`${apiHost()}/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`, { responseType: 'base64' });
+    if (!b64) return '';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  const CONTENT_CELL_MAX = 48000;
+  const OVERFLOW_PREFIX = 'BNDRV1:';
+
   async function uploadMediaItemToDrive(mediaItem, mediaFolderId) {
     if (mediaItem.driveFileId || !mediaItem.dataUrl) return mediaItem.driveFileId || '';
     const comma = mediaItem.dataUrl.indexOf(',');
     if (comma === -1) return '';
-    const rawB64 = mediaItem.dataUrl.slice(comma + 1);
-    const binStr = atob(rawB64);
-    const imgBytes = new Uint8Array(binStr.length);
-    for (let i = 0; i < binStr.length; i++) imgBytes[i] = binStr.charCodeAt(i);
+    const head = mediaItem.dataUrl.slice(0, comma);
+    const payload = mediaItem.dataUrl.slice(comma + 1);
+    let imgBytes;
+    if (/;base64$/i.test(head)) {
+      const binStr = atob(payload.replace(/\s+/g, ''));
+      imgBytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) imgBytes[i] = binStr.charCodeAt(i);
+    } else {
+      imgBytes = new TextEncoder().encode(decodeURIComponent(payload));
+    }
 
-    const boundary = 'bn_media_' + Date.now().toString(36);
+    const boundary = 'bn_media_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
     const enc = new TextEncoder();
     const metaJson = JSON.stringify({
       name: mediaItem.name || (mediaItem.id + '.png'),
@@ -926,9 +1106,31 @@
 
   async function downloadMissingMedia(note) {
     if (!note) return;
+    if (typeof note.content === 'string' && note.content.startsWith(OVERFLOW_PREFIX)) {
+      const fid = note.content.slice(OVERFLOW_PREFIX.length).trim();
+      if (fid) {
+        try {
+          const full = await downloadTextOverflowFromDrive(fid);
+          if (full) { note.content = full; note.contentDriveId = fid; }
+        } catch (err) {
+          console.warn('Overflow content download failed for', fid, err);
+        }
+      }
+    }
+    if (note.gridDriveId && !note.grid) {
+      try {
+        const rawGrid = await downloadTextOverflowFromDrive(note.gridDriveId);
+        if (rawGrid) {
+          const parsed = JSON.parse(rawGrid);
+          if (parsed && Array.isArray(parsed.sheets)) note.grid = parsed;
+        }
+      } catch (err) {
+        console.warn('Overflow grid download failed for', note.gridDriveId, err);
+      }
+    }
     if (Array.isArray(note.media)) {
       for (const m of note.media) {
-        if (m.driveFileId && !m.dataUrl) {
+        if (m && m.driveFileId && !m.dataUrl && !m.driveMissing) {
           try {
             const b64 = await apiRequest(
               `${apiHost()}/drive/v3/files/${encodeURIComponent(m.driveFileId)}?alt=media`,
@@ -936,6 +1138,7 @@
             );
             if (b64) m.dataUrl = `data:${m.mimeType || 'image/png'};base64,${b64}`;
           } catch (err) {
+            if (/\(404\)/.test(String((err && err.message) || err || ''))) m.driveMissing = true;
             console.warn('Media download failed for', m.driveFileId, err);
           }
         }
@@ -943,7 +1146,7 @@
     }
     if (Array.isArray(note.attachments)) {
       for (const a of note.attachments) {
-        if (a.driveFileId && !a.dataUrl) {
+        if (a && a.driveFileId && !a.dataUrl && !a.driveMissing) {
           try {
             const b64 = await apiRequest(
               `${apiHost()}/drive/v3/files/${encodeURIComponent(a.driveFileId)}?alt=media`,
@@ -951,12 +1154,13 @@
             );
             if (b64) a.dataUrl = `data:${a.mimeType || 'application/octet-stream'};base64,${b64}`;
           } catch (err) {
+            if (/\(404\)/.test(String((err && err.message) || err || ''))) a.driveMissing = true;
             console.warn('Attachment download failed for', a.driveFileId, err);
           }
         }
       }
     }
-    if (note.customBgDriveId && !note.customBgDataUrl) {
+    if (note.customBgDriveId && !note.customBgDataUrl && !note.customBgDriveMissing) {
       try {
         const b64 = await apiRequest(
           `${apiHost()}/drive/v3/files/${encodeURIComponent(note.customBgDriveId)}?alt=media`,
@@ -964,6 +1168,7 @@
         );
         if (b64) note.customBgDataUrl = `data:${note.customBgMime || 'image/jpeg'};base64,${b64}`;
       } catch (err) {
+        if (/\(404\)/.test(String((err && err.message) || err || ''))) note.customBgDriveMissing = true;
         console.warn('Custom background download failed for', note.customBgDriveId, err);
       }
     }
@@ -1035,7 +1240,10 @@
     const ln = typeof note.showLineNumbers === 'boolean', ww = typeof note.wordWrap === 'boolean';
     // "co": the note's own command-card opacity (missing = follows the general setting)
     const co = normCmdOpacity(note.cmdOpacity);
-    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww && co == null) return '';
+    // "g" / "gd": /grid spreadsheet data (stored inline when <= 44k chars, else Drive overflow file ID)
+    const hasGrid = !!(note.grid && typeof note.grid === 'object' && Array.isArray(note.grid.sheets));
+    const hasGridDrive = !!(note.gridDriveId && String(note.gridDriveId).trim());
+    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww && co == null && !hasGrid && !hasGridDrive) return '';
     const o = { id: note.id || '' };
     if (note.color) o.c = String(note.color);
     if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
@@ -1046,6 +1254,13 @@
     if (ln) o.ln = note.showLineNumbers ? 1 : 0;
     if (ww) o.ww = note.wordWrap ? 1 : 0;
     if (co != null) o.co = co;
+    if (hasGrid) {
+      const candidate = Object.assign({}, o, { g: note.grid });
+      if (JSON.stringify(candidate).length <= 46000) o.g = note.grid;
+      else if (hasGridDrive) o.gd = String(note.gridDriveId).trim();
+    } else if (hasGridDrive) {
+      o.gd = String(note.gridDriveId).trim();
+    }
     return JSON.stringify(o);
   }
   function parseMetaCell(raw, id) {
@@ -1057,7 +1272,9 @@
           lineRuleStyle: (o.lr === 'none' || o.lr === 'line' || o.lr === 'dots') ? o.lr : null,
           showLineNumbers: (o.ln === 0 || o.ln === 1) ? !!o.ln : null,
           wordWrap: (o.ww === 0 || o.ww === 1) ? !!o.ww : null,
-          cmdOpacity: normCmdOpacity(o.co) };
+          cmdOpacity: normCmdOpacity(o.co),
+          grid: (o.g && typeof o.g === 'object' && Array.isArray(o.g.sheets)) ? o.g : null,
+          gridDriveId: typeof o.gd === 'string' ? o.gd : '' };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
         return res;
       }
@@ -1128,8 +1345,12 @@
       ...(a.inline ? { inline: true } : {})
     }));
     // Group membership syncs (group definitions + icons live in Settings!A5:B5 groups_json); tags sync too.
+    const rawContent = isExternal ? '' : (note.content || '');
+    const contentCell = (!isExternal && rawContent.length > CONTENT_CELL_MAX && note.contentDriveId)
+      ? (OVERFLOW_PREFIX + note.contentDriveId)
+      : rawContent.slice(0, 49900);
     return [
-      note.id || '', note.title || '', isExternal ? '' : (note.content || ''),
+      note.id || '', note.title || '', contentCell,
       'Personal',
       note.bgStyle || '', note.fontFamily || '', note.fontColor || '', note.fontSize != null ? String(note.fontSize) : '',
       note.pinned ? 'true' : 'false', note.sourceProvider || '', note.sourceExternalId || '',
@@ -1162,13 +1383,15 @@
       bgStyle: row[4] || null, customBgDataUrl: null, customBgOpacity: cbg.customBgOpacity, customBgDriveId: cbg.customBgDriveId, customBgMime: cbg.customBgMime, customBgSheetKey: cbg.customBgSheetKey,
       fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
-      createdAt: row[11] || new Date().toISOString(), updatedAt: row[12] || new Date().toISOString(), deleted: row[13] === 'true',
+      createdAt: row[11] || '', updatedAt: row[12] || '', deleted: row[13] === 'true',
       icon: row[19] || '',
       richHtml: rich.richHtml, richFor: rich.richFor,
       color: meta.color,
       protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
       encoding: meta.encoding,
       lineRuleStyle: meta.lineRuleStyle, showLineNumbers: meta.showLineNumbers, wordWrap: meta.wordWrap, ...(meta.cmdOpacity != null ? { cmdOpacity: meta.cmdOpacity } : {}),
+      grid: meta.grid !== undefined ? meta.grid : null,
+      gridDriveId: meta.gridDriveId || '',
       order: meta.order, orderAt: meta.orderAt,
       versions: global.BN_STORAGE.cleanVersions ? global.BN_STORAGE.cleanVersions(parseVersionsCell(row[22], row[0] || '')) : [],
       tags: Array.isArray(tags) ? tags : [],
@@ -1181,8 +1404,15 @@
     };
   }
 
-  async function syncNow(opts) {
+  function syncNow(opts) {
+    if (syncInFlightPromise) return syncInFlightPromise;
+    syncInFlightPromise = runSyncNow(opts).finally(() => { syncInFlightPromise = null; });
+    return syncInFlightPromise;
+  }
+
+  async function runSyncNow(opts) {
     const o = opts || {};
+    const epoch = syncEpoch;
     const state = global.BN_STORAGE.getState();
     if (state.mode !== 'sync') return { skipped: true, updatedNoteIds: [] };
     if (!state.google.accessToken) throw new Error('Google account not connected.');
@@ -1198,14 +1428,15 @@
         meta = await apiRequest(`${apiHost()}/drive/v3/files/${state.google.spreadsheetId}?fields=modifiedTime,headRevisionId,trashed`);
       } catch (metaErr) {
         if (/\(404\)/.test(String((metaErr && metaErr.message) || metaErr || ''))) {
-          clearDriveCache(state);
+          clearDriveCache(state, { keepPendingDeletes: true });
           global.BN_STORAGE.persist(true);
         } else {
           throw metaErr;
         }
       }
+      if (epoch !== syncEpoch) return { skipped: true, updatedNoteIds: [] };
       if (meta && meta.trashed) {
-        clearDriveCache(state);
+        clearDriveCache(state, { keepPendingDeletes: true });
         global.BN_STORAGE.persist(true);
       } else if (meta) {
         checkedModifiedTime = (typeof meta.modifiedTime === 'string') ? meta.modifiedTime : '';
@@ -1279,23 +1510,29 @@
     try {
       remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:X`);
     } catch (readErr) {
-      if (!o._recoveredCache && /\(404\)/.test(String((readErr && readErr.message) || readErr || ''))) {
-        clearDriveCache(state);
+      const readMsg = String((readErr && readErr.message) || readErr || '');
+      if (!o._recoveredCache && /\(404\)/.test(readMsg)) {
+        clearDriveCache(state, { keepPendingDeletes: true });
         global.BN_STORAGE.persist(true);
-        return syncNow(Object.assign({}, o, { _recoveredCache: true, force: true }));
+        return runSyncNow(Object.assign({}, o, { _recoveredCache: true, force: true }));
+      }
+      if (!o._ensuredTabs && (/\(400\)/.test(readMsg) || /Unable to parse range/i.test(readMsg))) {
+        await ensureRequiredTabs(spreadsheetId);
+        return runSyncNow(Object.assign({}, o, { _ensuredTabs: true, force: true }));
       }
       throw readErr;
     }
+    if (epoch !== syncEpoch) return { skipped: true, updatedNoteIds: [] };
     const remoteDataRowCount = (remote.values || []).slice(1).filter((r) => r && String(r[0] || '').trim()).length;
     if (remoteDataRowCount === 0 && !o._checkedAlternate) {
       const alt = await findPopulatedAlternateWorkspace(spreadsheetId);
       if (alt && alt.folderId && alt.spreadsheetId && alt.spreadsheetId !== spreadsheetId) {
-        clearDriveCache(state);
+        clearDriveCache(state, { keepPendingDeletes: true });
         state.google.folderId = alt.folderId;
         state.google.spreadsheetId = alt.spreadsheetId;
         state.google.joinPending = true;
         global.BN_STORAGE.persist(true);
-        return syncNow(Object.assign({}, o, { _checkedAlternate: true, force: true }));
+        return runSyncNow(Object.assign({}, o, { _checkedAlternate: true, force: true }));
       }
     }
     const remoteMap = new Map();
@@ -1339,8 +1576,9 @@
       const desktopLocalDefault = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop) &&
         !(state.settings && state.settings.desktopNewNoteTag === 'sync');
       if (desktopLocalDefault) {
-        const since = Date.parse(state.google.lastSyncAt || 0) || 0;
-        state.notes.forEach((n) => {
+        const since = Date.parse(state.google.lastSyncAt || state.google.signedOutAt || 0) || 0;
+        const skipOldLocal = !!(state.google.hasSignedInBefore && !since);
+        if (!skipOldLocal) state.notes.forEach((n) => {
           if (!plainNote(n) || !n.isLocalOnly || remoteMap.has(n.id) || isBlankNote(n)) return;
           if (!(n.tags || []).some((x) => /^local$/i.test(String(x)))) return;
           if ((Date.parse(n.createdAt || 0) || 0) < since) return; // made while sync was on: kept #Local on purpose
@@ -1371,9 +1609,9 @@
     const stampsBox = state.google.syncedNoteStamps;
     const syncedStamps = (stampsBox && stampsBox.sheet === spreadsheetId && stampsBox.ids && typeof stampsBox.ids === 'object') ? stampsBox.ids : {};
 
-    // 1b. Settings tab (settings, shared registry, groups). Groups merge first so pulled notes find their group.
-    let remoteSettingsJson = '', remoteUpdatedAt = '', sharedRegistryRaw = '', groupsRaw = null, settingsReadOk = false, compareRows = [];
-    try {
+    // 1b. Settings tab (settings, shared registry, groups, deleted note tombstones).
+    let remoteSettingsJson = '', remoteUpdatedAt = '', sharedRegistryRaw = '', groupsRaw = null, deletedNotesRaw = '', settingsReadOk = false, compareRows = [];
+    const readSettingsTab = async () => {
       const remoteSettingsRes = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:E200`);
       settingsReadOk = true;
       compareRows = (remoteSettingsRes.values || []).filter((r) => r && r[0] === 'compare');
@@ -1382,8 +1620,59 @@
         if (r && r[0] === 'updated_at' && r[1]) remoteUpdatedAt = r[1];
         if (r && r[0] === 'shared_notes_json' && r[1]) sharedRegistryRaw = r[1];
         if (r && r[0] === 'groups_json' && r[1]) groupsRaw = r[1];
+        if (r && r[2] === 'deleted_notes_json' && r[3]) deletedNotesRaw = r[3];
       });
-    } catch (_) {}
+    };
+    try {
+      await readSettingsTab();
+    } catch (setErr) {
+      const setMsg = String((setErr && setErr.message) || setErr || '');
+      if (/\(400\)/.test(setMsg) || /Unable to parse range/i.test(setMsg)) {
+        try { await ensureRequiredTabs(spreadsheetId); await readSettingsTab(); } catch (_) {}
+      }
+    }
+    if (epoch !== syncEpoch) return { skipped: true, updatedNoteIds: [] };
+
+    // Merge permanently-deleted note tombstones across devices so an older backup never resurrects deleted notes
+    const mergedNoteTombstones = {};
+    let remoteNoteTombstones = {};
+    if (deletedNotesRaw) {
+      try {
+        const parsedT = JSON.parse(deletedNotesRaw);
+        if (parsedT && typeof parsedT === 'object' && !Array.isArray(parsedT)) remoteNoteTombstones = parsedT;
+      } catch (_) {}
+    }
+    const localNoteTombstones = (state.deletedNoteTombstones && typeof state.deletedNoteTombstones === 'object' && !Array.isArray(state.deletedNoteTombstones)) ? state.deletedNoteTombstones : {};
+    new Set([...Object.keys(localNoteTombstones), ...Object.keys(remoteNoteTombstones)]).forEach((id) => {
+      const lt = Date.parse(localNoteTombstones[id] || 0) || 0;
+      const rt = Date.parse(remoteNoteTombstones[id] || 0) || 0;
+      if (lt || rt) mergedNoteTombstones[id] = lt >= rt ? localNoteTombstones[id] : remoteNoteTombstones[id];
+    });
+    for (const [id, rNote] of Array.from(remoteMap.entries())) {
+      const tombTs = Date.parse(mergedNoteTombstones[id] || 0) || 0;
+      if (!tombTs) continue;
+      if (tsOf(rNote) > tombTs) delete mergedNoteTombstones[id];
+      else { pendingDeleteSet.add(id); remoteMap.delete(id); }
+    }
+
+    // 1c. Pre-process shared-note detaches before Step 2/4 so a note detached on another device
+    //     (and now present in the personal sheet) is never overwritten/wiped from Notes!A1:X.
+    if (settingsReadOk && sharedRegistryRaw) {
+      try {
+        const reg = JSON.parse(sharedRegistryRaw);
+        if (Array.isArray(reg)) {
+          for (const e of reg) {
+            if (!e || !e.detached || !e.sheetId) continue;
+            const localShared = state.notes.find((n) => isSharedNote(n) && n.share.sheetId === e.sheetId);
+            if (localShared) {
+              const eTs = Date.parse(e.at || 0) || 0;
+              const sTs = Date.parse((localShared.share && localShared.share.since) || 0) || 0;
+              if (eTs >= sTs) detachSharedNote(localShared.id, e.at);
+            }
+          }
+        }
+      } catch (_) {}
+    }
     let gres = null;
     if (settingsReadOk) { try { gres = mergeGroups(state, groupsRaw, spreadsheetId); } catch (_) { gres = null; } }
     const knownGroupIds = new Set((state.groups || []).map((g) => g.id));
@@ -1454,8 +1743,12 @@
         const winner = tsOf(rNote) > tsOf(lNote) ? (rNote.content || '') : (lNote.content || '');
         if (m != null && m !== winner) mergedText = m; // the newer copy alone would drop the other side's lines
       }
-      // A cached copy whose photo / file bytes were left out (full browser storage) gets them again from Drive
-      if (lNote && !isLocalNote(lNote) && [].concat(lNote.media || [], lNote.attachments || []).some((x) => x && x.driveFileId && !x.dataUrl)) {
+      // A cached copy whose photo / file / overflow bytes were left out gets them again from Drive
+      if (lNote && !isLocalNote(lNote) && (
+        [].concat(lNote.media || [], lNote.attachments || []).some((x) => x && x.driveFileId && !x.dataUrl && !x.driveMissing) ||
+        (typeof lNote.content === 'string' && lNote.content.startsWith(OVERFLOW_PREFIX)) ||
+        (lNote.gridDriveId && !lNote.grid)
+      )) {
         await downloadMissingMedia(lNote);
       }
       if (lNote && !isLocalNote(lNote) && S_.mergeNoteVersions) {
@@ -1487,7 +1780,14 @@
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
         updatedNoteIds.push(id);
         lNote.title = rNote.title;
-        if (!isExternal) { lNote.content = rNote.content; lNote.richHtml = rNote.richHtml || null; lNote.richFor = rNote.richFor || ''; }
+        if (!isExternal) {
+          lNote.content = rNote.content;
+          lNote.contentDriveId = '';
+          lNote.richHtml = rNote.richHtml || null;
+          lNote.richFor = rNote.richFor || '';
+          lNote.grid = rNote.grid !== undefined ? rNote.grid : null;
+          lNote.gridDriveId = rNote.gridDriveId || '';
+        }
         lNote.bgStyle = rNote.bgStyle; lNote.fontFamily = rNote.fontFamily;
         lNote.fontColor = rNote.fontColor; lNote.fontSize = rNote.fontSize;
         if ((rNote.customBgDriveId || '') !== (lNote.customBgDriveId || '')) {
@@ -1588,11 +1888,19 @@
     if ((remote.values || []).length >= 1) {
       state.notes = state.notes.filter((n) => {
         if (!n || isLocalNote(n) || n.isCompare || remoteMap.has(n.id) || pendingDeleteSet.has(n.id)) return true;
+        const tombTs = Date.parse(mergedNoteTombstones[n.id] || 0) || 0;
+        if (tombTs > 0) {
+          if (tombTs >= tsOf(n) || n._fromBackup) { removedNoteIds.push(n.id); return false; }
+          delete mergedNoteTombstones[n.id];
+        }
         const stamp = syncedStamps[n.id];
         if (stamp && stamp === (n.updatedAt || '')) { removedNoteIds.push(n.id); return false; }
         return true;
       });
     }
+    state.notes.forEach((n) => { if (n) { delete n._fromBackup; delete n._backupExportedAt; } });
+    const cleanNoteTombstones = pruneTombstoneMap(mergedNoteTombstones, 500);
+    state.deletedNoteTombstones = cleanNoteTombstones;
 
     // Safely heal cluttered sheets: if multiple active unmodified default Welcome notes exist,
     // soft-delete redundant copies beyond the oldest 1 copy (never touching user-modified notes).
@@ -1643,6 +1951,33 @@
         for (const a of n.attachments) {
           if (!a.driveFileId && a.dataUrl) {
             await uploadWithSubfolderRecovery(a, () => curAttFolderId, resetAttSub);
+          }
+        }
+      }
+      if (!n.sourceProvider && !n.deleted && typeof n.content === 'string' && n.content.length > CONTENT_CELL_MAX && !n.contentDriveId) {
+        try {
+          const fid = await uploadTextOverflowToDrive(n.content, 'note_' + n.id + '.txt', curAttFolderId);
+          if (fid) n.contentDriveId = fid;
+        } catch (ovErr) {
+          if (/\(404\)/.test(String((ovErr && ovErr.message) || ovErr || ''))) {
+            const freshAtt = await resetAttSub();
+            const fid = await uploadTextOverflowToDrive(n.content, 'note_' + n.id + '.txt', freshAtt);
+            if (fid) n.contentDriveId = fid;
+          } else { console.warn('Overflow content upload failed for', n.id, ovErr); }
+        }
+      }
+      if (!n.sourceProvider && !n.deleted && n.grid && typeof n.grid === 'object' && Array.isArray(n.grid.sheets) && !n.gridDriveId) {
+        const inlineLen = JSON.stringify({ id: n.id || '', g: n.grid }).length;
+        if (inlineLen > 45000) {
+          try {
+            const fid = await uploadTextOverflowToDrive(JSON.stringify(n.grid), 'grid_' + n.id + '.json', curAttFolderId);
+            if (fid) n.gridDriveId = fid;
+          } catch (gvErr) {
+            if (/\(404\)/.test(String((gvErr && gvErr.message) || gvErr || ''))) {
+              const freshAtt = await resetAttSub();
+              const fid = await uploadTextOverflowToDrive(JSON.stringify(n.grid), 'grid_' + n.id + '.json', freshAtt);
+              if (fid) n.gridDriveId = fid;
+            } else { console.warn('Overflow grid upload failed for', n.id, gvErr); }
           }
         }
       }
@@ -1698,6 +2033,8 @@
       state.notes.forEach((n) => {
         if (!n) return;
         mark(n.customBgDriveId);
+        mark(n.contentDriveId);
+        mark(n.gridDriveId);
         if (Array.isArray(n.media)) n.media.forEach((m) => mark(m && m.driveFileId));
         if (Array.isArray(n.attachments)) n.attachments.forEach((a) => mark(a && a.driveFileId));
         if (Array.isArray(n.versions)) n.versions.forEach((v) => {
@@ -1831,6 +2168,20 @@
       } catch (_) {}
     }
 
+    // 5c. Permanently-deleted note tombstones (Settings!C2:D2)
+    if (settingsReadOk) {
+      const nextTombRaw = JSON.stringify(cleanNoteTombstones);
+      const prevTombRaw = JSON.stringify(pruneTombstoneMap(remoteNoteTombstones, 500));
+      if (nextTombRaw !== prevTombRaw && (Object.keys(cleanNoteTombstones).length > 0 || deletedNotesRaw)) {
+        try {
+          await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/${DELETED_NOTES_ROW}?valueInputOption=RAW`, {
+            method: 'PUT', body: { range: DELETED_NOTES_ROW, majorDimension: 'ROWS', values: [['deleted_notes_json', nextTombRaw]] }
+          });
+          settingsWritten = true;
+        } catch (_) {}
+      }
+    }
+
     // 6. Shared (co-edited) notes: registry across own devices + one row per shared spreadsheet
     let sharedErrors = [], sharedNeedsScope = false;
     if (state.google.shareScopeGranted || state.notes.some(isSharedNote) || sharedRegistryRaw || Object.keys(state.google.sharedDetached || {}).length) {
@@ -1855,7 +2206,9 @@
       lastKnownRemoteModifiedTime = checkedModifiedTime;
     }
 
+    if (epoch !== syncEpoch) return { skipped: true, updatedNoteIds: [] };
     state.google.lastSyncAt = new Date().toISOString();
+    state.google.hasSignedInBefore = true;
     state.google.joinPending = false;
     global.BN_STORAGE.persist(true);
     return { ok: true, count: cloudNotes.length, settingsPulled, updatedNoteIds, removedNoteIds, sheetWritten, settingsWritten, sharedErrors, sharedNeedsScope, groupsChanged: groupsChanged || comparesChanged, comparesChanged };
@@ -2022,6 +2375,7 @@
   function adoptSharedFields(local, remote) {
     local.title = remote.title; local.content = remote.content;
     local.richHtml = remote.richHtml || null; local.richFor = remote.richFor || '';
+    if (remote.grid !== undefined) local.grid = remote.grid;
     local.icon = remote.icon || local.icon || '';
     if (remote.color !== undefined) local.color = remote.color || '';
     if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
@@ -2070,7 +2424,7 @@
     const note = global.BN_STORAGE.createNote({
       title, content: (srcNote && srcNote.content) || '', groupId: srcNote ? srcNote.groupId : undefined,
       tags: ((srcNote && srcNote.tags) || []).filter((x) => !/^(local|googledrive|shared)$/i.test(String(x))).concat([SHARED_TAG]),
-      icon: (srcNote && srcNote.icon) || '', isLocalOnly: true, select: true
+      icon: (srcNote && srcNote.icon) || '', grid: (srcNote && srcNote.grid) ? JSON.parse(JSON.stringify(srcNote.grid)) : null, isLocalOnly: true, select: true
     });
     note.richHtml = srcNote && srcNote.richHtml ? srcNote.richHtml : null;
     note.richFor = srcNote && srcNote.richHtml ? (srcNote.richFor || '') : '';

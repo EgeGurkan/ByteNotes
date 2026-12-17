@@ -92,6 +92,8 @@
       compareJobs: [],
       pendingRemoteDeletes: [],
       pendingRemoteDriveDeletes: [],
+      deletedNoteTombstones: {},
+      deletedGroupTombstones: {},
       groups: defaultGroups(),
       settings: {
         language: detectDefaultLanguage(),
@@ -264,6 +266,8 @@
     }
     merged.pendingRemoteDeletes = Array.isArray(loaded.pendingRemoteDeletes) ? loaded.pendingRemoteDeletes : [];
     merged.pendingRemoteDriveDeletes = Array.isArray(loaded.pendingRemoteDriveDeletes) ? loaded.pendingRemoteDriveDeletes : [];
+    merged.deletedNoteTombstones = (loaded.deletedNoteTombstones && typeof loaded.deletedNoteTombstones === 'object' && !Array.isArray(loaded.deletedNoteTombstones)) ? Object.assign({}, loaded.deletedNoteTombstones) : {};
+    merged.deletedGroupTombstones = (loaded.deletedGroupTombstones && typeof loaded.deletedGroupTombstones === 'object' && !Array.isArray(loaded.deletedGroupTombstones)) ? Object.assign({}, loaded.deletedGroupTombstones) : {};
     merged.compareJobs = Array.isArray(loaded.compareJobs) ? loaded.compareJobs : [];
     if (!merged.compareIcon || typeof merged.compareIcon !== 'string') merged.compareIcon = 'svg:compare';
     if (!merged.notesIcon || typeof merged.notesIcon !== 'string') merged.notesIcon = 'svg:folder';
@@ -544,7 +548,9 @@
     const start = isNaN(Date.parse(x.start)) ? new Date().toISOString() : new Date(x.start).toISOString();
     const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
     const out = { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
+    if (x.firedU && !isNaN(Date.parse(x.firedU))) out.firedU = new Date(x.firedU).toISOString();
     if (x.alarm) out.alarm = true;
+    if (x.skipShort && repeat === 'monthly') out.skipShort = true;
     if (typeof x.noteId === 'string' && x.noteId) out.noteId = x.noteId.slice(0, 120); // reminder set on a note
     if (repeat === 'days') {
       const days = Array.from(new Set((Array.isArray(x.days) ? x.days : []).map((v) => parseInt(v, 10)).filter((v) => v >= 0 && v <= 6))).sort();
@@ -564,14 +570,26 @@
     return JSON.stringify({ v: 1, items: list });
   }
   // Per-item merge of two calendar contents (used when two devices changed the calendar between syncs):
-  // the newer change of each item wins, a delete wins a tie, otherwise the result is order-independent.
+  // the newer user edit/delete (u) wins, a delete wins a tie, and for equal user revisions the later
+  // automatic fire state (firedU / next / deactivated) wins so auto-firing can never resurrect a delete.
   function mergeCalendarContent(aRaw, bRaw) {
     const out = new Map();
     const pick = (x) => {
       const cur = out.get(x.id);
       if (!cur) { out.set(x.id, x); return; }
       const tx = Date.parse(x.u) || 0, tc = Date.parse(cur.u) || 0;
-      if (tx > tc || (tx === tc && (x.del && !cur.del || (!!x.del === !!cur.del && JSON.stringify(x) > JSON.stringify(cur))))) out.set(x.id, x);
+      if (tx > tc) { out.set(x.id, x); return; }
+      if (tx < tc) return;
+      if (x.del && !cur.del) { out.set(x.id, x); return; }
+      if (!x.del && cur.del) return;
+      if (!x.del && !cur.del) {
+        const fx = Date.parse(x.firedU || 0) || 0, fc = Date.parse(cur.firedU || 0) || 0;
+        if (fx !== fc) { if (fx > fc) out.set(x.id, x); return; }
+        const nx = Date.parse(x.next || 0) || 0, nc = Date.parse(cur.next || 0) || 0;
+        if (x.active !== cur.active) { if (!x.active) out.set(x.id, x); return; }
+        if (nx !== nc) { if (nx > nc) out.set(x.id, x); return; }
+      }
+      if (JSON.stringify(x) > JSON.stringify(cur)) out.set(x.id, x);
     };
     parseCalendar(aRaw).forEach(pick);
     parseCalendar(bRaw).forEach(pick);
@@ -670,19 +688,31 @@
     }
     return out.join('\n');
   }
-  function stepCal(d, repeat, every, days, anchorDay) {
+  function stepCal(d, repeat, every, days, anchorDay, anchorH, anchorM, skipShort) {
     const n = new Date(d.getTime());
     const set = calDaySet(repeat, days);
-    if (set) { for (let i = 0; i < 7; i++) { n.setDate(n.getDate() + 1); if (set.includes(n.getDay())) return n; } return null; }
-    if (repeat === 'daily') n.setDate(n.getDate() + every);
-    else if (repeat === 'weekly') n.setDate(n.getDate() + 7 * every);
+    const keepTime = () => { if (typeof anchorH === 'number' && typeof anchorM === 'number') n.setHours(anchorH, anchorM, 0, 0); };
+    if (set) { for (let i = 0; i < 7; i++) { n.setDate(n.getDate() + 1); if (set.includes(n.getDay())) { keepTime(); return n; } } return null; }
+    if (repeat === 'daily') { n.setDate(n.getDate() + every); keepTime(); }
+    else if (repeat === 'weekly') { n.setDate(n.getDate() + 7 * every); keepTime(); }
     else if (repeat === 'monthly' || repeat === 'yearly') {
       const wantDay = anchorDay || n.getDate();
-      const targetMonth = n.getMonth() + (repeat === 'monthly' ? every : 12 * every);
-      n.setDate(1);
-      n.setMonth(targetMonth);
-      const maxDay = new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
-      n.setDate(Math.min(wantDay, maxDay));
+      const stepMonths = repeat === 'monthly' ? every : 12 * every;
+      let targetMonth = n.getMonth() + stepMonths;
+      let tries = 0;
+      while (tries++ < 48) {
+        n.setDate(1);
+        n.setMonth(targetMonth);
+        const maxDay = new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
+        if (skipShort && repeat === 'monthly' && wantDay > maxDay) {
+          targetMonth = n.getMonth() + stepMonths;
+          continue;
+        }
+        n.setDate(Math.min(wantDay, maxDay));
+        keepTime();
+        return n;
+      }
+      return null;
     } else return null;
     return n;
   }
@@ -690,18 +720,57 @@
   function firstCal(it) {
     const d = new Date(it.start);
     const set = calDaySet(it.repeat, it.days);
-    return set && !set.includes(d.getDay()) ? stepCal(d, it.repeat, it.every, it.days, d.getDate()) : d;
+    return set && !set.includes(d.getDay()) ? stepCal(d, it.repeat, it.every, it.days, d.getDate(), d.getHours(), d.getMinutes()) : d;
   }
   // Occurrences of an item between fromMs and toMs (for drawing the month grid)
   function calendarOccurrences(item, fromMs, toMs) {
     const it = cleanCalItem(item);
     if (!it || it.del) return [];
     const out = [];
-    const anchorDay = new Date(it.start).getDate();
-    let d = firstCal(it), guard = 0;
+    const startDate = new Date(it.start);
+    const anchorDay = startDate.getDate();
+    const anchorH = startDate.getHours();
+    const anchorM = startDate.getMinutes();
+    let d = firstCal(it);
+    // Fast-forward long-running repeating schedules directly to just before fromMs so old daily reminders never vanish
+    if (d && d.getTime() < fromMs && it.repeat !== 'once') {
+      const targetStart = new Date(fromMs);
+      if (it.repeat === 'daily' || it.repeat === 'weekly') {
+        const stepDays = it.repeat === 'daily' ? it.every : 7 * it.every;
+        const diffDays = Math.floor((fromMs - d.getTime()) / 86400000);
+        const skips = Math.max(0, Math.floor(diffDays / stepDays) - 1);
+        if (skips > 0) { d = new Date(d.getTime()); d.setDate(d.getDate() + skips * stepDays); d.setHours(anchorH, anchorM, 0, 0); }
+      } else if (calDaySet(it.repeat, it.days)) {
+        const diffDays = Math.floor((fromMs - d.getTime()) / 86400000);
+        if (diffDays > 14) {
+          d = new Date(d.getTime());
+          d.setDate(d.getDate() + (diffDays - 8));
+          d.setHours(anchorH, anchorM, 0, 0);
+        }
+      } else if (it.repeat === 'monthly' || it.repeat === 'yearly') {
+        const stepMonths = it.repeat === 'monthly' ? it.every : 12 * it.every;
+        const monthDiff = (targetStart.getFullYear() - d.getFullYear()) * 12 + (targetStart.getMonth() - d.getMonth());
+        const skips = Math.max(0, Math.floor(monthDiff / stepMonths) - 1);
+        if (skips > 0) {
+          d = new Date(d.getTime());
+          const targetMonth = d.getMonth() + skips * stepMonths;
+          d.setDate(1);
+          d.setMonth(targetMonth);
+          const maxDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+          if (it.skipShort && it.repeat === 'monthly' && anchorDay > maxDay) {
+            d.setHours(anchorH, anchorM, 0, 0);
+            d = stepCal(d, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, true);
+          } else {
+            d.setDate(Math.min(anchorDay, maxDay));
+            d.setHours(anchorH, anchorM, 0, 0);
+          }
+        }
+      }
+    }
+    let guard = 0;
     while (d && d.getTime() <= toMs && guard++ < 2000) {
       if (d.getTime() >= fromMs) out.push(new Date(d.getTime()));
-      d = stepCal(d, it.repeat, it.every, it.days, anchorDay);
+      d = stepCal(d, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, !!it.skipShort);
     }
     return out;
   }
@@ -729,14 +798,25 @@
     const items = getCalendarItems(true);
     const it = cleanCalItem(Object.assign({ id: 'cal_' + uid().slice(0, 10) }, item, { u: now }));
     if (!it) return null;
-    // A changed start date/time or repeat resets the next due time to the first occurrence after now
-    const anchorDay = new Date(it.start).getDate();
-    let next = firstCal(it) || new Date(it.start);
-    let guard = 0;
-    while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every, it.days, anchorDay);
-    it.next = (next || new Date(it.start)).toISOString();
-    it.active = it.repeat !== 'once' || Date.parse(it.start) > Date.now() - 60000 ? (item.active !== false) : false;
     const idx = items.findIndex((x) => x.id === it.id);
+    const prev = idx >= 0 ? items[idx] : null;
+    const sameSchedule = !!(prev && !prev.del && prev.start === it.start && prev.repeat === it.repeat && prev.every === it.every && !!prev.skipShort === !!it.skipShort && JSON.stringify(prev.days || []) === JSON.stringify(it.days || []));
+    if (sameSchedule) {
+      it.next = prev.next;
+      it.active = (item && typeof item.active === 'boolean' && prev.active !== false) ? item.active : prev.active;
+      if (prev.firedU) it.firedU = prev.firedU;
+    } else {
+      // A changed start date/time or repeat resets the next due time to the first occurrence after now
+      const startDate = new Date(it.start);
+      const anchorDay = startDate.getDate();
+      const anchorH = startDate.getHours();
+      const anchorM = startDate.getMinutes();
+      let next = firstCal(it) || new Date(it.start);
+      let guard = 0;
+      while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, !!it.skipShort);
+      it.next = (next || new Date(it.start)).toISOString();
+      it.active = it.repeat !== 'once' || Date.parse(it.start) > Date.now() - 60000 ? (item.active !== false) : false;
+    }
     if (idx >= 0) items[idx] = it; else items.push(it);
     saveCalendarItems(items);
     return it;
@@ -755,12 +835,15 @@
       const at = Date.parse(x.next);
       if (isNaN(at) || at > now) return;
       due.push(Object.assign({}, x));
-      const anchorDay = new Date(x.start || at).getDate();
+      const startDate = new Date(x.start || at);
+      const anchorDay = startDate.getDate();
+      const anchorH = startDate.getHours();
+      const anchorM = startDate.getMinutes();
       let d = new Date(at), guard = 0;
-      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days, anchorDay);
+      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days, anchorDay, anchorH, anchorM, !!x.skipShort);
       if (d) x.next = d.toISOString(); else x.active = false;
-      // Deterministic stamp: every device that fires the same occurrence writes the same change
-      x.u = new Date(Math.max((Date.parse(x.u) || 0) + 1, at)).toISOString();
+      // Deterministic fire stamp separate from user edit/delete `u` so auto-firing never resurrects a deleted item
+      x.firedU = new Date(Math.max((Date.parse(x.firedU || 0) || 0) + 1, at)).toISOString();
     });
     if (due.length) saveCalendarItems(items);
     return due;
@@ -901,8 +984,9 @@
     const clean = (name || '').trim();
     if (!clean) return null;
     const siblings = state.groups.filter((g) => (g.parentId || null) === (parentId || null));
-    const grp = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: parentId || null, order: siblings.length, collapsed: false, icon: '' };
+    const grp = { id: 'grp_' + uid().slice(0, 8), name: clean, parentId: parentId || null, order: siblings.length, collapsed: false, icon: '', updatedAt: new Date().toISOString() };
     state.groups.push(grp);
+    if (state.deletedGroupTombstones && state.deletedGroupTombstones[grp.id]) delete state.deletedGroupTombstones[grp.id];
     notifyCloudDirty();
     persist();
     return grp;
@@ -914,6 +998,7 @@
     // The default group can be renamed (empty = back to the localized default name); it can never be deleted
     if (!g || (!clean && !g.system)) return null;
     g.name = clean;
+    g.updatedAt = new Date().toISOString();
     state.notes.forEach((n) => { if (n.groupId === id) n.folder = getGroupName(id); });
     notifyCloudDirty();
     persist();
@@ -950,6 +1035,7 @@
       siblings.splice(insertAt, 0, drag);
       siblings.forEach((g, idx) => { g.order = idx; });
     }
+    drag.updatedAt = new Date().toISOString();
     notifyCloudDirty();
     persist();
     return true;
@@ -959,7 +1045,10 @@
     const g = getGroupById(id);
     if (!g || g.system) return false;
     const fallbackParent = g.parentId || PERSONAL_GROUP_ID;
-    state.groups.forEach((child) => { if (child.parentId === id) child.parentId = g.parentId || null; });
+    const delAt = new Date().toISOString();
+    if (!state.deletedGroupTombstones || typeof state.deletedGroupTombstones !== 'object') state.deletedGroupTombstones = {};
+    state.deletedGroupTombstones[id] = delAt;
+    state.groups.forEach((child) => { if (child.parentId === id) { child.parentId = g.parentId || null; child.updatedAt = delAt; } });
     state.notes.forEach((n) => { if (n.groupId === id) { n.groupId = fallbackParent; n.folder = getGroupName(fallbackParent); } });
     state.groups = state.groups.filter((x) => x.id !== id);
     notifyCloudDirty();
@@ -980,8 +1069,10 @@
     const groupId = o.groupId && getGroupById(o.groupId) ? o.groupId : (o.folder && o.folder !== 'Local' ? findOrCreateGroupByName(o.folder) : PERSONAL_GROUP_ID);
     const inGroup = state.notes.filter((n) => n.groupId === groupId && !n.deleted);
     const minOrder = inGroup.length ? Math.min(...inGroup.map((n) => n.order || 0)) - 1 : 0;
+    let noteId = o.id || uid();
+    if (state.notes.some((n) => n && n.id === noteId)) noteId = uid();
     const note = {
-      id: o.id || uid(),
+      id: noteId,
       title: o.title || '',
       content: o.content || '',
       groupId,
@@ -1078,19 +1169,32 @@
     if ((has('title') && cleanPatch.title !== note.title) || (has('content') && cleanPatch.content !== note.content)) {
       note.isDefaultWelcome = false;
     }
-    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'content') && cleanPatch.content !== note.content && cleanPatch.dirty === undefined) {
-      note.dirty = true;
+    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'content') && cleanPatch.content !== note.content) {
+      if (cleanPatch.dirty === undefined) note.dirty = true;
+      if (note.contentDriveId && !Object.prototype.hasOwnProperty.call(cleanPatch, 'contentDriveId')) {
+        if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
+        if (!state.pendingRemoteDriveDeletes.includes(note.contentDriveId)) state.pendingRemoteDriveDeletes.push(note.contentDriveId);
+        note.contentDriveId = '';
+      }
     }
-    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'grid') && !valuesEqual(cleanPatch.grid, note.grid) && cleanPatch.dirty === undefined) {
-      note.dirty = true;
+    if (Object.prototype.hasOwnProperty.call(cleanPatch, 'grid') && !valuesEqual(cleanPatch.grid, note.grid)) {
+      if (cleanPatch.dirty === undefined) note.dirty = true;
+      if (note.gridDriveId && !Object.prototype.hasOwnProperty.call(cleanPatch, 'gridDriveId')) {
+        if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
+        if (!state.pendingRemoteDriveDeletes.includes(note.gridDriveId)) state.pendingRemoteDriveDeletes.push(note.gridDriveId);
+        note.gridDriveId = '';
+      }
     }
     Object.assign(note, cleanPatch);
     if (!(opts && opts.silentTimestamp)) {
       note.updatedAt = new Date().toISOString();
     }
     if (cleanPatch.groupId) note.folder = getGroupName(cleanPatch.groupId);
-    // Synced file compares carry a copy of local file notes: an edit there must reach the cloud too
-    if ((state.compareJobs || []).some((j) => j && j.kind === 'notes' && (j.leftNoteId === id || j.rightNoteId === id))) notifyCloudDirty();
+    // Any cloud/shared note update or compared local file edit must mark cloud sync dirty
+    if ((!note.isLocalOnly && !note.isCompare && !note.localFilePath) || (note.share && note.share.sheetId) ||
+      (state.compareJobs || []).some((j) => j && j.kind === 'notes' && (j.leftNoteId === id || j.rightNoteId === id))) {
+      notifyCloudDirty();
+    }
     persist();
     return note;
   }
@@ -1132,13 +1236,18 @@
     if (!note) return false;
     const wasCloud = !note.isLocalOnly;
     note.isLocalOnly = true;
-    note.groupId = LOCAL_GROUP_ID;
-    note.folder = getGroupName(LOCAL_GROUP_ID);
+    if (!note.groupId || note.groupId === LOCAL_GROUP_ID || !getGroupById(note.groupId)) {
+      note.groupId = PERSONAL_GROUP_ID;
+    }
+    note.folder = getGroupName(note.groupId);
+    note.tags = (note.tags || []).filter((x) => !/^(local|googledrive)$/i.test(String(x))).concat(['Local']);
     note.sourceProvider = '';
     note.archived = false;
     note.updatedAt = new Date().toISOString();
-    if (wasCloud && !state.pendingRemoteDeletes.includes(note.id)) {
-      state.pendingRemoteDeletes.push(note.id);
+    if (wasCloud) {
+      if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
+      if (!state.pendingRemoteDeletes.includes(note.id)) state.pendingRemoteDeletes.push(note.id);
+      notifyCloudDirty();
     }
     persist(true);
     return wasCloud;
@@ -1337,6 +1446,8 @@
     if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
     const push = (id) => { const s = String(id || '').trim(); if (s && !state.pendingRemoteDriveDeletes.includes(s)) state.pendingRemoteDriveDeletes.push(s); };
     push(n.customBgDriveId);
+    push(n.contentDriveId);
+    push(n.gridDriveId);
     if (Array.isArray(n.media)) n.media.forEach((m) => push(m && m.driveFileId));
     if (Array.isArray(n.attachments)) n.attachments.forEach((a) => push(a && a.driveFileId));
     if (Array.isArray(n.versions)) n.versions.forEach((v) => {
@@ -1352,29 +1463,40 @@
     state.google.sharedDetached[n.share.sheetId] = new Date().toISOString();
     return true;
   }
-  function deleteNoteForever(id) {
+  function deleteNoteForever(id, opts) {
     const n = getNoteById(id);
+    if (n && n.protectDelete && !(opts && opts.ignoreProtect)) return false;
     if (n && !n.deleted) fileNoteReleased(n, { noSave: true });
+    sessionBase.delete(id);
+    const delAt = new Date().toISOString();
     if (markSharedNoteDetached(n)) {
       notifyCloudDirty();
     } else if (n && !n.isLocalOnly && !n.isCompare) {
       if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
       if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+      if (!state.deletedNoteTombstones || typeof state.deletedNoteTombstones !== 'object') state.deletedNoteTombstones = {};
+      state.deletedNoteTombstones[n.id] = delAt;
       queueNoteDriveFilesForDelete(n);
       notifyCloudDirty();
     }
     state.notes = state.notes.filter((x) => x.id !== id);
     persist();
+    return true;
   }
   function emptyTrash() {
     if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
+    if (!state.deletedNoteTombstones || typeof state.deletedNoteTombstones !== 'object') state.deletedNoteTombstones = {};
     if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
     let hadCloud = false;
+    const delAt = new Date().toISOString();
     state.notes.forEach((n) => {
-      if (n && n.deleted && markSharedNoteDetached(n)) {
+      if (!n || !n.deleted) return;
+      sessionBase.delete(n.id);
+      if (markSharedNoteDetached(n)) {
         hadCloud = true;
-      } else if (n && n.deleted && !n.isLocalOnly && !n.isCompare) {
+      } else if (!n.isLocalOnly && !n.isCompare) {
         if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
+        state.deletedNoteTombstones[n.id] = delAt;
         queueNoteDriveFilesForDelete(n);
         hadCloud = true;
       }
@@ -1444,6 +1566,7 @@
       if (ext.sourcePath) existing.sourcePath = ext.sourcePath;
       existing.deleted = false;
       existing.updatedAt = ext.updatedAt || new Date().toISOString();
+      if (!existing.isLocalOnly) notifyCloudDirty();
       persist();
       return existing;
     }
@@ -1569,6 +1692,7 @@
     const g = getGroupById(id);
     if (!g) return null;
     g.icon = String(icon || '');
+    g.updatedAt = new Date().toISOString();
     notifyCloudDirty();
     persist();
     return g;
@@ -1578,6 +1702,7 @@
     const g = getGroupById(id);
     if (!g) return null;
     g.color = String(color || '');
+    g.updatedAt = new Date().toISOString();
     notifyCloudDirty();
     persist();
     return g;

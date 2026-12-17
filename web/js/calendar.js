@@ -139,7 +139,13 @@
     }));
     host.querySelectorAll('[data-cal-del]').forEach((b) => b.addEventListener('click', () => {
       const id = b.getAttribute('data-cal-del');
-      const doDelete = () => { S().deleteCalendarItem(id); changed(); };
+      const doDelete = () => {
+        S().deleteCalendarItem(id);
+        if (typeof global.BN_SYNC_ANDROID_REMINDERS === 'function') {
+          try { global.BN_SYNC_ANDROID_REMINDERS(); } catch (_) {}
+        }
+        changed();
+      };
       // The app's own dialog (like every other popup), not the browser's confirm box
       if (cb.confirm) cb.confirm(t('calDeleteTitle'), t('calDeleteConfirm'), doDelete);
       else doDelete();
@@ -178,19 +184,59 @@
       `<div class="cal-field" id="calFEveryWrap"><label class="cal-lbl" for="calFEvery">${esc(t('calEveryLabel'))}:</label><input id="calFEvery" class="bn-input cal-in cal-in-num" type="number" min="1" max="999" value="${item ? item.every : 1}" /><span id="calFUnit" class="cal-unit"></span></div>` +
       `</div>` +
       `<div class="cal-days" id="calFDays">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button type="button" class="cal-day-chip${daySel.includes(d) ? ' on' : ''}" data-day="${d}" aria-pressed="${daySel.includes(d)}">${esc(t('calDayShort').split(',')[d] || '')}</button>`).join('')}</div>` +
+      `<div class="cal-short-warn" id="calFShortWarn" style="display:none"><div class="cal-short-warn-text" id="calFShortWarnText"></div><div class="cal-short-actions"><button type="button" class="bn-btn sm" id="calShortSet28">${esc(t('calShortSet28'))}</button><button type="button" class="bn-btn sm" id="calShortSet25">${esc(t('calShortSet25'))}</button><button type="button" class="bn-btn sm" id="calShortSkip" aria-pressed="false">${esc(t('calShortSkip'))}</button></div></div>` +
       `<label class="cal-lbl" for="calFMsg">${esc(t('calNoteLabel'))}:</label><textarea id="calFMsg" class="bn-input cal-in-wide" rows="2" maxlength="2000">${esc(item ? item.msg : '')}</textarea>` +
       `<label class="bn-check-row"><input type="checkbox" id="calFAlarm" ${item && item.alarm ? 'checked' : ''} /> <span>⏰ ${esc(t('remindAlarm'))}</span></label>` +
       `</div><div class="modal-footer"><button type="button" class="bn-btn" id="calDlgCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="calDlgSave">${esc(t('remindSetBtn'))}</button></div></div>`;
     const close = () => cb.closeModal && cb.closeModal('confirmModal');
+    let skipShortMonths = !!(item && item.skipShort);
+    const updateShortMonthWarn = () => {
+      const warn = modal.querySelector('#calFShortWarn');
+      if (!warn) return;
+      const repVal = modal.querySelector('#calFRepeat').value;
+      const dateVal = modal.querySelector('#calFDate').value || '';
+      const dayNum = parseInt(String(dateVal).split('-')[2], 10) || 0;
+      const show = repVal === 'monthly' && dayNum >= 29;
+      warn.style.display = show ? '' : 'none';
+      if (show) {
+        const txt = modal.querySelector('#calFShortWarnText');
+        if (txt) txt.textContent = t('calShortMonthWarn').replace('{day}', String(dayNum));
+        const skipBtn = modal.querySelector('#calShortSkip');
+        if (skipBtn) {
+          skipBtn.classList.toggle('primary', skipShortMonths);
+          skipBtn.setAttribute('aria-pressed', String(skipShortMonths));
+        }
+      } else {
+        skipShortMonths = false;
+      }
+    };
+    const setDateDay = (targetDay) => {
+      const inp = modal.querySelector('#calFDate');
+      const parts = String(inp && inp.value || '').split('-');
+      if (parts.length === 3) {
+        inp.value = `${parts[0]}-${parts[1]}-${String(targetDay).padStart(2, '0')}`;
+        skipShortMonths = false;
+        updateShortMonthWarn();
+      }
+    };
     const syncUnit = () => {
       const v = modal.querySelector('#calFRepeat').value;
       const weekDays = v === 'weekdays' || v === 'weekend' || v === 'days';
       modal.querySelector('#calFEveryWrap').style.display = v === 'once' || weekDays ? 'none' : '';
       modal.querySelector('#calFDays').style.display = v === 'days' ? '' : 'none';
       modal.querySelector('#calFUnit').textContent = t({ daily: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
+      updateShortMonthWarn();
     };
     syncUnit();
     modal.querySelector('#calFRepeat').addEventListener('change', syncUnit);
+    modal.querySelector('#calFDate').addEventListener('change', updateShortMonthWarn);
+    modal.querySelector('#calFDate').addEventListener('input', updateShortMonthWarn);
+    const btn28 = modal.querySelector('#calShortSet28');
+    if (btn28) btn28.addEventListener('click', () => setDateDay(28));
+    const btn25 = modal.querySelector('#calShortSet25');
+    if (btn25) btn25.addEventListener('click', () => setDateDay(25));
+    const btnSkip = modal.querySelector('#calShortSkip');
+    if (btnSkip) btnSkip.addEventListener('click', () => { skipShortMonths = !skipShortMonths; updateShortMonthWarn(); });
     modal.querySelectorAll('.cal-day-chip').forEach((b) => b.addEventListener('click', () => {
       const on = !b.classList.contains('on');
       b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
@@ -211,6 +257,7 @@
         title, msg: modal.querySelector('#calFMsg').value.trim(),
         start: start.toISOString(), repeat, days: repeat === 'days' ? days : undefined,
         every: parseInt(modal.querySelector('#calFEvery').value, 10) || 1, active: true,
+        skipShort: repeat === 'monthly' && dd >= 29 ? !!skipShortMonths : false,
         alarm: !!modal.querySelector('#calFAlarm').checked
       }));
       selectedDay = dayKey(start); viewYear = start.getFullYear(); viewMonth = start.getMonth();

@@ -1993,7 +1993,7 @@ public sealed class MainForm : Form
                 bool isShared = n["share"] is JsonObject sh && !string.IsNullOrEmpty(sh["sheetId"]?.ToString());
                 bool isLocal = !isShared && (BoolVal("isLocalOnly") || !string.IsNullOrEmpty(Str("localFilePath")) || BoolVal("isCompare"));
 
-                if (isSyncMode && !isLocal)
+                if (isSyncMode && hasGoogleSession && !isLocal)
                 {
                     volatileCloudNotes.Add(JsonNode.Parse(n.ToJsonString()));
                     continue;

@@ -547,6 +547,36 @@
     if (range.collapsed || !el.contains(range.commonAncestorContainer)) return null;
     const parentEl = range.commonAncestorContainer.nodeType === 3 ? range.commonAncestorContainer.parentElement : range.commonAncestorContainer;
     const frag = range.extractContents();
+    const BLOCK_SEL = 'div,p,h1,h2,h3,h4,h5,h6,li,blockquote,pre';
+    if (frag.querySelector && frag.querySelector(BLOCK_SEL)) {
+      const spans = [];
+      const wrapTextNodes = (root) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const texts = [];
+        let tn;
+        while ((tn = walker.nextNode())) { if (tn.nodeValue) texts.push(tn); }
+        texts.forEach((tNode) => {
+          const sp = document.createElement('span');
+          tNode.parentNode.insertBefore(sp, tNode);
+          sp.appendChild(tNode);
+          spans.push(sp);
+        });
+      };
+      wrapTextNodes(frag);
+      const firstChild = frag.firstChild;
+      const lastChild = frag.lastChild;
+      range.insertNode(frag);
+      spans.forEach((sp) => styleFn(sp, sp.parentElement || parentEl));
+      if (firstChild && lastChild) {
+        const r2 = document.createRange();
+        r2.setStartBefore(firstChild);
+        r2.setEndAfter(lastChild);
+        sel.removeAllRanges();
+        sel.addRange(r2);
+        savedRange = r2.cloneRange();
+      }
+      return spans[0] || null;
+    }
     const span = document.createElement('span');
     span.appendChild(frag);
     range.insertNode(span);
@@ -660,12 +690,28 @@
   }
 
   function clearFormatting() {
-    const r = selectionInRich(); if (!r) return;
+    const r = selectionInRich(); if (!r || r.collapsed) return;
     document.execCommand('removeFormat');
-    const r2 = selectionInRich(); if (!r2) return;
-    el.querySelectorAll('span,b,i,u,s,strike,font').forEach((x) => {
-      if (r2.intersectsNode(x)) x.replaceWith(...Array.from(x.childNodes));
+    const r2 = selectionInRich(); if (!r2 || r2.collapsed) return;
+    const frag = r2.extractContents();
+    const box = document.createElement('div');
+    box.appendChild(frag);
+    box.querySelectorAll('span,b,i,u,s,strike,font').forEach((x) => {
+      x.replaceWith(...Array.from(x.childNodes));
     });
+    const cleanFrag = document.createDocumentFragment();
+    const kids = Array.from(box.childNodes);
+    kids.forEach((k) => cleanFrag.appendChild(k));
+    r2.insertNode(cleanFrag);
+    if (kids.length) {
+      const r3 = document.createRange();
+      r3.setStartBefore(kids[0]);
+      r3.setEndAfter(kids[kids.length - 1]);
+      const sel = document.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r3);
+      savedRange = r3.cloneRange();
+    }
   }
 
   function apply(cmd, arg) {
@@ -1075,7 +1121,13 @@
       if (cmd === 'sizepick') {
         if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
         if (sizePop.classList.contains('open')) { closeSizePop(); return; }
-        if (!active && textarea && textarea.selectionStart !== textarea.selectionEnd) convertFromTextarea(null);
+        if (!active && textarea) {
+          if (textarea.selectionStart === textarea.selectionEnd && savedTaSel && savedTaSel.end > savedTaSel.start && savedTaSel.end <= (textarea.value || '').length) {
+            textarea.focus({ preventScroll: true });
+            textarea.setSelectionRange(savedTaSel.start, savedTaSel.end);
+          }
+          if (textarea.selectionStart !== textarea.selectionEnd) convertFromTextarea(null);
+        }
         const r = selectionInRich();
         if (r && !r.collapsed) savedRange = r.cloneRange();
         sizeRange = (r && !r.collapsed) ? r.cloneRange() : (savedRange ? savedRange.cloneRange() : null);
@@ -1092,7 +1144,13 @@
       if (cmd === 'wheel') {
         if (typeof cb.canFormat === 'function' && !cb.canFormat()) return;
         // A plain note becomes rich first, so the selection is a DOM range that survives the dialog
-        if (!active && textarea && textarea.selectionStart !== textarea.selectionEnd) convertFromTextarea(null);
+        if (!active && textarea) {
+          if (textarea.selectionStart === textarea.selectionEnd && savedTaSel && savedTaSel.end > savedTaSel.start && savedTaSel.end <= (textarea.value || '').length) {
+            textarea.focus({ preventScroll: true });
+            textarea.setSelectionRange(savedTaSel.start, savedTaSel.end);
+          }
+          if (textarea.selectionStart !== textarea.selectionEnd) convertFromTextarea(null);
+        }
         const r = selectionInRich();
         if (r && !r.collapsed) savedRange = r.cloneRange();
         wheelRange = (r && !r.collapsed) ? r.cloneRange() : (savedRange ? savedRange.cloneRange() : null);
@@ -1401,8 +1459,33 @@
     return true;
   }
 
+  // Replace [start, end) in plain-text coordinates while preserving surrounding rich formatting
+  function replaceSpan(start, end, replacement) {
+    if (!active || !el) return false;
+    const oldPlain = (textarea ? String(textarea.value || '') : htmlToPlain(el.innerHTML)).replace(/\r/g, '');
+    const s = Math.max(0, Math.min(oldPlain.length, Number(start) || 0));
+    const e = Math.max(s, Math.min(oldPlain.length, Number(end) || s));
+    const rep = String(replacement == null ? '' : replacement).replace(/\r/g, '');
+    const nextPlain = oldPlain.slice(0, s) + rep + oldPlain.slice(e);
+    const marks = charMarks(el.innerHTML, oldPlain);
+    let nextHtml;
+    if (marks && marks.length === oldPlain.length) {
+      const PLAIN = { c: '', f: 0, em: 1 };
+      const repMarks = new Array(rep.length).fill(PLAIN);
+      const newMarks = marks.slice(0, s).concat(repMarks, marks.slice(e));
+      const cRuns = runsOf(newMarks, (m) => m.c, (st, l, m) => [st, l, m.c]);
+      const sRuns = runsOf(newMarks, (m) => (m.f || m.em !== 1) ? m.f + '|' + m.em : '', (st, l, m) => [st, l, m.f, m.em]);
+      nextHtml = fromRuns(nextPlain, cRuns, sRuns) || plainToHtml(nextPlain);
+    } else {
+      nextHtml = plainToHtml(nextPlain);
+    }
+    show(nextHtml);
+    emit();
+    return true;
+  }
+
   global.BN_RICH = {
-    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, pasteHasFormatting, rtfToHtml, htmlToRtf, htmlToNotepadMd, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines,
+    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, pasteHasFormatting, rtfToHtml, htmlToRtf, htmlToNotepadMd, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines, replaceSpan,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };
