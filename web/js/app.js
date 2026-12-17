@@ -592,26 +592,62 @@
         return;
       }
       const parsed = await global.BN_PARSERS.parseFiles(files, pendingImportService);
+      const state = global.BN_STORAGE.getState();
+      const existingGroupIds = new Set((state.groups || []).map((g) => g && g.id).filter(Boolean));
       let count = 0;
       parsed.forEach((item) => {
-        const tagList = Array.isArray(item.tags) && item.tags.length
-          ? item.tags.slice()
-          : [item.tag || item.folder || 'Imported'];
-        global.BN_STORAGE.createNote({
+        if (item._bytenotesBackup && Array.isArray(item._backupGroups)) {
+          item._backupGroups.forEach((g) => {
+            if (!g || !g.id || existingGroupIds.has(g.id)) return;
+            existingGroupIds.add(g.id);
+            state.groups.push({
+              id: String(g.id),
+              name: String(g.name || ''),
+              parentId: g.parentId || null,
+              order: Number(g.order) || state.groups.length,
+              icon: String(g.icon || ''),
+              color: String(g.color || ''),
+              collapsed: false
+            });
+          });
+        }
+        const tagList = item._bytenotesBackup
+          ? (Array.isArray(item.tags) ? item.tags.filter((x) => !/^local$/i.test(String(x))) : [])
+          : (Array.isArray(item.tags) && item.tags.length ? item.tags.slice() : [item.tag || item.folder || 'Imported']);
+        const created = global.BN_STORAGE.createNote({
           title: item.title,
           content: item.content,
-          folder: item.folder || 'Imported',
+          folder: item.folder || (item._bytenotesBackup ? 'Personal' : 'Imported'),
+          groupId: (item._bytenotesBackup && item.groupId && existingGroupIds.has(item.groupId)) ? item.groupId : undefined,
           tags: tagList,
           createdAt: item.createdAt,
           updatedAt: item.updatedAt,
           select: count === 0
         });
+        if (item._bytenotesBackup && created) {
+          if (item.bgStyle) created.bgStyle = item.bgStyle;
+          if (item.fontFamily) created.fontFamily = item.fontFamily;
+          if (item.fontColor) created.fontColor = item.fontColor;
+          if (item.fontSize != null && isFinite(item.fontSize)) created.fontSize = item.fontSize;
+          if (item.pinned) created.pinned = true;
+          if (item.archived) created.archived = true;
+          if (item.icon) created.icon = item.icon;
+          if (item.color) created.color = item.color;
+          if (Array.isArray(item.media) && item.media.length) created.media = item.media;
+          if (Array.isArray(item.attachments) && item.attachments.length) created.attachments = item.attachments;
+          if (item.richHtml) { created.richHtml = item.richHtml; created.richFor = item.richFor || ''; }
+          if (item.customBgDataUrl) created.customBgDataUrl = item.customBgDataUrl;
+          if (item.customBgOpacity != null && isFinite(item.customBgOpacity)) created.customBgOpacity = item.customBgOpacity;
+          if (item.cmdOpacity != null && isFinite(item.cmdOpacity)) created.cmdOpacity = item.cmdOpacity;
+        }
         count++;
       });
+      global.BN_STORAGE.persist(true);
       e.target.value = '';
       if (fromObLocal) finishOnboardingLocal();
       renderSidebar();
       loadActiveNoteIntoEditor(true);
+      if (count > 0) scheduleEditSync();
       showMiniPopup(t('appName'), t('obImportedCount', { count }), 'info');
       const statusEl = document.getElementById('obImportStatus'); if (statusEl) statusEl.textContent = t('obImportedCount', { count });
     });
@@ -11254,7 +11290,7 @@
       <div class="setting-card"><div class="setting-row setting-row-stack-mobile"><div class="setting-label">${t('trashTitle')} (${trash.length})</div><div style="display:flex;gap:6px;flex-wrap:wrap;">${trash.length ? `<button type="button" class="bn-btn danger sm" id="btnEmptyTrash">${t('emptyTrash')}</button>` : ''}<button type="button" class="bn-btn danger sm" id="btnClearVersions"${verCount ? '' : ' disabled style="opacity:0.5;cursor:default;"'}>${t('clearVersionsBtn')}${verCount ? ` (${verCount})` : ''}</button></div></div>${trash.length === 0 ? `<div class="setting-desc">${t('trashEmpty')}</div>` : trash.map((tn) => `<div class="setting-row trash-item-row"><span class="trash-item-title">${global.BN_SEARCH.escapeHtml(tn.title || t('untitled'))}</span><div class="trash-item-actions" style="display:flex;gap:6px;"><button type="button" class="bn-btn sm" data-restore-trash="${tn.id}">${t('restoreNote')}</button><button type="button" class="bn-btn danger sm" data-del-trash="${tn.id}">${t('deleteForever')}</button></div></div>`).join('')}</div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('resetAppTitle')}</div><div class="setting-desc">${t('resetAppDesc')}</div></div><button type="button" class="bn-btn danger sm" id="btnResetAllData">${t('resetAppBtn')}</button></div></div>`;
     body.querySelectorAll('[data-export]').forEach((b) => b.addEventListener('click', () => { const exp = global.BN_STORAGE.exportAll(b.getAttribute('data-export')); downloadFile(exp.filename, exp.content, exp.mime); }));
-    $('btnDataImport').addEventListener('click', () => { pendingImportService = ''; $('importFileInput').accept = '.md,.txt,.json,.html,.htm,.mht,.rtf,.csv,.jex,.enex'; $('importFileInput').click(); });
+    $('btnDataImport').addEventListener('click', () => { pendingImportService = ''; const inp = $('importFileInput'); inp.value = ''; inp.accept = '.json,.md,.txt,.html,.htm,.mht,.rtf,.csv,.jex,.enex'; inp.click(); });
     body.querySelectorAll('[data-restore-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreNote(b.getAttribute('data-restore-trash')); renderSidebar(); renderSettingsData(body); scheduleEditSync(); }));
     body.querySelectorAll('[data-del-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.deleteNoteForever(b.getAttribute('data-del-trash')); renderSettingsData(body); scheduleEditSync(); }));
     if ($('btnEmptyTrash')) $('btnEmptyTrash').addEventListener('click', () => { global.BN_STORAGE.emptyTrash(); renderSettingsData(body); scheduleEditSync(); });
@@ -11297,6 +11333,35 @@
   }
 
   function downloadFile(filename, content, mime) {
+    const cleanMime = String(mime || 'text/plain').split(';')[0].trim() || 'text/plain';
+    const androidApi = global.BN_BRIDGE && global.BN_BRIDGE.isAndroid && global.ByteNotesAndroid;
+    if (androidApi) {
+      let saved = false;
+      try {
+        if (typeof content === 'string' && typeof androidApi.saveDownloadFile === 'function') {
+          saved = !!androidApi.saveDownloadFile(filename, content, cleanMime);
+        } else if (typeof androidApi.saveDownloadFileBase64 === 'function') {
+          const E = global.BN_ENCODING;
+          let b64 = '';
+          if (typeof content === 'string' && E && typeof E.encode === 'function' && typeof E.toBase64 === 'function') {
+            b64 = E.toBase64(E.encode(content, 'utf-8'));
+          } else if (content instanceof Uint8Array && E && typeof E.toBase64 === 'function') {
+            b64 = E.toBase64(content);
+          } else if (content instanceof ArrayBuffer && E && typeof E.toBase64 === 'function') {
+            b64 = E.toBase64(new Uint8Array(content));
+          }
+          if (b64) saved = !!androidApi.saveDownloadFileBase64(filename, b64, cleanMime);
+        }
+      } catch (_) { saved = false; }
+      if (saved) {
+        showMiniPopup(t('appName'), t('fileSavedToast') + ` (${filename})`, 'info');
+        return;
+      }
+    }
+    if (global.BN_BRIDGE && global.BN_BRIDGE.isDesktop && typeof content === 'string' && typeof global.BN_BRIDGE.saveFileDialog === 'function') {
+      global.BN_BRIDGE.saveFileDialog(filename, content).catch(() => {});
+      return;
+    }
     const url = URL.createObjectURL(new Blob([content], { type: mime || 'text/plain;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);

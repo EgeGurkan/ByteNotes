@@ -210,11 +210,11 @@
       save: 'Save',
 
       // Data & Trash
-      exportTitle: 'Export All Notes',
+      exportTitle: 'Export & Import',
       exportJson: 'Export JSON',
       exportMd: 'Export Markdown',
       exportCsv: 'Export CSV',
-      importNowBtn: 'Import from Services',
+      importNowBtn: 'Import Backup / Files',
       trashTitle: 'Trash',
       trashEmpty: 'Trash is empty.',
       restoreNote: 'Restore',
@@ -1089,11 +1089,11 @@
       close: 'Kapat',
       save: 'Kaydet',
 
-      exportTitle: 'Tüm Notları Dışa Aktar',
+      exportTitle: 'Dışa / İçe Aktar',
       exportJson: 'JSON Dışa Aktar',
       exportMd: 'Markdown Dışa Aktar',
       exportCsv: 'CSV Dışa Aktar',
-      importNowBtn: 'Servislerden İçe Aktar',
+      importNowBtn: 'Yedek / Dosya İçe Aktar',
       trashTitle: 'Çöp Kutusu',
       trashEmpty: 'Çöp kutusu boş.',
       restoreNote: 'Geri Al',

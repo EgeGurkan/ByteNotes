@@ -226,6 +226,48 @@
     });
   }
 
+  function parseByteNotesJson(filename, text) {
+    let data = null;
+    try { data = JSON.parse(text); } catch (_) { return null; }
+    if (!data || typeof data !== 'object') return null;
+    const toItem = (n, groups) => ({
+      _bytenotesBackup: true,
+      _backupGroups: Array.isArray(groups) ? groups : null,
+      title: String(n.title || ''),
+      content: String(n.content || ''),
+      folder: String(n.folder || 'Personal'),
+      groupId: typeof n.groupId === 'string' ? n.groupId : '',
+      tags: Array.isArray(n.tags) ? n.tags.filter((x) => typeof x === 'string' && x.trim()) : [],
+      createdAt: n.createdAt,
+      updatedAt: n.updatedAt,
+      bgStyle: n.bgStyle || null,
+      fontFamily: n.fontFamily || null,
+      fontColor: n.fontColor || null,
+      fontSize: n.fontSize != null ? Number(n.fontSize) : null,
+      pinned: !!n.pinned,
+      archived: !!n.archived,
+      icon: typeof n.icon === 'string' ? n.icon : '',
+      color: typeof n.color === 'string' ? n.color : '',
+      media: Array.isArray(n.media) ? n.media : [],
+      attachments: Array.isArray(n.attachments) ? n.attachments : [],
+      richHtml: typeof n.richHtml === 'string' ? n.richHtml : null,
+      richFor: typeof n.richFor === 'string' ? n.richFor : '',
+      customBgDataUrl: typeof n.customBgDataUrl === 'string' ? n.customBgDataUrl : null,
+      customBgOpacity: n.customBgOpacity != null ? Number(n.customBgOpacity) : null,
+      cmdOpacity: n.cmdOpacity != null ? Number(n.cmdOpacity) : null
+    });
+    if (Array.isArray(data.notes)) {
+      const groups = Array.isArray(data.groups) ? data.groups : null;
+      return data.notes
+        .filter((n) => n && typeof n === 'object' && !n.deleted && !n.isCompare)
+        .map((n, idx) => toItem(n, idx === 0 ? groups : null));
+    }
+    if (!('textContent' in data) && !('listContent' in data) && typeof data.content === 'string' && (typeof data.title === 'string' || typeof data.id === 'string')) {
+      return [toItem(data, null)];
+    }
+    return null;
+  }
+
   async function parseFiles(files, serviceHint) {
     const imported = [];
     const pushTagged = (items, fallbackTag) => {
@@ -247,7 +289,10 @@
           continue;
         }
         const text = await file.text();
-        if (serviceHint === 'google_keep' || (lower.endsWith('.json') && (text.includes('textContent') || text.includes('listContent')))) {
+        const bnItems = (!serviceHint && lower.endsWith('.json')) ? parseByteNotesJson(name, text) : null;
+        if (bnItems && bnItems.length) {
+          for (const it of bnItems) imported.push(it);
+        } else if (serviceHint === 'google_keep' || (lower.endsWith('.json') && (text.includes('textContent') || text.includes('listContent')))) {
           pushTagged(parseGoogleKeep(name, text), 'Google Keep');
         } else if (serviceHint === 'evernote' || lower.endsWith('.enex')) {
           pushTagged(parseEvernoteEnex(name, text), 'Evernote');
