@@ -11181,7 +11181,7 @@
 
     const profileBlock = connected
       ? `<div class="profile-card">
-          <div class="profile-card-left">${avatarHtml}<div><div class="profile-name">${global.BN_SEARCH.escapeHtml(displayName)}</div><div class="profile-email">${global.BN_SEARCH.escapeHtml(g.email || t('googleConnected'))}</div></div></div>
+          <div class="profile-card-left">${avatarHtml}<div><div class="profile-name">${global.BN_SEARCH.escapeHtml(displayName)}</div>${g.email ? `<div class="profile-email">${global.BN_SEARCH.escapeHtml(g.email)}</div>` : ''}</div></div>
           <div class="profile-actions">
             ${g.spreadsheetId ? `<a class="bn-btn sm" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.spreadsheetId)}" data-wide="1" target="_blank" rel="noopener">${t('accountOpenSheetBtn')}</a>` : ''}
             <button type="button" class="bn-btn sm" id="btnGoogleSwitch">${t('accountSwitchBtn')}</button>
@@ -11201,7 +11201,7 @@
         </div>`;
 
     body.innerHTML = `<div class="setting-card">
-        <div class="setting-row account-head-row"><div><div class="setting-label">${isSync ? t('accountSyncActive') : t('accountLocalActive')}</div><div class="setting-desc">${connected ? t('googleConnected') : t('googleDisconnected')}</div></div><button type="button" class="bn-btn" id="btnSwitchMode">${isSync ? t('switchToLocal') : t('switchToSync')}</button></div>
+        <div class="setting-row account-head-row"><div><div class="setting-label">${isSync ? t('accountSyncActive') : t('accountLocalActive')}</div>${connected ? '' : `<div class="setting-desc">${t('googleDisconnected')}</div>`}</div><button type="button" class="bn-btn" id="btnSwitchMode">${isSync ? t('switchToLocal') : t('switchToSync')}</button></div>
         ${profileBlock}
       </div>
       ${!connected ? `<div class="setting-card"><div><div class="setting-label">${t('accountLocalProfileTitle')}</div><div class="setting-desc">${t('accountLocalProfileDesc')}</div></div><div class="setting-row"><input id="localProfName" class="bn-input" style="flex:1;" placeholder="${t('accountLocalNamePh')}" value="${global.BN_SEARCH.escapeHtml(lp.name || '')}" /><input id="localProfEmail" class="bn-input" style="flex:1;" placeholder="${t('accountLocalEmailPh')}" value="${global.BN_SEARCH.escapeHtml(lp.email || '')}" /><button type="button" class="bn-btn sm" id="btnSaveLocalProf">${t('accountLocalSaveBtn')}</button></div></div>` : ''}

@@ -25,9 +25,41 @@
     localDirtySeq++;
   }
 
+  let ensureFolderPromise = null;
+  let ensureSheetPromise = null;
+  const ensureSubfolderPromises = Object.create(null);
+
   function resetRemoteSyncCache() {
     lastKnownRemoteModifiedTime = '';
     hasLocalUnsyncedChanges = false;
+  }
+
+  function clearDriveCache(state) {
+    const st = state || global.BN_STORAGE.getState();
+    if (st && st.google) {
+      st.google.folderId = '';
+      st.google.mediaFolderId = '';
+      st.google.attachmentsFolderId = '';
+      st.google.customizationFolderId = '';
+      st.google.spreadsheetId = '';
+    }
+    ensureFolderPromise = null;
+    ensureSheetPromise = null;
+    Object.keys(ensureSubfolderPromises).forEach((k) => { delete ensureSubfolderPromises[k]; });
+    resetRemoteSyncCache();
+  }
+
+  function onAfterSignIn(prevClientId, prevEmail) {
+    const st = global.BN_STORAGE.getState();
+    const curEmail = String((st.google && st.google.email) || '').trim().toLowerCase();
+    const prevE = String(prevEmail || '').trim().toLowerCase();
+    const clientChanged = !!(prevClientId && st.google.clientId && prevClientId !== st.google.clientId);
+    const emailChanged = !!(prevE && curEmail && prevE !== curEmail);
+    if (clientChanged || emailChanged) {
+      clearDriveCache(st);
+      st.google.joinPending = true;
+      global.BN_STORAGE.persist(true);
+    }
   }
 
   // Row order does not matter (devices keep notes in different orders); header first, then the same rows
@@ -524,12 +556,16 @@
 
   async function signIn(clientId, directToken, clientSecret, promptMode) {
     const state = global.BN_STORAGE.getState();
+    const prevClientId = state.google.clientId || '';
+    const prevEmail = state.google.email || '';
 
     if (directToken && String(directToken).trim()) {
       state.google.accessToken = stripCredentialNoise(directToken);
       state.google.tokenExpiry = Date.now() + 3500 * 1000;
+      refreshDeadUntil = 0;
       global.BN_STORAGE.persist(true);
       await fetchUserProfile();
+      onAfterSignIn(prevClientId, prevEmail);
       return { ok: true };
     }
 
@@ -546,12 +582,14 @@
       if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
       state.google.accessToken = res.access_token;
       state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
+      refreshDeadUntil = 0;
       global.BN_STORAGE.persist(true);
       if (typeof global.BN_BRIDGE.showNotification === 'function') {
         const isTr = global.BN_I18N && typeof global.BN_I18N.getLanguage === 'function' && global.BN_I18N.getLanguage() === 'tr';
         global.BN_BRIDGE.showNotification('Byte Notes', isTr ? 'Giriş başarılı' : 'Sign-in successful');
       }
       await fetchUserProfile();
+      onAfterSignIn(prevClientId, prevEmail);
       return { ok: true };
     }
     if (global.BN_BRIDGE.isAndroid) {
@@ -559,8 +597,10 @@
       if (!res || !res.access_token) throw new Error('Google sign-in did not return an access token.');
       state.google.accessToken = res.access_token;
       state.google.tokenExpiry = Date.now() + (Number(res.expires_in) || 3500) * 1000;
+      refreshDeadUntil = 0;
       global.BN_STORAGE.persist(true);
       await fetchUserProfile();
+      onAfterSignIn(prevClientId, prevEmail);
       return { ok: true };
     }
     const redirectUri = getCanonicalWebRedirectUri();
@@ -605,8 +645,10 @@
         storeExpectedOAuthState('');
         state.google.accessToken = params.get('access_token');
         state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
+        refreshDeadUntil = 0;
         global.BN_STORAGE.persist(true);
         await fetchUserProfile();
+        onAfterSignIn(prevClientId, prevEmail);
         resolve({ ok: true });
       }
       function onMsg(ev) {
@@ -633,10 +675,9 @@
     const state = global.BN_STORAGE.getState();
     state.google.accessToken = ''; state.google.tokenExpiry = 0;
     state.google.name = ''; state.google.email = ''; state.google.picture = '';
-    state.google.folderId = ''; state.google.mediaFolderId = ''; state.google.attachmentsFolderId = ''; state.google.customizationFolderId = ''; state.google.spreadsheetId = '';
+    clearDriveCache(state);
     state.google.joinPending = true; // the next sign-in joins this device's notes to the account again
     storeExpectedOAuthState('');
-    resetRemoteSyncCache();
     if (global.BN_BRIDGE && typeof global.BN_BRIDGE.clearSessionTokens === 'function') {
       global.BN_BRIDGE.clearSessionTokens();
     }
@@ -646,67 +687,187 @@
     global.BN_STORAGE.persist(true);
   }
 
+  function sortFilesByOldest(files) {
+    return (Array.isArray(files) ? files.slice() : []).sort((a, b) => {
+      const ta = Date.parse((a && a.createdTime) || 0) || 0;
+      const tb = Date.parse((b && b.createdTime) || 0) || 0;
+      if (ta && tb && ta !== tb) return ta - tb;
+      return String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
+    });
+  }
+
+  async function countSheetNoteRows(sheetId) {
+    try {
+      const res = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/Notes!A1:A50`);
+      const vals = Array.isArray(res && res.values) ? res.values : [];
+      return vals.slice(1).filter((r) => r && String(r[0] || '').trim()).length;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  async function pickBestSheet(candidates) {
+    const list = sortFilesByOldest(candidates);
+    if (list.length <= 1) return list[0] || null;
+    const scored = [];
+    for (const s of list) {
+      const rows = await countSheetNoteRows(s.id);
+      const modTs = Date.parse(s.modifiedTime || 0) || 0;
+      const creTs = Date.parse(s.createdTime || 0) || 0;
+      scored.push({ file: s, rows, modTs, creTs });
+    }
+    scored.sort((a, b) => {
+      if (b.rows !== a.rows) return b.rows - a.rows;
+      if (b.modTs !== a.modTs) return b.modTs - a.modTs;
+      if (a.creTs && b.creTs && a.creTs !== b.creTs) return a.creTs - b.creTs;
+      return String(a.file.id || '').localeCompare(String(b.file.id || ''));
+    });
+    return scored[0].file;
+  }
+
+  async function findPopulatedAlternateWorkspace(currentSpreadsheetId) {
+    try {
+      const fq = encodeURIComponent("name='ByteNotes' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+      const sq = encodeURIComponent("name='ByteNotes' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
+      const [fList, sList] = await Promise.all([
+        apiRequest(`${apiHost()}/drive/v3/files?q=${fq}&fields=files(id,name,parents,createdTime,modifiedTime)&orderBy=createdTime%20asc&pageSize=50`),
+        apiRequest(`${apiHost()}/drive/v3/files?q=${sq}&fields=files(id,name,parents,createdTime,modifiedTime)&orderBy=createdTime%20asc&pageSize=50`)
+      ]);
+      const folders = sortFilesByOldest(fList && fList.files);
+      const folderIds = new Set(folders.map((f) => f.id));
+      const sheets = (sList && Array.isArray(sList.files) ? sList.files : []).filter((s) =>
+        s && s.id && s.id !== currentSpreadsheetId &&
+        Array.isArray(s.parents) && s.parents.some((p) => folderIds.has(p))
+      );
+      if (!sheets.length) return null;
+      const best = await pickBestSheet(sheets);
+      if (!best) return null;
+      const rows = await countSheetNoteRows(best.id);
+      if (rows <= 0) return null;
+      const parentId = best.parents.find((p) => folderIds.has(p)) || '';
+      return parentId ? { folderId: parentId, spreadsheetId: best.id } : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function ensureByteNotesFolder() {
     const state = global.BN_STORAGE.getState();
     if (state.google.folderId) return state.google.folderId;
-    const q = encodeURIComponent("name='ByteNotes' and mimeType='application/vnd.google-apps.folder' and trashed=false");
-    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
-    if (list.files && list.files.length > 0) { state.google.folderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.folderId; }
-    const created = await apiRequest(`${apiHost()}/drive/v3/files`, { method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.folder' } });
-    state.google.folderId = created.id; global.BN_STORAGE.persist(); return state.google.folderId;
+    if (ensureFolderPromise) return ensureFolderPromise;
+    ensureFolderPromise = (async () => {
+      const q = encodeURIComponent("name='ByteNotes' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+      const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name,parents,createdTime,modifiedTime)&orderBy=createdTime%20asc&pageSize=50`);
+      const folders = sortFilesByOldest(list && list.files);
+      if (folders.length === 1) {
+        state.google.folderId = folders[0].id;
+        global.BN_STORAGE.persist();
+        return state.google.folderId;
+      }
+      if (folders.length > 1) {
+        // Multiple ByteNotes folders exist: always prefer the one that already holds the ByteNotes spreadsheet with notes
+        const folderIds = new Set(folders.map((f) => f.id));
+        try {
+          const sq = encodeURIComponent("name='ByteNotes' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
+          const sList = await apiRequest(`${apiHost()}/drive/v3/files?q=${sq}&fields=files(id,name,parents,createdTime,modifiedTime)&orderBy=createdTime%20asc&pageSize=50`);
+          const matchingSheets = (sList && Array.isArray(sList.files) ? sList.files : []).filter((s) =>
+            s && s.id && Array.isArray(s.parents) && s.parents.some((p) => folderIds.has(p))
+          );
+          if (matchingSheets.length > 0) {
+            const best = await pickBestSheet(matchingSheets);
+            if (best) {
+              const parentId = best.parents.find((p) => folderIds.has(p));
+              if (parentId) {
+                state.google.folderId = parentId;
+                state.google.spreadsheetId = best.id;
+                global.BN_STORAGE.persist();
+                return state.google.folderId;
+              }
+            }
+          }
+        } catch (_) {}
+        state.google.folderId = folders[0].id;
+        global.BN_STORAGE.persist();
+        return state.google.folderId;
+      }
+      // No ByteNotes folder returned: check if an existing ByteNotes spreadsheet already has a reachable parent folder
+      try {
+        const sq = encodeURIComponent("name='ByteNotes' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
+        const sList = await apiRequest(`${apiHost()}/drive/v3/files?q=${sq}&fields=files(id,name,parents,createdTime,modifiedTime)&orderBy=createdTime%20asc&pageSize=50`);
+        const sheetsWithParent = (sList && Array.isArray(sList.files) ? sList.files : []).filter((s) => s && s.id && Array.isArray(s.parents) && s.parents[0]);
+        if (sheetsWithParent.length > 0) {
+          const best = await pickBestSheet(sheetsWithParent);
+          if (best && best.parents && best.parents[0]) {
+            state.google.folderId = best.parents[0];
+            state.google.spreadsheetId = best.id;
+            global.BN_STORAGE.persist();
+            return state.google.folderId;
+          }
+        }
+      } catch (_) {}
+      const created = await apiRequest(`${apiHost()}/drive/v3/files`, { method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.folder' } });
+      state.google.folderId = created.id;
+      global.BN_STORAGE.persist();
+      return state.google.folderId;
+    })().finally(() => { ensureFolderPromise = null; });
+    return ensureFolderPromise;
+  }
+
+  async function ensureSubfolder(parentFolderId, name, stateKey) {
+    const state = global.BN_STORAGE.getState();
+    if (state.google[stateKey]) return state.google[stateKey];
+    const lockKey = `${parentFolderId}:${stateKey}`;
+    if (ensureSubfolderPromises[lockKey]) return ensureSubfolderPromises[lockKey];
+    ensureSubfolderPromises[lockKey] = (async () => {
+      const q = encodeURIComponent(`name='${name}' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+      const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name,createdTime)&orderBy=createdTime%20asc&pageSize=20`);
+      const folders = sortFilesByOldest(list && list.files);
+      if (folders.length > 0) { state.google[stateKey] = folders[0].id; global.BN_STORAGE.persist(); return state.google[stateKey]; }
+      const created = await apiRequest(`${apiHost()}/drive/v3/files`, {
+        method: 'POST', body: { name, mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
+      });
+      state.google[stateKey] = created.id; global.BN_STORAGE.persist(); return state.google[stateKey];
+    })().finally(() => { delete ensureSubfolderPromises[lockKey]; });
+    return ensureSubfolderPromises[lockKey];
   }
 
   async function ensureMediaFolder(parentFolderId) {
-    const state = global.BN_STORAGE.getState();
-    if (state.google.mediaFolderId) return state.google.mediaFolderId;
-    const q = encodeURIComponent(`name='Media' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
-    if (list.files && list.files.length > 0) { state.google.mediaFolderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.mediaFolderId; }
-    const created = await apiRequest(`${apiHost()}/drive/v3/files`, {
-      method: 'POST', body: { name: 'Media', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
-    });
-    state.google.mediaFolderId = created.id; global.BN_STORAGE.persist(); return state.google.mediaFolderId;
+    return ensureSubfolder(parentFolderId, 'Media', 'mediaFolderId');
   }
 
   async function ensureAttachmentsFolder(parentFolderId) {
-    const state = global.BN_STORAGE.getState();
-    if (state.google.attachmentsFolderId) return state.google.attachmentsFolderId;
-    const q = encodeURIComponent(`name='Attachments' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
-    if (list.files && list.files.length > 0) { state.google.attachmentsFolderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.attachmentsFolderId; }
-    const created = await apiRequest(`${apiHost()}/drive/v3/files`, {
-      method: 'POST', body: { name: 'Attachments', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
-    });
-    state.google.attachmentsFolderId = created.id; global.BN_STORAGE.persist(); return state.google.attachmentsFolderId;
+    return ensureSubfolder(parentFolderId, 'Attachments', 'attachmentsFolderId');
   }
 
   async function ensureCustomizationFolder(parentFolderId) {
-    const state = global.BN_STORAGE.getState();
-    if (state.google.customizationFolderId) return state.google.customizationFolderId;
-    const q = encodeURIComponent(`name='Customization' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
-    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
-    if (list.files && list.files.length > 0) { state.google.customizationFolderId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.customizationFolderId; }
-    const created = await apiRequest(`${apiHost()}/drive/v3/files`, {
-      method: 'POST', body: { name: 'Customization', mimeType: 'application/vnd.google-apps.folder', parents: [parentFolderId] }
-    });
-    state.google.customizationFolderId = created.id; global.BN_STORAGE.persist(); return state.google.customizationFolderId;
+    return ensureSubfolder(parentFolderId, 'Customization', 'customizationFolderId');
   }
 
   async function ensureByteNotesSpreadsheet(folderId) {
     const state = global.BN_STORAGE.getState();
     if (state.google.spreadsheetId) return state.google.spreadsheetId;
-    const q = encodeURIComponent(`name='ByteNotes' and '${folderId}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`);
-    const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name)`);
-    if (list.files && list.files.length > 0) { state.google.spreadsheetId = list.files[0].id; global.BN_STORAGE.persist(); return state.google.spreadsheetId; }
-    const createdFile = await apiRequest(`${apiHost()}/drive/v3/files?fields=id`, {
-      method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.spreadsheet', parents: [folderId] }
-    });
-    const sheetId = createdFile.id;
-    await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}:batchUpdate`, {
-      method: 'POST',
-      body: { requests: [{ updateSheetProperties: { properties: { sheetId: 0, title: 'Notes' }, fields: 'title' } }, { addSheet: { properties: { title: 'Settings' } } }] }
-    });
-    state.google.spreadsheetId = sheetId; global.BN_STORAGE.persist(); return sheetId;
+    if (ensureSheetPromise) return ensureSheetPromise;
+    ensureSheetPromise = (async () => {
+      const q = encodeURIComponent(`name='ByteNotes' and '${folderId}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`);
+      const list = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,name,createdTime,modifiedTime)&orderBy=createdTime%20asc&pageSize=20`);
+      const sheets = sortFilesByOldest(list && list.files);
+      if (sheets.length > 0) {
+        const best = sheets.length === 1 ? sheets[0] : await pickBestSheet(sheets);
+        state.google.spreadsheetId = (best || sheets[0]).id;
+        global.BN_STORAGE.persist();
+        return state.google.spreadsheetId;
+      }
+      const createdFile = await apiRequest(`${apiHost()}/drive/v3/files?fields=id`, {
+        method: 'POST', body: { name: 'ByteNotes', mimeType: 'application/vnd.google-apps.spreadsheet', parents: [folderId] }
+      });
+      const sheetId = createdFile.id;
+      await apiRequest(`${sheetsHost()}/v4/spreadsheets/${sheetId}:batchUpdate`, {
+        method: 'POST',
+        body: { requests: [{ updateSheetProperties: { properties: { sheetId: 0, title: 'Notes' }, fields: 'title' } }, { addSheet: { properties: { title: 'Settings' } } }] }
+      });
+      state.google.spreadsheetId = sheetId; global.BN_STORAGE.persist(); return sheetId;
+    })().finally(() => { ensureSheetPromise = null; });
+    return ensureSheetPromise;
   }
 
   function concatUint8Arrays(chunks) {
@@ -1027,14 +1188,29 @@
 
     // Drive-safe background poll: 1 lightweight metadata call when no local edits/deletes are pending
     if (o.background && !o.force && !hasLocalUnsyncedChanges && state.google.spreadsheetId && pendingDeleteSet.size === 0) {
-      const meta = await apiRequest(`${apiHost()}/drive/v3/files/${state.google.spreadsheetId}?fields=modifiedTime,headRevisionId`);
-      checkedModifiedTime = (meta && typeof meta.modifiedTime === 'string') ? meta.modifiedTime : '';
-      if (checkedModifiedTime && lastKnownRemoteModifiedTime && checkedModifiedTime === lastKnownRemoteModifiedTime) {
-        let sharedUpdated = [];
-        if (state.notes.some(isSharedNote)) { try { sharedUpdated = (await syncSharedNotes(undefined, '')).updated; } catch (_) {} }
-        state.google.lastSyncAt = new Date().toISOString();
-        global.BN_STORAGE.persist(false);
-        return { ok: true, skippedUnchanged: sharedUpdated.length === 0, updatedNoteIds: sharedUpdated };
+      let meta = null;
+      try {
+        meta = await apiRequest(`${apiHost()}/drive/v3/files/${state.google.spreadsheetId}?fields=modifiedTime,headRevisionId,trashed`);
+      } catch (metaErr) {
+        if (/\(404\)/.test(String((metaErr && metaErr.message) || metaErr || ''))) {
+          clearDriveCache(state);
+          global.BN_STORAGE.persist(true);
+        } else {
+          throw metaErr;
+        }
+      }
+      if (meta && meta.trashed) {
+        clearDriveCache(state);
+        global.BN_STORAGE.persist(true);
+      } else if (meta) {
+        checkedModifiedTime = (typeof meta.modifiedTime === 'string') ? meta.modifiedTime : '';
+        if (checkedModifiedTime && lastKnownRemoteModifiedTime && checkedModifiedTime === lastKnownRemoteModifiedTime) {
+          let sharedUpdated = [];
+          if (state.notes.some(isSharedNote)) { try { sharedUpdated = (await syncSharedNotes(undefined, '')).updated; } catch (_) {} }
+          state.google.lastSyncAt = new Date().toISOString();
+          global.BN_STORAGE.persist(false);
+          return { ok: true, skippedUnchanged: sharedUpdated.length === 0, updatedNoteIds: sharedUpdated };
+        }
       }
     }
 
@@ -1094,7 +1270,29 @@
     state.notes = dedupeNotesById(state.notes);
 
     // 1. Pull remote rows from Notes!A1:X (deduplicating duplicate sheet rows by id)
-    const remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:X`);
+    let remote;
+    try {
+      remote = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:X`);
+    } catch (readErr) {
+      if (!o._recoveredCache && /\(404\)/.test(String((readErr && readErr.message) || readErr || ''))) {
+        clearDriveCache(state);
+        global.BN_STORAGE.persist(true);
+        return syncNow(Object.assign({}, o, { _recoveredCache: true, force: true }));
+      }
+      throw readErr;
+    }
+    const remoteDataRowCount = (remote.values || []).slice(1).filter((r) => r && String(r[0] || '').trim()).length;
+    if (remoteDataRowCount === 0 && !o._checkedAlternate) {
+      const alt = await findPopulatedAlternateWorkspace(spreadsheetId);
+      if (alt && alt.folderId && alt.spreadsheetId && alt.spreadsheetId !== spreadsheetId) {
+        clearDriveCache(state);
+        state.google.folderId = alt.folderId;
+        state.google.spreadsheetId = alt.spreadsheetId;
+        state.google.joinPending = true;
+        global.BN_STORAGE.persist(true);
+        return syncNow(Object.assign({}, o, { _checkedAlternate: true, force: true }));
+      }
+    }
     const remoteMap = new Map();
     const metaHeader = !!((remote.values || [])[0] && remote.values[0][21] === 'meta_json');
     (remote.values || []).slice(1).forEach((r) => {
