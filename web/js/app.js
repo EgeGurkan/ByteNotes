@@ -919,8 +919,11 @@
     });
 
     window.addEventListener('keydown', handleGlobalKeyDown);
-    // Note shortcuts (Alt+N, Alt+Del, Alt+arrows): capture phase, before the editor sees the keys
+    // Note shortcuts (Alt+N, Alt+Del, Alt+arrows, and mouse button bindings): capture phase, before the editor sees them
     window.addEventListener('keydown', handleNoteShortcuts, true);
+    window.addEventListener('mousedown', handleNoteMouseShortcuts, true);
+    window.addEventListener('auxclick', handleNoteMouseSuppress, true);
+    window.addEventListener('contextmenu', handleNoteMouseSuppress, true);
     document.addEventListener('pointerdown', (e) => {
       const el = e.target && e.target.closest ? e.target : null;
       if (!el) return;
@@ -1383,9 +1386,85 @@
     if (!key || ['Control', 'Alt', 'Shift', 'Meta', 'AltGraph', 'OS'].includes(key)) return '';
     return [e.ctrlKey ? 'Ctrl' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', e.metaKey ? 'Meta' : '', key].filter(Boolean).join('+');
   }
+  function mouseComboFromEvent(e) {
+    if (!e || typeof e.button !== 'number' || e.button < 0) return '';
+    const btnNames = ['MouseLeft', 'MouseMiddle', 'MouseRight', 'Mouse4', 'Mouse5'];
+    const btn = btnNames[e.button] || ('Mouse' + (e.button + 1));
+    return [e.ctrlKey ? 'Ctrl' : '', e.altKey ? 'Alt' : '', e.shiftKey ? 'Shift' : '', e.metaKey ? 'Meta' : '', btn].filter(Boolean).join('+');
+  }
+  function isMouseCombo(c) {
+    return /(?:^|\+)Mouse(?:Left|Middle|Right|\d+)$/.test(String(c || ''));
+  }
   function prettyCombo(c) {
-    const map = { ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', Delete: 'Del', Backspace: '⌫', Escape: 'Esc', Meta: global.navigator && /Mac/.test(global.navigator.platform || '') ? '⌘' : 'Win' };
-    return String(c || '').split('+').map((p) => map[p] || p).join(' + ');
+    const map = {
+      ArrowRight: '→', ArrowLeft: '←', ArrowUp: '↑', ArrowDown: '↓', Delete: 'Del', Backspace: '⌫', Escape: 'Esc',
+      Meta: global.navigator && /Mac/.test(global.navigator.platform || '') ? '⌘' : 'Win',
+      MouseLeft: t('scMouseLeft'), MouseMiddle: t('scMouseMiddle'), MouseRight: t('scMouseRight'),
+      Mouse4: t('scMouse4'), Mouse5: t('scMouse5')
+    };
+    return String(c || '').split('+').map((p) => {
+      if (map[p]) return map[p];
+      const mm = /^Mouse(\d+)$/.exec(p);
+      if (mm) return t('scMouseExtra', { n: mm[1] });
+      return p;
+    }).join(' + ');
+  }
+  function runNoteShortcutAction(action, e) {
+    e.preventDefault(); e.stopPropagation();
+    closeContextMenu();
+    if (action === 'newNote') { noteShortcutScope = false; createAndOpenNewNote(); return; }
+    if (action === 'nextNote') { goToAdjacentNote(1); return; }
+    if (action === 'prevNote') { goToAdjacentNote(-1); return; }
+    if (action === 'deleteNote') {
+      const n = global.BN_STORAGE.getActiveNote();
+      if (!n) {
+        if (global.BN_STORAGE.isBlankCanvas()) resetBlankCanvasDraft();
+        return;
+      }
+      if (n.protectDelete) { showMiniPopup(t('appName'), t('noteDeleteProtected'), 'info'); return; }
+      const seq = sidebarNoteSequence(), i = seq.indexOf(n.id);
+      const nextId = seq[i + 1] || seq[i - 1] || null;
+      global.BN_STORAGE.moveNoteToTrash(n.id);
+      if (nextId && global.BN_STORAGE.getNoteById(nextId)) global.BN_STORAGE.selectNote(nextId, false);
+      renderSidebar(); loadActiveNoteIntoEditor(true);
+      if (document.activeElement && document.activeElement.blur && isEditableTarget(document.activeElement)) document.activeElement.blur();
+      showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
+      scheduleEditSync();
+    }
+  }
+  let suppressMouseShortcutBtn = -1, suppressMouseShortcutUntil = 0;
+  function handleNoteMouseSuppress(e) {
+    if (Date.now() <= suppressMouseShortcutUntil && (suppressMouseShortcutBtn < 0 || e.button === suppressMouseShortcutBtn || e.type === 'contextmenu')) {
+      e.preventDefault(); e.stopPropagation();
+    }
+  }
+  function handleNoteMouseShortcuts(e) {
+    if (recordingShortcut || recordingHotkey || !noteShortcutsSupported() || anyModalOpen()) return;
+    const combo = mouseComboFromEvent(e);
+    if (!combo) return;
+    const sc = getNoteShortcuts();
+    const action = NOTE_SHORTCUT_ACTIONS.find((a) => sc[a].includes(combo));
+    if (!action) return;
+    const hasModifier = !!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey);
+    const tgt = e.target;
+    // Safety: bare Left Click never hijacks interactive UI controls or text fields so the user can never lock themselves out
+    if (e.button === 0 && !hasModifier) {
+      if (isEditableTarget(tgt) || (tgt && tgt.closest && tgt.closest('button, a, input, textarea, select, label, [role="button"], .bn-btn, .icon-btn, .sidebar-item, .ctx-menu, .modal-dialog'))) return;
+    } else if (e.button === 2 && !hasModifier) {
+      if (isEditableTarget(tgt)) return;
+    }
+    const activeCmp = global.BN_STORAGE.getActiveCompareJob();
+    if (activeCmp) {
+      if (action === 'deleteNote') {
+        suppressMouseShortcutBtn = e.button; suppressMouseShortcutUntil = Date.now() + 400;
+        e.preventDefault(); e.stopPropagation();
+        closeContextMenu();
+        closeCompareJobWithConfirm(activeCmp.id);
+      }
+      return;
+    }
+    suppressMouseShortcutBtn = e.button; suppressMouseShortcutUntil = Date.now() + 400;
+    runNoteShortcutAction(action, e);
   }
   function handleNoteShortcuts(e) {
     if (recordingShortcut || recordingHotkey || !noteShortcutsSupported() || (e.repeat && e.key.length === 1)) return;
@@ -1417,27 +1496,7 @@
     } else if (isEditableTarget(tgt) && !(tgt && (tgt.id === 'noteContentInput' || tgt.id === 'noteTitleInput' || tgt.id === 'richEditor' || (tgt.closest && tgt.closest('#richEditor'))))) {
       return;
     }
-    e.preventDefault(); e.stopPropagation();
-    closeContextMenu();
-    if (action === 'newNote') { noteShortcutScope = false; createAndOpenNewNote(); return; }
-    if (action === 'nextNote') { goToAdjacentNote(1); return; }
-    if (action === 'prevNote') { goToAdjacentNote(-1); return; }
-    if (action === 'deleteNote') {
-      const n = global.BN_STORAGE.getActiveNote();
-      if (!n) {
-        if (global.BN_STORAGE.isBlankCanvas()) resetBlankCanvasDraft();
-        return;
-      }
-      if (n.protectDelete) { showMiniPopup(t('appName'), t('noteDeleteProtected'), 'info'); return; }
-      const seq = sidebarNoteSequence(), i = seq.indexOf(n.id);
-      const nextId = seq[i + 1] || seq[i - 1] || null;
-      global.BN_STORAGE.moveNoteToTrash(n.id);
-      if (nextId && global.BN_STORAGE.getNoteById(nextId)) global.BN_STORAGE.selectNote(nextId, false);
-      renderSidebar(); loadActiveNoteIntoEditor(true);
-      if (document.activeElement && document.activeElement.blur && isEditableTarget(document.activeElement)) document.activeElement.blur();
-      showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
-      scheduleEditSync();
-    }
+    runNoteShortcutAction(action, e);
   }
   // Ctrl+Z while no text field is being typed in: undo the latest note delete (restores it from the trash)
   document.addEventListener('keydown', (e) => {
@@ -1543,11 +1602,8 @@
       const [action, slot] = b.getAttribute('data-sc-rec').split(':');
       recordingShortcut = { action, slot: Number(slot) };
       rerender();
-      const onKey = (e) => {
-        e.preventDefault(); e.stopPropagation();
-        if (e.key === 'Escape') { finish(); return; }
-        const combo = comboFromEvent(e);
-        if (!combo) return; // wait for the full combination
+      const applyRecorded = (combo) => {
+        if (!combo) return;
         const sc = getNoteShortcuts();
         const clash = NOTE_SHORTCUT_ACTIONS.find((a) => sc[a].includes(combo) && !(a === action && sc[a][Number(slot)] === combo));
         if (clash) NOTE_SHORTCUT_ACTIONS.forEach((a) => { sc[a] = sc[a].filter((x) => x !== combo); });
@@ -1557,8 +1613,40 @@
         save(sc);
         finish(clash && clash !== action ? t('scMoved', { key: prettyCombo(combo), action: t('sc_' + clash) }) : '');
       };
-      const finish = (msg) => { window.removeEventListener('keydown', onKey, true); recordingShortcut = null; rerender(); const m = $('scMsg'); if (m && msg) m.textContent = msg; };
+      const onKey = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (e.key === 'Escape') { finish(); return; }
+        applyRecorded(comboFromEvent(e));
+      };
+      const onMouse = (e) => {
+        const tgt = e.target;
+        const hasMod = !!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey);
+        // Bare left-click on modal close or reset cancels recording cleanly instead of trapping the user
+        if (e.button === 0 && !hasMod && tgt && tgt.closest && tgt.closest('#btnCloseSettings, #btnScReset, .modal-close')) {
+          finish();
+          return;
+        }
+        e.preventDefault(); e.stopPropagation();
+        suppressMouseShortcutBtn = e.button; suppressMouseShortcutUntil = Date.now() + 400;
+        applyRecorded(mouseComboFromEvent(e));
+      };
+      const onBlockMouse = (e) => { e.preventDefault(); e.stopPropagation(); };
+      const finish = (msg) => {
+        window.removeEventListener('keydown', onKey, true);
+        window.removeEventListener('mousedown', onMouse, true);
+        window.removeEventListener('auxclick', onBlockMouse, true);
+        window.removeEventListener('contextmenu', onBlockMouse, true);
+        recordingShortcut = null;
+        rerender();
+        const m = $('scMsg'); if (m && msg) m.textContent = msg;
+      };
       window.addEventListener('keydown', onKey, true);
+      setTimeout(() => {
+        if (!recordingShortcut || recordingShortcut.action !== action || recordingShortcut.slot !== Number(slot)) return;
+        window.addEventListener('mousedown', onMouse, true);
+        window.addEventListener('auxclick', onBlockMouse, true);
+        window.addEventListener('contextmenu', onBlockMouse, true);
+      }, 0);
     }));
     card.querySelectorAll('[data-sc-clear]').forEach((b) => b.addEventListener('click', () => {
       const [action, slot] = b.getAttribute('data-sc-clear').split(':');
