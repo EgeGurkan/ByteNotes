@@ -231,35 +231,68 @@
     try { data = JSON.parse(text); } catch (_) { return null; }
     if (!data || typeof data !== 'object') return null;
     const isSharedNoteData = (n) => !!(n && ((n.share && n.share.sheetId) || (Array.isArray(n.tags) && n.tags.some((t) => /^shared$/i.test(String(t))))));
+    const stripDriveIds = (arr) => (Array.isArray(arr) ? arr.map((x) => {
+      if (!x || typeof x !== 'object') return x;
+      const c = Object.assign({}, x);
+      if (c.dataUrl) c.driveFileId = '';
+      return c;
+    }) : []);
+    const stripVersionDriveIds = (vers) => (Array.isArray(vers) ? vers.map((v) => {
+      if (!v || typeof v !== 'object') return v;
+      const c = Object.assign({}, v);
+      if (Array.isArray(c.media)) c.media = stripDriveIds(c.media);
+      if (Array.isArray(c.attachments)) c.attachments = stripDriveIds(c.attachments);
+      return c;
+    }) : []);
     const toItem = (n, meta) => ({
       _bytenotesBackup: true,
       _backupGroups: meta && Array.isArray(meta.groups) ? meta.groups : null,
       _calendarContent: meta && typeof meta.calendarContent === 'string' ? meta.calendarContent : '',
       _calendarReminders: meta && Array.isArray(meta.calendarReminders) ? meta.calendarReminders : null,
+      _backupCompareJobs: meta && Array.isArray(meta.compareJobs) ? meta.compareJobs : null,
+      _backupSettings: meta && meta.settings && typeof meta.settings === 'object' ? meta.settings : null,
       origId: typeof n.id === 'string' ? n.id : '',
       title: String(n.title || ''),
       content: String(n.content || ''),
       folder: String(n.folder || 'Personal'),
       groupId: typeof n.groupId === 'string' ? n.groupId : '',
+      order: typeof n.order === 'number' && isFinite(n.order) ? n.order : undefined,
+      orderAt: typeof n.orderAt === 'string' ? n.orderAt : '',
       tags: Array.isArray(n.tags) ? n.tags.filter((x) => typeof x === 'string' && x.trim()) : [],
-      reminders: Array.isArray(n.reminders) ? n.reminders : [],
+      reminders: Array.isArray(n.reminders) ? JSON.parse(JSON.stringify(n.reminders)) : [],
+      grid: n.grid ? JSON.parse(JSON.stringify(n.grid)) : null,
+      versions: stripVersionDriveIds(n.versions),
       createdAt: n.createdAt,
       updatedAt: n.updatedAt,
       bgStyle: n.bgStyle || null,
       fontFamily: n.fontFamily || null,
       fontColor: n.fontColor || null,
       fontSize: n.fontSize != null ? Number(n.fontSize) : null,
+      lineRuleStyle: (n.lineRuleStyle === 'none' || n.lineRuleStyle === 'line' || n.lineRuleStyle === 'dots') ? n.lineRuleStyle : null,
+      showLineNumbers: typeof n.showLineNumbers === 'boolean' ? n.showLineNumbers : null,
+      wordWrap: typeof n.wordWrap === 'boolean' ? n.wordWrap : null,
+      cmdOpacity: n.cmdOpacity != null ? Number(n.cmdOpacity) : null,
       pinned: !!n.pinned,
       archived: !!n.archived,
+      protectDelete: !!n.protectDelete,
+      protectEdit: !!n.protectEdit,
+      encoding: typeof n.encoding === 'string' ? n.encoding : '',
       icon: typeof n.icon === 'string' ? n.icon : '',
       color: typeof n.color === 'string' ? n.color : '',
-      media: Array.isArray(n.media) ? n.media : [],
-      attachments: Array.isArray(n.attachments) ? n.attachments : [],
+      media: stripDriveIds(n.media),
+      attachments: stripDriveIds(n.attachments),
       richHtml: typeof n.richHtml === 'string' ? n.richHtml : null,
       richFor: typeof n.richFor === 'string' ? n.richFor : '',
       customBgDataUrl: typeof n.customBgDataUrl === 'string' ? n.customBgDataUrl : null,
+      customBgMime: typeof n.customBgMime === 'string' ? n.customBgMime : '',
       customBgOpacity: n.customBgOpacity != null ? Number(n.customBgOpacity) : null,
-      cmdOpacity: n.cmdOpacity != null ? Number(n.cmdOpacity) : null
+      customBgSheetKey: typeof n.customBgSheetKey === 'string' ? n.customBgSheetKey : '',
+      isLocalOnly: !!n.isLocalOnly,
+      compareMirror: !!n.compareMirror,
+      fileExt: typeof n.fileExt === 'string' ? n.fileExt : '',
+      sourceProvider: typeof n.sourceProvider === 'string' ? n.sourceProvider : '',
+      sourceExternalId: typeof n.sourceExternalId === 'string' ? n.sourceExternalId : '',
+      sourcePath: typeof n.sourcePath === 'string' ? n.sourcePath : ''
     });
     if (Array.isArray(data.notes)) {
       const groups = Array.isArray(data.groups) ? data.groups : null;
@@ -268,12 +301,22 @@
         ? data.calendarContent
         : (embeddedCal && typeof embeddedCal.content === 'string' ? embeddedCal.content : '');
       const calendarReminders = Array.isArray(data.calendarReminders) ? data.calendarReminders : null;
-      const meta = { groups, calendarContent, calendarReminders };
+      const compareJobs = Array.isArray(data.compareJobs) ? data.compareJobs : null;
+      const settings = (data.settings && typeof data.settings === 'object') ? data.settings : null;
+      const meta = { groups, calendarContent, calendarReminders, compareJobs, settings };
       const items = data.notes
         .filter((n) => n && typeof n === 'object' && !n.deleted && !n.isCompare && n.id !== 'bn_calendar' && !isSharedNoteData(n))
         .map((n, idx) => toItem(n, idx === 0 ? meta : null));
-      if (!items.length && (calendarContent || (calendarReminders && calendarReminders.length))) {
-        items.push({ _bytenotesBackup: true, _calendarOnly: true, _backupGroups: groups, _calendarContent: calendarContent, _calendarReminders: calendarReminders });
+      if (!items.length && (calendarContent || (calendarReminders && calendarReminders.length) || (compareJobs && compareJobs.length) || settings)) {
+        items.push({
+          _bytenotesBackup: true,
+          _calendarOnly: true,
+          _backupGroups: groups,
+          _calendarContent: calendarContent,
+          _calendarReminders: calendarReminders,
+          _backupCompareJobs: compareJobs,
+          _backupSettings: settings
+        });
       }
       return items;
     }

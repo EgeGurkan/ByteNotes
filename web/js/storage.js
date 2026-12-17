@@ -1468,22 +1468,31 @@
   function exportAll(format) {
     const isShared = (n) => !!(n && n.share && n.share.sheetId);
     if (format === 'json') {
-      const notes = state.notes.filter((n) => !n.deleted && !isCalendarNote(n) && !n.isCompare && !isShared(n));
+      const notes = state.notes
+        .filter((n) => !n.deleted && !isCalendarNote(n) && !n.isCompare && !isShared(n))
+        .map((n) => JSON.parse(JSON.stringify(n)));
       const sharedNotes = state.notes
         .filter((n) => !n.deleted && isShared(n))
-        .map((n) => ({ id: n.id, title: n.title || '', share: n.share }));
+        .map((n) => ({ id: n.id, title: n.title || '', share: JSON.parse(JSON.stringify(n.share)) }));
       const calNote = getCalendarNote(false);
       const calendarReminders = getCalendarItems(false);
+      const compareJobs = Array.isArray(state.compareJobs)
+        ? state.compareJobs.filter((j) => j && j.kind === 'notes').map((j) => JSON.parse(JSON.stringify(j)))
+        : [];
+      const settingsCopy = state.settings ? JSON.parse(JSON.stringify(state.settings)) : {};
       return {
         filename: 'bytenotes-export.json',
         mime: 'application/json',
         content: JSON.stringify({
+          backupVersion: 2,
           exportedAt: new Date().toISOString(),
-          groups: state.groups,
+          groups: JSON.parse(JSON.stringify(state.groups || [])),
           notes,
           sharedNotes,
           calendarContent: calNote ? (calNote.content || '') : '',
-          calendarReminders
+          calendarReminders,
+          compareJobs,
+          settings: settingsCopy
         }, null, 2)
       };
     }

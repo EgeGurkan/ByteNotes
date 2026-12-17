@@ -593,17 +593,26 @@
       }
       const parsed = await global.BN_PARSERS.parseFiles(files, pendingImportService);
       const state = global.BN_STORAGE.getState();
-      const existingGroupIds = new Set((state.groups || []).map((g) => g && g.id).filter(Boolean));
+      const existingGroupMap = new Map((state.groups || []).filter((g) => g && g.id).map((g) => [g.id, g]));
       const existingIds = new Set((state.notes || []).filter((n) => n && !n.deleted).map((n) => n.id));
       const existingBodies = new Set((state.notes || []).filter((n) => n && !n.deleted).map((n) => String(n.title || '') + '\0' + String(n.content || '')));
+      const existingCompareIds = new Set((state.compareJobs || []).filter((j) => j && j.id).map((j) => j.id));
       let count = 0;
       let calendarRestored = false;
+      let settingsRestored = false;
+      let comparesRestored = false;
       parsed.forEach((item) => {
         if (item._bytenotesBackup && Array.isArray(item._backupGroups)) {
           item._backupGroups.forEach((g) => {
-            if (!g || !g.id || existingGroupIds.has(g.id)) return;
-            existingGroupIds.add(g.id);
-            state.groups.push({
+            if (!g || !g.id) return;
+            const prevG = existingGroupMap.get(g.id);
+            if (prevG) {
+              if (g.name && !prevG.name) prevG.name = String(g.name);
+              if (g.icon && !prevG.icon) prevG.icon = String(g.icon);
+              if (g.color && !prevG.color) prevG.color = String(g.color);
+              return;
+            }
+            const nextG = {
               id: String(g.id),
               name: String(g.name || ''),
               parentId: g.parentId || null,
@@ -611,7 +620,9 @@
               icon: String(g.icon || ''),
               color: String(g.color || ''),
               collapsed: false
-            });
+            };
+            existingGroupMap.set(nextG.id, nextG);
+            state.groups.push(nextG);
           });
         }
         if (item._bytenotesBackup && (item._calendarContent || (Array.isArray(item._calendarReminders) && item._calendarReminders.length))) {
@@ -623,6 +634,32 @@
             S.updateNote(calNote.id, { content: mergedCal, dirty: false }, { ignoreProtect: true });
             calendarRestored = true;
           }
+        }
+        if (item._bytenotesBackup && Array.isArray(item._backupCompareJobs)) {
+          if (!Array.isArray(state.compareJobs)) state.compareJobs = [];
+          item._backupCompareJobs.forEach((j) => {
+            if (!j || !j.id || j.kind !== 'notes' || existingCompareIds.has(j.id)) return;
+            existingCompareIds.add(j.id);
+            state.compareJobs.push(JSON.parse(JSON.stringify(j)));
+            comparesRestored = true;
+          });
+        }
+        if (item._bytenotesBackup && item._backupSettings && typeof item._backupSettings === 'object') {
+          const bs = item._backupSettings;
+          const cur = state.settings || (state.settings = {});
+          ['language', 'theme', 'animationIntensity', 'showLineNumbers', 'showLineRules', 'lineRuleStyle', 'lineRuleOpacity',
+            'wordWrap', 'pasteFormatMode', 'syncAfterEdit', 'syncDebounceSec', 'syncIntervalMin', 'androidBgSyncHours',
+            'syncErrorPopupSec', 'scrollMemoryMin', 'cmdOpacity'].forEach((k) => {
+            if (bs[k] !== undefined) cur[k] = bs[k];
+          });
+          if (bs.email && typeof bs.email === 'object') cur.email = Object.assign({}, cur.email || {}, bs.email);
+          if (bs.widget && typeof bs.widget === 'object') cur.widget = Object.assign({}, cur.widget || {}, bs.widget);
+          if (bs.globalStyle && typeof bs.globalStyle === 'object') {
+            const gs = Object.assign({}, cur.globalStyle || {}, bs.globalStyle);
+            if (gs.customBgDataUrl) gs.customBgDriveId = '';
+            cur.globalStyle = gs;
+          }
+          settingsRestored = true;
         }
         if (item._calendarOnly) return;
         const bodyKey = String(item.title || '') + '\0' + String(item.content || '');
@@ -637,9 +674,34 @@
           title: item.title,
           content: item.content,
           folder: item.folder || (item._bytenotesBackup ? 'Personal' : 'Imported'),
-          groupId: (item._bytenotesBackup && item.groupId && existingGroupIds.has(item.groupId)) ? item.groupId : undefined,
+          groupId: (item._bytenotesBackup && item.groupId && existingGroupMap.has(item.groupId)) ? item.groupId : undefined,
+          order: item._bytenotesBackup && typeof item.order === 'number' ? item.order : undefined,
+          bgStyle: item._bytenotesBackup ? item.bgStyle : undefined,
+          customBgDataUrl: item._bytenotesBackup ? item.customBgDataUrl : undefined,
+          customBgMime: item._bytenotesBackup ? item.customBgMime : undefined,
+          customBgOpacity: item._bytenotesBackup ? item.customBgOpacity : undefined,
+          fontFamily: item._bytenotesBackup ? item.fontFamily : undefined,
+          fontColor: item._bytenotesBackup ? item.fontColor : undefined,
+          fontSize: item._bytenotesBackup ? item.fontSize : undefined,
+          lineRuleStyle: item._bytenotesBackup ? item.lineRuleStyle : undefined,
+          showLineNumbers: item._bytenotesBackup ? item.showLineNumbers : undefined,
+          wordWrap: item._bytenotesBackup ? item.wordWrap : undefined,
+          cmdOpacity: item._bytenotesBackup ? item.cmdOpacity : undefined,
+          pinned: item._bytenotesBackup ? !!item.pinned : false,
+          archived: item._bytenotesBackup ? !!item.archived : false,
+          icon: item._bytenotesBackup ? item.icon : '',
+          color: item._bytenotesBackup ? item.color : '',
+          encoding: item._bytenotesBackup ? item.encoding : '',
+          fileExt: item._bytenotesBackup ? item.fileExt : '',
+          sourceProvider: item._bytenotesBackup ? item.sourceProvider : '',
+          sourceExternalId: item._bytenotesBackup ? item.sourceExternalId : '',
+          sourcePath: item._bytenotesBackup ? item.sourcePath : '',
+          isLocalOnly: item._bytenotesBackup ? !!item.isLocalOnly : undefined,
           tags: tagList,
+          media: item._bytenotesBackup && Array.isArray(item.media) ? item.media : undefined,
+          attachments: item._bytenotesBackup && Array.isArray(item.attachments) ? item.attachments : undefined,
           reminders: Array.isArray(item.reminders) ? item.reminders.slice() : undefined,
+          grid: item._bytenotesBackup && item.grid ? item.grid : undefined,
           createdAt: item.createdAt,
           updatedAt: item.updatedAt,
           select: count === 0
@@ -649,30 +711,28 @@
           existingBodies.add(bodyKey);
         }
         if (item._bytenotesBackup && created) {
-          if (item.bgStyle) created.bgStyle = item.bgStyle;
-          if (item.fontFamily) created.fontFamily = item.fontFamily;
-          if (item.fontColor) created.fontColor = item.fontColor;
-          if (item.fontSize != null && isFinite(item.fontSize)) created.fontSize = item.fontSize;
-          if (item.pinned) created.pinned = true;
-          if (item.archived) created.archived = true;
-          if (item.icon) created.icon = item.icon;
-          if (item.color) created.color = item.color;
-          if (Array.isArray(item.media) && item.media.length) created.media = item.media;
-          if (Array.isArray(item.attachments) && item.attachments.length) created.attachments = item.attachments;
+          if (item.orderAt) created.orderAt = item.orderAt;
+          if (item.protectDelete) created.protectDelete = true;
+          if (item.protectEdit) created.protectEdit = true;
+          if (item.compareMirror) created.compareMirror = true;
+          if (item.customBgSheetKey) created.customBgSheetKey = item.customBgSheetKey;
+          if (Array.isArray(item.versions) && item.versions.length) created.versions = item.versions;
           if (item.richHtml) { created.richHtml = item.richHtml; created.richFor = item.richFor || ''; }
-          if (item.customBgDataUrl) created.customBgDataUrl = item.customBgDataUrl;
-          if (item.customBgOpacity != null && isFinite(item.customBgOpacity)) created.customBgOpacity = item.customBgOpacity;
-          if (item.cmdOpacity != null && isFinite(item.cmdOpacity)) created.cmdOpacity = item.cmdOpacity;
         }
         count++;
       });
       global.BN_STORAGE.persist(true);
       e.target.value = '';
       if (fromObLocal) finishOnboardingLocal();
+      if (settingsRestored) {
+        if (state.settings && state.settings.language) global.BN_I18N.setLanguage(state.settings.language);
+        applyAllAppearance();
+        restartPeriodicSync();
+      }
       renderSidebar();
       loadActiveNoteIntoEditor(true);
       if (calendarRestored && typeof syncAndroidReminders === 'function') syncAndroidReminders();
-      if (count > 0 || calendarRestored) scheduleEditSync();
+      if (count > 0 || calendarRestored || settingsRestored || comparesRestored) scheduleEditSync();
       showMiniPopup(t('appName'), t('obImportedCount', { count }), 'info');
       const statusEl = document.getElementById('obImportStatus'); if (statusEl) statusEl.textContent = t('obImportedCount', { count });
     });
