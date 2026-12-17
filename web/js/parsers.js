@@ -230,14 +230,19 @@
     let data = null;
     try { data = JSON.parse(text); } catch (_) { return null; }
     if (!data || typeof data !== 'object') return null;
-    const toItem = (n, groups) => ({
+    const isSharedNoteData = (n) => !!(n && ((n.share && n.share.sheetId) || (Array.isArray(n.tags) && n.tags.some((t) => /^shared$/i.test(String(t))))));
+    const toItem = (n, meta) => ({
       _bytenotesBackup: true,
-      _backupGroups: Array.isArray(groups) ? groups : null,
+      _backupGroups: meta && Array.isArray(meta.groups) ? meta.groups : null,
+      _calendarContent: meta && typeof meta.calendarContent === 'string' ? meta.calendarContent : '',
+      _calendarReminders: meta && Array.isArray(meta.calendarReminders) ? meta.calendarReminders : null,
+      origId: typeof n.id === 'string' ? n.id : '',
       title: String(n.title || ''),
       content: String(n.content || ''),
       folder: String(n.folder || 'Personal'),
       groupId: typeof n.groupId === 'string' ? n.groupId : '',
       tags: Array.isArray(n.tags) ? n.tags.filter((x) => typeof x === 'string' && x.trim()) : [],
+      reminders: Array.isArray(n.reminders) ? n.reminders : [],
       createdAt: n.createdAt,
       updatedAt: n.updatedAt,
       bgStyle: n.bgStyle || null,
@@ -258,11 +263,22 @@
     });
     if (Array.isArray(data.notes)) {
       const groups = Array.isArray(data.groups) ? data.groups : null;
-      return data.notes
-        .filter((n) => n && typeof n === 'object' && !n.deleted && !n.isCompare)
-        .map((n, idx) => toItem(n, idx === 0 ? groups : null));
+      const embeddedCal = data.notes.find((n) => n && n.id === 'bn_calendar');
+      const calendarContent = typeof data.calendarContent === 'string' && data.calendarContent.trim()
+        ? data.calendarContent
+        : (embeddedCal && typeof embeddedCal.content === 'string' ? embeddedCal.content : '');
+      const calendarReminders = Array.isArray(data.calendarReminders) ? data.calendarReminders : null;
+      const meta = { groups, calendarContent, calendarReminders };
+      const items = data.notes
+        .filter((n) => n && typeof n === 'object' && !n.deleted && !n.isCompare && n.id !== 'bn_calendar' && !isSharedNoteData(n))
+        .map((n, idx) => toItem(n, idx === 0 ? meta : null));
+      if (!items.length && (calendarContent || (calendarReminders && calendarReminders.length))) {
+        items.push({ _bytenotesBackup: true, _calendarOnly: true, _backupGroups: groups, _calendarContent: calendarContent, _calendarReminders: calendarReminders });
+      }
+      return items;
     }
     if (!('textContent' in data) && !('listContent' in data) && typeof data.content === 'string' && (typeof data.title === 'string' || typeof data.id === 'string')) {
+      if (isSharedNoteData(data)) return [];
       return [toItem(data, null)];
     }
     return null;

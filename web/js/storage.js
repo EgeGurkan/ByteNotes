@@ -1466,8 +1466,28 @@
   }
 
   function exportAll(format) {
+    const isShared = (n) => !!(n && n.share && n.share.sheetId);
+    if (format === 'json') {
+      const notes = state.notes.filter((n) => !n.deleted && !isCalendarNote(n) && !n.isCompare && !isShared(n));
+      const sharedNotes = state.notes
+        .filter((n) => !n.deleted && isShared(n))
+        .map((n) => ({ id: n.id, title: n.title || '', share: n.share }));
+      const calNote = getCalendarNote(false);
+      const calendarReminders = getCalendarItems(false);
+      return {
+        filename: 'bytenotes-export.json',
+        mime: 'application/json',
+        content: JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          groups: state.groups,
+          notes,
+          sharedNotes,
+          calendarContent: calNote ? (calNote.content || '') : '',
+          calendarReminders
+        }, null, 2)
+      };
+    }
     const notes = getActiveNotes();
-    if (format === 'json') return { filename: 'bytenotes-export.json', mime: 'application/json', content: JSON.stringify({ exportedAt: new Date().toISOString(), groups: state.groups, notes }, null, 2) };
     if (format === 'csv') {
       const esc = (v) => '"' + String(v || '').replace(/"/g, '""') + '"';
       const header = 'id,title,group,origin,tags,created_at,updated_at,content';

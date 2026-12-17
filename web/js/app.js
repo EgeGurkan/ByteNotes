@@ -594,7 +594,10 @@
       const parsed = await global.BN_PARSERS.parseFiles(files, pendingImportService);
       const state = global.BN_STORAGE.getState();
       const existingGroupIds = new Set((state.groups || []).map((g) => g && g.id).filter(Boolean));
+      const existingIds = new Set((state.notes || []).filter((n) => n && !n.deleted).map((n) => n.id));
+      const existingBodies = new Set((state.notes || []).filter((n) => n && !n.deleted).map((n) => String(n.title || '') + '\0' + String(n.content || '')));
       let count = 0;
+      let calendarRestored = false;
       parsed.forEach((item) => {
         if (item._bytenotesBackup && Array.isArray(item._backupGroups)) {
           item._backupGroups.forEach((g) => {
@@ -611,19 +614,40 @@
             });
           });
         }
+        if (item._bytenotesBackup && (item._calendarContent || (Array.isArray(item._calendarReminders) && item._calendarReminders.length))) {
+          const S = global.BN_STORAGE;
+          const calRaw = item._calendarContent || (S.serializeCalendar ? S.serializeCalendar(item._calendarReminders) : '');
+          if (calRaw && S.getCalendarNote && S.mergeCalendarContent) {
+            const calNote = S.getCalendarNote(true);
+            const mergedCal = S.mergeCalendarContent(calNote.content || '', calRaw);
+            S.updateNote(calNote.id, { content: mergedCal, dirty: false }, { ignoreProtect: true });
+            calendarRestored = true;
+          }
+        }
+        if (item._calendarOnly) return;
+        const bodyKey = String(item.title || '') + '\0' + String(item.content || '');
+        if (item._bytenotesBackup && ((item.origId && existingIds.has(item.origId)) || existingBodies.has(bodyKey))) {
+          return;
+        }
         const tagList = item._bytenotesBackup
-          ? (Array.isArray(item.tags) ? item.tags.filter((x) => !/^local$/i.test(String(x))) : [])
+          ? (Array.isArray(item.tags) ? item.tags.filter((x) => !/^(local|shared)$/i.test(String(x))) : [])
           : (Array.isArray(item.tags) && item.tags.length ? item.tags.slice() : [item.tag || item.folder || 'Imported']);
         const created = global.BN_STORAGE.createNote({
+          id: (item._bytenotesBackup && item.origId && !existingIds.has(item.origId)) ? item.origId : undefined,
           title: item.title,
           content: item.content,
           folder: item.folder || (item._bytenotesBackup ? 'Personal' : 'Imported'),
           groupId: (item._bytenotesBackup && item.groupId && existingGroupIds.has(item.groupId)) ? item.groupId : undefined,
           tags: tagList,
+          reminders: Array.isArray(item.reminders) ? item.reminders.slice() : undefined,
           createdAt: item.createdAt,
           updatedAt: item.updatedAt,
           select: count === 0
         });
+        if (created) {
+          existingIds.add(created.id);
+          existingBodies.add(bodyKey);
+        }
         if (item._bytenotesBackup && created) {
           if (item.bgStyle) created.bgStyle = item.bgStyle;
           if (item.fontFamily) created.fontFamily = item.fontFamily;
@@ -647,7 +671,8 @@
       if (fromObLocal) finishOnboardingLocal();
       renderSidebar();
       loadActiveNoteIntoEditor(true);
-      if (count > 0) scheduleEditSync();
+      if (calendarRestored && typeof syncAndroidReminders === 'function') syncAndroidReminders();
+      if (count > 0 || calendarRestored) scheduleEditSync();
       showMiniPopup(t('appName'), t('obImportedCount', { count }), 'info');
       const statusEl = document.getElementById('obImportStatus'); if (statusEl) statusEl.textContent = t('obImportedCount', { count });
     });
