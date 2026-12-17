@@ -39,16 +39,17 @@
 
   global.BN_BRIDGE_DISPATCH = function (event, data) { emitHostEvent(event, data); };
 
-  function invokeDesktop(action, payload) {
+  function invokeDesktop(action, payload, timeoutMs) {
+    const limit = timeoutMs === undefined ? 45000 : timeoutMs;
     return new Promise((resolve, reject) => {
       if (!isDesktop) { reject(new Error('Desktop bridge unavailable')); return; }
       const id = 'req_' + (reqSeq++);
-      const timer = setTimeout(() => {
+      const timer = limit > 0 ? setTimeout(() => {
         if (pending.has(id)) { pending.delete(id); reject(new Error('Host request timeout: ' + action)); }
-      }, 45000);
+      }, limit) : null;
       pending.set(id, {
-        resolve: (val) => { clearTimeout(timer); resolve(val); },
-        reject: (err) => { clearTimeout(timer); reject(err); }
+        resolve: (val) => { if (timer) clearTimeout(timer); resolve(val); },
+        reject: (err) => { if (timer) clearTimeout(timer); reject(err); }
       });
       global.chrome.webview.postMessage(JSON.stringify({ id, action, payload: payload || {} }));
     });
@@ -68,7 +69,13 @@
     return !!(n && !n.isLocalOnly && !n.isCompare && !n.localFilePath);
   }
 
+  function hasGoogleSession(st) {
+    const g = st && st.google;
+    return !!(g && (g.accessToken || g.email || g.spreadsheetId));
+  }
+
   function clearSessionTokens() {
+    lastBgSyncConfigKey = null;
     try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (_) {}
     clearGoogleRefresh();
     if (isAndroid && global.ByteNotesAndroid) {
@@ -196,7 +203,7 @@
           }
         } catch (_) {}
       }
-      if (parsed && !isDesktop && parsed.mode === 'sync') parsed.notes = mergeCachedNotes(parsed.notes, readSyncCache());
+      if (parsed && !isDesktop && parsed.mode === 'sync' && hasGoogleSession(parsed)) parsed.notes = mergeCachedNotes(parsed.notes, readSyncCache());
       return parsed;
     } catch (_) { return null; }
   }
@@ -211,7 +218,7 @@
       try { localStorage.removeItem(SYNC_CACHE_KEY); localStorage.setItem('bytenotes_state_v1', sanitizedJson); mainSaved = true; } catch (_) {}
     }
     if (!isDesktop) {
-      if (stateObj && stateObj.mode === 'sync' && Array.isArray(stateObj.notes)) {
+      if (stateObj && stateObj.mode === 'sync' && hasGoogleSession(stateObj) && Array.isArray(stateObj.notes)) {
         if (mainSaved) writeSyncCache(stateObj.notes.filter((n) => isCloudSyncedNote(n)));
       } else {
         try { localStorage.removeItem(SYNC_CACHE_KEY); } catch (_) {}
@@ -238,9 +245,9 @@
           global.ByteNotesAndroid.saveOAuthSession(String(g.accessToken), Number(g.tokenExpiry) || 0);
         } catch (_) {}
       }
-      if (g && g.clientSecret && typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
+      if (g && typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
         try {
-          global.ByteNotesAndroid.saveOAuthSecret(String(g.clientSecret));
+          global.ByteNotesAndroid.saveOAuthSecret(String(g.clientSecret || ''));
         } catch (_) {}
       }
       if (typeof global.ByteNotesAndroid.saveOAuthMeta === 'function') {
@@ -298,6 +305,17 @@
       if (typeof global.ByteNotesAndroid.saveOAuthSecret === 'function') {
         try { global.ByteNotesAndroid.saveOAuthSecret(''); } catch (_) {}
       }
+      if (typeof global.ByteNotesAndroid.saveOAuthMeta === 'function') {
+        try { global.ByteNotesAndroid.saveOAuthMeta(JSON.stringify({ clientId: '', name: '', email: '', picture: '', spreadsheetId: '', folderId: '' })); } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.syncReminders === 'function') {
+        try { global.ByteNotesAndroid.syncReminders('[]'); } catch (_) {}
+      }
+      if (typeof global.ByteNotesAndroid.configureBackgroundSync === 'function') {
+        try { global.ByteNotesAndroid.configureBackgroundSync(false, 0, '', 'en'); } catch (_) {}
+      }
+      lastSyncedRemindersJson = null;
+      lastBgSyncConfigKey = null;
     }
     if (isDesktop) {
       try { await invokeDesktop('resetAllData', {}); } catch (_) {}
@@ -341,8 +359,8 @@
   function runLocalScript(path, mode) { return isDesktop ? invokeDesktop('runLocalScript', { path, mode }) : Promise.resolve({ ok: false }); }
   // Note command lines: kind = cmd | bat | ps1 | run; opens a terminal (or Win+R style start) on the desktop app
   function runCommand(kind, command) { return isDesktop ? invokeDesktop('runCommand', { kind, command }) : Promise.resolve({ ok: false, unsupported: true }); }
-  function saveFileDialog(filename, content, encoding) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content, encoding }) : Promise.resolve({ saved: false }); }
-  function saveFileDialogBase64(filename, base64) { return isDesktop ? invokeDesktop('saveFileDialogBase64', { filename, base64 }) : Promise.resolve({ saved: false }); }
+  function saveFileDialog(filename, content, encoding) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content, encoding }, 0) : Promise.resolve({ saved: false }); }
+  function saveFileDialogBase64(filename, base64) { return isDesktop ? invokeDesktop('saveFileDialogBase64', { filename, base64 }, 0) : Promise.resolve({ saved: false }); }
   function openExternalUrl(url) { return isDesktop ? invokeDesktop('openExternalUrl', { url }) : Promise.resolve({ ok: false }); }
   // Windows clipboard RTF (formatted text from Notepad / WordPad, which offer no HTML)
   function getClipboardRich() { return isDesktop ? invokeDesktop('getClipboardRich', {}) : Promise.resolve({ text: '', rtf: '' }); }
@@ -511,7 +529,7 @@
   }
 
   async function pickFolder() {
-    if (isDesktop) return invokeDesktop('pickFolder', {});
+    if (isDesktop) return invokeDesktop('pickFolder', {}, 0);
     if (typeof global.showDirectoryPicker === 'function') {
       const handle = await global.showDirectoryPicker({ mode: 'readwrite' });
       return { path: handle.name, handle };
@@ -654,7 +672,7 @@
 
   async function startGoogleOAuthDesktop(clientId, scopes, clientSecret) {
     if (!isDesktop) throw new Error('Desktop OAuth requires Windows Desktop app.');
-    return invokeDesktop('startGoogleOAuth', { clientId, scopes, clientSecret: clientSecret || '' });
+    return invokeDesktop('startGoogleOAuth', { clientId, scopes, clientSecret: clientSecret || '' }, 210000);
   }
 
   function startGoogleOAuthAndroid(clientId, scopes, clientSecret) {
@@ -719,8 +737,10 @@
     if (!data || !data.reqId || !pending.has(data.reqId)) return;
     const { resolve, reject } = pending.get(data.reqId);
     pending.delete(data.reqId);
-    if (data.ok && data.access_token) resolve({ access_token: data.access_token, expires_in: data.expires_in || 3500 });
-    else reject(new Error(data.error || 'Google OAuth failed.'));
+    if (data.ok && data.access_token) {
+      lastBgSyncConfigKey = null;
+      resolve({ access_token: data.access_token, expires_in: data.expires_in || 3500 });
+    } else reject(new Error(data.error || 'Google OAuth failed.'));
   });
 
   function checkPendingAndroidOAuthResult() {

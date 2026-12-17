@@ -17,9 +17,27 @@
 
   function stripRtf(rtf) {
     if (!rtf) return '';
-    return rtf
+    // Strip RTF header/destination groups ({\*\...}, {\fonttbl...}, {\colortbl...}, {\stylesheet...}, {\info...})
+    const skipRx = /^\\(?:\*|fonttbl|colortbl|stylesheet|info|pict|object|header|footer|listtable|listoverridetable)\b/;
+    let cleaned = '', i = 0;
+    while (i < rtf.length) {
+      if (rtf[i] === '{' && skipRx.test(rtf.slice(i + 1, i + 32))) {
+        let depth = 1; i++;
+        while (i < rtf.length && depth > 0) {
+          if (rtf[i] === '\\' && i + 1 < rtf.length) { i += 2; continue; }
+          if (rtf[i] === '{') depth++;
+          else if (rtf[i] === '}') depth--;
+          i++;
+        }
+        continue;
+      }
+      cleaned += rtf[i++];
+    }
+    return cleaned
       .replace(/\\par[d]?/g, '\n')
-      .replace(/\\tab/g, '\t')
+      .replace(/\\line\b/g, '\n')
+      .replace(/\\tab\b/g, '\t')
+      .replace(/\\u(-?\d+)\??/g, (_, n) => { const c = parseInt(n, 10); return String.fromCharCode(c < 0 ? c + 65536 : c); })
       .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
       .replace(/\\[a-z]+-?\d* ?/g, '')
       .replace(/[{}]/g, '')
@@ -70,12 +88,26 @@
   function parseOneNote(filename, text) {
     let html = text;
     if (filename.toLowerCase().endsWith('.mht') || text.includes('MIME-Version:')) {
-      // Extract HTML part from MHT and decode quoted-printable
-      const htmlMatch = text.match(/Content-Type:\s*text\/html[\s\S]*?\r?\n\r?\n([\s\S]*?)(?:\r?\n--|$)/i);
+      // Extract HTML part from MHT using MIME boundary and decode quoted-printable as UTF-8
+      const bMatch = text.match(/boundary=["']?([^"'\s;]+)["']?/i);
+      const endRe = bMatch ? `(?:\\r?\\n--${bMatch[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|$)` : '(?:\\r?\\n--|$)';
+      const htmlMatch = text.match(new RegExp('Content-Type:\\s*text\\/html[\\s\\S]*?\\r?\\n\\r?\\n([\\s\\S]*?)' + endRe, 'i'));
       if (htmlMatch) {
-        html = htmlMatch[1]
-          .replace(/=\r?\n/g, '')
-          .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+        const unfolded = htmlMatch[1].replace(/=\r?\n/g, '');
+        const bytes = [];
+        for (let i = 0; i < unfolded.length; i++) {
+          if (unfolded[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(unfolded.slice(i + 1, i + 3))) {
+            bytes.push(parseInt(unfolded.slice(i + 1, i + 3), 16));
+            i += 2;
+          } else {
+            bytes.push(unfolded.charCodeAt(i) & 0xff);
+          }
+        }
+        try {
+          html = new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+        } catch (_) {
+          html = bytes.map((b) => String.fromCharCode(b)).join('');
+        }
       }
     }
     const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -111,18 +143,60 @@
     }];
   }
 
+  function parseCsvRows(src) {
+    const rows = [];
+    let row = [], cell = '', inQ = false;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (inQ) {
+        if (ch === '"' && src[i + 1] === '"') { cell += '"'; i++; }
+        else if (ch === '"') inQ = false;
+        else cell += ch;
+      } else if (ch === '"') {
+        inQ = true;
+      } else if (ch === ',') {
+        row.push(cell); cell = '';
+      } else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && src[i + 1] === '\n') i++;
+        row.push(cell); cell = '';
+        if (row.some((c) => c.trim() !== '')) rows.push(row);
+        row = [];
+      } else {
+        cell += ch;
+      }
+    }
+    if (cell !== '' || row.length) {
+      row.push(cell);
+      if (row.some((c) => c.trim() !== '')) rows.push(row);
+    }
+    return rows;
+  }
+
   // 4. Notion (.md / .csv / .html)
   function parseNotion(filename, text) {
     const lower = filename.toLowerCase();
     if (lower.endsWith('.csv')) {
-      const lines = text.split(/\r?\n/).filter((l) => l.trim());
-      if (lines.length <= 1) return [];
-      const headers = lines[0].split(',').map((h) => h.replace(/^"|"$/g, '').trim());
-      return lines.slice(1).map((line, idx) => {
-        const cols = line.match(/("([^"]|"")*"|[^,]+)/g) || [];
-        const clean = cols.map((c) => c.replace(/^"|"$/g, '').replace(/""/g, '"').trim());
-        const title = clean[0] || `${cleanNotionTitle(filename)} #${idx + 1}`;
-        const body = headers.map((h, i) => `${h}: ${clean[i] || ''}`).join('\n');
+      const rows = parseCsvRows(text);
+      if (rows.length <= 1) return [];
+      const headers = rows[0].map((h) => h.trim());
+      const lowerHeaders = headers.map((h) => h.toLowerCase());
+      const isByteNotesCsv = lowerHeaders.includes('title') && lowerHeaders.includes('content') && lowerHeaders.includes('created_at');
+      return rows.slice(1).map((cols, idx) => {
+        if (isByteNotesCsv) {
+          const getCol = (name) => { const ci = lowerHeaders.indexOf(name); return ci >= 0 ? (cols[ci] || '') : ''; };
+          const tagsRaw = getCol('tags');
+          const tags = tagsRaw ? tagsRaw.split(';').map((t) => t.trim()).filter(Boolean) : [];
+          return {
+            title: getCol('title') || `${cleanNotionTitle(filename)} #${idx + 1}`,
+            content: getCol('content'),
+            folder: getCol('group') || 'Personal',
+            tags,
+            createdAt: getCol('created_at') || undefined,
+            updatedAt: getCol('updated_at') || undefined
+          };
+        }
+        const title = (cols[0] || '').trim() || `${cleanNotionTitle(filename)} #${idx + 1}`;
+        const body = headers.map((h, i) => `${h}: ${(cols[i] || '').trim()}`).join('\n');
         return { title, content: body, folder: 'Notion' };
       });
     }
@@ -349,7 +423,7 @@
         }
         const text = await file.text();
         const bnItems = (!serviceHint && lower.endsWith('.json')) ? parseByteNotesJson(name, text) : null;
-        if (bnItems && bnItems.length) {
+        if (Array.isArray(bnItems)) {
           for (const it of bnItems) imported.push(it);
         } else if (serviceHint === 'google_keep' || (lower.endsWith('.json') && (text.includes('textContent') || text.includes('listContent')))) {
           pushTagged(parseGoogleKeep(name, text), 'Google Keep');

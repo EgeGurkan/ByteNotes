@@ -140,8 +140,9 @@
       const ids = new Set([...Object.keys(local), ...Object.keys(remote), ...Object.keys(base)]);
       ids.forEach((id) => {
         const l = local[id], r = remote[id], b = base[id];
-        let pick = sameRecord(l, b) ? r : l;
         const lg = localById.get(id);
+        const untouchedSystem = !b && !!r && !!(lg && lg.system) && !!l && !l.name && !l.icon && !l.color && !l.parentId;
+        let pick = (sameRecord(l, b) || untouchedSystem) ? r : l;
         if (!pick && lg && lg.system) pick = l;
         if (pick) merged[id] = pick;
       });
@@ -419,12 +420,16 @@
     const token = params.get('access_token');
     if (!token) throw new Error('Google sign-in did not return an access token.');
     const state = global.BN_STORAGE.getState();
+    const prevClientId = state.google.clientId || '';
+    const prevEmail = state.google.email || '';
     state.google.accessToken = token;
     state.google.tokenExpiry = Date.now() + (Number(params.get('expires_in')) || 3500) * 1000;
+    refreshDeadUntil = 0;
     state.mode = 'sync';
     state.onboarded = true;
     global.BN_STORAGE.persist(true);
     await fetchUserProfile();
+    onAfterSignIn(prevClientId, prevEmail);
     return { handled: true, ok: true };
   }
 
@@ -1405,7 +1410,7 @@
     //     local copy newer -> the cloud row is a stale re-upload, remove it from the sheet again.
     for (const [id, rNote] of Array.from(remoteMap.entries())) {
       const lNote = localMap.get(id);
-      if (!lNote || lNote.isCompare || !isLocalNote(lNote)) continue;
+      if (!lNote || lNote.isCompare || isSharedNote(lNote) || !isLocalNote(lNote)) continue;
       if (!lNote.localFilePath && tsOf(rNote) > tsOf(lNote)) {
         lNote.isLocalOnly = false;
         lNote.tags = (lNote.tags || []).filter((x) => x !== 'Local');
@@ -1606,43 +1611,57 @@
     // 3. Upload missing photo binaries (ByteNotes/Media), attachments (ByteNotes/Attachments),
     //    and custom backgrounds (ByteNotes/Customization)
     const cloudNotes = dedupeNotesById(state.notes.filter((n) => !isLocalNote(n) && !n.isCompare && !pendingDeleteSet.has(n.id)));
+    let curMediaFolderId = mediaFolderId;
+    let curAttFolderId = attachmentsFolderId;
     let customizationFolderId = '';
     const needCustomFolder = () => customizationFolderId
       ? Promise.resolve(customizationFolderId)
       : ensureCustomizationFolder(folderId).then((cid) => { customizationFolderId = cid; return cid; });
+    const uploadWithSubfolderRecovery = async (item, getFid, resetAndEnsure) => {
+      try {
+        return await uploadMediaItemToDrive(item, await getFid());
+      } catch (upErr) {
+        if (/\(404\)/.test(String((upErr && upErr.message) || upErr || ''))) {
+          const freshId = await resetAndEnsure();
+          return await uploadMediaItemToDrive(item, freshId);
+        }
+        throw upErr;
+      }
+    };
+    const resetMediaSub = async () => { state.google.mediaFolderId = ''; curMediaFolderId = await ensureMediaFolder(folderId); return curMediaFolderId; };
+    const resetAttSub = async () => { state.google.attachmentsFolderId = ''; curAttFolderId = await ensureAttachmentsFolder(folderId); return curAttFolderId; };
+    const resetCustSub = async () => { state.google.customizationFolderId = ''; customizationFolderId = ''; customizationFolderId = await ensureCustomizationFolder(folderId); return customizationFolderId; };
     for (const n of cloudNotes) {
       if (!n.sourceProvider && Array.isArray(n.media) && n.media.length) {
         for (const m of n.media) {
           if (!m.driveFileId && m.dataUrl) {
-            await uploadMediaItemToDrive(m, mediaFolderId);
+            await uploadWithSubfolderRecovery(m, () => curMediaFolderId, resetMediaSub);
           }
         }
       }
       if (!n.sourceProvider && Array.isArray(n.attachments) && n.attachments.length) {
         for (const a of n.attachments) {
           if (!a.driveFileId && a.dataUrl) {
-            await uploadMediaItemToDrive(a, attachmentsFolderId);
+            await uploadWithSubfolderRecovery(a, () => curAttFolderId, resetAttSub);
           }
         }
       }
       if (!n.sourceProvider && n.customBgDataUrl && !n.customBgDriveId) {
-        const cid = await needCustomFolder();
         const mimeM = /^data:([^;]+);base64,/.exec(n.customBgDataUrl);
         const mime = n.customBgMime || (mimeM ? mimeM[1] : 'image/jpeg');
         const ext = mime.includes('png') ? 'png' : 'jpg';
         const item = { id: 'bg_' + n.id, name: `bg_${n.id}.${ext}`, mimeType: mime, dataUrl: n.customBgDataUrl, driveFileId: '' };
-        const fid = await uploadMediaItemToDrive(item, cid);
+        const fid = await uploadWithSubfolderRecovery(item, needCustomFolder, resetCustSub);
         if (fid) { n.customBgDriveId = fid; n.customBgMime = mime; }
       }
     }
     if (state.settings.globalStyle && state.settings.globalStyle.customBgDataUrl && !state.settings.globalStyle.customBgDriveId) {
-      const cid = await needCustomFolder();
       const g = state.settings.globalStyle;
       const mimeM = /^data:([^;]+);base64,/.exec(g.customBgDataUrl);
       const mime = g.customBgMime || (mimeM ? mimeM[1] : 'image/jpeg');
       const ext = mime.includes('png') ? 'png' : 'jpg';
       const item = { id: 'bg_global', name: `bg_global.${ext}`, mimeType: mime, dataUrl: g.customBgDataUrl, driveFileId: '' };
-      const fid = await uploadMediaItemToDrive(item, cid);
+      const fid = await uploadWithSubfolderRecovery(item, needCustomFolder, resetCustSub);
       if (fid) { g.customBgDriveId = fid; g.customBgMime = mime; }
     }
 
@@ -1662,7 +1681,7 @@
       });
       sheetWritten = true;
     }
-    state.pendingRemoteDeletes = [];
+    state.pendingRemoteDeletes = (state.pendingRemoteDeletes || []).filter((id) => !pendingDeleteSet.has(id));
     const nextStamps = {};
     const nextBases = {};
     cloudNotes.forEach((n) => {
@@ -1688,8 +1707,10 @@
       });
       const gId = state.settings && state.settings.globalStyle && state.settings.globalStyle.customBgDriveId;
       mark(gId);
+      const driveDelBatch = state.pendingRemoteDriveDeletes.slice();
+      const processedDriveDels = new Set(driveDelBatch.map((x) => String(x || '').trim()));
       const remaining = [];
-      for (const fid of state.pendingRemoteDriveDeletes) {
+      for (const fid of driveDelBatch) {
         const cleanId = String(fid || '').trim();
         if (!cleanId || stillUsed.has(cleanId)) continue;
         try {
@@ -1700,7 +1721,8 @@
           if (!/\b404\b|not\s*found/i.test(msg)) remaining.push(cleanId);
         }
       }
-      state.pendingRemoteDriveDeletes = remaining;
+      const newlyQueuedDriveDels = (state.pendingRemoteDriveDeletes || []).filter((x) => !processedDriveDels.has(String(x || '').trim()));
+      state.pendingRemoteDriveDeletes = Array.from(new Set(remaining.concat(newlyQueuedDriveDels)));
     }
 
     // 5. Pull/Push Settings tab (skip Settings PUT when unchanged or older)
@@ -1720,16 +1742,20 @@
           if (prevWidget) state.settings.widget = prevWidget;
           if (parsed.globalStyle) state.settings.globalStyle = Object.assign({}, state.settings.globalStyle, parsed.globalStyle);
           const nextG = state.settings.globalStyle;
-          if (nextG && nextG.customBgDriveId && (!nextG.customBgDataUrl || nextG.customBgDriveId !== prevCustomBgDriveId)) {
-            try {
-              const b64 = await apiRequest(
-                `${apiHost()}/drive/v3/files/${encodeURIComponent(nextG.customBgDriveId)}?alt=media`,
-                { responseType: 'base64' }
-              );
-              if (b64) nextG.customBgDataUrl = `data:${nextG.customBgMime || 'image/jpeg'};base64,${b64}`;
-            } catch (_) {}
-          } else if (prevCustomBg && nextG && !nextG.customBgDataUrl) {
-            nextG.customBgDataUrl = prevCustomBg;
+          if (nextG && nextG.customBgDriveId) {
+            if (prevCustomBg && nextG.customBgDriveId === prevCustomBgDriveId) {
+              nextG.customBgDataUrl = prevCustomBg;
+            } else {
+              try {
+                const b64 = await apiRequest(
+                  `${apiHost()}/drive/v3/files/${encodeURIComponent(nextG.customBgDriveId)}?alt=media`,
+                  { responseType: 'base64' }
+                );
+                if (b64) nextG.customBgDataUrl = `data:${nextG.customBgMime || 'image/jpeg'};base64,${b64}`;
+              } catch (_) {}
+            }
+          } else if (nextG) {
+            nextG.customBgDataUrl = '';
           }
           state.settings.updatedAt = remoteUpdatedAt;
           settingsPulled = true;
@@ -1809,11 +1835,11 @@
     let sharedErrors = [], sharedNeedsScope = false;
     if (state.google.shareScopeGranted || state.notes.some(isSharedNote) || sharedRegistryRaw || Object.keys(state.google.sharedDetached || {}).length) {
       try {
-        const sres = await syncSharedNotes(sharedRegistryRaw, spreadsheetId);
+        const sres = await syncSharedNotes(settingsReadOk ? sharedRegistryRaw : undefined, settingsReadOk ? spreadsheetId : '');
         sres.updated.forEach((id) => { if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id); });
         sharedErrors = sres.errors;
         sharedNeedsScope = !!sres.needsScope;
-        if (sharedRegistryRaw !== undefined) settingsWritten = true; // registry PUT may have changed the sheet
+        if (sres.registryWritten) settingsWritten = true;
       } catch (err) { sharedErrors.push(err.message || String(err)); }
     }
 
@@ -2123,6 +2149,7 @@
     const state = global.BN_STORAGE.getState();
     const updated = [], errors = [];
     let needsScope = false;
+    let registryWritten = false;
     // 1. Registry (only during a full sync, when the personal Settings tab was read).
     //    Every entry carries the time of its last join/detach; the newest event wins on all devices.
     if (registryRaw !== undefined && personalSheetId) {
@@ -2173,10 +2200,11 @@
         await apiRequest(`${sheetsHost()}/v4/spreadsheets/${personalSheetId}/values/${SHARED_REGISTRY_ROW}?valueInputOption=RAW`, {
           method: 'PUT', body: { range: SHARED_REGISTRY_ROW, majorDimension: 'ROWS', values: [['shared_notes_json', nextRaw]] }
         });
+        registryWritten = true;
       }
       state.google.sharedDetached = {};
     }    // 2. Each shared note: newer side wins
-    if (!state.google.shareScopeGranted) return { updated, errors, needsScope };
+    if (!state.google.shareScopeGranted) return { updated, errors, needsScope, registryWritten };
     for (const n of state.notes.filter(isSharedNote)) {
       try {
         // A custom background set / changed / removed on this device: published into the shared sheet itself,
@@ -2248,7 +2276,7 @@
       }
     }
     global.BN_STORAGE.persist(true);
-    return { updated, errors, needsScope };
+    return { updated, errors, needsScope, registryWritten };
   }
   global.BN_GOOGLE_SYNC = { SCOPES, SHARE_SCOPE_EXTRA, SHARED_TAG, isSharedNote, parseShareCode, shareLinkFor, createSharedNote, joinSharedNote, detachSharedNote, syncSharedNotes, enableSharing: ensureShareScope, ensureCustomizationFolder, NOTES_HEADERS, generateOAuthState, validateOAuthState, getCanonicalWebRedirectUri, consumeWebOAuthHashCallback, normalizeGoogleCredentials, loadBuiltinClientId, getBuiltinClientId, usesBuiltinClient, signInBuiltin, markLocalDirty, hasLocalDirty: () => hasLocalUnsyncedChanges, resetRemoteSyncCache, fetchUserProfile, signIn, signOut, syncNow, refreshAccessToken, canSilentRefresh, serializeNoteToSheetRow, deserializeRowToNote };
 })(window);

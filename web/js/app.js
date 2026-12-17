@@ -591,6 +591,7 @@
         if (fromObLocal) finishOnboardingLocal();
         return;
       }
+      try {
       const parsed = await global.BN_PARSERS.parseFiles(files, pendingImportService);
       const state = global.BN_STORAGE.getState();
       const existingGroupMap = new Map((state.groups || []).filter((g) => g && g.id).map((g) => [g.id, g]));
@@ -721,20 +722,27 @@
         }
         count++;
       });
-      global.BN_STORAGE.persist(true);
-      e.target.value = '';
-      if (fromObLocal) finishOnboardingLocal();
       if (settingsRestored) {
+        if (state.settings) state.settings.updatedAt = new Date().toISOString();
+        if (global.BN_STORAGE && typeof global.BN_STORAGE.notifyCloudDirty === 'function') global.BN_STORAGE.notifyCloudDirty();
         if (state.settings && state.settings.language) global.BN_I18N.setLanguage(state.settings.language);
         applyAllAppearance();
         restartPeriodicSync();
       }
+      global.BN_STORAGE.persist(true);
+      if (fromObLocal) finishOnboardingLocal();
       renderSidebar();
       loadActiveNoteIntoEditor(true);
       if (calendarRestored && typeof syncAndroidReminders === 'function') syncAndroidReminders();
       if (count > 0 || calendarRestored || settingsRestored || comparesRestored) scheduleEditSync();
       showMiniPopup(t('appName'), t('obImportedCount', { count }), 'info');
       const statusEl = document.getElementById('obImportStatus'); if (statusEl) statusEl.textContent = t('obImportedCount', { count });
+      } catch (err) {
+        showMiniPopup(t('appName'), (err && err.message) || String(err), 'error');
+        if (fromObLocal) finishOnboardingLocal();
+      } finally {
+        e.target.value = '';
+      }
     });
     $('importFileInput').addEventListener('cancel', () => {
       if (!pendingOnboardingLocalImport) return;
@@ -939,7 +947,7 @@
         try { flushLocalFileSave(); } catch (_) {}
         try { await global.BN_STORAGE.persist(true); } catch (_) {}
         if (hadPending && st.mode === 'sync' && st.google && st.google.accessToken) {
-          await Promise.race([runFullSync(false, { force: true }), new Promise((r) => setTimeout(r, 6000))]);
+          await Promise.race([runFullSync(false, { force: true, waitForActive: true }), new Promise((r) => setTimeout(r, 6000))]);
           try { await global.BN_STORAGE.persist(true); } catch (_) {}
         }
       } catch (_) {}
@@ -950,6 +958,7 @@
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && String(e.key || '').toLowerCase() === 's') {
         e.preventDefault();
+        e.stopPropagation();
         handleSaveShortcut();
       }
     }, true);
@@ -1022,8 +1031,9 @@
           const state = global.BN_STORAGE.getState();
           state.google.accessToken = token; state.google.tokenExpiry = Date.now() + exp * 1000;
           state.mode = 'sync'; state.onboarded = true; global.BN_STORAGE.persist(true);
+          bgSyncAuthPaused = false; bgSyncBackoffMs = 0;
           await global.BN_GOOGLE_SYNC.fetchUserProfile();
-          closeModal('onboardingModal'); closeModal('settingsModal'); updateSyncStatusUI(); runFullSync(true);
+          closeModal('onboardingModal'); closeModal('settingsModal'); updateSyncStatusUI(); restartPeriodicSync(); runFullSync(true);
         }
       } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); }
     });
@@ -1292,19 +1302,6 @@
       if (isSearchModeActive()) { exitSearchMode(); return; }
       if (global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
       $('sidebarSearchInput').focus(); $('sidebarSearchInput').select();
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      const cmpJob = global.BN_STORAGE.getActiveCompareJob();
-      if (cmpJob && global.BN_COMPARE.hasUnsavedDrafts(cmpJob)) {
-        global.BN_COMPARE.saveDrafts(cmpJob, compareCallbacks()).then(() => { renderSidebar(); renderActiveWorkspace(false); showMiniPopup(t('appName'), t('cmpDraftSavedToast'), 'info'); });
-        return;
-      }
-      global.BN_STORAGE.persist(true);
-      const active = global.BN_STORAGE.getActiveNote();
-      if (active && active.localFilePath && global.BN_BRIDGE.isDesktop) {
-        saveLocalFileSmart(active);
-      }
-      runFullSync(true);
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
       if (anyModalOpen() || global.BN_STORAGE.getActiveCompareJob()) return;
       const active = global.BN_STORAGE.getActiveNote(); if (!active) return;
@@ -1453,9 +1450,9 @@
     const S = global.BN_STORAGE, st = S.getState();
     const noteView = !S.getActiveCompareJob() && st.activeView !== 'calendar';
     const active = noteView ? S.getActiveNote() : null;
-    if (!otherField && active && !active.protectEdit) {
+    if (!otherField && active && !active.protectEdit && !isNoteLocked(active)) {
       const h = noteHistory.get(active.id);
-      const canUndo = !!noteHistoryTimer || !!(h && h.idx > 0);
+      const canUndo = (!!noteHistoryTimer && noteHistoryTimerNoteId === active.id) || !!(h && h.idx > 0);
       const canRedo = !!(h && h.idx < h.stack.length - 1);
       const trashAt = S.peekUndoAt ? S.peekUndoAt() : 0;
       // Outside the text, a note delete newer than the last edit is undone first (restores that note)
@@ -3499,6 +3496,13 @@
   }
   // Ctrl+S: notes save by themselves; on an opened file it writes the file now and ends the editing session
   async function handleSaveShortcut() {
+    const cmpJob = global.BN_STORAGE.getActiveCompareJob();
+    if (cmpJob && global.BN_COMPARE && global.BN_COMPARE.hasUnsavedDrafts(cmpJob)) {
+      await global.BN_COMPARE.saveDrafts(cmpJob, compareCallbacks());
+      renderSidebar(); renderActiveWorkspace(false);
+      showMiniPopup(t('appName'), t('cmpDraftSavedToast'), 'info');
+      return;
+    }
     const note = global.BN_STORAGE.getActiveNote();
     if (note && isNoteLocked(note) && NL() && NL().hasSession(note.id)) {
       try { await sealLockedNow(note.id); } catch (_) {}
@@ -3900,6 +3904,7 @@
     const p = NL() && NL().getPlain(note);
     if (!p) { showMiniPopup(t('appName'), t('lockOpenFirst'), 'info'); handleSelectNote(note.id); return; }
     if (lockSealTimer && lockSealNoteId === note.id) { clearTimeout(lockSealTimer); lockSealTimer = null; }
+    clearAutoRelockTimer(note.id);
     global.BN_STORAGE.updateNote(note.id, { content: p.c, richHtml: p.h, richFor: p.f }, { ignoreProtect: true });
     NL().forget(note.id);
     lockKeepSession.delete(note.id); lockUnlockCount.delete(note.id);
@@ -7310,7 +7315,8 @@
 
   function renderInlineTagBar() {
     const bar = $('noteTagBar'), note = global.BN_STORAGE.getActiveNote();
-    if (!bar || !note) return;
+    if (!bar) return;
+    if (!note) { bar.innerHTML = ''; return; }
     // One origin pill: when the note carries a sync-service tag (#Local, #GoogleDrive, …) the pill IS that tag
     // and gets the × to remove it; otherwise it just shows where the note lives.
     const badge = originBadge(note);
@@ -7774,15 +7780,16 @@
       ev.stopPropagation();
       const id = b.getAttribute('data-cal-rm');
       openConfirmDialog({ title: t('calDeleteTitle'), body: t('calDeleteConfirm'), buttons: [{ label: t('cancel') }, { label: t('ctxDelete'), variant: 'danger', onClick: () => {
-        global.BN_STORAGE.deleteCalendarItem(id); renderRemindersBar(); renderSidebar(); scheduleEditSync();
+        global.BN_STORAGE.deleteCalendarItem(id); renderRemindersBar(); renderSidebar(); scheduleEditSync(); syncAndroidReminders();
         if (global.BN_CALENDAR.isVisible()) global.BN_CALENDAR.render();
       } }] });
     }));
     bar.querySelectorAll('[data-rem-rm]').forEach((b) => {
       b.addEventListener('click', () => {
+        if (editBlocked(note)) return;
         const rid = b.getAttribute('data-rem-rm');
         global.BN_STORAGE.updateNote(note.id, { reminders: (note.reminders || []).filter((x) => x.id !== rid) });
-        renderRemindersBar(); renderSidebar();
+        renderRemindersBar(); renderSidebar(); scheduleEditSync(); syncAndroidReminders();
       });
     });
   }
@@ -7901,7 +7908,7 @@
           });
         });
       }
-      const text = note.locked ? (unlockedPlain[note.id] || '') : (note.content || '');
+      const text = plainTextOf(note);
       if (text && /\/(?:timeline|zaman[cç]izelgesi)\b/i.test(text)) {
         const groups = parseTimelines(text);
         const notified = (note.timelineNotified && typeof note.timelineNotified === 'object') ? note.timelineNotified : {};
@@ -7984,7 +7991,7 @@
     let changed = false;
     (state.notes || []).forEach((note) => {
       if (note.deleted) return;
-      const text = note.locked ? (unlockedPlain[note.id] || '') : (note.content || '');
+      const text = plainTextOf(note);
       if (!text || !/\/(?:timeline|zaman[cç]izelgesi)\b/i.test(text)) return;
       const groups = parseTimelines(text);
       if (!groups.length) return;
@@ -8045,15 +8052,28 @@
             if (rem.alarm) startAlarm(title, msg);
           }
           const next = new Date(due);
-          if (rem.repeat === 'daily') { next.setDate(next.getDate() + 1); rem.triggerAt = next.toISOString(); }
-          else if (rem.repeat === 'weekly') { next.setDate(next.getDate() + 7); rem.triggerAt = next.toISOString(); }
-          else if (rem.repeat === 'monthly') { next.setMonth(next.getMonth() + 1); rem.triggerAt = next.toISOString(); }
-          else { rem.active = false; }
+          if (rem.repeat === 'daily' || rem.repeat === 'weekly' || rem.repeat === 'monthly') {
+            const anchorDay = next.getDate();
+            let guard = 0;
+            while (next.getTime() <= now && guard++ < 5000) {
+              if (rem.repeat === 'daily') next.setDate(next.getDate() + 1);
+              else if (rem.repeat === 'weekly') next.setDate(next.getDate() + 7);
+              else if (rem.repeat === 'monthly') {
+                const targetMonth = next.getMonth() + 1;
+                next.setDate(1);
+                next.setMonth(targetMonth);
+                const maxDay = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
+                next.setDate(Math.min(anchorDay, maxDay));
+              }
+            }
+            rem.triggerAt = next.toISOString();
+          } else { rem.active = false; }
+          note.updatedAt = new Date().toISOString();
           changed = true;
         }
       });
     });
-    if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); if (isCardsView()) renderSidebar(); }
+    if (changed) { global.BN_STORAGE.persist(true); renderRemindersBar(); if (isCardsView()) renderSidebar(); scheduleEditSync(); syncAndroidReminders(); }
     checkTimelineMilestones();
   }
 
@@ -8518,7 +8538,7 @@
   // Steps are taken 0.7 s after the last change; the ↶ ↷ buttons sit at the right end of the tag row, show up after a
   // change and fade to 25 % after 5 s (full again on hover). Kept in memory for the notes visited in this session.
   const noteHistory = new Map(); // noteId -> { stack: [snap], idx }
-  let noteHistoryTimer = 0, noteHistoryApplying = false, noteHistoryFadeTimer = 0, undoFaded = true, noteHistoryLastAt = 0;
+  let noteHistoryTimer = 0, noteHistoryTimerNoteId = '', noteHistoryApplying = false, noteHistoryFadeTimer = 0, undoFaded = true, noteHistoryLastAt = 0;
   const NOTE_HISTORY_MAX = 100;
   function noteSnap(note) {
     return { content: note.content || '', richHtml: note.richHtml || null, richFor: note.richFor || '', grid: note.grid ? JSON.stringify(note.grid) : '' };
@@ -8531,8 +8551,14 @@
   function noteHistoryRecordSoon(noteId) {
     if (noteHistoryApplying || !noteId) return;
     noteHistoryLastAt = Date.now();
-    if (noteHistoryTimer) clearTimeout(noteHistoryTimer);
-    noteHistoryTimer = setTimeout(() => { noteHistoryTimer = 0; noteHistoryRecord(noteId); }, 700);
+    if (noteHistoryTimer) {
+      clearTimeout(noteHistoryTimer);
+      if (noteHistoryTimerNoteId && noteHistoryTimerNoteId !== noteId) {
+        noteHistoryRecord(noteHistoryTimerNoteId, true);
+      }
+    }
+    noteHistoryTimerNoteId = noteId;
+    noteHistoryTimer = setTimeout(() => { noteHistoryTimer = 0; noteHistoryTimerNoteId = ''; noteHistoryRecord(noteId); }, 700);
   }
   function noteHistoryRecord(noteId, quiet) {
     const note = global.BN_STORAGE.getNoteById(noteId);
@@ -8551,7 +8577,7 @@
   function noteHistoryStep(dir) {
     const note = global.BN_STORAGE.getActiveNote();
     if (!note || editBlocked(note)) return;
-    if (noteHistoryTimer) { clearTimeout(noteHistoryTimer); noteHistoryTimer = 0; noteHistoryRecord(note.id); }
+    if (noteHistoryTimer) { clearTimeout(noteHistoryTimer); const tid = noteHistoryTimerNoteId || note.id; noteHistoryTimer = 0; noteHistoryTimerNoteId = ''; noteHistoryRecord(tid); }
     const h = noteHistory.get(note.id);
     if (!h) return;
     const next = h.idx + dir;
@@ -10456,8 +10482,8 @@
     if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
     const state = global.BN_STORAGE.getState(); if (!state.settings.syncAfterEdit) return;
     const note = global.BN_STORAGE.getActiveNote();
-    const hasPendingDeletes = (state.pendingRemoteDeletes || []).length > 0;
-    if (state.mode !== 'sync' && !(note && note.sourceProvider) && !hasPendingDeletes) return;
+    const canGoogleSync = state.mode === 'sync' && !!(state.google && state.google.accessToken);
+    if (!canGoogleSync && !(note && note.sourceProvider)) return;
     if (editSyncTimer) clearTimeout(editSyncTimer);
     editSyncTimer = setTimeout(() => runFullSync(false, { force: true }), Math.max(500, (Number(state.settings.syncDebounceSec) || 5) * 1000));
   }
@@ -10493,12 +10519,20 @@
   }
 
   let pendingFollowupSync = false;
+  let activeSyncPromise = null;
+  let deferredRemoteReloadTimer = null;
   async function runFullSync(manual, opts) {
     const o = opts || {};
     if (isSyncing) {
       if (manual || o.force || !o.background) pendingFollowupSync = true;
+      if (o.waitForActive && activeSyncPromise) {
+        try { await activeSyncPromise; } catch (_) {}
+        if (!isSyncing) return runFullSync(manual, Object.assign({}, o, { waitForActive: false }));
+      }
       return;
     }
+    let resolveActiveSync;
+    activeSyncPromise = new Promise((r) => { resolveActiveSync = r; });
     const state = global.BN_STORAGE.getState(); isSyncing = true;
     // Local notes are saved on this device first: pending file writes (opened files) and the local store
     flushLocalFileSave();
@@ -10555,20 +10589,31 @@
         const activeUpdatedByRemote = !!(
           prevSnap && nextActive && (
             (res && Array.isArray(res.updatedNoteIds) && res.updatedNoteIds.includes(prevSnap.id)) ||
-            (nextActive.title || '') !== prevSnap.title ||
-            (!selfSealedRecently && (nextActive.content || '') !== prevSnap.content) ||
-            (!selfSealedRecently && (nextActive.updatedAt || '') !== prevSnap.updatedAt) ||
             !!nextActive.deleted !== prevSnap.deleted ||
             !!nextActive.archived !== prevSnap.archived
           )
         );
         if (activeIdChanged || (activeUpdatedByRemote && (manual || Date.now() - lastUserTypeAt > 1500))) {
+          if (deferredRemoteReloadTimer) { clearTimeout(deferredRemoteReloadTimer); deferredRemoteReloadTimer = null; }
           const scroller = $('editorScroll');
           const savedScrollTop = (!activeIdChanged && scroller) ? scroller.scrollTop : 0;
           loadActiveNoteIntoEditor(false);
           if (!activeIdChanged && scroller) scroller.scrollTop = savedScrollTop;
           if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
         } else {
+          if (activeUpdatedByRemote && nextActive) {
+            const targetId = nextActive.id;
+            if (deferredRemoteReloadTimer) clearTimeout(deferredRemoteReloadTimer);
+            deferredRemoteReloadTimer = setTimeout(() => {
+              deferredRemoteReloadTimer = null;
+              const cur = global.BN_STORAGE.getActiveNote();
+              if (cur && cur.id === targetId && Date.now() - lastUserTypeAt > 1500) {
+                const sc = $('editorScroll'), top = sc ? sc.scrollTop : 0;
+                loadActiveNoteIntoEditor(false);
+                if (sc) sc.scrollTop = top;
+              }
+            }, 1600);
+          }
           global.BN_EDITOR.renderMedia(nextActive);
           renderAttachmentsBar();
         }
@@ -10595,6 +10640,8 @@
     }
     finally {
       isSyncing = false;
+      activeSyncPromise = null;
+      if (resolveActiveSync) resolveActiveSync();
       $('syncPulseBar').classList.remove('active');
       $('btnSyncNow').classList.remove('spinning');
       if (pendingFollowupSync) {
@@ -11353,7 +11400,17 @@
     if ($('btnGoogleSignIn')) $('btnGoogleSignIn').addEventListener('click', async () => { try { const secEl = $('syncClientSecretInput'); await global.BN_GOOGLE_SYNC.signIn($('syncClientIdInput').value, '', secEl ? secEl.value : ''); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { if ($('syncOAuthWarn')) { $('syncOAuthWarn').style.color = 'var(--danger)'; $('syncOAuthWarn').textContent = err.message || String(err); } showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
     if ($('btnGoogleBuiltin')) $('btnGoogleBuiltin').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signInBuiltin(); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
     if ($('btnGoogleSwitch')) $('btnGoogleSwitch').addEventListener('click', async () => { try { await global.BN_GOOGLE_SYNC.signIn(g.clientId, '', g.clientSecret, 'select_account consent'); bgSyncAuthPaused = false; bgSyncBackoffMs = 0; state.mode = 'sync'; global.BN_STORAGE.persist(true); updateSyncStatusUI(); renderSettingsSync(body); restartPeriodicSync(); runFullSync(true); } catch (err) { showMiniPopup(t('syncFailedTitle'), err.message || String(err), 'error'); } });
-    if ($('btnGoogleSignOut')) $('btnGoogleSignOut').addEventListener('click', () => { global.BN_GOOGLE_SYNC.signOut(); updateSyncStatusUI(); renderSettingsSync(body); });
+    if ($('btnGoogleSignOut')) $('btnGoogleSignOut').addEventListener('click', () => {
+      if (editSyncTimer) { clearTimeout(editSyncTimer); editSyncTimer = null; }
+      if (periodicSyncTimer) { clearTimeout(periodicSyncTimer); periodicSyncTimer = null; }
+      bgSyncAuthPaused = false; bgSyncBackoffMs = 0;
+      global.BN_GOOGLE_SYNC.signOut();
+      syncAndroidBackgroundConfig();
+      updateSyncStatusUI();
+      updateWebCookieBanner();
+      renderSidebar();
+      renderSettingsSync(body);
+    });
     if ($('btnCopyOriginUri')) $('btnCopyOriginUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(webOrigin); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnCopyRedirectUri')) $('btnCopyRedirectUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(liveUri); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnSaveLocalProf')) $('btnSaveLocalProf').addEventListener('click', () => { state.localProfile = { name: $('localProfName').value.trim(), email: $('localProfEmail').value.trim() }; global.BN_STORAGE.persist(true); showMiniPopup(t('appName'), t('accountLocalSavedToast'), 'info'); });

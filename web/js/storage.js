@@ -32,7 +32,15 @@
 
   function uid() {
     if (global.crypto && typeof global.crypto.randomUUID === 'function') return global.crypto.randomUUID();
-    return 'bn_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9);
+    if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
+      const b = new Uint8Array(16);
+      global.crypto.getRandomValues(b);
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    }
+    return (Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10) + Date.now().toString(36)).slice(0, 24);
   }
 
   function defaultGroups() {
@@ -662,32 +670,38 @@
     }
     return out.join('\n');
   }
-  function stepCal(d, repeat, every, days) {
+  function stepCal(d, repeat, every, days, anchorDay) {
     const n = new Date(d.getTime());
     const set = calDaySet(repeat, days);
     if (set) { for (let i = 0; i < 7; i++) { n.setDate(n.getDate() + 1); if (set.includes(n.getDay())) return n; } return null; }
     if (repeat === 'daily') n.setDate(n.getDate() + every);
     else if (repeat === 'weekly') n.setDate(n.getDate() + 7 * every);
-    else if (repeat === 'monthly') n.setMonth(n.getMonth() + every);
-    else if (repeat === 'yearly') n.setFullYear(n.getFullYear() + every);
-    else return null;
+    else if (repeat === 'monthly' || repeat === 'yearly') {
+      const wantDay = anchorDay || n.getDate();
+      const targetMonth = n.getMonth() + (repeat === 'monthly' ? every : 12 * every);
+      n.setDate(1);
+      n.setMonth(targetMonth);
+      const maxDay = new Date(n.getFullYear(), n.getMonth() + 1, 0).getDate();
+      n.setDate(Math.min(wantDay, maxDay));
+    } else return null;
     return n;
   }
   // First occurrence: for week-day repeats, the start day itself only counts if it is one of the chosen days
   function firstCal(it) {
     const d = new Date(it.start);
     const set = calDaySet(it.repeat, it.days);
-    return set && !set.includes(d.getDay()) ? stepCal(d, it.repeat, it.every, it.days) : d;
+    return set && !set.includes(d.getDay()) ? stepCal(d, it.repeat, it.every, it.days, d.getDate()) : d;
   }
   // Occurrences of an item between fromMs and toMs (for drawing the month grid)
   function calendarOccurrences(item, fromMs, toMs) {
     const it = cleanCalItem(item);
     if (!it || it.del) return [];
     const out = [];
+    const anchorDay = new Date(it.start).getDate();
     let d = firstCal(it), guard = 0;
     while (d && d.getTime() <= toMs && guard++ < 2000) {
       if (d.getTime() >= fromMs) out.push(new Date(d.getTime()));
-      d = stepCal(d, it.repeat, it.every, it.days);
+      d = stepCal(d, it.repeat, it.every, it.days, anchorDay);
     }
     return out;
   }
@@ -716,9 +730,10 @@
     const it = cleanCalItem(Object.assign({ id: 'cal_' + uid().slice(0, 10) }, item, { u: now }));
     if (!it) return null;
     // A changed start date/time or repeat resets the next due time to the first occurrence after now
+    const anchorDay = new Date(it.start).getDate();
     let next = firstCal(it) || new Date(it.start);
     let guard = 0;
-    while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every, it.days);
+    while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every, it.days, anchorDay);
     it.next = (next || new Date(it.start)).toISOString();
     it.active = it.repeat !== 'once' || Date.parse(it.start) > Date.now() - 60000 ? (item.active !== false) : false;
     const idx = items.findIndex((x) => x.id === it.id);
@@ -740,8 +755,9 @@
       const at = Date.parse(x.next);
       if (isNaN(at) || at > now) return;
       due.push(Object.assign({}, x));
+      const anchorDay = new Date(x.start || at).getDate();
       let d = new Date(at), guard = 0;
-      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days);
+      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days, anchorDay);
       if (d) x.next = d.toISOString(); else x.active = false;
       // Deterministic stamp: every device that fires the same occurrence writes the same change
       x.u = new Date(Math.max((Date.parse(x.u) || 0) + 1, at)).toISOString();
@@ -1089,16 +1105,20 @@
       bgStyle: src.bgStyle,
       customBgDataUrl: src.customBgDataUrl || null,
       customBgOpacity: src.customBgOpacity != null ? src.customBgOpacity : null,
-      customBgDriveId: src.customBgDriveId || '',
+      customBgDriveId: src.customBgDataUrl ? '' : (src.customBgDriveId || ''),
       customBgMime: src.customBgMime || '',
       ...(cmdOpacityOrNull(src.cmdOpacity) != null ? { cmdOpacity: cmdOpacityOrNull(src.cmdOpacity) } : {}),
       fontFamily: src.fontFamily,
       fontColor: src.fontColor,
       fontSize: src.fontSize,
+      lineRuleStyle: src.lineRuleStyle,
+      showLineNumbers: src.showLineNumbers,
+      wordWrap: src.wordWrap,
       icon: src.icon || '',
       color: src.color || '',
       tags: src.tags.slice(),
-      media: src.media.map((m) => Object.assign({}, m, { id: uid(), driveFileId: '' })),
+      media: (src.media || []).map((m) => Object.assign({}, m, { id: uid(), driveFileId: m.dataUrl ? '' : (m.driveFileId || '') })),
+      attachments: (src.attachments || []).map((a) => Object.assign({}, a, { id: uid(), driveFileId: a.dataUrl ? '' : (a.driveFileId || '') })),
       grid: src.grid ? JSON.parse(JSON.stringify(src.grid)) : null,
       isLocalOnly: src.isLocalOnly,
       select: true
@@ -1324,10 +1344,20 @@
       if (v && Array.isArray(v.attachments)) v.attachments.forEach((a) => push(a && a.driveFileId));
     });
   }
+  function markSharedNoteDetached(n) {
+    if (!n || !n.share || !n.share.sheetId || !state.google) return false;
+    if (!state.google.sharedDetached || typeof state.google.sharedDetached !== 'object' || Array.isArray(state.google.sharedDetached)) {
+      state.google.sharedDetached = {};
+    }
+    state.google.sharedDetached[n.share.sheetId] = new Date().toISOString();
+    return true;
+  }
   function deleteNoteForever(id) {
     const n = getNoteById(id);
     if (n && !n.deleted) fileNoteReleased(n, { noSave: true });
-    if (n && !n.isLocalOnly && !n.isCompare) {
+    if (markSharedNoteDetached(n)) {
+      notifyCloudDirty();
+    } else if (n && !n.isLocalOnly && !n.isCompare) {
       if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
       if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
       queueNoteDriveFilesForDelete(n);
@@ -1341,7 +1371,9 @@
     if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
     let hadCloud = false;
     state.notes.forEach((n) => {
-      if (n && n.deleted && !n.isLocalOnly && !n.isCompare) {
+      if (n && n.deleted && markSharedNoteDetached(n)) {
+        hadCloud = true;
+      } else if (n && n.deleted && !n.isLocalOnly && !n.isCompare) {
         if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
         queueNoteDriveFilesForDelete(n);
         hadCloud = true;
@@ -1484,7 +1516,6 @@
         filename: 'bytenotes-export.json',
         mime: 'application/json',
         content: JSON.stringify({
-          backupVersion: 2,
           exportedAt: new Date().toISOString(),
           groups: JSON.parse(JSON.stringify(state.groups || [])),
           notes,

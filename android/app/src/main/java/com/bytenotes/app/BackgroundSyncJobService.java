@@ -150,6 +150,13 @@ public class BackgroundSyncJobService extends JobService {
         return true; // retry when conditions allow
     }
 
+    @Override
+    public void onDestroy() {
+        cancelled = true;
+        try { executor.shutdown(); } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
     private boolean performSync(Context appCtx) {
         SharedPreferences sp = prefs(appCtx);
         if (!sp.getBoolean(KEY_ENABLED, false)) return false;
@@ -229,6 +236,7 @@ public class BackgroundSyncJobService extends JobService {
             }
             if (resp != null && resp.contains("invalid_grant")) {
                 oauthSp.edit().remove("refreshToken").remove("refreshClientId").apply();
+                applySchedule(getApplicationContext(), true);
             }
         } catch (Exception ignored) {
         } finally {

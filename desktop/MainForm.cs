@@ -786,7 +786,7 @@ public sealed class MainForm : Form
             try { Hide(); _trayIcon.Visible = false; } catch { }
             DispatchToWeb("appExitFlush", new { });
             try { _exitFallbackTimer?.Stop(); _exitFallbackTimer?.Dispose(); } catch { }
-            _exitFallbackTimer = new System.Windows.Forms.Timer { Interval = 7500 };
+            _exitFallbackTimer = new System.Windows.Forms.Timer { Interval = 10000 };
             _exitFallbackTimer.Tick += (_, _) =>
             {
                 try { _exitFallbackTimer?.Stop(); _exitFallbackTimer?.Dispose(); } catch { }
@@ -796,6 +796,7 @@ public sealed class MainForm : Form
             _exitFallbackTimer.Start();
             return;
         }
+        try { if (_saveStateLock.Wait(2000)) _saveStateLock.Release(); } catch { }
         try { _exitFallbackTimer?.Stop(); _exitFallbackTimer?.Dispose(); } catch { }
         _exitFallbackTimer = null;
         _windowStateSaveTimer?.Stop();
@@ -1290,7 +1291,8 @@ public sealed class MainForm : Form
                     var scanned = await Task.Run(() =>
                     {
                         var list = new List<object>();
-                        foreach (var file in Directory.EnumerateFiles(rootFull, "*.*", SearchOption.AllDirectories).Take(5000))
+                        var enumOpts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+                        foreach (var file in Directory.EnumerateFiles(rootFull, "*.*", enumOpts).Take(5000))
                         {
                             try
                             {
@@ -1343,7 +1345,10 @@ public sealed class MainForm : Form
                 }
                 case "loadState":
                 {
-                    var json = await LoadAppDataStateAsync();
+                    await _saveStateLock.WaitAsync();
+                    string? json;
+                    try { json = await LoadAppDataStateAsync(); }
+                    finally { _saveStateLock.Release(); }
                     SendBridgeReply(id, true, new { json });
                     break;
                 }
@@ -1364,31 +1369,38 @@ public sealed class MainForm : Form
                 }
                 case "clearSyncTempCache":
                 {
-                    ClearSyncTempCache();
+                    await _saveStateLock.WaitAsync();
+                    try { ClearSyncTempCache(); }
+                    finally { _saveStateLock.Release(); }
                     SendBridgeReply(id, true, new { cleared = true });
                     break;
                 }
                 case "resetAllData":
                 {
-                    RemoveStartupRegistry();
-                    ClearSyncTempCache();
-                    try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
-                    try { if (File.Exists(_windowStateFile)) File.Delete(_windowStateFile); } catch { }
-                    try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }
-                    try { _widgets?.ResetAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
-                    try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
+                    await _saveStateLock.WaitAsync();
                     try
                     {
-                        if (Directory.Exists(_tempDir))
+                        RemoveStartupRegistry();
+                        ClearSyncTempCache();
+                        try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
+                        try { if (File.Exists(_windowStateFile)) File.Delete(_windowStateFile); } catch { }
+                        try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }
+                        try { _widgets?.ResetAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
+                        try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
+                        try
                         {
-                            foreach (var f in Directory.GetFiles(_tempDir))
+                            if (Directory.Exists(_tempDir))
                             {
-                                try { File.Delete(f); } catch { }
+                                foreach (var f in Directory.GetFiles(_tempDir))
+                                {
+                                    try { File.Delete(f); } catch { }
+                                }
                             }
                         }
+                        catch { }
+                        EnsureAppDataDirs();
                     }
-                    catch { }
-                    EnsureAppDataDirs();
+                    finally { _saveStateLock.Release(); }
                     SendBridgeReply(id, true, new { reset = true });
                     break;
                 }
@@ -1746,10 +1758,16 @@ public sealed class MainForm : Form
                         ? exProp.EnumerateArray().Select(x => (x.GetString() ?? "").ToLowerInvariant()).ToHashSet()
                         : new HashSet<string> { ".md", ".txt", ".html", ".json", ".enex" };
                     if (!Directory.Exists(folder)) { SendBridgeReply(id, false, null, "Folder does not exist."); break; }
-                    var files = Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories)
-                        .Where(f => exts.Contains(Path.GetExtension(f).ToLowerInvariant())).Take(200)
-                        .Select(f => new { name = Path.GetFileName(f), path = f, content = File.ReadAllText(f, Encoding.UTF8), updatedAt = File.GetLastWriteTimeUtc(f).ToString("O") })
-                        .ToList();
+                    var enumOpts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+                    var files = new List<object>();
+                    foreach (var f in Directory.EnumerateFiles(folder, "*.*", enumOpts).Where(x => exts.Contains(Path.GetExtension(x).ToLowerInvariant())).Take(200))
+                    {
+                        try
+                        {
+                            files.Add(new { name = Path.GetFileName(f), path = f, content = File.ReadAllText(f, Encoding.UTF8), updatedAt = File.GetLastWriteTimeUtc(f).ToString("O") });
+                        }
+                        catch { }
+                    }
                     SendBridgeReply(id, true, files);
                     break;
                 }
@@ -1957,6 +1975,11 @@ public sealed class MainForm : Form
         // Write ONLY local notes to %LOCALAPPDATA%\ByteNotes\Notes\Notes.xlsx (+ Media & Attachments).
         // Synced cloud notes in sync mode go to SyncCache\cache.json (the cache shown at start; deleted on sign-out / reset).
         bool isSyncMode = string.Equals(root["mode"]?.GetValue<string>(), "sync", StringComparison.OrdinalIgnoreCase);
+        var gSaveObj = root["google"] as JsonObject;
+        bool hasGoogleSession = gSaveObj != null && (
+            !string.IsNullOrEmpty(gSaveObj["accessToken"]?.GetValue<string>()) ||
+            !string.IsNullOrEmpty(gSaveObj["email"]?.GetValue<string>()) ||
+            !string.IsNullOrEmpty(gSaveObj["spreadsheetId"]?.GetValue<string>()));
         var xlsxRows = new List<Dictionary<string, string>>();
         var volatileCloudNotes = new JsonArray();
         if (root["notes"] is JsonArray notesArr)
@@ -2036,6 +2059,35 @@ public sealed class MainForm : Form
                     }
                 }
 
+                // Persist local note custom background image & per-note style overrides in meta_json
+                var localMeta = new JsonObject();
+                var customBgDataUrl = n["customBgDataUrl"]?.GetValue<string>() ?? "";
+                if (!string.IsNullOrEmpty(customBgDataUrl))
+                {
+                    int comma = customBgDataUrl.IndexOf(',');
+                    if (comma >= 0)
+                    {
+                        try
+                        {
+                            var cMime = n["customBgMime"]?.GetValue<string>() ?? "image/jpeg";
+                            var cFname = "cbg_" + SafeFileName(Str("id")) + ExtFromMime(cMime);
+                            await File.WriteAllBytesAsync(Path.Combine(_mediaDir, cFname), Convert.FromBase64String(customBgDataUrl.Substring(comma + 1)));
+                            localMeta["customBgFileName"] = cFname;
+                            localMeta["customBgMime"] = cMime;
+                        }
+                        catch { }
+                    }
+                }
+                if (n["customBgOpacity"] != null && n["customBgOpacity"]!.GetValueKind() == JsonValueKind.Number) localMeta["customBgOpacity"] = n["customBgOpacity"]!.GetValue<double>();
+                if (n["cmdOpacity"] != null && n["cmdOpacity"]!.GetValueKind() == JsonValueKind.Number) localMeta["cmdOpacity"] = n["cmdOpacity"]!.GetValue<double>();
+                if (!string.IsNullOrEmpty(Str("lineRuleStyle"))) localMeta["lineRuleStyle"] = Str("lineRuleStyle");
+                if (n["showLineNumbers"] != null && (n["showLineNumbers"]!.GetValueKind() == JsonValueKind.True || n["showLineNumbers"]!.GetValueKind() == JsonValueKind.False)) localMeta["showLineNumbers"] = n["showLineNumbers"]!.GetValue<bool>();
+                if (n["wordWrap"] != null && (n["wordWrap"]!.GetValueKind() == JsonValueKind.True || n["wordWrap"]!.GetValueKind() == JsonValueKind.False)) localMeta["wordWrap"] = n["wordWrap"]!.GetValue<bool>();
+                if (!string.IsNullOrEmpty(Str("color"))) localMeta["color"] = Str("color");
+                if (!string.IsNullOrEmpty(Str("fileExt"))) localMeta["fileExt"] = Str("fileExt");
+                if (n["order"] != null && n["order"]!.GetValueKind() == JsonValueKind.Number) localMeta["order"] = n["order"]!.GetValue<double>();
+                if (!string.IsNullOrEmpty(Str("orderAt"))) localMeta["orderAt"] = Str("orderAt");
+
                 bool isUnsavedLocal = !string.IsNullOrEmpty(Str("localFilePath")) && BoolVal("dirty");
 
                 xlsxRows.Add(new Dictionary<string, string>
@@ -2072,13 +2124,14 @@ public sealed class MainForm : Form
                     // "delete" / "edit" / "delete,edit": note protected against deletion and/or editing
                     ["protect"] = string.Join(",", new[] { BoolVal("protectDelete") ? "delete" : "", BoolVal("protectEdit") ? "edit" : "" }.Where(s => s.Length > 0)),
                     // Code page picked on the format label (empty = UTF-8)
-                    ["encoding"] = Str("encoding") == "utf-8" ? "" : Str("encoding")
+                    ["encoding"] = Str("encoding") == "utf-8" ? "" : Str("encoding"),
+                    ["meta_json"] = localMeta.Count > 0 ? localMeta.ToJsonString() : ""
                 });
             }
         }
         XlsxWorkbook.WriteNotes(_xlsxFile, xlsxRows);
 
-        if (isSyncMode && volatileCloudNotes.Count > 0)
+        if (isSyncMode && hasGoogleSession && volatileCloudNotes.Count > 0)
         {
             Directory.CreateDirectory(_syncCacheDir);
             var cacheFile = Path.Combine(_syncCacheDir, "cache.json");
@@ -2090,11 +2143,13 @@ public sealed class MainForm : Form
             ClearSyncTempCache();
         }
 
-        // Save Settings.json (without notes array, with DPAPI-protected tokens)
+        // Save Settings.json atomically (without notes array, with DPAPI-protected tokens)
         var settingsCopy = JsonNode.Parse(root.ToJsonString())!.AsObject();
         settingsCopy.Remove("notes");
         var protectedSettings = ProtectSecretsInStateJson(settingsCopy.ToJsonString());
-        await File.WriteAllTextAsync(_settingsFile, protectedSettings, Encoding.UTF8);
+        var settingsTmp = _settingsFile + ".tmp";
+        await File.WriteAllTextAsync(settingsTmp, protectedSettings, Encoding.UTF8);
+        File.Move(settingsTmp, _settingsFile, overwrite: true);
     }
 
     private async Task<string?> LoadAppDataStateAsync()
@@ -2218,6 +2273,34 @@ public sealed class MainForm : Form
                 if (!string.IsNullOrEmpty(G("encoding"))) noteObj["encoding"] = G("encoding");
                 try { var vj = G("versions_json"); if (!string.IsNullOrWhiteSpace(vj) && JsonNode.Parse(vj) is JsonArray versionsNode) noteObj["versions"] = versionsNode; } catch { }
                 try { var sj = G("share_json"); if (!string.IsNullOrWhiteSpace(sj) && JsonNode.Parse(sj) is JsonObject shareNode) noteObj["share"] = shareNode; } catch { }
+                try
+                {
+                    var mj = G("meta_json");
+                    if (!string.IsNullOrWhiteSpace(mj) && JsonNode.Parse(mj) is JsonObject metaNode)
+                    {
+                        var cFname = metaNode["customBgFileName"]?.GetValue<string>() ?? "";
+                        var cMime = metaNode["customBgMime"]?.GetValue<string>() ?? "image/jpeg";
+                        if (!string.IsNullOrEmpty(cFname))
+                        {
+                            var fp = Path.Combine(_mediaDir, cFname);
+                            if (File.Exists(fp))
+                            {
+                                noteObj["customBgDataUrl"] = $"data:{cMime};base64,{Convert.ToBase64String(await File.ReadAllBytesAsync(fp))}";
+                                noteObj["customBgMime"] = cMime;
+                            }
+                        }
+                        if (metaNode["customBgOpacity"] != null) noteObj["customBgOpacity"] = metaNode["customBgOpacity"]!.DeepClone();
+                        if (metaNode["cmdOpacity"] != null) noteObj["cmdOpacity"] = metaNode["cmdOpacity"]!.DeepClone();
+                        if (metaNode["lineRuleStyle"] != null) noteObj["lineRuleStyle"] = metaNode["lineRuleStyle"]!.DeepClone();
+                        if (metaNode["showLineNumbers"] != null) noteObj["showLineNumbers"] = metaNode["showLineNumbers"]!.DeepClone();
+                        if (metaNode["wordWrap"] != null) noteObj["wordWrap"] = metaNode["wordWrap"]!.DeepClone();
+                        if (metaNode["color"] != null) noteObj["color"] = metaNode["color"]!.DeepClone();
+                        if (metaNode["fileExt"] != null) noteObj["fileExt"] = metaNode["fileExt"]!.DeepClone();
+                        if (metaNode["order"] != null) noteObj["order"] = metaNode["order"]!.DeepClone();
+                        if (metaNode["orderAt"] != null) noteObj["orderAt"] = metaNode["orderAt"]!.DeepClone();
+                    }
+                }
+                catch { }
                 notesArr.Add(noteObj);
             }
             // Merge the synced-note cache (SyncCache\cache.json, deleted on sign-out),
@@ -2243,7 +2326,12 @@ public sealed class MainForm : Form
             }
 
             var cachePath = Path.Combine(_syncCacheDir, "cache.json");
-            if (string.Equals(root["mode"]?.GetValue<string>(), "sync", StringComparison.OrdinalIgnoreCase) && File.Exists(cachePath))
+            var gLoadObj = root["google"] as JsonObject;
+            bool loadHasSession = gLoadObj != null && (
+                !string.IsNullOrEmpty(gLoadObj["accessToken"]?.GetValue<string>()) ||
+                !string.IsNullOrEmpty(gLoadObj["email"]?.GetValue<string>()) ||
+                !string.IsNullOrEmpty(gLoadObj["spreadsheetId"]?.GetValue<string>()));
+            if (string.Equals(root["mode"]?.GetValue<string>(), "sync", StringComparison.OrdinalIgnoreCase) && loadHasSession && File.Exists(cachePath))
             {
                 try
                 {

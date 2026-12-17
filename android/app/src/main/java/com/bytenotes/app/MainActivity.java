@@ -546,8 +546,16 @@ public class MainActivity extends AppCompatActivity {
                     intent.setType("*/*");
                 }
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, allowMultiple);
-                filePickerLauncher.launch(Intent.createChooser(intent, wantsImage ? "Select Image" : "Import Notes"));
-                return true;
+                try {
+                    filePickerLauncher.launch(Intent.createChooser(intent, wantsImage ? "Select Image" : "Import Notes"));
+                    return true;
+                } catch (Exception e) {
+                    if (filePathCallback != null) {
+                        filePathCallback.onReceiveValue(null);
+                        filePathCallback = null;
+                    }
+                    return false;
+                }
             }
         });
 
@@ -1172,13 +1180,14 @@ public class MainActivity extends AppCompatActivity {
                                     .putLong("tokenExpiry", expMs)
                                     .putString("clientId", cleanClientId);
                             // the built-in client's secret is never stored (it is filled in again for every request)
-                            if (BuiltinGoogle.isBuiltin(cleanClientId)) ed.remove("clientSecret");
-                            else if (!cleanSecret.isEmpty()) ed.putString("clientSecret", cleanSecret);
+                            if (BuiltinGoogle.isBuiltin(cleanClientId) || cleanSecret.isEmpty()) ed.remove("clientSecret");
+                            else ed.putString("clientSecret", cleanSecret);
                             // Offline access: keep the refresh token (app-private, never given to the WebView) so the
                             // 1-hour access token is renewed silently instead of the session ending with 401
                             String refresh = tj.optString("refresh_token", "");
                             if (!refresh.isEmpty()) ed.putString("refreshToken", refresh).putString("refreshClientId", cleanClientId);
                             ed.commit();
+                            BackgroundSyncJobService.ensureScheduled(getApplicationContext());
                             showAuthSuccessNotification();
                         }
                     } else {
@@ -1567,6 +1576,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit()
                         .remove("refreshToken").remove("refreshClientId").commit();
+                BackgroundSyncJobService.ensureScheduled(getApplicationContext());
             } catch (Exception ignored) {}
         }
 
@@ -1625,18 +1635,13 @@ public class MainActivity extends AppCompatActivity {
                 if (metaJson == null || metaJson.isEmpty()) return;
                 JSONObject m = new JSONObject(metaJson);
                 SharedPreferences.Editor ed = getApplicationContext().getSharedPreferences(OAUTH_PREFS, MODE_PRIVATE).edit();
-                String cid = m.optString("clientId", "");
-                if (!cid.isEmpty()) ed.putString("clientId", cid);
-                String name = m.optString("name", "");
-                if (!name.isEmpty()) ed.putString("name", name);
-                String email = m.optString("email", "");
-                if (!email.isEmpty()) ed.putString("email", email);
-                String picture = m.optString("picture", "");
-                if (!picture.isEmpty()) ed.putString("picture", picture);
-                String sheetId = m.optString("spreadsheetId", "");
-                if (!sheetId.isEmpty()) ed.putString("spreadsheetId", sheetId);
-                String folderId = m.optString("folderId", "");
-                if (!folderId.isEmpty()) ed.putString("folderId", folderId);
+                String[] metaKeys = new String[]{"clientId", "name", "email", "picture", "spreadsheetId", "folderId"};
+                for (String key : metaKeys) {
+                    if (!m.has(key)) continue;
+                    String val = m.optString(key, "");
+                    if (val.isEmpty()) ed.remove(key);
+                    else ed.putString(key, val);
+                }
                 ed.commit();
                 String lang = m.optString("lang", "");
                 if (!lang.isEmpty()) {
@@ -1746,14 +1751,34 @@ public class MainActivity extends AppCompatActivity {
                     if (uri != null) {
                         try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                             if (os != null) { os.write(bytes); os.flush(); return true; }
+                        } catch (Exception writeErr) {
+                            try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
+                            throw writeErr;
                         }
+                        try { getContentResolver().delete(uri, null, null); } catch (Exception ignored) {}
                     }
                     return false;
                 }
-                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                if (dir != null && (dir.exists() || dir.mkdirs())) {
-                    try (FileOutputStream fos = new FileOutputStream(new File(dir, safeName))) { fos.write(bytes); fos.flush(); return true; }
-                }
+                try {
+                    File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    if (dir != null && (dir.exists() || dir.mkdirs())) {
+                        try (FileOutputStream fos = new FileOutputStream(new File(dir, safeName))) { fos.write(bytes); fos.flush(); return true; }
+                    }
+                } catch (Exception ignored) {}
+                // Fallback on API 24-28 without legacy storage permission: share via FileProvider
+                try {
+                    File outDir = new File(getCacheDir(), "exports");
+                    if (!outDir.exists()) outDir.mkdirs();
+                    File outFile = new File(outDir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) { fos.write(bytes); fos.flush(); }
+                    Uri shareUri = androidx.core.content.FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
+                    Intent share = new Intent(Intent.ACTION_SEND);
+                    share.setType(safeMime);
+                    share.putExtra(Intent.EXTRA_STREAM, shareUri);
+                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    runOnUiThread(() -> startActivity(Intent.createChooser(share, safeName)));
+                    return true;
+                } catch (Exception ignored) {}
                 return false;
             } catch (Exception e) {
                 return false;

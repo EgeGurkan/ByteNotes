@@ -17,10 +17,17 @@
   }
 
   function highlightHtml(text, query) {
-    const safe = escapeHtml(text);
-    if (!query || !query.trim()) return safe;
-    const rx = new RegExp(escapeRegex(query.trim()), 'gi');
-    return safe.replace(rx, (m) => '<mark>' + m + '</mark>');
+    const source = String(text || '');
+    const q = (query || '').trim();
+    if (!q) return escapeHtml(source);
+    const rx = new RegExp(escapeRegex(q), 'gi');
+    let last = 0, out = '', m;
+    while ((m = rx.exec(source)) !== null) {
+      out += escapeHtml(source.slice(last, m.index)) + '<mark>' + escapeHtml(m[0]) + '</mark>';
+      last = m.index + m[0].length;
+      if (!m[0].length) rx.lastIndex++;
+    }
+    return out + escapeHtml(source.slice(last));
   }
 
   function getContentSnippet(content, query) {
