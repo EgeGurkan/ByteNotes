@@ -2035,7 +2035,7 @@
     state.google.syncedNoteBases = { sheet: spreadsheetId, ids: nextBases };
 
     // 4b. Delete orphaned custom backgrounds / cleared-version media & attachments from Google Drive
-    if (Array.isArray(state.pendingRemoteDriveDeletes) && state.pendingRemoteDriveDeletes.length > 0) {
+    const collectStillUsedDriveIds = () => {
       const stillUsed = new Set();
       const mark = (id) => { const s = String(id || '').trim(); if (s) stillUsed.add(s); };
       state.notes.forEach((n) => {
@@ -2052,6 +2052,10 @@
       });
       const gId = state.settings && state.settings.globalStyle && state.settings.globalStyle.customBgDriveId;
       mark(gId);
+      return stillUsed;
+    };
+    if (Array.isArray(state.pendingRemoteDriveDeletes) && state.pendingRemoteDriveDeletes.length > 0) {
+      const stillUsed = collectStillUsedDriveIds();
       const driveDelBatch = state.pendingRemoteDriveDeletes.slice();
       const processedDriveDels = new Set(driveDelBatch.map((x) => String(x || '').trim()));
       const remaining = [];
@@ -2068,6 +2072,29 @@
       }
       const newlyQueuedDriveDels = (state.pendingRemoteDriveDeletes || []).filter((x) => !processedDriveDels.has(String(x || '').trim()));
       state.pendingRemoteDriveDeletes = Array.from(new Set(remaining.concat(newlyQueuedDriveDels)));
+    }
+    // 4c. Periodic Drive orphan sweep (manual sync or once per 24h): remove unreferenced files older than 1h
+    //     from Media / Attachments / Customization so Drive never accumulates leftovers from older versions.
+    const SWEEP_INTERVAL_MS = 24 * 3600 * 1000;
+    const ORPHAN_GRACE_MS = 3600 * 1000;
+    if (settingsReadOk && !o.background && (o.force || (Date.now() - (Number(state.google.lastDriveSweepAt) || 0) > SWEEP_INTERVAL_MS))) {
+      try {
+        const stillUsed = collectStillUsedDriveIds();
+        const foldersToSweep = [curMediaFolderId, curAttFolderId, state.google.customizationFolderId].filter(Boolean);
+        const nowMs = Date.now();
+        for (const fid of foldersToSweep) {
+          const q = encodeURIComponent(`'${fid}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
+          const res = await apiRequest(`${apiHost()}/drive/v3/files?q=${q}&fields=files(id,modifiedTime)&pageSize=200`);
+          const list = Array.isArray(res && res.files) ? res.files : [];
+          for (const f of list) {
+            if (!f || !f.id || stillUsed.has(f.id)) continue;
+            const modTs = Date.parse(f.modifiedTime || 0) || 0;
+            if (!modTs || (nowMs - modTs) < ORPHAN_GRACE_MS) continue;
+            try { await apiRequest(`${apiHost()}/drive/v3/files/${encodeURIComponent(f.id)}`, { method: 'DELETE' }); } catch (_) {}
+          }
+        }
+        state.google.lastDriveSweepAt = nowMs;
+      } catch (_) {}
     }
 
     // 5. Pull/Push Settings tab (skip Settings PUT when unchanged or older)

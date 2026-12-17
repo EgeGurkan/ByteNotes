@@ -158,9 +158,111 @@
     return '';
   }
 
+  const LARGE_TEXT_LIMIT = 200000;
+  const LARGE_CARET_LIMIT = 60000;
+
+  function highlightJsonLine(line, esc) {
+    const n = line.length;
+    let out = '', i = 0;
+    while (i < n) {
+      const ch = line.charCodeAt(i);
+      if (ch === 34) { // '"'
+        let j = i + 1;
+        while (j < n) {
+          const c = line.charCodeAt(j);
+          if (c === 92) { j += 2; continue; } // '\\'
+          if (c === 34) { j++; break; }
+          j++;
+        }
+        const tok = line.slice(i, j);
+        let k = j;
+        while (k < n && (line.charCodeAt(k) === 32 || line.charCodeAt(k) === 9)) k++;
+        const isKey = k < n && line.charCodeAt(k) === 58; // ':'
+        out += `<span class="${isKey ? 'syn-var' : 'syn-str'}">${esc(tok)}</span>`;
+        i = j;
+        continue;
+      }
+      if ((ch >= 48 && ch <= 57) || (ch === 45 && i + 1 < n && line.charCodeAt(i + 1) >= 48 && line.charCodeAt(i + 1) <= 57)) {
+        const prev = i > 0 ? line.charCodeAt(i - 1) : 0;
+        const afterDelim = i === 0 || prev === 58 || prev === 44 || prev === 91 || prev === 32 || prev === 9;
+        if (afterDelim) {
+          let j = i + 1;
+          while (j < n) {
+            const c = line.charCodeAt(j);
+            if ((c >= 48 && c <= 57) || c === 46 || c === 101 || c === 69 || c === 43 || c === 45) j++;
+            else break;
+          }
+          out += `<span class="syn-num">${esc(line.slice(i, j))}</span>`;
+          i = j;
+          continue;
+        }
+      }
+      if (ch === 116 || ch === 102 || ch === 110) { // t, f, n
+        const kw = line.startsWith('true', i) ? 'true' : (line.startsWith('false', i) ? 'false' : (line.startsWith('null', i) ? 'null' : ''));
+        if (kw) {
+          const prev = i > 0 ? line.charCodeAt(i - 1) : 0;
+          const next = i + kw.length < n ? line.charCodeAt(i + kw.length) : 0;
+          const isWord = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+          if (!isWord(prev) && !isWord(next)) {
+            out += `<span class="syn-kw">${kw}</span>`;
+            i += kw.length;
+            continue;
+          }
+        }
+      }
+      let j = i + 1;
+      while (j < n) {
+        const c = line.charCodeAt(j);
+        if (c === 34 || c === 45 || (c >= 48 && c <= 57) || c === 116 || c === 102 || c === 110) break;
+        j++;
+      }
+      out += esc(line.slice(i, j));
+      i = j;
+    }
+    return out;
+  }
+
+  function highlightXmlLine(line, esc) {
+    const n = line.length;
+    let out = '', i = 0;
+    while (i < n) {
+      const lt = line.indexOf('<', i);
+      if (lt < 0) { out += esc(line.slice(i)); break; }
+      if (lt > i) out += esc(line.slice(i, lt));
+      if (line.startsWith('<!--', lt)) {
+        const end = line.indexOf('-->', lt + 4);
+        const stop = end < 0 ? n : end + 3;
+        out += `<span class="syn-com">${esc(line.slice(lt, stop))}</span>`;
+        i = stop;
+        continue;
+      }
+      if (line.startsWith('<?', lt)) {
+        const end = line.indexOf('?>', lt + 2);
+        const stop = end < 0 ? n : end + 2;
+        out += `<span class="syn-sec">${esc(line.slice(lt, stop))}</span>`;
+        i = stop;
+        continue;
+      }
+      const gt = line.indexOf('>', lt + 1);
+      if (gt < 0) { out += esc(line.slice(lt)); break; }
+      const rawTag = line.slice(lt, gt + 1);
+      const m = /^(\<\/?[A-Za-z_][A-Za-z0-9_.:-]*)([\s\S]*?)(\/?>)$/.exec(rawTag);
+      if (m) {
+        const styledAttrs = esc(m[2]).replace(/(\s+[A-Za-z_][A-Za-z0-9_.:-]*)(=)(&quot;[^&]*&quot;|&#39;[^&]*&#39;)/g, '<span class="syn-var">$1</span>$2<span class="syn-str">$3</span>');
+        out += `<span class="syn-kw">${esc(m[1])}</span>${styledAttrs}<span class="syn-kw">${esc(m[3])}</span>`;
+      } else {
+        out += esc(rawTag);
+      }
+      i = gt + 1;
+    }
+    return out;
+  }
+
   function highlightCodeHtml(text, lang) {
     const esc = global.BN_SEARCH.escapeHtml;
-    const lines = String(text || '').split('\n');
+    const raw = String(text || '');
+    if (raw.length > LARGE_TEXT_LIMIT) return '';
+    const lines = raw.split('\n');
     let mdFence = false;
     return lines.map((line) => {
       if (lang === 'bat') {
@@ -189,23 +291,10 @@
         return h;
       }
       if (lang === 'json') {
-        let h = esc(line);
-        h = h.replace(/(&quot;(?:\\.|[^&])*?&quot;)(\s*:)/g, '<span class="syn-var">$1</span>$2');
-        h = h.replace(/(:\s*)(&quot;(?:\\.|[^&])*?&quot;)/g, '$1<span class="syn-str">$2</span>');
-        h = h.replace(/\b(true|false|null)\b/g, '<span class="syn-kw">$1</span>');
-        h = h.replace(/(:\s*)(-?\d+(?:\.\d+)?)/g, '$1<span class="syn-num">$2</span>');
-        return h;
+        return highlightJsonLine(line, esc);
       }
       if (lang === 'xml') {
-        let h = esc(line);
-        if (/^\s*&lt;!--/.test(h)) return `<span class="syn-com">${h}</span>`;
-        h = h.replace(/(&lt;!--.*?--&gt;)/g, '<span class="syn-com">$1</span>');
-        h = h.replace(/(&lt;\?[\s\S]*?\?&gt;)/g, '<span class="syn-sec">$1</span>');
-        h = h.replace(/(&lt;\/?[A-Za-z_][A-Za-z0-9_.:-]*)([\s\S]*?)(\/?&gt;)/g, (_, openTag, attrs, closeTag) => {
-          const styledAttrs = attrs.replace(/(\s+[A-Za-z_][A-Za-z0-9_.:-]*)(=)(&quot;[^&]*&quot;|&#39;[^&]*&#39;)/g, '<span class="syn-var">$1</span>$2<span class="syn-str">$3</span>');
-          return `<span class="syn-kw">${openTag}</span>${styledAttrs}<span class="syn-kw">${closeTag}</span>`;
-        });
-        return h;
+        return highlightXmlLine(line, esc);
       }
       if (lang === 'md') {
         // Color-only spans (no weight/style changes) so the mirror stays glyph-aligned with the textarea
@@ -435,6 +524,14 @@
   }
 
   function autoResize() {
+    if ((textarea.value || '').length > LARGE_TEXT_LIMIT) {
+      const vpH = Math.max(Math.round(window.innerHeight * 0.78), 520);
+      textarea.style.overflowY = 'auto';
+      textarea.style.height = vpH + 'px';
+      if (mirror) mirror.style.height = vpH + 'px';
+      return;
+    }
+    textarea.style.overflowY = '';
     textarea.style.height = 'auto';
     let minH = Math.max(textarea.scrollHeight, window.innerHeight * 0.62);
     // Ensure editor stage grows tall enough to contain all free-positioned photos
@@ -476,11 +573,17 @@
       const rich = global.BN_RICH.lineHeights();
       if (rich && rich.length) { renderGutterHeights(rich); return; }
     }
-    const lines = (textarea.value || '').split('\n');
-    const wrapOn = !document.body.classList.contains('no-word-wrap');
-    if (!wrapOn || !textarea.clientWidth) {
+    const val = textarea.value || '';
+    if (val.length > LARGE_TEXT_LIMIT) {
+      if (lineGutter.childElementCount || lineGutter.textContent) lineGutter.textContent = '';
       lineGutter.classList.remove('wrapped');
-      lineGutter.textContent = lines.map((_, i) => String(i + 1)).join('\n');
+      return;
+    }
+    const lines = val.split('\n');
+    const wrapOn = !document.body.classList.contains('no-word-wrap');
+    if (!wrapOn || !textarea.clientWidth || lines.length > 1500) {
+      lineGutter.classList.remove('wrapped');
+      lineGutter.textContent = lines.length <= 25000 ? lines.map((_, i) => String(i + 1)).join('\n') : '';
       return;
     }
     renderGutterHeights(measureLogicalLineHeights(lines));
@@ -513,7 +616,9 @@
   // A prefix alone on its line takes the following lines (up to a blank line) as a script.
   // ------------------------------------------------------------------------
   function parseCommandBlocks(text) {
-    const lines = String(text || '').split('\n');
+    const raw = String(text || '');
+    if (raw.length > LARGE_TEXT_LIMIT) return [];
+    const lines = raw.split('\n');
     const out = [];
     let offset = 0, fence = false;
     const starts = lines.map((l) => { const s = offset; offset += l.length + 1; return s; });
@@ -540,8 +645,10 @@
   }
 
   function parseInlineChips(text) {
+    const raw = String(text || '');
+    if (raw.length > LARGE_TEXT_LIMIT) return [];
     const t = global.BN_I18N.t;
-    const lines = String(text || '').split('\n');
+    const lines = raw.split('\n');
     const out = [];
     let offset = 0, fence = false, gridSeen = false, linkCount = 0;
     for (let i = 0; i < lines.length && out.length < 240; i++) {
@@ -1178,21 +1285,45 @@
     cmdRaf = requestAnimationFrame(() => { cmdRaf = 0; renderCommandButtons(); });
   }
 
-  function updateTelemetry() {
+  function countTelemetryFast(val, singleByte) {
+    let bytes = 0, lines = 1, words = 0, inWord = false;
+    const n = val.length;
+    for (let i = 0; i < n; i++) {
+      const c = val.charCodeAt(i);
+      if (c === 10) { lines++; inWord = false; }
+      else if (c === 32 || c === 9 || c === 13 || c === 160) { inWord = false; }
+      else if (!inWord) { words++; inWord = true; }
+      if (!singleByte) {
+        if (c < 0x80) bytes += 1;
+        else if (c < 0x800) bytes += 2;
+        else if (c >= 0xd800 && c <= 0xdbff) { bytes += 4; i++; }
+        else bytes += 3;
+      }
+    }
+    return { bytes: singleByte ? n : bytes, lines: n ? lines : 1, words };
+  }
+  let telemetryTimer = 0;
+  function updateTelemetry(deferIfLarge) {
     const val = textarea.value || '';
-    const bytes = new TextEncoder().encode(val).length;
-    const lines = val ? val.split('\n').length : 1;
-    const words = val.trim() ? val.trim().split(/\s+/).length : 0;
+    if (deferIfLarge && val.length > 100000) {
+      if (telemetryTimer) clearTimeout(telemetryTimer);
+      telemetryTimer = setTimeout(() => { telemetryTimer = 0; updateTelemetry(false); }, 250);
+      return;
+    }
+    const singleByte = !!(activeEncoding && activeEncoding !== 'utf-8');
+    const st = countTelemetryFast(val, singleByte);
+    const size = st.bytes;
     const langTag = activeCodeLang ? ` · ${activeCodeLang.toUpperCase()}` : '';
     const encLabel = ENCODING_LABELS[activeEncoding] || 'UTF-8';
-    // Single-byte code pages: one byte per character
-    const size = activeEncoding && activeEncoding !== 'utf-8' ? val.length : bytes;
+    const sizeStr = size >= 1048576 ? (size / 1048576).toFixed(2) + ' MB' : (size >= 1024 ? (size / 1024).toFixed(1) + ' KB' : size + ' B');
     telemetryEl.innerHTML = `<span class="tele-enc" role="button" tabindex="-1" title="${global.BN_I18N ? global.BN_SEARCH.escapeHtml(global.BN_I18N.t('encodingPick')) : ''}">${encLabel}</span>` +
-      global.BN_SEARCH.escapeHtml(`${langTag} · ${size >= 1024 ? (size / 1024).toFixed(1) + ' KB' : size + ' B'} · ${lines} ln · ${words} w`);
+      global.BN_SEARCH.escapeHtml(`${langTag} · ${sizeStr} · ${st.lines} ln · ${st.words} w`);
     refreshLineMetrics();
   }
 
   function renderMirror() {
+    const val = String(textarea.value || '');
+    const largeText = val.length > LARGE_TEXT_LIMIT;
     if (currentQuery && currentQuery.trim()) {
       editorStage.classList.remove('syntax-active');
       editorStage.classList.remove('pill-mask-active');
@@ -1203,9 +1334,18 @@
         const hr = global.BN_SEARCH.highlightRoot('editor', richEl, currentQuery, activeMatchIdx);
         matchCount = hr.count;
         if (matchCount && activeMatchIdx >= matchCount) activeMatchIdx = 0;
+      } else if (val.length > 500000) {
+        // Huge files: count matches without building a multi-MB mirror DOM; jumpMatch selects directly in textarea
+        global.BN_SEARCH.clearHighlight('editor');
+        mirror.innerHTML = '';
+        const qLow = currentQuery.trim().toLowerCase();
+        const vLow = val.toLowerCase();
+        let cnt = 0, pos = 0;
+        while ((pos = vLow.indexOf(qLow, pos)) !== -1) { cnt++; pos += qLow.length; if (cnt >= 50000) break; }
+        matchCount = cnt;
       } else {
         global.BN_SEARCH.clearHighlight('editor');
-        const res = global.BN_SEARCH.buildEditorHighlightHtml(textarea.value, currentQuery, activeMatchIdx);
+        const res = global.BN_SEARCH.buildEditorHighlightHtml(val, currentQuery, activeMatchIdx);
         mirror.innerHTML = res.html;
         matchCount = res.count;
       }
@@ -1217,13 +1357,16 @@
       global.BN_SEARCH.clearHighlight('editor');
       searchBar.classList.remove('visible');
       document.getElementById('canvasTopbar').classList.remove('force-visible');
-      if (activeCodeLang) {
+      if (largeText) {
+        editorStage.classList.remove('syntax-active');
+        editorStage.classList.remove('pill-mask-active');
+        if (mirror.innerHTML) mirror.innerHTML = '';
+      } else if (activeCodeLang) {
         editorStage.classList.add('syntax-active');
         editorStage.classList.remove('pill-mask-active');
-        mirror.innerHTML = highlightCodeHtml(textarea.value, activeCodeLang);
+        mirror.innerHTML = highlightCodeHtml(val, activeCodeLang);
       } else {
         editorStage.classList.remove('syntax-active');
-        const val = String(textarea.value || '');
         const spans = collectHiddenPillSpans(val, parseCommandBlocks(val), parseInlineChips(val));
         if (spans.length) {
           editorStage.classList.add('pill-mask-active');
@@ -1259,6 +1402,16 @@
   function scrollToActiveMatch() {
     const m = mirror.querySelector('mark.bn-hl.active');
     if (m) { m.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    if (textarea && currentQuery && (textarea.value || '').length > 500000) {
+      const qLow = currentQuery.trim().toLowerCase();
+      const vLow = textarea.value.toLowerCase();
+      let idx = 0, pos = 0;
+      while ((pos = vLow.indexOf(qLow, pos)) !== -1) {
+        if (idx === activeMatchIdx) { textarea.focus(); textarea.setSelectionRange(pos, pos + qLow.length); return; }
+        idx++; pos += qLow.length;
+      }
+      return;
+    }
     const richEl = global.BN_RICH && global.BN_RICH.isActive() ? document.getElementById('richEditor') : null;
     if (!richEl || !currentQuery) return;
     const hr = global.BN_SEARCH.highlightRoot('editor', richEl, currentQuery, activeMatchIdx);
@@ -1276,7 +1429,8 @@
     const syntaxOn = !!(editorStage && editorStage.classList.contains('syntax-active'));
     const hasSelection = textarea.selectionStart !== textarea.selectionEnd;
     const animOff = document.body.classList.contains('anim-off');
-    return isMobileLike || noWrap || syntaxOn || hasSelection || animOff;
+    const largeText = (textarea.value || '').length > LARGE_CARET_LIMIT;
+    return isMobileLike || noWrap || syntaxOn || hasSelection || animOff || largeText;
   }
 
   function measureCaretCoords(pos) {
@@ -1410,7 +1564,7 @@
     if (!global.BN_ICONS || !global.BN_ICONS.EMOJI_SHORTCODES) return;
     const pos = textarea.selectionStart;
     if (pos !== textarea.selectionEnd || pos < 3) return;
-    const before = textarea.value.slice(0, pos);
+    const before = textarea.value.slice(Math.max(0, pos - 40), pos);
     const m = before.match(/(?:^|\s)(:[a-z0-9_+]+:)$/i);
     if (!m) return;
     const code = m[1].toLowerCase();
@@ -1449,7 +1603,7 @@
     typedLinkEnd = ((it === 'insertText' || it.indexOf('delete') === 0) && textarea.selectionStart === textarea.selectionEnd) ? textarea.selectionStart : -1;
     const newline = isLineBreakInput(e);
     tryExpandShortcode();
-    autoResize(); renderMirror(); updateTelemetry();
+    autoResize(); renderMirror(); updateTelemetry(true);
     lastValueLength = textarea.value.length;
     if (newline) requestAnimationFrame(() => { updateCaretPosition(); triggerNewlineAnimation(); });
     if (newline) maybeRunSearchLine();
@@ -1516,7 +1670,8 @@
 
   function checkSlashTrigger() {
     const pos = textarea.selectionStart;
-    const match = textarea.value.slice(0, pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöçĞÜŞİÖÇ]*)$/i);
+    if ((textarea.value || '').length > LARGE_TEXT_LIMIT) { closeSlashMenu(); return; }
+    const match = textarea.value.slice(Math.max(0, pos - 64), pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöçĞÜŞİÖÇ]*)$/i);
     if (!match) { closeSlashMenu(); return; }
     slashStartPos = pos - match[1].length;
     slashEndPos = pos;
@@ -2075,7 +2230,7 @@
       else global.BN_RICH.hide();
     }
     renderMedia(note);
-    autoResize(); renderMirror(); updateTelemetry(); updateCaretPosition();
+    autoResize(); renderMirror(); updateTelemetry(true); updateCaretPosition();
     // Search ‹ arrow moved back into this note: start on its last match
     if (lastMatchOnLoad && currentQuery && matchCount > 0) { activeMatchIdx = matchCount - 1; renderMirror(); }
     lastMatchOnLoad = false;

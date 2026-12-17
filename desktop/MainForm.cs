@@ -1982,6 +1982,8 @@ public sealed class MainForm : Form
             !string.IsNullOrEmpty(gSaveObj["spreadsheetId"]?.GetValue<string>()));
         var xlsxRows = new List<Dictionary<string, string>>();
         var volatileCloudNotes = new JsonArray();
+        var usedMediaFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedAttFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (root["notes"] is JsonArray notesArr)
         {
             foreach (var item in notesArr)
@@ -2025,6 +2027,7 @@ public sealed class MainForm : Form
                         var clone = JsonNode.Parse(m.ToJsonString())!.AsObject();
                         clone.Remove("dataUrl");
                         clone["fileName"] = fname;
+                        usedMediaFiles.Add(fname);
                         mediaMeta.Add(clone);
                     }
                 }
@@ -2055,6 +2058,7 @@ public sealed class MainForm : Form
                         var clone = JsonNode.Parse(a.ToJsonString())!.AsObject();
                         clone.Remove("dataUrl");
                         clone["fileName"] = fname;
+                        usedAttFiles.Add(fname);
                         attMeta.Add(clone);
                     }
                 }
@@ -2074,6 +2078,7 @@ public sealed class MainForm : Form
                             await File.WriteAllBytesAsync(Path.Combine(_mediaDir, cFname), Convert.FromBase64String(customBgDataUrl.Substring(comma + 1)));
                             localMeta["customBgFileName"] = cFname;
                             localMeta["customBgMime"] = cMime;
+                            usedMediaFiles.Add(cFname);
                         }
                         catch { }
                     }
@@ -2088,13 +2093,28 @@ public sealed class MainForm : Form
                 if (n["order"] != null && n["order"]!.GetValueKind() == JsonValueKind.Number) localMeta["order"] = n["order"]!.GetValue<double>();
                 if (!string.IsNullOrEmpty(Str("orderAt"))) localMeta["orderAt"] = Str("orderAt");
 
+                if (n["versions"] is JsonArray verCheck)
+                {
+                    foreach (var vItem in verCheck)
+                    {
+                        if (vItem is not JsonObject vObj) continue;
+                        if (vObj["media"] is JsonArray vmArr)
+                            foreach (var vm in vmArr) { var fn = (vm as JsonObject)?["fileName"]?.GetValue<string>(); if (!string.IsNullOrEmpty(fn)) usedMediaFiles.Add(fn); }
+                        if (vObj["attachments"] is JsonArray vaArr)
+                            foreach (var va in vaArr) { var fn = (va as JsonObject)?["fileName"]?.GetValue<string>(); if (!string.IsNullOrEmpty(fn)) usedAttFiles.Add(fn); }
+                    }
+                }
+
                 bool isUnsavedLocal = !string.IsNullOrEmpty(Str("localFilePath")) && BoolVal("dirty");
+                var rawContent = Str("content");
+                // Large clean external files (>256 KB) stay on disk at localFilePath instead of bloating Notes.xlsx on every keystroke
+                var storedContent = (!string.IsNullOrEmpty(Str("localFilePath")) && !isUnsavedLocal && rawContent.Length > 262144) ? "" : rawContent;
 
                 xlsxRows.Add(new Dictionary<string, string>
                 {
                     ["id"] = Str("id"),
                     ["title"] = Str("title"),
-                    ["content"] = Str("content"),
+                    ["content"] = storedContent,
                     ["folder"] = Str("folder"),
                     ["group_id"] = Str("groupId"),
                     ["bg_style"] = Str("bgStyle"),
@@ -2130,6 +2150,26 @@ public sealed class MainForm : Form
             }
         }
         XlsxWorkbook.WriteNotes(_xlsxFile, xlsxRows);
+
+        // Prune orphaned files in Notes\Media and Notes\Attachments left behind by deleted notes/attachments
+        void PruneOrphans(string dir, HashSet<string> keep)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (var fp in Directory.GetFiles(dir))
+                {
+                    var name = Path.GetFileName(fp);
+                    if (!keep.Contains(name))
+                    {
+                        try { File.Delete(fp); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+        PruneOrphans(_mediaDir, usedMediaFiles);
+        PruneOrphans(_attachmentsDir, usedAttFiles);
 
         if (isSyncMode && hasGoogleSession && volatileCloudNotes.Count > 0)
         {
@@ -2238,11 +2278,24 @@ public sealed class MainForm : Form
                 }
                 catch { gridNode = null; }
 
+                var loadedContent = G("content");
+                var loadedLocalPath = G("local_file_path");
+                var loadedUnsaved = G("unsaved_local") == "true";
+                if (string.IsNullOrEmpty(loadedContent) && !loadedUnsaved && !string.IsNullOrEmpty(loadedLocalPath) && File.Exists(loadedLocalPath))
+                {
+                    try
+                    {
+                        var fi = new FileInfo(loadedLocalPath);
+                        if (fi.Length <= 25 * 1024 * 1024) loadedContent = await File.ReadAllTextAsync(loadedLocalPath, Encoding.UTF8);
+                    }
+                    catch { }
+                }
+
                 var noteObj = new JsonObject
                 {
                     ["id"] = G("id"),
                     ["title"] = G("title"),
-                    ["content"] = G("content"),
+                    ["content"] = loadedContent,
                     ["folder"] = string.IsNullOrEmpty(G("folder")) ? "Personal" : G("folder"),
                     ["groupId"] = string.IsNullOrEmpty(G("group_id")) ? "grp_personal" : G("group_id"),
                     ["bgStyle"] = string.IsNullOrEmpty(G("bg_style")) ? null : G("bg_style"),

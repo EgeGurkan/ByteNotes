@@ -999,8 +999,15 @@
       colHdrs += `<th class="bn-grid-col-hdr">${colLetter(c)}<span class="bn-grid-col-resize" data-col-rs="${c}" title="${rsTitle}"></span></th>`;
     }
 
+    const GRID_PAGE_SIZE = 200;
+    const totalPages = rowCount > 250 ? Math.ceil(rowCount / GRID_PAGE_SIZE) : 1;
+    const page = totalPages > 1 ? Math.min(totalPages - 1, Math.max(0, Number(sheet._page) || 0)) : 0;
+    sheet._page = page;
+    const rowStart = page * GRID_PAGE_SIZE;
+    const rowEnd = totalPages > 1 ? Math.min(rowCount, rowStart + GRID_PAGE_SIZE) : rowCount;
+
     let bodyHtml = '';
-    for (let r = 0; r < rowCount; r++) {
+    for (let r = rowStart; r < rowEnd; r++) {
       const h = rowH(r), hs = h !== GRID_DEFAULT_ROW_H ? ` style="height:${h}px"` : '';
       let tds = `<th class="bn-grid-row-hdr"${hs}>${r + 1}<span class="bn-grid-row-resize" data-row-rs="${r}" title="${rsTitle}"></span></th>`;
       for (let c = 0; c < colCount; c++) {
@@ -1010,6 +1017,9 @@
       }
       bodyHtml += `<tr data-row="${r}">${tds}</tr>`;
     }
+    const pagerHtml = totalPages > 1
+      ? `<div class="bn-grid-toolbar-group"><button type="button" class="bn-grid-btn" id="btnGridPrevPage"${page <= 0 ? ' disabled' : ''}>‹</button><span class="bn-grid-page-info">${rowStart + 1}–${rowEnd} / ${rowCount}</span><button type="button" class="bn-grid-btn" id="btnGridNextPage"${page >= totalPages - 1 ? ' disabled' : ''}>›</button></div>`
+      : '';
 
     const tabsHtml = grid.sheets.map((sh, i) =>
       `<div class="bn-grid-tab ${i === activeIdx ? 'active' : ''}" data-sheet-idx="${i}">` +
@@ -1029,6 +1039,7 @@
       `<button type="button" class="bn-grid-btn" id="btnGridAddCol">${esc(t('gridAddCol'))}</button>` +
       `<button type="button" class="bn-grid-btn" id="btnGridDelCol">${esc(t('gridDelCol'))}</button>` +
       `</div>` +
+      pagerHtml +
       `<div class="bn-grid-toolbar-group">` +
       `<button type="button" class="bn-grid-btn" id="btnGridExportXlsx">${esc(t('ioExportXlsx'))}</button>` +
       `<button type="button" class="bn-grid-btn" id="btnGridExportCsv">${esc(t('ioExportCsv'))}</button>` +
@@ -1183,8 +1194,11 @@
     const q = (id) => container.querySelector('#' + id);
     q('btnGridAddRow').addEventListener('click', () => {
       sheet.rows.push(new Array(colCount).fill(''));
+      if (sheet.rows.length > 250) sheet._page = Math.ceil(sheet.rows.length / GRID_PAGE_SIZE) - 1;
       callbacks.onGridChanged(grid); renderGrid(container, note, callbacks);
     });
+    if (q('btnGridPrevPage')) q('btnGridPrevPage').addEventListener('click', () => { sheet._page = Math.max(0, page - 1); renderGrid(container, note, callbacks); });
+    if (q('btnGridNextPage')) q('btnGridNextPage').addEventListener('click', () => { sheet._page = Math.min(totalPages - 1, page + 1); renderGrid(container, note, callbacks); });
     q('btnGridDelRow').addEventListener('click', () => {
       if (sheet.rows.length <= 1) return;
       sheet.rows.pop();
