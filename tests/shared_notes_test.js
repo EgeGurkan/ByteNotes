@@ -208,7 +208,20 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   await desk.sync(); await phone.sync();
   const ownerRows = (files.get(personal.owner).notes || []).slice(1).filter((r) => r[0] === inv.note.id);
   check(ownerRows.length === 1 && ownerRows[0][13] === 'false', 'owner note is back in the personal Drive sheet exactly once');
-  check(!phone.S.getNoteById(inv.note.id).isLocalOnly && !desk.S.getNoteById(inv.note.id).isLocalOnly, 'both owner devices keep it as a Drive note'); 
+  check(!phone.S.getNoteById(inv.note.id).isLocalOnly && !desk.S.getNoteById(inv.note.id).isLocalOnly, 'both owner devices keep it as a Drive note');
+
+  console.log('6b. Deleting a shared note forever on one device removes it on the other without turning it into a personal Drive note');
+  const tmpNote = desk.S.createNote({ title: 'DeleteMeShared', content: 'shared secret', isLocalOnly: false });
+  const inv2 = await desk.G.createSharedNote(tmpNote, 'friend@example.com');
+  await desk.sync(); await phone.sync();
+  const phoneCopy2 = phone.shared().find((x) => x.share.sheetId === inv2.sheetId);
+  check(!!phoneCopy2, 'phone auto-joined second shared note');
+  await sleep(5);
+  phone.S.deleteNoteForever(phoneCopy2.id, { ignoreProtect: true });
+  await phone.sync(); await desk.sync(); await phone.sync();
+  check(!desk.S.getNoteById(inv2.note.id) && !phone.S.getNoteById(phoneCopy2.id), 'permanently deleted shared note is gone on both devices');
+  const leakedRows = (files.get(personal.owner).notes || []).slice(1).filter((r) => r[0] === inv2.note.id || r[0] === phoneCopy2.id);
+  check(leakedRows.length === 0, 'permanently deleted shared note was never converted into a personal Drive note');
 
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });

@@ -1460,7 +1460,7 @@
     if (!state.google.sharedDetached || typeof state.google.sharedDetached !== 'object' || Array.isArray(state.google.sharedDetached)) {
       state.google.sharedDetached = {};
     }
-    state.google.sharedDetached[n.share.sheetId] = new Date().toISOString();
+    state.google.sharedDetached[n.share.sheetId] = { at: new Date().toISOString(), removed: true };
     return true;
   }
   function deleteNoteForever(id, opts) {

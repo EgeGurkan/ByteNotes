@@ -1655,8 +1655,9 @@
       else { pendingDeleteSet.add(id); remoteMap.delete(id); }
     }
 
-    // 1c. Pre-process shared-note detaches before Step 2/4 so a note detached on another device
-    //     (and now present in the personal sheet) is never overwritten/wiped from Notes!A1:X.
+    // 1c. Pre-process shared-note removals/detaches before Step 2/4:
+    //     - removed: true (permanently deleted elsewhere) -> drop locally without ever converting to #GoogleDrive
+    //     - detached: true (moved back to personal Drive sheet elsewhere) -> detach locally only when present in remoteMap
     if (settingsReadOk && sharedRegistryRaw) {
       try {
         const reg = JSON.parse(sharedRegistryRaw);
@@ -1667,7 +1668,14 @@
             if (localShared) {
               const eTs = Date.parse(e.at || 0) || 0;
               const sTs = Date.parse((localShared.share && localShared.share.since) || 0) || 0;
-              if (eTs >= sTs) detachSharedNote(localShared.id, e.at);
+              if (eTs < sTs) continue;
+              if (e.removed) {
+                state.notes = state.notes.filter((x) => x.id !== localShared.id);
+                localMap.delete(localShared.id);
+                if (state.activeNoteId === localShared.id) state.activeNoteId = null;
+              } else if (remoteMap.has(localShared.id)) {
+                detachSharedNote(localShared.id, e.at);
+              }
             }
           }
         }
@@ -2490,7 +2498,7 @@
     note.sourceProvider = '';
     note.tags = (note.tags || []).filter((x) => x !== SHARED_TAG && !/^(local|googledrive)$/i.test(String(x))).concat([toDrive ? 'GoogleDrive' : 'Local']);
     if (toDrive) state.pendingRemoteDeletes = (state.pendingRemoteDeletes || []).filter((x) => x !== note.id);
-    note.updatedAt = new Date().toISOString();
+    note.updatedAt = at || new Date().toISOString();
     const det = (state.google.sharedDetached && typeof state.google.sharedDetached === 'object' && !Array.isArray(state.google.sharedDetached)) ? state.google.sharedDetached : {};
     det[sheetId] = at || note.updatedAt;
     state.google.sharedDetached = det;
@@ -2513,17 +2521,32 @@
       // pl = where this user keeps the shared note in the sidebar (group, order, pin). Shared notes live
       // outside the personal sheet, so without this every other device put them in the default group.
       const cleanPl = (p) => (p && typeof p === 'object' && typeof p.g === 'string') ? { g: p.g, o: Number(p.o) || 0, p: !!p.p } : null;
-      const byId = new Map(reg.map((e) => [e.sheetId, { sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '', pl: cleanPl(e.pl) }]));
+      const byId = new Map(reg.map((e) => [e.sheetId, { sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, removed: !!e.removed, at: e.at || '', pl: cleanPl(e.pl) }]));
       const consider = (ev) => {
         const cur = byId.get(ev.sheetId);
-        if (!cur || tsOf(ev.at) > tsOf(cur.at) || (tsOf(ev.at) === tsOf(cur.at) && ev.detached && !cur.detached)) byId.set(ev.sheetId, Object.assign({ pl: cur ? cur.pl : null }, ev));
+        if (!cur || tsOf(ev.at) > tsOf(cur.at) || (tsOf(ev.at) === tsOf(cur.at) && ((ev.detached && !cur.detached) || (ev.removed && !cur.removed)))) {
+          byId.set(ev.sheetId, Object.assign({ pl: cur ? cur.pl : null }, ev));
+        }
       };
-      state.notes.filter(isSharedNote).forEach((n) => consider({ sheetId: n.share.sheetId, role: n.share.role || 'guest', detached: false, at: n.share.since || '' }));
+      state.notes.filter(isSharedNote).forEach((n) => consider({ sheetId: n.share.sheetId, role: n.share.role || 'guest', detached: false, removed: false, at: n.share.since || '' }));
       const detMap = state.google.sharedDetached || {};
-      Object.keys(detMap).forEach((id) => consider({ sheetId: id, role: (byId.get(id) || {}).role || 'guest', detached: true, at: detMap[id] }));
+      Object.keys(detMap).forEach((id) => {
+        const raw = detMap[id];
+        const at = (raw && typeof raw === 'object') ? (raw.at || '') : String(raw || '');
+        const removed = !!(raw && typeof raw === 'object' && raw.removed);
+        consider({ sheetId: id, role: (byId.get(id) || {}).role || 'guest', detached: true, removed, at });
+      });
       for (const e of byId.values()) {
         const local = state.notes.find((n) => isSharedNote(n) && n.share.sheetId === e.sheetId);
-        if (e.detached && local) { detachSharedNote(local.id, e.at); updated.push(local.id); }
+        if (e.detached && local) {
+          if (e.removed) {
+            state.notes = state.notes.filter((x) => x.id !== local.id);
+            if (state.activeNoteId === local.id) state.activeNoteId = null;
+          } else {
+            detachSharedNote(local.id, e.at);
+          }
+          updated.push(local.id);
+        }
         else if (!e.detached && !local && !state.google.shareScopeGranted) needsScope = true;
         else if (!e.detached && !local) {
           try { const j = await joinSharedNote(e.sheetId, { noSelect: true, role: e.role, since: e.at }); updated.push(j.note.id); } catch (err) { errors.push(err.message || String(err)); }
@@ -2547,7 +2570,7 @@
         } else if (!e.pl) e.pl = cur;
         n.share.place = Object.assign({}, e.pl);
       }
-      const nextReg = Array.from(byId.values()).map((e) => Object.assign({ sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '' }, e.pl && !e.detached ? { pl: e.pl } : {}));
+      const nextReg = Array.from(byId.values()).map((e) => Object.assign({ sheetId: e.sheetId, role: e.role || 'guest', detached: !!e.detached, at: e.at || '' }, e.removed ? { removed: true } : {}, e.pl && !e.detached ? { pl: e.pl } : {}));
       nextReg.sort((a, b) => a.sheetId.localeCompare(b.sheetId));
       const nextRaw = JSON.stringify(nextReg);
       if (nextReg.length && nextRaw !== (registryRaw || '')) {
