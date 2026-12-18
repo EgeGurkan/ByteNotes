@@ -7050,15 +7050,112 @@
   }
 
   // ------------------------------------------------------------------------
-  // /search: AI summary of a Google search (Gemini API + Google Search grounding)
+  // /search: AI summary of a web search (Gemini API + Google Search grounding,
+  // with automatic free-tier fallback via live web snippets + Gemini without billing)
   // The key the user enters stays on this device only (never synced, never sent anywhere else).
   // ------------------------------------------------------------------------
-  const AI_SEARCH_KEY = 'bn_ai_search_key', AI_SEARCH_MODEL = 'bn_ai_search_model', AI_SEARCH_DEFAULT_MODEL = 'gemini-flash-latest';
+  const AI_SEARCH_KEY = 'bn_ai_search_key', AI_SEARCH_MODEL = 'bn_ai_search_model', AI_SEARCH_DEFAULT_MODEL = 'gemini-flash-lite-latest';
+  const AI_SEARCH_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-flash-latest'];
   const aiSearchPending = new Set();
+  let aiSearchGroundingBlockedKey = '';
   function aiSearchConfig() {
     let key = '', model = '';
     try { key = global.localStorage.getItem(AI_SEARCH_KEY) || ''; model = global.localStorage.getItem(AI_SEARCH_MODEL) || ''; } catch (_) {}
     return { key: key.trim(), model: (model.trim() || AI_SEARCH_DEFAULT_MODEL).replace(/^models\//, '') };
+  }
+  function aiCleanSnippet(s) {
+    return String(s || '')
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+  }
+  async function aiFetchFreeWebContext(query, isTr) {
+    const snippets = [], seenSrc = new Set(), sources = [];
+    const addSource = (name) => {
+      const clean = String(name || '').trim();
+      if (clean && !seenSrc.has(clean.toLowerCase()) && sources.length < 5) {
+        seenSrc.add(clean.toLowerCase());
+        sources.push(clean);
+      }
+    };
+    const qEnc = encodeURIComponent(query);
+    const newsUrl = 'https://news.google.com/rss/search?q=' + qEnc + (isTr ? '&hl=tr&gl=TR&ceid=TR:tr' : '&hl=en-US&gl=US&ceid=US:en');
+    const wikiUrl = 'https://' + (isTr ? 'tr' : 'en') + '.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + qEnc + '&utf8=&format=json&srlimit=3';
+    const ddgUrl = 'https://api.duckduckgo.com/?q=' + qEnc + '&format=json&no_html=1&skip_disambig=1';
+    const safeGet = (url, headers) => global.BN_BRIDGE.httpFetch(url, { method: 'GET', headers: headers || { Accept: '*/*' } }).catch(() => null);
+    const [newsRes, wikiRes, ddgRes] = await Promise.all([
+      safeGet(newsUrl, { Accept: 'application/rss+xml, application/xml, text/xml', 'User-Agent': 'Mozilla/5.0' }),
+      safeGet(wikiUrl, { Accept: 'application/json', 'User-Agent': 'ByteNotes/3.8' }),
+      safeGet(ddgUrl, { Accept: 'application/json' })
+    ]);
+    if (ddgRes && ddgRes.ok && ddgRes.body) {
+      try {
+        const d = JSON.parse(ddgRes.body);
+        if (d.AbstractText) {
+          snippets.push('- [Summary] ' + aiCleanSnippet(d.AbstractText).slice(0, 320));
+          addSource(d.AbstractSource || 'DuckDuckGo');
+        }
+        if (Array.isArray(d.RelatedTopics)) {
+          d.RelatedTopics.slice(0, 2).forEach((rt) => {
+            if (rt && rt.Text) snippets.push('- ' + aiCleanSnippet(rt.Text).slice(0, 220));
+          });
+        }
+      } catch (_) {}
+    }
+    if (wikiRes && wikiRes.ok && wikiRes.body) {
+      try {
+        const w = JSON.parse(wikiRes.body);
+        const list = (w && w.query && Array.isArray(w.query.search)) ? w.query.search : [];
+        if (list.length) addSource('Wikipedia');
+        list.slice(0, 3).forEach((item) => {
+          const title = aiCleanSnippet(item.title), snip = aiCleanSnippet(item.snippet);
+          if (title || snip) snippets.push('- [Wikipedia] ' + title + (snip ? ': ' + snip.slice(0, 220) : ''));
+        });
+      } catch (_) {}
+    }
+    if (newsRes && newsRes.ok && newsRes.body) {
+      const itemRe = /<item>([\s\S]*?)<\/item>/gi;
+      let m, count = 0;
+      while ((m = itemRe.exec(newsRes.body)) && count < 5) {
+        const blk = m[1];
+        const tM = blk.match(/<title>([\s\S]*?)<\/title>/i);
+        const sM = blk.match(/<source[^>]*>([\s\S]*?)<\/source>/i);
+        const dM = blk.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
+        const title = aiCleanSnippet(tM && tM[1]);
+        const src = aiCleanSnippet(sM && sM[1]);
+        const dt = aiCleanSnippet(dM && dM[1]).replace(/\s+\d{2}:\d{2}:\d{2}.*$/, '');
+        if (title) {
+          snippets.push('- [News' + (dt ? ' ' + dt : '') + '] ' + title + (src && !title.endsWith(src) ? ' (' + src + ')' : ''));
+          if (src) addSource(src);
+          count++;
+        }
+      }
+    }
+    return { snippets, sources };
+  }
+  async function aiCallGemini(model, key, prompt, useGrounding) {
+    const payload = { contents: [{ role: 'user', parts: [{ text: prompt }] }] };
+    if (useGrounding) payload.tools = [{ google_search: {} }];
+    const res = await global.BN_BRIDGE.httpFetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify(payload)
+    });
+    let j = null;
+    try { j = JSON.parse((res && res.body) || ''); } catch (_) {}
+    const status = (res && res.status) || 0;
+    const rawMsg = j && j.error && j.error.message;
+    const message = rawMsg ? String(rawMsg).split('\n')[0].slice(0, 200) : 'HTTP ' + status;
+    return { ok: !!(res && res.ok), status, json: j, message };
+  }
+  function aiExtractText(j) {
+    const cand = j && j.candidates && j.candidates[0];
+    return cand && cand.content && Array.isArray(cand.content.parts) ? cand.content.parts.map((p) => p.text || '').join('') : '';
+  }
+  function aiIsKeyError(r) {
+    return r.status === 401 || /api[\s_-]*key/i.test(r.message || '');
   }
   function openLinkExternal(url) {
     // Only web and mail links leave the app (no javascript:, data:, file: or custom protocols)
@@ -7083,31 +7180,51 @@
       .replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
   async function aiSearchRequest(query, cfg) {
-    const lang = global.BN_I18N.getLanguage() === 'tr' ? 'Turkish' : 'English';
-    const prompt = 'Search Google for the query below and write a short "AI Overview" style answer in ' + lang +
-      ': a 1-2 sentence direct answer first, then up to 5 short bullet points with the key facts. ' +
-      'No preamble, no closing remarks, plain text with "- " bullets, at most 150 words.\n\nQuery: ' + query;
-    const res = await global.BN_BRIDGE.httpFetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-goog-api-key': cfg.key },
-      body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], tools: [{ google_search: {} }] })
-    });
-    let j = null;
-    try { j = JSON.parse((res && res.body) || ''); } catch (_) {}
-    if (!res || !res.ok) {
-      const m = j && j.error && j.error.message;
-      throw new Error(m ? String(m).split('\n')[0].slice(0, 200) : 'HTTP ' + (res && res.status));
+    const isTr = global.BN_I18N.getLanguage() === 'tr';
+    const lang = isTr ? 'Turkish' : 'English';
+    // 1) Try native Google Search grounding first (works when billing is enabled on the key)
+    if (aiSearchGroundingBlockedKey !== cfg.key) {
+      const groundingPrompt = 'Search Google for the query below and write a short "AI Overview" style answer in ' + lang +
+        ': a 1-2 sentence direct answer first, then up to 5 short bullet points with the key facts. ' +
+        'No preamble, no closing remarks, plain text with "- " bullets, at most 150 words.\n\nQuery: ' + query;
+      const gRes = await aiCallGemini(cfg.model, cfg.key, groundingPrompt, true);
+      if (gRes.ok) {
+        const text = aiExtractText(gRes.json);
+        if (!text.trim()) throw new Error(t('searchEmpty'));
+        const cand = gRes.json && gRes.json.candidates && gRes.json.candidates[0];
+        const gm = (cand && cand.groundingMetadata) || {};
+        const seen = new Set(), sources = [];
+        (gm.groundingChunks || []).forEach((c) => {
+          const title = String((c.web && (c.web.title || c.web.domain)) || '').trim();
+          if (title && !seen.has(title.toLowerCase()) && sources.length < 5) { seen.add(title.toLowerCase()); sources.push(title); }
+        });
+        return { text: aiTextToNote(text), sources };
+      }
+      if (aiIsKeyError(gRes)) throw new Error(gRes.message);
+      if (gRes.status === 429) aiSearchGroundingBlockedKey = cfg.key;
     }
-    const cand = j && j.candidates && j.candidates[0];
-    const text = cand && cand.content && Array.isArray(cand.content.parts) ? cand.content.parts.map((p) => p.text || '').join('') : '';
-    if (!text.trim()) throw new Error(t('searchEmpty'));
-    const gm = (cand && cand.groundingMetadata) || {};
-    const seen = new Set(), sources = [];
-    (gm.groundingChunks || []).forEach((c) => {
-      const title = String((c.web && (c.web.title || c.web.domain)) || '').trim();
-      if (title && !seen.has(title.toLowerCase()) && sources.length < 5) { seen.add(title.toLowerCase()); sources.push(title); }
-    });
-    return { text: aiTextToNote(text), sources };
+    // 2) Free-tier path: gather free live web snippets (News RSS + Wikipedia + DDG) and summarize with Gemini
+    const web = await aiFetchFreeWebContext(query, isTr);
+    const freePrompt = web.snippets.length
+      ? 'Answer the query below in ' + lang + ' in a short "AI Overview" style: a 1-2 sentence direct answer first, then up to 5 short bullet points with the key facts. ' +
+        'Use the live web snippets below when relevant (prefer them for recent events/dates) and your own knowledge to fill gaps. ' +
+        'No preamble, no closing remarks, plain text with "- " bullets, at most 150 words.\n\nQuery: ' + query + '\n\nLive web snippets:\n' + web.snippets.slice(0, 8).join('\n')
+      : 'Answer the query below in ' + lang + ' in a short "AI Overview" style: a 1-2 sentence direct answer first, then up to 5 short bullet points with the key facts. ' +
+        'No preamble, no closing remarks, plain text with "- " bullets, at most 150 words.\n\nQuery: ' + query;
+    const models = [cfg.model].concat(AI_SEARCH_FALLBACK_MODELS.filter((m) => m !== cfg.model));
+    let lastErr = '';
+    for (let i = 0; i < models.length; i++) {
+      const r = await aiCallGemini(models[i], cfg.key, freePrompt, false);
+      if (r.ok) {
+        const text = aiExtractText(r.json);
+        if (!text.trim()) throw new Error(t('searchEmpty'));
+        return { text: aiTextToNote(text), sources: web.sources };
+      }
+      if (aiIsKeyError(r)) throw new Error(r.message);
+      lastErr = r.message;
+      if (r.status !== 0 && r.status !== 404 && r.status !== 429 && r.status < 500) break;
+    }
+    throw new Error(lastErr || t('searchEmpty'));
   }
   async function runAiSearch(query, lineEnd) {
     const q = String(query || '').trim();
@@ -7154,7 +7271,7 @@
   }
   function bindAiSearchSettingsCard() {
     const save = (k, v) => { try { if (v) global.localStorage.setItem(k, v); else global.localStorage.removeItem(k); } catch (_) {} };
-    if ($('aiSearchKeyInput')) $('aiSearchKeyInput').addEventListener('change', (e) => save(AI_SEARCH_KEY, e.target.value.trim()));
+    if ($('aiSearchKeyInput')) $('aiSearchKeyInput').addEventListener('change', (e) => { aiSearchGroundingBlockedKey = ''; save(AI_SEARCH_KEY, e.target.value.trim()); });
     if ($('aiSearchModelInput')) $('aiSearchModelInput').addEventListener('change', (e) => save(AI_SEARCH_MODEL, e.target.value.trim()));
     if ($('btnAiSearchGetKey')) $('btnAiSearchGetKey').addEventListener('click', () => openLinkExternal('https://aistudio.google.com/apikey'));
   }
