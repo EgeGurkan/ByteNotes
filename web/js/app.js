@@ -7071,8 +7071,9 @@
       .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, ' ')
       .replace(/\s+/g, ' ').trim();
   }
-  async function aiFetchFreeWebContext(query, isTr) {
-    const snippets = [], seenSrc = new Set(), sources = [];
+  async function aiFetchFreeWebContext(query, isTr, includeWikiLead) {
+    const snippets = [], directBullets = [], seenSrc = new Set(), sources = [];
+    let lead = '', wikiTopTitle = '';
     const addSource = (name) => {
       const clean = String(name || '').trim();
       if (clean && !seenSrc.has(clean.toLowerCase()) && sources.length < 5) {
@@ -7081,8 +7082,9 @@
       }
     };
     const qEnc = encodeURIComponent(query);
+    const wikiHost = (isTr ? 'tr' : 'en') + '.wikipedia.org';
     const newsUrl = 'https://news.google.com/rss/search?q=' + qEnc + (isTr ? '&hl=tr&gl=TR&ceid=TR:tr' : '&hl=en-US&gl=US&ceid=US:en');
-    const wikiUrl = 'https://' + (isTr ? 'tr' : 'en') + '.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + qEnc + '&utf8=&format=json&srlimit=3';
+    const wikiUrl = 'https://' + wikiHost + '/w/api.php?action=query&list=search&srsearch=' + qEnc + '&utf8=&format=json&srlimit=3';
     const ddgUrl = 'https://api.duckduckgo.com/?q=' + qEnc + '&format=json&no_html=1&skip_disambig=1';
     const safeGet = (url, headers) => global.BN_BRIDGE.httpFetch(url, { method: 'GET', headers: headers || { Accept: '*/*' } }).catch(() => null);
     const [newsRes, wikiRes, ddgRes] = await Promise.all([
@@ -7094,12 +7096,18 @@
       try {
         const d = JSON.parse(ddgRes.body);
         if (d.AbstractText) {
-          snippets.push('- [Summary] ' + aiCleanSnippet(d.AbstractText).slice(0, 320));
+          const abs = aiCleanSnippet(d.AbstractText).slice(0, 320);
+          snippets.push('- [Summary] ' + abs);
+          if (!lead) lead = abs;
           addSource(d.AbstractSource || 'DuckDuckGo');
         }
         if (Array.isArray(d.RelatedTopics)) {
           d.RelatedTopics.slice(0, 2).forEach((rt) => {
-            if (rt && rt.Text) snippets.push('- ' + aiCleanSnippet(rt.Text).slice(0, 220));
+            if (rt && rt.Text) {
+              const tClean = aiCleanSnippet(rt.Text).slice(0, 220);
+              snippets.push('- ' + tClean);
+              directBullets.push('- ' + tClean);
+            }
           });
         }
       } catch (_) {}
@@ -7109,11 +7117,24 @@
         const w = JSON.parse(wikiRes.body);
         const list = (w && w.query && Array.isArray(w.query.search)) ? w.query.search : [];
         if (list.length) addSource('Wikipedia');
-        list.slice(0, 3).forEach((item) => {
+        list.slice(0, 3).forEach((item, idx) => {
           const title = aiCleanSnippet(item.title), snip = aiCleanSnippet(item.snippet);
-          if (title || snip) snippets.push('- [Wikipedia] ' + title + (snip ? ': ' + snip.slice(0, 220) : ''));
+          if (idx === 0 && title) wikiTopTitle = title;
+          if (title || snip) {
+            snippets.push('- [Wikipedia] ' + title + (snip ? ': ' + snip.slice(0, 220) : ''));
+            directBullets.push('- ' + title + (snip ? ': ' + snip.slice(0, 200) : ''));
+          }
         });
       } catch (_) {}
+    }
+    if (includeWikiLead && !lead && wikiTopTitle) {
+      const sumRes = await safeGet('https://' + wikiHost + '/api/rest_v1/page/summary/' + encodeURIComponent(wikiTopTitle.replace(/ /g, '_')), { Accept: 'application/json', 'User-Agent': 'ByteNotes/3.8' });
+      if (sumRes && sumRes.ok && sumRes.body) {
+        try {
+          const s = JSON.parse(sumRes.body);
+          if (s && s.extract) lead = aiCleanSnippet(s.extract).slice(0, 360);
+        } catch (_) {}
+      }
     }
     if (newsRes && newsRes.ok && newsRes.body) {
       const itemRe = /<item>([\s\S]*?)<\/item>/gi;
@@ -7127,13 +7148,15 @@
         const src = aiCleanSnippet(sM && sM[1]);
         const dt = aiCleanSnippet(dM && dM[1]).replace(/\s+\d{2}:\d{2}:\d{2}.*$/, '');
         if (title) {
-          snippets.push('- [News' + (dt ? ' ' + dt : '') + '] ' + title + (src && !title.endsWith(src) ? ' (' + src + ')' : ''));
+          const line = title + (src && !title.endsWith(src) ? ' (' + src + ')' : '');
+          snippets.push('- [News' + (dt ? ' ' + dt : '') + '] ' + line);
+          directBullets.push('- ' + line);
           if (src) addSource(src);
           count++;
         }
       }
     }
-    return { snippets, sources };
+    return { lead, directBullets, snippets, sources };
   }
   async function aiCallGemini(model, key, prompt, useGrounding) {
     const payload = { contents: [{ role: 'user', parts: [{ text: prompt }] }] };
@@ -7182,6 +7205,16 @@
   async function aiSearchRequest(query, cfg) {
     const isTr = global.BN_I18N.getLanguage() === 'tr';
     const lang = isTr ? 'Turkish' : 'English';
+    // 0) No API key: return direct live web results without AI summary
+    if (!cfg || !cfg.key) {
+      const web = await aiFetchFreeWebContext(query, isTr, true);
+      const parts = [];
+      if (web.lead) parts.push(web.lead);
+      if (web.directBullets.length) parts.push(web.directBullets.slice(0, 5).join('\n'));
+      const text = parts.join('\n\n').trim();
+      if (!text) throw new Error(t('searchEmpty'));
+      return { text, sources: web.sources, summarized: false };
+    }
     // 1) Try native Google Search grounding first (works when billing is enabled on the key)
     if (aiSearchGroundingBlockedKey !== cfg.key) {
       const groundingPrompt = 'Search Google for the query below and write a short "AI Overview" style answer in ' + lang +
@@ -7198,13 +7231,13 @@
           const title = String((c.web && (c.web.title || c.web.domain)) || '').trim();
           if (title && !seen.has(title.toLowerCase()) && sources.length < 5) { seen.add(title.toLowerCase()); sources.push(title); }
         });
-        return { text: aiTextToNote(text), sources };
+        return { text: aiTextToNote(text), sources, summarized: true };
       }
       if (aiIsKeyError(gRes)) throw new Error(gRes.message);
       if (gRes.status === 429) aiSearchGroundingBlockedKey = cfg.key;
     }
     // 2) Free-tier path: gather free live web snippets (News RSS + Wikipedia + DDG) and summarize with Gemini
-    const web = await aiFetchFreeWebContext(query, isTr);
+    const web = await aiFetchFreeWebContext(query, isTr, false);
     const freePrompt = web.snippets.length
       ? 'Answer the query below in ' + lang + ' in a short "AI Overview" style: a 1-2 sentence direct answer first, then up to 5 short bullet points with the key facts. ' +
         'Use the live web snippets below when relevant (prefer them for recent events/dates) and your own knowledge to fill gaps. ' +
@@ -7218,7 +7251,7 @@
       if (r.ok) {
         const text = aiExtractText(r.json);
         if (!text.trim()) throw new Error(t('searchEmpty'));
-        return { text: aiTextToNote(text), sources: web.sources };
+        return { text: aiTextToNote(text), sources: web.sources, summarized: true };
       }
       if (aiIsKeyError(r)) throw new Error(r.message);
       lastErr = r.message;
@@ -7232,12 +7265,6 @@
     const id = q.toLowerCase();
     if (aiSearchPending.has(id)) return;
     const cfg = aiSearchConfig();
-    if (!cfg.key) {
-      showMiniPopup(t('appName'), t('searchNeedsKey'), 'info');
-      openSettingsModal('general');
-      setTimeout(() => { const el = $('aiSearchKeyInput'); if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); } }, 120);
-      return;
-    }
     const noteId = (global.BN_STORAGE.getActiveNote() || {}).id;
     aiSearchPending.add(id); global.BN_EDITOR.refreshCommandButtons();
     try {
@@ -7256,7 +7283,8 @@
       }
       if (best < 0) best = v.length;
       const src = out.sources.length ? '\n' + t('searchSources') + ': ' + out.sources.join(' · ') : '';
-      global.BN_EDITOR.insertTextAt(best, '\n✨ ' + out.text + src + '\n');
+      const prefix = out.summarized ? '\n✨ ' : '\n🔎 ';
+      global.BN_EDITOR.insertTextAt(best, prefix + out.text + src + '\n');
     } catch (err) {
       showMiniPopup(t('searchFailedTitle'), (err && err.message) || String(err), 'error');
     } finally {
