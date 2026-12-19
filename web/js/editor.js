@@ -1437,10 +1437,18 @@
     const probe = document.createElement('div');
     const cs = getComputedStyle(textarea);
     probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};${textMetricsCss(cs)}`;
-    probe.textContent = textarea.value.slice(0, pos);
+    // Measure with the text after the caret too, so soft-wrapping matches the textarea exactly.
+    // At the start of a wrapped word the caret must sit on the next visual row, not at the end of the row above.
+    const val = textarea.value;
+    probe.appendChild(document.createTextNode(val.slice(0, pos)));
     const marker = document.createElement('span');
-    marker.textContent = '\u200b';
+    const nextCh = val.charAt(pos);
+    const markerHoldsChar = !!nextCh && nextCh !== '\n' && nextCh !== '\r' && !/\s/.test(nextCh);
+    marker.textContent = markerHoldsChar ? nextCh : '\u200b';
     probe.appendChild(marker);
+    const restStart = markerHoldsChar ? pos + 1 : pos;
+    const lineEnd = val.indexOf('\n', restStart);
+    probe.appendChild(document.createTextNode(val.slice(restStart, lineEnd === -1 ? val.length : lineEnd)));
     fxLayer.appendChild(probe);
     const coords = {
       x: marker.offsetLeft - (textarea.scrollLeft || 0),
