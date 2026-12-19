@@ -23,6 +23,12 @@
     if (it.repeat === 'once') return t('remindOnce');
     if (it.repeat === 'weekdays') return t('calWeekdays');
     if (it.repeat === 'weekend') return t('calWeekend');
+    if (it.repeat === 'monthnth') {
+      const nth = t('calNthList').split(',')[Math.min(5, every) - 1] || '';
+      const day = t('calDayPoss').split(',')[(Array.isArray(it.days) ? it.days[0] : 0)] || '';
+      return t('calMonthNthN', { nth, day });
+    }
+    if (it.repeat === 'daily' && every > 1) return t('calEveryXDaysN', { n: every });
     if (it.repeat === 'days') {
       const names = t('calDayShort').split(',');
       return (Array.isArray(it.days) ? it.days.slice() : []).sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => names[d] || '').join(', ') || t('calSomeDays');
@@ -169,7 +175,10 @@
     let date = day || dayKey(now), time = timeOf(new Date(now.getTime() + 10 * 60000));
     if (item) { const d = new Date(item.start); date = dayKey(d); time = timeOf(d); }
     else if (day && day !== dayKey(now)) time = '09:00';
-    const rep = item ? item.repeat : 'once';
+    const rep = item ? (item.repeat === 'daily' && item.every > 1 ? 'xdays' : item.repeat) : 'once';
+    const dateObj = new Date((date || dayKey(now)) + 'T12:00');
+    const nthSel = item && item.repeat === 'monthnth' ? item.every : Math.min(5, Math.ceil(dateObj.getDate() / 7));
+    const wdSel = item && item.repeat === 'monthnth' && Array.isArray(item.days) ? item.days[0] : dateObj.getDay();
     const opt = (v, k) => `<option value="${v}" ${rep === v ? 'selected' : ''}>${esc(t(k))}</option>`;
     // Chosen week days for "Specific days" (0 = Sunday … 6 = Saturday); a new entry starts with the chosen date's day
     const daySel = item && Array.isArray(item.days) ? item.days.slice() : [new Date((date || dayKey(now)) + 'T12:00').getDay()];
@@ -180,9 +189,11 @@
       `<div class="cal-fields">` +
       `<div class="cal-field"><label class="cal-lbl" for="calFDate">${esc(t('calDateLabel'))}:</label><input id="calFDate" class="bn-input cal-in" type="date" value="${date}" /></div>` +
       `<div class="cal-field"><label class="cal-lbl" for="calFTime">${esc(t('calTimeLabel'))}:</label><input id="calFTime" class="bn-input cal-in" type="time" value="${time}" /></div>` +
-      `<div class="cal-field"><label class="cal-lbl" for="calFRepeat">${esc(t('remindRepeat'))}:</label><select id="calFRepeat" class="bn-select cal-in">${opt('once', 'remindOnce')}${opt('daily', 'remindDaily')}${opt('weekdays', 'calWeekdays')}${opt('weekend', 'calWeekend')}${opt('days', 'calSomeDays')}${opt('weekly', 'remindWeekly')}${opt('monthly', 'remindMonthly')}${opt('yearly', 'remindYearly')}</select></div>` +
+      `<div class="cal-field"><label class="cal-lbl" for="calFRepeat">${esc(t('remindRepeat'))}:</label><select id="calFRepeat" class="bn-select cal-in">${opt('once', 'remindOnce')}${opt('daily', 'remindDaily')}${opt('xdays', 'calEveryXDays')}${opt('weekdays', 'calWeekdays')}${opt('weekend', 'calWeekend')}${opt('days', 'calSomeDays')}${opt('weekly', 'remindWeekly')}${opt('monthly', 'remindMonthly')}${opt('monthnth', 'calMonthNth')}${opt('yearly', 'remindYearly')}</select></div>` +
       `<div class="cal-field" id="calFEveryWrap"><label class="cal-lbl" for="calFEvery">${esc(t('calEveryLabel'))}:</label><input id="calFEvery" class="bn-input cal-in cal-in-num" type="number" min="1" max="999" value="${item ? item.every : 1}" /><span id="calFUnit" class="cal-unit"></span></div>` +
       `</div>` +
+      `<div class="cal-fields" id="calFNthWrap"><div class="cal-field"><select id="calFNth" class="bn-select cal-in" aria-label="${esc(t('calMonthNth'))}">${t('calNthList').split(',').map((x, i) => `<option value="${i + 1}" ${nthSel === i + 1 ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>` +
+      `<div class="cal-field"><select id="calFWday" class="bn-select cal-in" aria-label="${esc(t('calMonthNth'))}">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<option value="${d}" ${wdSel === d ? 'selected' : ''}>${esc(t('calDayPoss').split(',')[d] || '')}</option>`).join('')}</select></div></div>` +
       `<div class="cal-days" id="calFDays">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button type="button" class="cal-day-chip${daySel.includes(d) ? ' on' : ''}" data-day="${d}" aria-pressed="${daySel.includes(d)}">${esc(t('calDayShort').split(',')[d] || '')}</button>`).join('')}</div>` +
       `<div class="cal-short-warn" id="calFShortWarn" style="display:none"><div class="cal-short-warn-text" id="calFShortWarnText"></div><div class="cal-short-actions"><button type="button" class="bn-btn sm" id="calShortSet28">${esc(t('calShortSet28'))}</button><button type="button" class="bn-btn sm" id="calShortSet25">${esc(t('calShortSet25'))}</button><button type="button" class="bn-btn sm" id="calShortSkip" aria-pressed="false">${esc(t('calShortSkip'))}</button></div></div>` +
       `<label class="cal-lbl" for="calFMsg">${esc(t('calNoteLabel'))}:</label><textarea id="calFMsg" class="bn-input cal-in-wide" rows="2" maxlength="2000">${esc(item ? item.msg : '')}</textarea>` +
@@ -222,9 +233,11 @@
     const syncUnit = () => {
       const v = modal.querySelector('#calFRepeat').value;
       const weekDays = v === 'weekdays' || v === 'weekend' || v === 'days';
-      modal.querySelector('#calFEveryWrap').style.display = v === 'once' || weekDays ? 'none' : '';
+      modal.querySelector('#calFEveryWrap').style.display = v === 'once' || v === 'daily' || v === 'monthnth' || weekDays ? 'none' : '';
+      modal.querySelector('#calFNthWrap').style.display = v === 'monthnth' ? '' : 'none';
+      if (v === 'xdays' && (parseInt(modal.querySelector('#calFEvery').value, 10) || 1) < 2) modal.querySelector('#calFEvery').value = 2;
       modal.querySelector('#calFDays').style.display = v === 'days' ? '' : 'none';
-      modal.querySelector('#calFUnit').textContent = t({ daily: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
+      modal.querySelector('#calFUnit').textContent = t({ xdays: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
       updateShortMonthWarn();
     };
     syncUnit();
@@ -250,13 +263,17 @@
       if (!y || !m || !dd) { modal.querySelector('#calFDate').focus(); return; }
       const start = new Date(y, m - 1, dd, hh || 0, mi || 0, 0, 0);
       const title = modal.querySelector('#calFTitle').value.trim() || t('calNewReminder');
-      const repeat = modal.querySelector('#calFRepeat').value;
-      const days = Array.from(modal.querySelectorAll('.cal-day-chip.on')).map((b) => parseInt(b.getAttribute('data-day'), 10));
+      const repSel = modal.querySelector('#calFRepeat').value;
+      const repeat = repSel === 'xdays' ? 'daily' : repSel;
+      let every = parseInt(modal.querySelector('#calFEvery').value, 10) || 1;
+      if (repSel === 'daily') every = 1;
+      if (repSel === 'monthnth') every = parseInt(modal.querySelector('#calFNth').value, 10) || 1;
+      const days = repSel === 'monthnth' ? [parseInt(modal.querySelector('#calFWday').value, 10) || 0] : Array.from(modal.querySelectorAll('.cal-day-chip.on')).map((b) => parseInt(b.getAttribute('data-day'), 10));
       if (repeat === 'days' && !days.length) { if (cb.toast) cb.toast(t('calPickDays')); return; }
       S().upsertCalendarItem(Object.assign(item ? { id: item.id } : {}, noteId ? { noteId } : {}, {
         title, msg: modal.querySelector('#calFMsg').value.trim(),
-        start: start.toISOString(), repeat, days: repeat === 'days' ? days : undefined,
-        every: parseInt(modal.querySelector('#calFEvery').value, 10) || 1, active: true,
+        start: start.toISOString(), repeat, days: repeat === 'days' || repeat === 'monthnth' ? days : undefined,
+        every, active: true,
         skipShort: repeat === 'monthly' && dd >= 29 ? !!skipShortMonths : false,
         alarm: !!modal.querySelector('#calFAlarm').checked
       }));

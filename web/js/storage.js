@@ -531,7 +531,13 @@
   //   every  = interval (every N days/weeks/...), u = last change (ISO, per-item merge), del = tombstone.
   const CALENDAR_NOTE_ID = 'bn_calendar';
   // 'weekdays' = Mon–Fri, 'weekend' = Sat–Sun, 'days' = the week days listed in item.days (0 = Sunday … 6 = Saturday)
-  const CAL_REPEATS = ['once', 'daily', 'weekdays', 'weekend', 'days', 'weekly', 'monthly', 'yearly'];
+  const CAL_REPEATS = ['once', 'daily', 'weekdays', 'weekend', 'days', 'weekly', 'monthly', 'monthnth', 'yearly'];
+  // 'monthnth': the nth (every = 1..4, 5 = last) week day (days[0], 0 = Sunday) of every month
+  function nthWeekdayOf(y, m, nth, wd) {
+    if (nth >= 5) { const last = new Date(y, m + 1, 0); return new Date(y, m, last.getDate() - ((last.getDay() - wd + 7) % 7)); }
+    const first = new Date(y, m, 1);
+    return new Date(y, m, 1 + ((wd - first.getDay() + 7) % 7) + (nth - 1) * 7);
+  }
   function calDaySet(repeat, days) {
     if (repeat === 'weekdays') return [1, 2, 3, 4, 5];
     if (repeat === 'weekend') return [0, 6];
@@ -544,7 +550,8 @@
     if (!x || typeof x.id !== 'string' || !x.id) return null;
     if (x.del) return { id: x.id, del: true, u: String(x.u || '') };
     const repeat = CAL_REPEATS.includes(x.repeat) ? x.repeat : 'once';
-    const every = Math.max(1, Math.min(999, parseInt(x.every, 10) || 1));
+    let every = Math.max(1, Math.min(999, parseInt(x.every, 10) || 1));
+    if (repeat === 'monthnth') every = Math.min(5, every);
     const start = isNaN(Date.parse(x.start)) ? new Date().toISOString() : new Date(x.start).toISOString();
     const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
     const out = { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
@@ -552,6 +559,10 @@
     if (x.alarm) out.alarm = true;
     if (x.skipShort && repeat === 'monthly') out.skipShort = true;
     if (typeof x.noteId === 'string' && x.noteId) out.noteId = x.noteId.slice(0, 120); // reminder set on a note
+    if (repeat === 'monthnth') {
+      const wd = parseInt(Array.isArray(x.days) ? x.days[0] : NaN, 10);
+      out.days = [wd >= 0 && wd <= 6 ? wd : new Date(start).getDay()];
+    }
     if (repeat === 'days') {
       const days = Array.from(new Set((Array.isArray(x.days) ? x.days : []).map((v) => parseInt(v, 10)).filter((v) => v >= 0 && v <= 6))).sort();
       if (days.length) out.days = days; else out.repeat = 'once';
@@ -693,6 +704,16 @@
     const set = calDaySet(repeat, days);
     const keepTime = () => { if (typeof anchorH === 'number' && typeof anchorM === 'number') n.setHours(anchorH, anchorM, 0, 0); };
     if (set) { for (let i = 0; i < 7; i++) { n.setDate(n.getDate() + 1); if (set.includes(n.getDay())) { keepTime(); return n; } } return null; }
+    if (repeat === 'monthnth') {
+      const wd = Array.isArray(days) && days.length ? days[0] : n.getDay();
+      const h = typeof anchorH === 'number' ? anchorH : n.getHours(), mi = typeof anchorM === 'number' ? anchorM : n.getMinutes();
+      for (let k = 0; k < 3; k++) {
+        const c = nthWeekdayOf(n.getFullYear(), n.getMonth() + k, every, wd);
+        c.setHours(h, mi, 0, 0);
+        if (c.getTime() > d.getTime()) return c;
+      }
+      return null;
+    }
     if (repeat === 'daily') { n.setDate(n.getDate() + every); keepTime(); }
     else if (repeat === 'weekly') { n.setDate(n.getDate() + 7 * every); keepTime(); }
     else if (repeat === 'monthly' || repeat === 'yearly') {
@@ -719,6 +740,11 @@
   // First occurrence: for week-day repeats, the start day itself only counts if it is one of the chosen days
   function firstCal(it) {
     const d = new Date(it.start);
+    if (it.repeat === 'monthnth') {
+      const c = nthWeekdayOf(d.getFullYear(), d.getMonth(), it.every, (it.days || [d.getDay()])[0]);
+      c.setHours(d.getHours(), d.getMinutes(), 0, 0);
+      return c.getTime() >= d.getTime() ? c : stepCal(d, it.repeat, it.every, it.days, d.getDate(), d.getHours(), d.getMinutes());
+    }
     const set = calDaySet(it.repeat, it.days);
     return set && !set.includes(d.getDay()) ? stepCal(d, it.repeat, it.every, it.days, d.getDate(), d.getHours(), d.getMinutes()) : d;
   }

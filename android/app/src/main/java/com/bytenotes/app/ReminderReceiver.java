@@ -651,6 +651,25 @@ public class ReminderReceiver extends BroadcastReceiver {
             }
             return false;
         }
+        if ("monthnth".equals(repeat)) {
+            int wd = days != null && days.length() > 0 ? days.optInt(0, 0) : cal.get(Calendar.DAY_OF_WEEK) - 1;
+            int nth = Math.min(5, Math.max(1, every));
+            long base = cal.getTimeInMillis();
+            for (int k = 0; k < 3; k++) {
+                Calendar c = (Calendar) cal.clone();
+                c.set(Calendar.DAY_OF_MONTH, 1);
+                c.add(Calendar.MONTH, k);
+                if (nth >= 5) {
+                    c.set(Calendar.DAY_OF_MONTH, c.getActualMaximum(Calendar.DAY_OF_MONTH));
+                    while (c.get(Calendar.DAY_OF_WEEK) - 1 != wd) c.add(Calendar.DAY_OF_MONTH, -1);
+                } else {
+                    while (c.get(Calendar.DAY_OF_WEEK) - 1 != wd) c.add(Calendar.DAY_OF_MONTH, 1);
+                    c.add(Calendar.DAY_OF_MONTH, 7 * (nth - 1));
+                }
+                if (c.getTimeInMillis() > base) { cal.setTimeInMillis(c.getTimeInMillis()); return true; }
+            }
+            return false;
+        }
         int step = Math.max(1, every);
         if ("daily".equals(repeat)) {
             cal.add(Calendar.DAY_OF_MONTH, step);
