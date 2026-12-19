@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
 Byte Notes v2.1 — Automated Verification Suite
 """
