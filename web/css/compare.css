@@ -505,6 +505,8 @@ body.compact-ui .compare-empty-hint { margin: 16px 6px; padding: 14px 12px; font
 .cal-field .cal-lbl { margin: 0; }
 .cal-form .cal-in { width: auto; min-width: 0; height: 32px; padding: 4px 8px; font-size: 14px; line-height: 1.2; box-sizing: border-box; flex: 0 0 auto; }
 .cal-form .cal-in-num { width: 64px; }
+.cal-modal-title { display: inline-flex; align-items: center; gap: 7px; }
+.cal-modal-title .cal-svg-ico { color: var(--modal-muted, #64748b); flex-shrink: 0; }
 .cal-rep-row { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; min-width: 0; }
 .cal-nth-pair { gap: 8px; }
 .cal-rep-row.nth-on .cal-field-rep { flex: 1.6 1 0; min-width: 0; }
@@ -512,7 +514,10 @@ body.compact-ui .compare-empty-hint { margin: 16px 6px; padding: 14px 12px; font
 .cal-rep-row.nth-on .cal-nth-pair { flex: 1.6 1 0; min-width: 0; }
 .cal-nth-pair #calFNth { flex: 0.55 1 0; }
 .cal-nth-pair #calFWday { flex: 1 1 0; }
-.cal-recur { flex: 0 0 auto; white-space: nowrap; }
+.cal-rep-row.recur-on { flex-wrap: nowrap; }
+.cal-rep-row.recur-on .cal-field-rep { flex: 1 1 0; min-width: 0; }
+.cal-rep-row.recur-on .cal-field-rep .cal-in { flex: 1 1 0; min-width: 0; width: 100%; }
+.cal-recur { flex: 0 0 auto; white-space: nowrap; height: 32px; display: inline-flex; align-items: center; gap: 4px; padding: 0 10px; }
 .cal-days { flex-wrap: nowrap !important; }
 .cal-day-chip { flex: 1 1 0; min-width: 0 !important; padding: 5px 2px !important; text-align: center; }
 .cal-unit { font-size: 13px; color: var(--modal-muted); }
@@ -543,6 +548,10 @@ textarea.bn-input { resize: vertical; font-family: inherit; }
   .cal-fields { flex-direction: column; align-items: flex-start; gap: 8px; }
   .cal-form .cal-in { height: 34px; }
   .cal-rep-row { flex-direction: column; align-items: flex-start; align-self: stretch; width: 100%; }
+  .cal-rep-row.recur-on { flex-direction: row; align-items: center; flex-wrap: nowrap; gap: 6px; }
+  .cal-rep-row.recur-on .cal-field-rep { flex: 1 1 0; min-width: 0; gap: 6px; }
+  .cal-rep-row.recur-on .cal-field-rep .cal-in { flex: 1 1 0; min-width: 0; width: 100%; }
+  .cal-rep-row.recur-on .cal-recur { flex: 0 0 auto; height: 34px; padding: 0 10px; font-size: 13px; }
   .cal-rep-row.nth-on .cal-field-rep { flex: 0 0 auto; }
   .cal-days { gap: 4px; }
   .cal-rep-row.nth-on .cal-field-rep .cal-in { flex: 0 0 auto; width: auto; }

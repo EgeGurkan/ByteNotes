@@ -990,7 +990,8 @@ button.note-status-ico.unlocked:hover { background: color-mix(in srgb, var(--acc
   display: flex; align-items: center; gap: 5px; min-width: 0;
   font-size: 10.8px; line-height: 1.35; color: var(--sidebar-text); opacity: 0.78;
 }
-.note-card-rem-icon { flex-shrink: 0; font-size: 10px; }
+.note-card-rem-icon { flex-shrink: 0; font-size: 10px; display: inline-flex; align-items: center; color: var(--sidebar-muted, #64748b); }
+.note-card-rem-icon .cal-svg-ico { width: 12px; height: 12px; }
 .note-card-rem-when { flex-shrink: 0; font-weight: 600; white-space: nowrap; }
 .note-card-rem-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card-rem-text::before { content: '·'; margin-right: 5px; opacity: 0.6; }

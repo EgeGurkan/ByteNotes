@@ -2276,6 +2276,7 @@
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
+  const CAL_REM_SVG = '<svg class="cal-svg-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>';
   // Card view: the note's active reminders (calendar reminders linked to it and its own reminders), soonest first
   function cardRemindersOf(note) {
     const out = [];
@@ -2283,7 +2284,7 @@
       (global.BN_STORAGE.getCalendarItems() || []).forEach((c) => {
         if (!c || c.noteId !== note.id || c.active === false) return;
         const ms = Date.parse(c.next || (c.date ? c.date + 'T' + (c.time || '09:00') : ''));
-        if (!isNaN(ms)) out.push({ ms, icon: c.alarm ? '⏰' : '📅', text: String(c.title || c.msg || '') });
+        if (!isNaN(ms)) out.push({ ms, icon: c.alarm ? '⏰' : CAL_REM_SVG, text: String(c.title || c.msg || '') });
       });
     } catch (_) {}
     (Array.isArray(note.reminders) ? note.reminders : []).forEach((r) => {
@@ -8015,7 +8016,7 @@
     const lang = global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US';
     const fmtWhen = (iso) => { const d = new Date(iso); return isNaN(d.getTime()) ? String(iso || '') : new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(d); };
     bar.innerHTML = calRems.map((c) =>
-      `<span class="rem-chip cal-linked" data-cal-open="${esc(c.id)}" title="${esc(t('calEditReminder'))}">${c.alarm ? '⏰' : '📅'} <span>${esc(fmtWhen(c.next))} · ${esc(global.BN_CALENDAR.repeatLabel(c))}${c.title ? ' · ' + esc(c.title) : ''}</span><button type="button" class="del" data-cal-rm="${esc(c.id)}" title="${esc(t('ctxDelete'))}">×</button></span>`
+      `<span class="rem-chip cal-linked" data-cal-open="${esc(c.id)}" title="${esc(t('calEditReminder'))}">${c.alarm ? '⏰' : CAL_REM_SVG}<span>${esc(fmtWhen(c.next))} · ${esc(global.BN_CALENDAR.repeatLabel(c))}${c.title ? ' · ' + esc(c.title) : ''}</span><button type="button" class="del" data-cal-rm="${esc(c.id)}" title="${esc(t('ctxDelete'))}">×</button></span>`
     ).join('') + rems.map((r) => {
       const dt = new Date(r.triggerAt);
       const label = isNaN(dt.getTime()) ? r.triggerAt : dt.toLocaleString();

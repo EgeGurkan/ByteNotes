@@ -15,6 +15,11 @@
 
   const pad = (n) => String(n).padStart(2, '0');
   const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parseLocalDate = (s) => {
+    const p = String(s || '').split('-').map(Number);
+    return p.length === 3 && p[0] && p[1] && p[2] ? new Date(p[0], p[1] - 1, p[2], 12, 0) : new Date();
+  };
+  const CAL_SVG = '<svg class="cal-svg-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>';
   const locale = () => (global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US');
   const timeOf = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
@@ -181,13 +186,13 @@
     const legacyDays = rep === 'weekdays' ? [1, 2, 3, 4, 5] : rep === 'weekend' ? [6, 0] : null;
     if (legacyDays) rep = 'days';
     let recurOn = item ? (item.repeat === 'days' ? !item.until : !!legacyDays) : true;
-    const dateObj = new Date((date || dayKey(now)) + 'T12:00');
+    const dateObj = parseLocalDate(date || dayKey(now));
     const nthSel = item && item.repeat === 'monthnth' ? Math.min(4, item.every) : Math.min(4, Math.ceil(dateObj.getDate() / 7));
     const wdSel = item && item.repeat === 'monthnth' && Array.isArray(item.days) ? item.days[0] : dateObj.getDay();
     const opt = (v, k) => `<option value="${v}" ${rep === v ? 'selected' : ''}>${esc(t(k))}</option>`;
-    // Chosen week days for "Specific days" (0 = Sunday … 6 = Saturday); a new entry starts with the chosen date's day
-    const daySel = legacyDays ? legacyDays.slice() : item && Array.isArray(item.days) ? item.days.slice() : [new Date((date || dayKey(now)) + 'T12:00').getDay()];
-    modal.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">📅 ${esc(t(item ? 'calEditReminder' : 'calNewReminder'))}</h3><button type="button" class="icon-btn" id="calDlgClose">✕</button></div>` +
+    // Chosen week days for "Specific days" (0 = Sunday … 6 = Saturday); a new entry starts with today / chosen date's day
+    const daySel = legacyDays ? legacyDays.slice() : item && Array.isArray(item.days) ? item.days.slice() : [dateObj.getDay()];
+    modal.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title cal-modal-title">${CAL_SVG}<span>${esc(t(item ? 'calEditReminder' : 'calNewReminder'))}</span></h3><button type="button" class="icon-btn" id="calDlgClose">✕</button></div>` +
       `<div class="modal-body cal-form">` +
       (noteName ? `<div class="cal-linked-note">📝 ${esc(noteName)}</div>` : '') +
       `<label class="cal-lbl" for="calFTitle">${esc(t('calTitleLabel'))}:</label><input id="calFTitle" class="bn-input cal-in-wide" maxlength="300" placeholder="${esc(t('calTitlePh'))}" value="${esc(item ? item.title : (link && link.title) || '')}" />` +
@@ -241,8 +246,9 @@
       modal.querySelector('#calFEveryWrap').style.display = v === 'once' || v === 'daily' || v === 'monthnth' || weekDays ? 'none' : '';
       modal.querySelector('#calFNthWrap').style.display = v === 'monthnth' ? '' : 'none';
       modal.querySelector('#calFRepRow').classList.toggle('nth-on', v === 'monthnth');
+      modal.querySelector('#calFRepRow').classList.toggle('recur-on', v === 'days');
       const recBtn = modal.querySelector('#calFRecur');
-      recBtn.style.display = v === 'once' || v === 'days' ? '' : 'none';
+      recBtn.style.display = v === 'days' ? '' : 'none';
       recBtn.classList.toggle('primary', recurOn);
       recBtn.setAttribute('aria-pressed', String(recurOn));
       if (v === 'xdays' && (parseInt(modal.querySelector('#calFEvery').value, 10) || 1) < 2) modal.querySelector('#calFEvery').value = 2;
@@ -250,11 +256,21 @@
       modal.querySelector('#calFUnit').textContent = t({ xdays: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
       updateShortMonthWarn();
     };
+    let daysTouched = false;
+    const syncDefaultDayFromDate = () => {
+      if (item || daysTouched) return;
+      const dVal = modal.querySelector('#calFDate').value;
+      const wd = parseLocalDate(dVal).getDay();
+      modal.querySelectorAll('.cal-day-chip').forEach((b) => {
+        const on = parseInt(b.getAttribute('data-day'), 10) === wd;
+        b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+      });
+    };
     syncUnit();
     modal.querySelector('#calFRecur').addEventListener('click', () => { recurOn = !recurOn; syncUnit(); });
     modal.querySelector('#calFRepeat').addEventListener('change', syncUnit);
-    modal.querySelector('#calFDate').addEventListener('change', updateShortMonthWarn);
-    modal.querySelector('#calFDate').addEventListener('input', updateShortMonthWarn);
+    modal.querySelector('#calFDate').addEventListener('change', () => { updateShortMonthWarn(); syncDefaultDayFromDate(); });
+    modal.querySelector('#calFDate').addEventListener('input', () => { updateShortMonthWarn(); syncDefaultDayFromDate(); });
     const btn28 = modal.querySelector('#calShortSet28');
     if (btn28) btn28.addEventListener('click', () => setDateDay(28));
     const btn25 = modal.querySelector('#calShortSet25');
@@ -262,6 +278,7 @@
     const btnSkip = modal.querySelector('#calShortSkip');
     if (btnSkip) btnSkip.addEventListener('click', () => { skipShortMonths = !skipShortMonths; updateShortMonthWarn(); });
     modal.querySelectorAll('.cal-day-chip').forEach((b) => b.addEventListener('click', () => {
+      daysTouched = true;
       const on = !b.classList.contains('on');
       b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
     }));
@@ -275,7 +292,7 @@
       const start = new Date(y, m - 1, dd, hh || 0, mi || 0, 0, 0);
       const title = modal.querySelector('#calFTitle').value.trim() || t('calNewReminder');
       const repSel = modal.querySelector('#calFRepeat').value;
-      const repeat = repSel === 'xdays' ? 'daily' : repSel === 'once' && recurOn ? 'weekly' : repSel;
+      const repeat = repSel === 'xdays' ? 'daily' : repSel;
       let every = parseInt(modal.querySelector('#calFEvery').value, 10) || 1;
       if (repSel === 'daily' || repSel === 'once') every = 1;
       if (repSel === 'monthnth') every = parseInt(modal.querySelector('#calFNth').value, 10) || 1;

@@ -119,6 +119,7 @@
   color: var(--canvas-text);
 }
 .rem-chip { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.34); }
+.rem-chip .cal-svg-ico { width: 13px; height: 13px; flex-shrink: 0; color: var(--canvas-muted, #64748b); }
 .att-chip button, .rem-chip button {
   border: none; background: transparent; color: inherit; cursor: pointer;
   padding: 0 2px; font-size: 12px; opacity: 0.75;
