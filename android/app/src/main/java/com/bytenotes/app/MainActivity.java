@@ -663,6 +663,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private volatile String pendingInstallApkPath = null;
+    private volatile boolean wasBackgrounded = false;
 
     @Override
     protected void onResume() {
@@ -682,7 +683,20 @@ public class MainActivity extends AppCompatActivity {
                     try { launchApkInstaller(f); } catch (Exception ignored) {}
                 }
             }
+        } else if (wasBackgrounded && webAppReady) {
+            wasBackgrounded = false;
+            try {
+                org.json.JSONObject ev = new org.json.JSONObject();
+                ev.put("reason", "android_resume");
+                dispatchToWeb("hostUpdateCheck", ev);
+            } catch (Exception ignored) {}
         }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (webAppReady) wasBackgrounded = true;
     }
 
     private static final Pattern BYTENOTES_APK_PATTERN = Pattern.compile(

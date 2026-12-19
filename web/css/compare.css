@@ -509,9 +509,9 @@ body.compact-ui .compare-empty-hint { margin: 16px 6px; padding: 14px 12px; font
 .cal-modal-title .cal-svg-ico { color: var(--modal-muted, #64748b); flex-shrink: 0; }
 .cal-rep-row { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; min-width: 0; }
 .cal-nth-pair { gap: 8px; }
-.cal-rep-row.nth-on .cal-field-rep { flex: 1.6 1 0; min-width: 0; }
+.cal-rep-row.nth-on .cal-field-rep { flex: 2.1 1 0; min-width: 0; }
 .cal-rep-row.nth-on .cal-field-rep .cal-in { flex: 1 1 auto; width: 100%; }
-.cal-rep-row.nth-on .cal-nth-pair { flex: 1.6 1 0; min-width: 0; }
+.cal-rep-row.nth-on .cal-nth-pair { flex: 1.55 1 0; min-width: 0; }
 .cal-nth-pair #calFNth { flex: 0.55 1 0; }
 .cal-nth-pair #calFWday { flex: 1 1 0; }
 .cal-rep-row.recur-on { flex-wrap: nowrap; }

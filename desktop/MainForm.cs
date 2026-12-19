@@ -63,6 +63,7 @@ public sealed class MainForm : Form
     private bool _forceExit;
     private bool _exitFlushStarted;
     private System.Windows.Forms.Timer? _exitFallbackTimer;
+    private System.Windows.Forms.Timer? _autoUpdateTimer;
     private readonly SemaphoreSlim _saveStateLock = new(1, 1);
     private bool _hotkeyRegistered;
     private bool _webReady;
@@ -150,6 +151,13 @@ public sealed class MainForm : Form
             _trayIcon.Visible = true;
             _ = InitializeAsync();
         }
+        // Native 30-min timer keeps auto-update checks running even when WebView2 is minimized or hidden in the system tray
+        _autoUpdateTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
+        _autoUpdateTimer.Tick += (_, _) =>
+        {
+            if (_webReady) DispatchToWeb("hostUpdateCheck", new { reason = "desktop_timer" });
+        };
+        _autoUpdateTimer.Start();
     }
 
     private void EnsureAppDataDirs()
@@ -801,6 +809,9 @@ public sealed class MainForm : Form
         _exitFallbackTimer = null;
         _windowStateSaveTimer?.Stop();
         _windowStateSaveTimer?.Dispose();
+        _autoUpdateTimer?.Stop();
+        _autoUpdateTimer?.Dispose();
+        _autoUpdateTimer = null;
         _pipeCts.Cancel();
         if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
         _trayIcon.Visible = false;

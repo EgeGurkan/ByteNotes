@@ -187,8 +187,8 @@
     if (legacyDays) rep = 'days';
     let recurOn = item ? (item.repeat === 'days' ? !item.until : !!legacyDays) : true;
     const dateObj = parseLocalDate(date || dayKey(now));
-    const nthSel = item && item.repeat === 'monthnth' ? Math.min(4, item.every) : Math.min(4, Math.ceil(dateObj.getDate() / 7));
-    const wdSel = item && item.repeat === 'monthnth' && Array.isArray(item.days) ? item.days[0] : dateObj.getDay();
+    const nthSel = item && item.repeat === 'monthnth' ? Math.min(4, item.every) : 1;
+    const wdSel = item && item.repeat === 'monthnth' && Array.isArray(item.days) ? item.days[0] : 1;
     const opt = (v, k) => `<option value="${v}" ${rep === v ? 'selected' : ''}>${esc(t(k))}</option>`;
     // Chosen week days for "Specific days" (0 = Sunday … 6 = Saturday); a new entry starts with today / chosen date's day
     const daySel = legacyDays ? legacyDays.slice() : item && Array.isArray(item.days) ? item.days.slice() : [dateObj.getDay()];
@@ -251,7 +251,7 @@
       recBtn.style.display = v === 'days' ? '' : 'none';
       recBtn.classList.toggle('primary', recurOn);
       recBtn.setAttribute('aria-pressed', String(recurOn));
-      if (v === 'xdays' && (parseInt(modal.querySelector('#calFEvery').value, 10) || 1) < 2) modal.querySelector('#calFEvery').value = 2;
+      if (v === 'xdays' && (parseInt(modal.querySelector('#calFEvery').value, 10) || 0) < 1) modal.querySelector('#calFEvery').value = 1;
       modal.querySelector('#calFDays').style.display = v === 'days' ? '' : 'none';
       modal.querySelector('#calFUnit').textContent = t({ xdays: 'calUnitDays', weekly: 'calUnitWeeks', monthly: 'calUnitMonths', yearly: 'calUnitYears' }[v] || 'calUnitDays');
       updateShortMonthWarn();

@@ -10788,6 +10788,10 @@
           hideUpdateProgressBar();
           autoUpdateInProgress = false;
           const errMsg = (syncErr && syncErr.message) ? syncErr.message : String(syncErr || '');
+          if (global.BN_BRIDGE.isDesktop && document.hidden) {
+            try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
+            return;
+          }
           openConfirmDialog({
             title: t('updateSyncFailedTitle'),
             body: t('updateSyncFailedBody', { err: errMsg }),
@@ -10826,6 +10830,10 @@
       hideUpdateProgressBar();
       autoUpdateInProgress = false;
       const errMsg = (err && err.message) ? err.message : String(err || '');
+      if (global.BN_BRIDGE.isDesktop && document.hidden) {
+        try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
+        return;
+      }
       openConfirmDialog({
         title: t('updateAutoFailedTitle'),
         body: t('updateAutoFailedBody', { v: latest, err: errMsg }),
@@ -10878,6 +10886,10 @@
       hideUpdateProgressBar();
       autoUpdateInProgress = false;
       const errMsg = (err && err.message) ? err.message : String(err || '');
+      if (global.BN_BRIDGE.isDesktop && document.hidden) {
+        try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
+        return;
+      }
       openConfirmDialog({
         title: t('updateAutoFailedTitle'),
         body: t('updateAutoFailedBody', { v: latest, err: errMsg }),
@@ -10889,6 +10901,11 @@
     }
   }
 
+  const UPDATE_PERIODIC_MS = 30 * 60000;
+  const UPDATE_RESUME_COOLDOWN_MS = 2 * 60000;
+  const UPDATE_SEEN_RETRY_MS = 6 * 3600000;
+  let updateCheckInFlight = false;
+
   if (global.BN_BRIDGE && typeof global.BN_BRIDGE.onHostEvent === 'function') {
     global.BN_BRIDGE.onHostEvent('updateProgress', (data) => {
       if (!autoUpdateInProgress || !data) return;
@@ -10897,6 +10914,17 @@
         ? t('updateDownloadingPct', { v: updateProgressVersion, pct })
         : t('updateDownloading', { v: updateProgressVersion });
       showUpdateProgressBar(label, pct);
+    });
+    global.BN_BRIDGE.onHostEvent('hostUpdateCheck', (data) => {
+      const reason = String((data && data.reason) || 'host');
+      if (reason === 'android_resume') {
+        if (!document.querySelector('.modal-backdrop.open')) checkForUpdate(false, { reason: 'resume' });
+      } else {
+        // Desktop native timer fires even when minimized or hidden in tray
+        if (document.hidden || !document.querySelector('.modal-backdrop.open')) {
+          checkForUpdate(false, { reason: 'timer', allowBackground: true });
+        }
+      }
     });
   }
 
@@ -10908,40 +10936,77 @@
       if (!r) return null;
       return isNewerVersion(r.tag, APP_VERSION) ? String(r.tag).replace(/^v/i, '') : '';
     }
-    if (autoUpdateInProgress) return null;
-    if (!manual && Date.now() - updateCheckAt < 6 * 3600000) return null;
-    updateCheckAt = Date.now();
-    const relInfo = await fetchLatestRelease(!!manual);
-    if (!relInfo) return null;
-    const rel = { tag_name: relInfo.tag, html_url: relInfo.html, assets: (relInfo.assets || []).map((a) => ({ name: a.name, browser_download_url: a.url })) };
-    if (!isNewerVersion(rel.tag_name, APP_VERSION)) return '';
-    const latest = String(rel.tag_name).replace(/^v/i, '');
-    let seen = {};
-    try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
-    // The Windows & Android apps auto-update once at startup; a failed/skipped version retries after a day unless manual
-    const firstCheck = (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid) && !startupPromptDone;
-    startupPromptDone = true;
-    if (!manual && !firstCheck && seen.v === latest && Date.now() - (Number(seen.at) || 0) < 24 * 3600000) return latest;
-    try { global.localStorage.setItem(UPDATE_SEEN_KEY, JSON.stringify({ v: latest, at: Date.now() })); } catch (_) {}
-    if (!global.BN_BRIDGE.isDesktop && !global.BN_BRIDGE.isAndroid) {
-      // Web: the page itself is the newest version after a reload
-      openConfirmDialog({
-        title: t('updateAvailableTitle'), body: t('updateAvailableBody', { latest, current: APP_VERSION }),
-        buttons: [{ label: t('updateLater') }, { label: t('updateReload'), variant: 'primary', onClick: () => global.location.reload() }]
-      });
-      return latest;
+    if (autoUpdateInProgress || updateCheckInFlight) return null;
+    const isDesk = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
+    const isAndr = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid);
+    const reason = (opts && opts.reason) || (manual ? 'manual' : 'periodic');
+    const allowBg = !!(opts && opts.allowBackground) || isDesk;
+    if (!manual && document.hidden && !allowBg) return null;
+    if (!manual && !document.hidden && document.querySelector('.modal-backdrop.open')) return null;
+
+    const now = Date.now();
+    if (!manual) {
+      // Mobile returning to foreground uses a short 2-min anti-spam cooldown so updates are never missed;
+      // periodic & desktop background checks honor the built-in 30-min interval (rate-limit-free Pages + Atom feed).
+      const minGap = (reason === 'resume' && isAndr)
+        ? UPDATE_RESUME_COOLDOWN_MS
+        : (reason === 'startup' ? 0 : UPDATE_PERIODIC_MS);
+      if (updateCheckAt > 0 && now - updateCheckAt < minGap) return null;
     }
-    // Desktop & Android: automatically download, sync notes, save state, and install
-    startAutoUpdate(latest, rel);
-    return latest;
+
+    updateCheckInFlight = true;
+    updateCheckAt = now;
+    try {
+      const freshFetch = !!manual || reason === 'startup' || reason === 'resume' || reason === 'timer' || reason === 'periodic';
+      const relInfo = await fetchLatestRelease(freshFetch);
+      if (!relInfo) return null;
+      const rel = { tag_name: relInfo.tag, html_url: relInfo.html, assets: (relInfo.assets || []).map((a) => ({ name: a.name, browser_download_url: a.url })) };
+      if (!isNewerVersion(rel.tag_name, APP_VERSION)) return '';
+      const latest = String(rel.tag_name).replace(/^v/i, '');
+      let seen = {};
+      try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
+      // Desktop & Android auto-update on startup, on background timer (Desktop), and on foreground resume (Android)
+      const firstCheck = (isDesk || isAndr) && !startupPromptDone;
+      startupPromptDone = true;
+      const retryMs = (reason === 'resume' && isAndr) ? UPDATE_RESUME_COOLDOWN_MS : UPDATE_SEEN_RETRY_MS;
+      if (!manual && !firstCheck && seen.v === latest && Date.now() - (Number(seen.at) || 0) < retryMs) return latest;
+      try { global.localStorage.setItem(UPDATE_SEEN_KEY, JSON.stringify({ v: latest, at: Date.now() })); } catch (_) {}
+      if (!isDesk && !isAndr) {
+        // Web: the page itself is the newest version after a reload
+        openConfirmDialog({
+          title: t('updateAvailableTitle'), body: t('updateAvailableBody', { latest, current: APP_VERSION }),
+          buttons: [{ label: t('updateLater') }, { label: t('updateReload'), variant: 'primary', onClick: () => global.location.reload() }]
+        });
+        return latest;
+      }
+      // Desktop & Android: automatically download, sync notes, save state, and install
+      startAutoUpdate(latest, rel);
+      return latest;
+    } finally {
+      updateCheckInFlight = false;
+    }
   }
   global.BN_CHECK_UPDATE = () => checkForUpdate(true);
   function initUpdateCheck() {
     if (!parseVersion(APP_VERSION)) return;
-    const run = () => { if (!document.hidden && !document.querySelector('.modal-backdrop.open')) checkForUpdate(false); };
-    setTimeout(run, global.BN_BRIDGE.isDesktop ? 3000 : 8000);
-    setInterval(run, 3600000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); });
+    const isDesk = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
+    const isAndr = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid);
+    const run = (reason) => {
+      if (isDesk) {
+        if (document.hidden || !document.querySelector('.modal-backdrop.open')) {
+          checkForUpdate(false, { reason, allowBackground: true });
+        }
+      } else {
+        if (!document.hidden && !document.querySelector('.modal-backdrop.open')) {
+          checkForUpdate(false, { reason });
+        }
+      }
+    };
+    setTimeout(() => run('startup'), isDesk ? 3000 : (isAndr ? 4000 : 8000));
+    setInterval(() => run('periodic'), UPDATE_PERIODIC_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) run('resume');
+    });
   }
 
   function initFocusVisibilitySync() {
