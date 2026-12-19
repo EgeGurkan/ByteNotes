@@ -5,11 +5,15 @@ import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentUris;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -24,6 +28,7 @@ import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import androidx.core.app.NotificationCompat;
 import android.view.MotionEvent;
@@ -68,6 +73,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -341,6 +347,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Clean up any leftover ByteNotes*.apk files from previous updates (app cache & Downloads)
+        new Thread(() -> cleanupDownloadedApks(getApplicationContext())).start();
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -654,6 +662,8 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private volatile String pendingInstallApkPath = null;
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -662,6 +672,106 @@ public class MainActivity extends AppCompatActivity {
             resumeLock.notifyAll();
         }
         deliverPendingOAuthResult();
+        String pendingApk = pendingInstallApkPath;
+        if (pendingApk != null) {
+            boolean allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls();
+            if (allowed) {
+                pendingInstallApkPath = null;
+                File f = new File(pendingApk);
+                if (f.exists()) {
+                    try { launchApkInstaller(f); } catch (Exception ignored) {}
+                }
+            }
+        }
+    }
+
+    private static final Pattern BYTENOTES_APK_PATTERN = Pattern.compile(
+            "^bytenotes(?:[\\s._-]*\\(\\d+\\)|[\\s._-]*v?\\d+(?:\\.\\d+)*|[\\s._-]*update)?\\.apk$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    public static boolean isByteNotesApkName(String name) {
+        if (name == null) return false;
+        return BYTENOTES_APK_PATTERN.matcher(name.trim()).matches();
+    }
+
+    public static void cleanupDownloadedApks(Context ctx) {
+        if (ctx == null) return;
+        // 1. Clean app-private updates cache directory
+        try {
+            File updDir = new File(ctx.getCacheDir(), "updates");
+            if (updDir.exists() && updDir.isDirectory()) {
+                File[] files = updDir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f != null && f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".apk")) {
+                            try { f.delete(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        // 2. Clean Downloads via MediaStore (Android 10+ / Q+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                String[] projection = new String[]{ MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME };
+                try (Cursor c = ctx.getContentResolver().query(collection, projection, null, null, null)) {
+                    if (c != null) {
+                        int idCol = c.getColumnIndex(MediaStore.Downloads._ID);
+                        int nameCol = c.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME);
+                        while (c.moveToNext()) {
+                            String dn = nameCol >= 0 ? c.getString(nameCol) : null;
+                            if (isByteNotesApkName(dn) && idCol >= 0) {
+                                long id = c.getLong(idCol);
+                                Uri itemUri = ContentUris.withAppendedId(collection, id);
+                                try { ctx.getContentResolver().delete(itemUri, null, null); } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 3. Clean legacy public Downloads folder directly (API 24-28 or when direct access is granted)
+        try {
+            File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (dlDir != null && dlDir.exists() && dlDir.isDirectory()) {
+                File[] files = dlDir.listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f != null && f.isFile() && isByteNotesApkName(f.getName())) {
+                            try { f.delete(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static boolean isAllowedUpdateUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            URL u = new URL(rawUrl.trim());
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            String path = u.getPath() != null ? u.getPath() : "";
+            if ("github.com".equals(host) && path.toLowerCase(Locale.US).startsWith("/egegurkan/bytenotes/")) return true;
+            if ("objects.githubusercontent.com".equals(host) || "release-assets.githubusercontent.com".equals(host)) return true;
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        Uri apkUri = androidx.core.content.FileProvider.getUriForFile(
+                MainActivity.this, getPackageName() + ".files", apkFile);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(intent);
     }
 
     @Override
@@ -1851,6 +1961,147 @@ public class MainActivity extends AppCompatActivity {
                 BackgroundSyncJobService.configure(getApplicationContext(), enabled, intervalHours, spreadsheetId, lang);
             } catch (Exception ignored) {
             }
+        }
+
+        @JavascriptInterface
+        public void downloadAndroidUpdate(String reqId, String url) {
+            new Thread(() -> {
+                JSONObject res = new JSONObject();
+                try { res.put("reqId", reqId != null ? reqId : ""); } catch (Exception ignored) {}
+                File outFile = null;
+                try {
+                    if (!isAllowedUpdateUrl(url)) throw new IOException("Invalid update URL.");
+                    File updDir = new File(getCacheDir(), "updates");
+                    if (!updDir.exists()) updDir.mkdirs();
+                    outFile = new File(updDir, "ByteNotes-update.apk");
+                    if (outFile.exists()) outFile.delete();
+
+                    String currentUrl = url.trim();
+                    HttpURLConnection conn = null;
+                    int redirects = 0;
+                    while (redirects < 6) {
+                        URL u = new URL(currentUrl);
+                        conn = openNetworkConnection(u);
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(20000);
+                        conn.setReadTimeout(120000);
+                        conn.setRequestProperty("User-Agent", "ByteNotes-Android/1.0");
+                        int code = conn.getResponseCode();
+                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                            String loc = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (loc == null || loc.trim().isEmpty()) throw new IOException("Empty redirect location.");
+                            currentUrl = new URL(u, loc.trim()).toString();
+                            redirects++;
+                            continue;
+                        }
+                        if (code < 200 || code >= 300) {
+                            conn.disconnect();
+                            throw new IOException("Update download failed (HTTP " + code + ").");
+                        }
+                        break;
+                    }
+                    if (conn == null) throw new IOException("Connection failed.");
+
+                    long total = conn.getContentLengthLong();
+                    long downloaded = 0;
+                    long lastEmit = System.currentTimeMillis();
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream fos = new FileOutputStream(outFile)) {
+                        byte[] buf = new byte[32768];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                            downloaded += n;
+                            long now = System.currentTimeMillis();
+                            if (now - lastEmit >= 150) {
+                                lastEmit = now;
+                                int pct = total > 0 ? (int) Math.min(100, (downloaded * 100L) / total) : -1;
+                                JSONObject prog = new JSONObject();
+                                prog.put("stage", "downloading");
+                                prog.put("percent", pct);
+                                prog.put("downloaded", downloaded);
+                                prog.put("total", total);
+                                dispatchToWeb("updateProgress", prog);
+                            }
+                        }
+                        fos.flush();
+                    } finally {
+                        conn.disconnect();
+                    }
+
+                    if (downloaded < 500_000) throw new IOException("Downloaded APK is unexpectedly small.");
+                    byte[] hdr = new byte[2];
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(outFile)) {
+                        if (fis.read(hdr) < 2 || hdr[0] != (byte) 'P' || hdr[1] != (byte) 'K') {
+                            throw new IOException("Downloaded file is not a valid APK.");
+                        }
+                    }
+                    PackageInfo pi = getPackageManager().getPackageArchiveInfo(outFile.getAbsolutePath(), 0);
+                    if (pi == null || pi.packageName == null || !getPackageName().equals(pi.packageName)) {
+                        throw new IOException("APK package verification failed.");
+                    }
+
+                    JSONObject doneProg = new JSONObject();
+                    doneProg.put("stage", "downloading");
+                    doneProg.put("percent", 100);
+                    doneProg.put("downloaded", downloaded);
+                    doneProg.put("total", total > 0 ? total : downloaded);
+                    dispatchToWeb("updateProgress", doneProg);
+
+                    res.put("ok", true);
+                    res.put("path", outFile.getAbsolutePath());
+                    res.put("bytes", downloaded);
+                } catch (Exception e) {
+                    if (outFile != null && outFile.exists()) { try { outFile.delete(); } catch (Exception ignored) {} }
+                    try {
+                        res.put("ok", false);
+                        res.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+                    } catch (Exception ignored) {}
+                }
+                dispatchToWeb("androidUpdateDownloadResult", res);
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void installAndroidUpdate(String reqId, String apkPath) {
+            runOnUiThread(() -> {
+                JSONObject res = new JSONObject();
+                try {
+                    res.put("reqId", reqId != null ? reqId : "");
+                    if (apkPath == null || apkPath.trim().isEmpty()) throw new IOException("Missing APK path.");
+                    File updDir = new File(getCacheDir(), "updates").getCanonicalFile();
+                    File apkFile = new File(apkPath).getCanonicalFile();
+                    if (!apkFile.getPath().startsWith(updDir.getPath() + File.separator) || !apkFile.exists()) {
+                        throw new IOException("Update APK not found.");
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                        pendingInstallApkPath = apkFile.getAbsolutePath();
+                        Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:" + getPackageName()));
+                        permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(permIntent);
+                        res.put("ok", true);
+                        res.put("needsPermission", true);
+                    } else {
+                        pendingInstallApkPath = null;
+                        launchApkInstaller(apkFile);
+                        res.put("ok", true);
+                        res.put("needsPermission", false);
+                    }
+                } catch (Exception e) {
+                    try {
+                        res.put("ok", false);
+                        res.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
+                    } catch (Exception ignored) {}
+                }
+                dispatchToWeb("androidUpdateInstallResult", res);
+            });
+        }
+
+        @JavascriptInterface
+        public void cleanupUpdateApks() {
+            new Thread(() -> cleanupDownloadedApks(getApplicationContext())).start();
         }
     }
 }

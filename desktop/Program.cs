@@ -32,10 +32,15 @@ internal static class Program
     internal const string ArchiveKeyPrefix = "--archive-key=";
     // Short-lived helper that starts the main window and exits at once (see Main)
     private const string SpawnFlag = "--spawn-primary";
+    // Auto-update restart flags: wait for old process to exit, then delete its renamed .old binary
+    internal const string WaitExitPrefix = "--wait-exit=";
+    internal const string CleanupOldPrefix = "--cleanup-old=";
 
     [STAThread]
     private static void Main(string[] args)
     {
+        args = HandlePostUpdateCleanup(args);
+
         // Opened by an archiver (7-Zip, WinRAR, …) on a file it extracted to the Temp folder: the archiver waits for
         // THIS process to exit and only then asks whether to update the archive. So this process does not become the
         // main window: it hands the file to the main window (starting one if needed) and exits as soon as that note is
@@ -107,6 +112,80 @@ internal static class Program
         {
             try { mutex.Dispose(); } catch { }
         }
+    }
+
+    private static string[] HandlePostUpdateCleanup(string[] args)
+    {
+        int waitPid = 0;
+        var cleanupPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cleanArgs = new List<string>(args.Length);
+        foreach (var a in args)
+        {
+            if (a.StartsWith(WaitExitPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                int.TryParse(a.Substring(WaitExitPrefix.Length), out waitPid);
+                continue;
+            }
+            if (a.StartsWith(CleanupOldPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var p = a.Substring(CleanupOldPrefix.Length).Trim();
+                if (!string.IsNullOrEmpty(p)) cleanupPaths.Add(p);
+                continue;
+            }
+            cleanArgs.Add(a);
+        }
+
+        if (waitPid > 0 && waitPid != Environment.ProcessId)
+        {
+            try
+            {
+                using var oldProc = Process.GetProcessById(waitPid);
+                oldProc.WaitForExit(15000);
+            }
+            catch { }
+        }
+
+        try
+        {
+            var selfPath = Environment.ProcessPath ?? Application.ExecutablePath;
+            if (!string.IsNullOrWhiteSpace(selfPath))
+            {
+                var defaultOld = selfPath + ".old";
+                if (File.Exists(defaultOld)) cleanupPaths.Add(defaultOld);
+                var defaultTmp = selfPath + ".update.tmp";
+                if (File.Exists(defaultTmp)) cleanupPaths.Add(defaultTmp);
+            }
+        }
+        catch { }
+
+        foreach (var path in cleanupPaths)
+        {
+            if (!TryDeleteWithRetry(path, 5, 120))
+            {
+                // Still releasing handle: keep trying quietly in the background
+                var target = path;
+                _ = System.Threading.Tasks.Task.Run(() => TryDeleteWithRetry(target, 30, 300));
+            }
+        }
+        return cleanArgs.ToArray();
+    }
+
+    private static bool TryDeleteWithRetry(string path, int attempts, int delayMs)
+    {
+        for (int i = 0; i < attempts; i++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return true;
+                File.Delete(path);
+                return true;
+            }
+            catch
+            {
+                if (i + 1 < attempts) Thread.Sleep(delayMs);
+            }
+        }
+        return !File.Exists(path);
     }
 
     internal static string? DecodeArchiveKey(string arg)

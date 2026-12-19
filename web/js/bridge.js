@@ -634,7 +634,7 @@
     try { if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.openGeo === 'function') { global.ByteNotesAndroid.openGeo(Number(lat), Number(lng), String(label || '')); return true; } } catch (_) {}
     return false;
   }
-  ['androidLocation', 'androidContact', 'androidPhoneResult'].forEach((evt) => onHostEvent(evt, (data) => {
+  ['androidLocation', 'androidContact', 'androidPhoneResult', 'androidUpdateDownloadResult', 'androidUpdateInstallResult'].forEach((evt) => onHostEvent(evt, (data) => {
     const fn = data && data.reqId ? nativePending.get(data.reqId) : null;
     if (!fn) return;
     nativePending.delete(data.reqId);
@@ -642,6 +642,16 @@
   }));
   function requestLocation() { return invokeAndroidNative('requestLocation', 60000); }
   function pickContact() { return invokeAndroidNative('pickContact', 600000); }
+  function getDesktopUpdateInfo() { return isDesktop ? invokeDesktop('getUpdateInfo', {}) : Promise.resolve({ isSelfContained: false, assetName: '' }); }
+  function downloadDesktopUpdate(url) { return isDesktop ? invokeDesktop('downloadDesktopUpdate', { url: String(url || '') }, 600000) : Promise.reject(new Error('Desktop only')); }
+  function applyDesktopUpdate(path) { return isDesktop ? invokeDesktop('applyDesktopUpdate', { path: String(path || '') }, 30000) : Promise.reject(new Error('Desktop only')); }
+  function downloadAndroidUpdate(url) { return isAndroid ? invokeAndroidNative('downloadAndroidUpdate', 600000, String(url || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
+  function installAndroidUpdate(apkPath) { return isAndroid ? invokeAndroidNative('installAndroidUpdate', 30000, String(apkPath || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
+  function cleanupAndroidUpdateApks() {
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.cleanupUpdateApks === 'function') {
+      try { global.ByteNotesAndroid.cleanupUpdateApks(); } catch (_) {}
+    }
+  }
 
   async function httpFetch(url, options) {
     const opts = options || {};
@@ -810,6 +820,7 @@
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
     requestLocation, pickContact, phoneAction, openGeo,
+    getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, cleanupAndroidUpdateApks,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, widgetPopupClosed,

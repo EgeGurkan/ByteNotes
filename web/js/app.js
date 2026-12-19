@@ -236,6 +236,7 @@
     await verifyPersistedLocalFilesOnStartup();
     renderSidebar();
     loadActiveNoteIntoEditor(false);
+    await restoreAfterUpdateIfNeeded();
     const finishBoot = () => document.documentElement.classList.remove('bn-booting');
     requestAnimationFrame(() => requestAnimationFrame(finishBoot));
     setTimeout(finishBoot, 120);
@@ -10606,7 +10607,7 @@
     if (releaseInFlight && !force) return releaseInFlight;
     const native = !!(global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid);
     const dl = (name) => ({ name, url: 'https://github.com/' + UPDATE_REPO + '/releases/latest/download/' + name });
-    const latestAssets = () => [dl('ByteNotes.apk'), dl('ByteNotes.exe')];
+    const latestAssets = () => [dl('ByteNotes.apk'), dl('ByteNotes.exe'), dl('ByteNotes-Dotnet.exe')];
     // the web site's version file (no request limit)
     const fromPages = async () => {
       const res = await global.BN_BRIDGE.httpFetch(UPDATE_VERSION_URL + '?t=' + Date.now(), { headers: { Accept: 'application/json' }, responseType: 'text', maxBytes: 4000 });
@@ -10645,6 +10646,258 @@
     p.then(() => { if (releaseInFlight === p) releaseInFlight = null; }, () => { if (releaseInFlight === p) releaseInFlight = null; });
     return p;
   }
+  const UPDATE_RESTORE_KEY = 'bn_update_restore_v1';
+  let autoUpdateInProgress = false;
+  let updateProgressVersion = '';
+
+  function showUpdateProgressBar(text, pct) {
+    let el = document.getElementById('bnUpdateProgressPill');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'bnUpdateProgressPill';
+      el.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:99999;min-width:240px;max-width:340px;padding:10px 14px;border-radius:12px;background:var(--modal-bg,#1d232c);color:var(--modal-text,#eef2f7);border:1px solid var(--border,rgba(255,255,255,.14));box-shadow:0 10px 28px rgba(0,0,0,.35);font-size:12.5px;line-height:1.35;pointer-events:auto;';
+      el.innerHTML = '<div id="bnUpdText" style="font-weight:600;margin-bottom:6px;"></div><div style="height:5px;border-radius:99px;background:rgba(128,128,128,.22);overflow:hidden;"><div id="bnUpdFill" style="height:100%;width:0%;background:var(--accent,#5b8cff);transition:width .15s linear;"></div></div>';
+      document.body.appendChild(el);
+    }
+    const txtEl = el.querySelector('#bnUpdText');
+    const fillEl = el.querySelector('#bnUpdFill');
+    if (txtEl) txtEl.textContent = String(text || '');
+    if (fillEl) {
+      const p = typeof pct === 'number' && pct >= 0 ? Math.min(100, Math.max(0, pct)) : 100;
+      fillEl.style.width = p + '%';
+      fillEl.style.opacity = (typeof pct === 'number' && pct < 0) ? '0.6' : '1';
+    }
+  }
+  function hideUpdateProgressBar() {
+    const el = document.getElementById('bnUpdateProgressPill');
+    if (el) el.remove();
+  }
+
+  function saveUpdateRestoreSnapshot(targetVersion) {
+    try {
+      const st = global.BN_STORAGE.getState();
+      const edScroll = $('editorScroll');
+      const sbScroll = $('sidebarNotesList');
+      const ta = $('noteContentInput');
+      const snap = {
+        version: String(targetVersion || ''),
+        savedAt: Date.now(),
+        activeNoteId: st.activeNoteId || null,
+        activeCompareId: st.activeCompareId || null,
+        calendarVisible: !!(global.BN_CALENDAR && typeof global.BN_CALENDAR.isVisible === 'function' && global.BN_CALENDAR.isVisible()),
+        sidebarCollapsed: !!st.sidebarCollapsed,
+        sidebarScrollTop: sbScroll ? sbScroll.scrollTop : 0,
+        editorScrollTop: edScroll ? edScroll.scrollTop : 0,
+        selectionStart: (ta && typeof ta.selectionStart === 'number') ? ta.selectionStart : null,
+        selectionEnd: (ta && typeof ta.selectionEnd === 'number') ? ta.selectionEnd : null,
+        searchQuery: String(searchQuery || '')
+      };
+      global.localStorage.setItem(UPDATE_RESTORE_KEY, JSON.stringify(snap));
+    } catch (_) {}
+  }
+
+  async function restoreAfterUpdateIfNeeded() {
+    let snap = null;
+    try {
+      const raw = global.localStorage.getItem(UPDATE_RESTORE_KEY);
+      if (!raw) return;
+      global.localStorage.removeItem(UPDATE_RESTORE_KEY);
+      snap = JSON.parse(raw);
+    } catch (_) { return; }
+    if (!snap || typeof snap !== 'object') return;
+    if (Date.now() - (Number(snap.savedAt) || 0) > 30 * 60000) return;
+
+    const st = global.BN_STORAGE.getState();
+    try {
+      if (typeof snap.sidebarCollapsed === 'boolean' && !!st.sidebarCollapsed !== snap.sidebarCollapsed) {
+        st.sidebarCollapsed = snap.sidebarCollapsed;
+        const shell = $('appShell');
+        if (shell) shell.classList.toggle('sidebar-collapsed', st.sidebarCollapsed);
+      }
+      if (snap.searchQuery) {
+        searchQuery = String(snap.searchQuery);
+        const inp = $('sidebarSearchInput');
+        if (inp) inp.value = searchQuery;
+        renderSidebar();
+      }
+      if (snap.calendarVisible && typeof openCalendarView === 'function') {
+        openCalendarView();
+      } else if (snap.activeCompareId && typeof global.BN_STORAGE.selectCompareJob === 'function') {
+        const job = (st.compareJobs || []).find((j) => j && j.id === snap.activeCompareId);
+        if (job) {
+          global.BN_STORAGE.selectCompareJob(snap.activeCompareId);
+          showActiveCompare();
+        }
+      } else if (snap.activeNoteId) {
+        const note = global.BN_STORAGE.getNoteById(snap.activeNoteId);
+        if (note && !note.deleted) {
+          await handleSelectNote(snap.activeNoteId);
+          const applyScrollAndCursor = () => {
+            const edScroll = $('editorScroll');
+            if (edScroll && typeof snap.editorScrollTop === 'number' && snap.editorScrollTop > 0) {
+              edScroll.scrollTop = snap.editorScrollTop;
+            }
+            const ta = $('noteContentInput');
+            if (ta && typeof snap.selectionStart === 'number' && typeof snap.selectionEnd === 'number' && snap.selectionStart >= 0) {
+              try {
+                const len = (ta.value || '').length;
+                ta.setSelectionRange(Math.min(len, snap.selectionStart), Math.min(len, snap.selectionEnd));
+              } catch (_) {}
+            }
+          };
+          requestAnimationFrame(applyScrollAndCursor);
+          setTimeout(applyScrollAndCursor, 120);
+        }
+      }
+      const sbScroll = $('sidebarNotesList');
+      if (sbScroll && typeof snap.sidebarScrollTop === 'number' && snap.sidebarScrollTop > 0) {
+        requestAnimationFrame(() => { sbScroll.scrollTop = snap.sidebarScrollTop; });
+      }
+      if (global.BN_BRIDGE.isAndroid && typeof global.BN_BRIDGE.cleanupAndroidUpdateApks === 'function') {
+        global.BN_BRIDGE.cleanupAndroidUpdateApks();
+      }
+      if (parseVersion(APP_VERSION) && snap.version && snap.version === APP_VERSION) {
+        setTimeout(() => showMiniPopup(t('appName'), t('updateUpdatedToast', { v: APP_VERSION }), 'info'), 400);
+      }
+    } catch (_) {}
+  }
+
+  async function syncBeforeUpdate() {
+    flushLocalFileSave();
+    if (global.BN_STORAGE && typeof global.BN_STORAGE.commitNoteSessions === 'function') {
+      global.BN_STORAGE.commitNoteSessions(null);
+    }
+    await global.BN_STORAGE.persist(true);
+    const st = global.BN_STORAGE.getState();
+    const hasCloud = !!(st && st.mode === 'sync' && st.google && (st.google.accessToken || st.google.email || st.google.spreadsheetId));
+    if (hasCloud) {
+      await runFullSync(false, { force: true, waitForActive: true, background: true, throwOnError: true });
+      await global.BN_STORAGE.persist(true);
+    }
+  }
+
+  async function finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, skipSync) {
+    try {
+      if (!skipSync) {
+        showUpdateProgressBar(t('updateSyncingBefore'), -1);
+        try {
+          await syncBeforeUpdate();
+        } catch (syncErr) {
+          hideUpdateProgressBar();
+          autoUpdateInProgress = false;
+          const errMsg = (syncErr && syncErr.message) ? syncErr.message : String(syncErr || '');
+          openConfirmDialog({
+            title: t('updateSyncFailedTitle'),
+            body: t('updateSyncFailedBody', { err: errMsg }),
+            buttons: [
+              { label: t('updateLater') },
+              { label: t('updateInstallAnyway'), onClick: () => { autoUpdateInProgress = true; finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, true); } },
+              { label: t('updateRetrySync'), variant: 'primary', onClick: () => { autoUpdateInProgress = true; finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, false); } }
+            ]
+          });
+          return;
+        }
+      } else {
+        flushLocalFileSave();
+        await global.BN_STORAGE.persist(true);
+      }
+
+      saveUpdateRestoreSnapshot(latest);
+      await global.BN_STORAGE.persist(true);
+
+      if (global.BN_BRIDGE.isDesktop) {
+        showUpdateProgressBar(t('updateInstallingDesktop', { v: latest }), 100);
+        await global.BN_BRIDGE.applyDesktopUpdate(downloadedPath);
+      } else if (global.BN_BRIDGE.isAndroid) {
+        showUpdateProgressBar(t('updateInstallingAndroid', { v: latest }), 100);
+        const inst = await global.BN_BRIDGE.installAndroidUpdate(downloadedPath);
+        hideUpdateProgressBar();
+        autoUpdateInProgress = false;
+        if (!inst || !inst.ok) {
+          throw new Error((inst && inst.error) || 'Install launch failed');
+        }
+        if (inst.needsPermission) {
+          showMiniPopup(t('updateAvailableTitle'), t('updateAndroidPermToast'), 'info');
+        }
+      }
+    } catch (err) {
+      hideUpdateProgressBar();
+      autoUpdateInProgress = false;
+      const errMsg = (err && err.message) ? err.message : String(err || '');
+      openConfirmDialog({
+        title: t('updateAutoFailedTitle'),
+        body: t('updateAutoFailedBody', { v: latest, err: errMsg }),
+        buttons: [
+          { label: t('updateLater') },
+          { label: t('updateDownload'), variant: 'primary', onClick: () => openLinkExternal(fallbackUrl) }
+        ]
+      });
+    }
+  }
+
+  async function startAutoUpdate(latest, rel) {
+    if (autoUpdateInProgress) return;
+    autoUpdateInProgress = true;
+    updateProgressVersion = latest;
+    const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
+    let want = '';
+    if (global.BN_BRIDGE.isAndroid) {
+      want = 'ByteNotes.apk';
+    } else if (global.BN_BRIDGE.isDesktop) {
+      try {
+        const info = await global.BN_BRIDGE.getDesktopUpdateInfo();
+        want = (info && info.assetName) || (info && info.isSelfContained ? 'ByteNotes-Dotnet.exe' : 'ByteNotes.exe');
+      } catch (_) {
+        want = 'ByteNotes.exe';
+      }
+    }
+    const asset = want ? assets.find((a) => a && a.name === want) : null;
+    const downloadUrl = (asset && asset.browser_download_url) || (want ? ('https://github.com/' + UPDATE_REPO + '/releases/latest/download/' + want) : '');
+    const fallbackUrl = (rel && rel.html_url) || ('https://github.com/' + UPDATE_REPO + '/releases/latest');
+    if (!downloadUrl) {
+      autoUpdateInProgress = false;
+      openLinkExternal(fallbackUrl);
+      return;
+    }
+
+    try {
+      showUpdateProgressBar(t('updateDownloading', { v: latest }), 0);
+      let dlRes;
+      if (global.BN_BRIDGE.isDesktop) {
+        dlRes = await global.BN_BRIDGE.downloadDesktopUpdate(downloadUrl);
+      } else if (global.BN_BRIDGE.isAndroid) {
+        dlRes = await global.BN_BRIDGE.downloadAndroidUpdate(downloadUrl);
+      }
+      if (!dlRes || !dlRes.ok || !dlRes.path) {
+        throw new Error((dlRes && dlRes.error) || 'Download failed');
+      }
+      await finalizeUpdateInstall(latest, dlRes.path, fallbackUrl, false);
+    } catch (err) {
+      hideUpdateProgressBar();
+      autoUpdateInProgress = false;
+      const errMsg = (err && err.message) ? err.message : String(err || '');
+      openConfirmDialog({
+        title: t('updateAutoFailedTitle'),
+        body: t('updateAutoFailedBody', { v: latest, err: errMsg }),
+        buttons: [
+          { label: t('updateLater') },
+          { label: t('updateDownload'), variant: 'primary', onClick: () => openLinkExternal(fallbackUrl) }
+        ]
+      });
+    }
+  }
+
+  if (global.BN_BRIDGE && typeof global.BN_BRIDGE.onHostEvent === 'function') {
+    global.BN_BRIDGE.onHostEvent('updateProgress', (data) => {
+      if (!autoUpdateInProgress || !data) return;
+      const pct = typeof data.percent === 'number' ? data.percent : -1;
+      const label = pct >= 0
+        ? t('updateDownloadingPct', { v: updateProgressVersion, pct })
+        : t('updateDownloading', { v: updateProgressVersion });
+      showUpdateProgressBar(label, pct);
+    });
+  }
+
   async function checkForUpdate(manual, opts) {
     if (!parseVersion(APP_VERSION)) return null; // unbuilt source: no version to compare
     if (opts && opts.silent) {
@@ -10653,6 +10906,7 @@
       if (!r) return null;
       return isNewerVersion(r.tag, APP_VERSION) ? String(r.tag).replace(/^v/i, '') : '';
     }
+    if (autoUpdateInProgress) return null;
     if (!manual && Date.now() - updateCheckAt < 6 * 3600000) return null;
     updateCheckAt = Date.now();
     const relInfo = await fetchLatestRelease(!!manual);
@@ -10662,15 +10916,11 @@
     const latest = String(rel.tag_name).replace(/^v/i, '');
     let seen = {};
     try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
-    // The Windows app asks once at every start; otherwise a skipped version is asked again after a day
-    const firstDesktopCheck = global.BN_BRIDGE.isDesktop && !startupPromptDone;
+    // The Windows & Android apps auto-update once at startup; a failed/skipped version retries after a day unless manual
+    const firstCheck = (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid) && !startupPromptDone;
     startupPromptDone = true;
-    if (!manual && !firstDesktopCheck && seen.v === latest && Date.now() - (Number(seen.at) || 0) < 24 * 3600000) return latest;
+    if (!manual && !firstCheck && seen.v === latest && Date.now() - (Number(seen.at) || 0) < 24 * 3600000) return latest;
     try { global.localStorage.setItem(UPDATE_SEEN_KEY, JSON.stringify({ v: latest, at: Date.now() })); } catch (_) {}
-    const assets = Array.isArray(rel.assets) ? rel.assets : [];
-    const want = global.BN_BRIDGE.isAndroid ? 'ByteNotes.apk' : (global.BN_BRIDGE.isDesktop ? 'ByteNotes.exe' : '');
-    const asset = want ? assets.find((a) => a && a.name === want) : null;
-    const url = global.BN_BRIDGE.isDesktop || !asset ? (rel.html_url || ('https://github.com/' + UPDATE_REPO + '/releases/latest')) : asset.browser_download_url;
     if (!global.BN_BRIDGE.isDesktop && !global.BN_BRIDGE.isAndroid) {
       // Web: the page itself is the newest version after a reload
       openConfirmDialog({
@@ -10679,10 +10929,8 @@
       });
       return latest;
     }
-    openConfirmDialog({
-      title: t('updateAvailableTitle'), body: t('updateAvailableBody', { latest, current: APP_VERSION }),
-      buttons: [{ label: t('updateLater') }, { label: t('updateDownload'), variant: 'primary', onClick: () => openLinkExternal(url) }]
-    });
+    // Desktop & Android: automatically download, sync notes, save state, and install
+    startAutoUpdate(latest, rel);
     return latest;
   }
   global.BN_CHECK_UPDATE = () => checkForUpdate(true);
@@ -10888,6 +11136,7 @@
       }
       updateSyncStatusUI('error');
       if (manual || !o.background) showMiniPopup(t('syncFailedTitle'), msg, 'error');
+      if (o.throwOnError) throw err;
     }
     finally {
       isSyncing = false;

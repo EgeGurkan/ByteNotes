@@ -22,6 +22,9 @@ public class ReminderBootReceiver extends BroadcastReceiver {
                 || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
             ReminderReceiver.rescheduleAll(context);
             BackgroundSyncJobService.ensureScheduled(context);
+            if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                MainActivity.cleanupDownloadedApks(context);
+            }
         }
     }
 }

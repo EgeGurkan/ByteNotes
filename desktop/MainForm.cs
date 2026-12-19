@@ -1613,6 +1613,43 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
+                case "getUpdateInfo":
+                {
+                    var exePath = Environment.ProcessPath ?? Application.ExecutablePath;
+                    var selfContained = IsSelfContainedBuild(exePath);
+                    var assetName = selfContained ? "ByteNotes-Dotnet.exe" : "ByteNotes.exe";
+                    SendBridgeReply(id, true, new { isSelfContained = selfContained, assetName, exePath });
+                    break;
+                }
+                case "downloadDesktopUpdate":
+                {
+                    var url = payload.TryGetProperty("url", out var up) ? up.GetString() ?? "" : "";
+                    if (!IsAllowedUpdateUrl(url)) { SendBridgeReply(id, false, null, "Invalid update URL."); break; }
+                    try
+                    {
+                        var dlRes = await DownloadDesktopUpdateAsync(url);
+                        SendBridgeReply(id, true, new { ok = true, path = dlRes.path, bytes = dlRes.bytes, assetName = dlRes.assetName });
+                    }
+                    catch (Exception dlEx)
+                    {
+                        SendBridgeReply(id, false, null, dlEx.Message);
+                    }
+                    break;
+                }
+                case "applyDesktopUpdate":
+                {
+                    var tmpPath = payload.TryGetProperty("path", out var pp) ? pp.GetString() ?? "" : "";
+                    try
+                    {
+                        ApplyDesktopUpdateAndRestart(tmpPath);
+                        SendBridgeReply(id, true, new { ok = true });
+                    }
+                    catch (Exception apEx)
+                    {
+                        SendBridgeReply(id, false, null, apEx.Message);
+                    }
+                    break;
+                }
                 case "showPrintDialog":
                 {
                     BeginInvoke(() =>
@@ -2666,5 +2703,161 @@ public sealed class MainForm : Form
         }
         catch (OperationCanceledException) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }
         catch (HttpListenerException) when (cts.IsCancellationRequested) { throw new TimeoutException("Google sign-in timed out after 3 minutes."); }
+    }
+
+    private static bool IsSelfContainedBuild(string exePath)
+    {
+        try
+        {
+            foreach (var attr in typeof(MainForm).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+            {
+                if (string.Equals(attr.Key, "BnSelfContained", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.Equals(attr.Value, "true", StringComparison.OrdinalIgnoreCase)) return true;
+                    if (string.Equals(attr.Value, "false", StringComparison.OrdinalIgnoreCase)) return false;
+                }
+            }
+        }
+        catch { }
+        try
+        {
+            var name = Path.GetFileName(exePath) ?? "";
+            if (name.IndexOf("dotnet", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (File.Exists(exePath) && new FileInfo(exePath).Length > 20_000_000) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool IsAllowedUpdateUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+        var host = uri.Host.ToLowerInvariant();
+        if (host == "github.com" && uri.AbsolutePath.StartsWith("/EgeGurkan/ByteNotes/", StringComparison.OrdinalIgnoreCase)) return true;
+        if (host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com") return true;
+        return false;
+    }
+
+    private async Task<(string path, long bytes, string assetName)> DownloadDesktopUpdateAsync(string url)
+    {
+        var exePath = Environment.ProcessPath ?? Application.ExecutablePath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            throw new InvalidOperationException("Cannot locate running executable.");
+        var assetName = IsSelfContainedBuild(exePath) ? "ByteNotes-Dotnet.exe" : "ByteNotes.exe";
+        var tmpPath = exePath + ".update.tmp";
+        try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+
+        using var dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("ByteNotes-Desktop/1.0");
+        using var resp = await dlClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        if (!resp.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Update download failed (HTTP {(int)resp.StatusCode}).");
+
+        long total = resp.Content.Headers.ContentLength ?? -1;
+        long downloaded = 0;
+        var lastEmit = Environment.TickCount64;
+        try
+        {
+            await using var netStream = await resp.Content.ReadAsStreamAsync();
+            await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+            {
+                var buf = new byte[65536];
+                int read;
+                while ((read = await netStream.ReadAsync(buf, 0, buf.Length)) > 0)
+                {
+                    await fs.WriteAsync(buf, 0, read);
+                    downloaded += read;
+                    var now = Environment.TickCount64;
+                    if (now - lastEmit >= 120)
+                    {
+                        lastEmit = now;
+                        int pct = total > 0 ? (int)Math.Min(100, (downloaded * 100L) / total) : -1;
+                        DispatchToWeb("updateProgress", new { stage = "downloading", percent = pct, downloaded, total });
+                    }
+                }
+                await fs.FlushAsync();
+            }
+
+            if (downloaded < 1_000_000)
+                throw new InvalidOperationException("Downloaded update file is unexpectedly small.");
+            var hdr = new byte[2];
+            using (var checkFs = File.OpenRead(tmpPath))
+            {
+                if (checkFs.Read(hdr, 0, 2) < 2 || hdr[0] != (byte)'M' || hdr[1] != (byte)'Z')
+                    throw new InvalidOperationException("Downloaded file is not a valid Windows executable.");
+            }
+            DispatchToWeb("updateProgress", new { stage = "downloading", percent = 100, downloaded, total = total > 0 ? total : downloaded });
+            return (tmpPath, downloaded, assetName);
+        }
+        catch
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw;
+        }
+    }
+
+    private void ApplyDesktopUpdateAndRestart(string tmpPath)
+    {
+        var exePath = Environment.ProcessPath ?? Application.ExecutablePath;
+        if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            throw new InvalidOperationException("Cannot locate running executable.");
+        var expectedTmp = exePath + ".update.tmp";
+        if (string.IsNullOrWhiteSpace(tmpPath) || !string.Equals(Path.GetFullPath(tmpPath), Path.GetFullPath(expectedTmp), StringComparison.OrdinalIgnoreCase) || !File.Exists(expectedTmp))
+            throw new InvalidOperationException("Downloaded update file not found.");
+
+        SaveWindowState();
+        try { if (_saveStateLock.Wait(3000)) _saveStateLock.Release(); } catch { }
+
+        var oldPath = exePath + ".old";
+        try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
+
+        File.Move(exePath, oldPath, overwrite: true);
+        try
+        {
+            File.Move(expectedTmp, exePath, overwrite: true);
+        }
+        catch
+        {
+            try { if (!File.Exists(exePath) && File.Exists(oldPath)) File.Move(oldPath, exePath, overwrite: true); } catch { }
+            throw;
+        }
+
+        var psi = new ProcessStartInfo(exePath)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetDirectoryName(exePath) ?? Environment.CurrentDirectory
+        };
+        psi.ArgumentList.Add(Program.WaitExitPrefix + Environment.ProcessId);
+        psi.ArgumentList.Add(Program.CleanupOldPrefix + oldPath);
+        if (!Visible) psi.ArgumentList.Add("--tray");
+        else if (WindowState == FormWindowState.Minimized) psi.ArgumentList.Add("--minimized");
+
+        try
+        {
+            Process.Start(psi)?.Dispose();
+        }
+        catch
+        {
+            // Roll back if the new binary failed to launch
+            try
+            {
+                if (File.Exists(exePath)) File.Delete(exePath);
+                if (File.Exists(oldPath)) File.Move(oldPath, exePath, overwrite: true);
+            }
+            catch { }
+            throw;
+        }
+
+        _forceExit = true;
+        _exitFlushStarted = true;
+        BeginInvoke(() =>
+        {
+            try { _widgets?.HideAllForExit(); } catch { }
+            try { _trayIcon.Visible = false; } catch { }
+            try { Close(); } catch { }
+            try { Application.Exit(); } catch { }
+        });
     }
 }
