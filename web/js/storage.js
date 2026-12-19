@@ -532,7 +532,7 @@
   const CALENDAR_NOTE_ID = 'bn_calendar';
   // 'weekdays' = Mon–Fri, 'weekend' = Sat–Sun, 'days' = the week days listed in item.days (0 = Sunday … 6 = Saturday)
   const CAL_REPEATS = ['once', 'daily', 'weekdays', 'weekend', 'days', 'weekly', 'monthly', 'monthnth', 'yearly'];
-  // 'monthnth': the nth (every = 1..4, 5 = last) week day (days[0], 0 = Sunday) of every month
+  // 'monthnth': the nth (every = 1..4) week day (days[0], 0 = Sunday) of every month
   function nthWeekdayOf(y, m, nth, wd) {
     if (nth >= 5) { const last = new Date(y, m + 1, 0); return new Date(y, m, last.getDate() - ((last.getDay() - wd + 7) % 7)); }
     const first = new Date(y, m, 1);
@@ -551,7 +551,7 @@
     if (x.del) return { id: x.id, del: true, u: String(x.u || '') };
     const repeat = CAL_REPEATS.includes(x.repeat) ? x.repeat : 'once';
     let every = Math.max(1, Math.min(999, parseInt(x.every, 10) || 1));
-    if (repeat === 'monthnth') every = Math.min(5, every);
+    if (repeat === 'monthnth') every = Math.min(4, every);
     const start = isNaN(Date.parse(x.start)) ? new Date().toISOString() : new Date(x.start).toISOString();
     const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
     const out = { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
