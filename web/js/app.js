@@ -8128,7 +8128,8 @@
           noteId: it.noteId || '',
           repeat,
           every: it.every || 1,
-          days: Array.isArray(it.days) ? it.days : undefined
+          days: Array.isArray(it.days) ? it.days : undefined,
+          until: it.until || undefined
         });
       });
     } catch (_) {}

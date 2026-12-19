@@ -566,6 +566,8 @@
     if (repeat === 'days') {
       const days = Array.from(new Set((Array.isArray(x.days) ? x.days : []).map((v) => parseInt(v, 10)).filter((v) => v >= 0 && v <= 6))).sort();
       if (days.length) out.days = days; else out.repeat = 'once';
+      // Non-recurring "Specific days": fires on the chosen days of the first week only
+      if (days.length && x.until && !isNaN(Date.parse(x.until))) out.until = new Date(x.until).toISOString();
     }
     return out;
   }
@@ -699,7 +701,12 @@
     }
     return out.join('\n');
   }
-  function stepCal(d, repeat, every, days, anchorDay, anchorH, anchorM, skipShort) {
+  function stepCal(d, repeat, every, days, anchorDay, anchorH, anchorM, skipShort, untilIso) {
+    const r = stepCalRaw(d, repeat, every, days, anchorDay, anchorH, anchorM, skipShort);
+    const lim = untilIso ? Date.parse(untilIso) : NaN;
+    return r && !isNaN(lim) && r.getTime() > lim ? null : r;
+  }
+  function stepCalRaw(d, repeat, every, days, anchorDay, anchorH, anchorM, skipShort) {
     const n = new Date(d.getTime());
     const set = calDaySet(repeat, days);
     const keepTime = () => { if (typeof anchorH === 'number' && typeof anchorM === 'number') n.setHours(anchorH, anchorM, 0, 0); };
@@ -785,7 +792,7 @@
           const maxDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
           if (it.skipShort && it.repeat === 'monthly' && anchorDay > maxDay) {
             d.setHours(anchorH, anchorM, 0, 0);
-            d = stepCal(d, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, true);
+            d = stepCal(d, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, true, it.until);
           } else {
             d.setDate(Math.min(anchorDay, maxDay));
             d.setHours(anchorH, anchorM, 0, 0);
@@ -796,7 +803,7 @@
     let guard = 0;
     while (d && d.getTime() <= toMs && guard++ < 2000) {
       if (d.getTime() >= fromMs) out.push(new Date(d.getTime()));
-      d = stepCal(d, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, !!it.skipShort);
+      d = stepCal(d, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, !!it.skipShort, it.until);
     }
     return out;
   }
@@ -839,7 +846,7 @@
       const anchorM = startDate.getMinutes();
       let next = firstCal(it) || new Date(it.start);
       let guard = 0;
-      while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, !!it.skipShort);
+      while (next && next.getTime() < Date.now() - 60000 && it.repeat !== 'once' && guard++ < 5000) next = stepCal(next, it.repeat, it.every, it.days, anchorDay, anchorH, anchorM, !!it.skipShort, it.until);
       it.next = (next || new Date(it.start)).toISOString();
       it.active = it.repeat !== 'once' || Date.parse(it.start) > Date.now() - 60000 ? (item.active !== false) : false;
     }
@@ -866,7 +873,7 @@
       const anchorH = startDate.getHours();
       const anchorM = startDate.getMinutes();
       let d = new Date(at), guard = 0;
-      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days, anchorDay, anchorH, anchorM, !!x.skipShort);
+      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days, anchorDay, anchorH, anchorM, !!x.skipShort, x.until);
       if (d) x.next = d.toISOString(); else x.active = false;
       // Deterministic fire stamp separate from user edit/delete `u` so auto-firing never resurrects a deleted item
       x.firedU = new Date(Math.max((Date.parse(x.firedU || 0) || 0) + 1, at)).toISOString();

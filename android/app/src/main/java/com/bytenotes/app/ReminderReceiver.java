@@ -127,6 +127,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             String repeat = raw.optString("repeat", "once");
             int every = Math.max(1, raw.optInt("every", 1));
             JSONArray days = raw.optJSONArray("days");
+            long until = untilMs(raw);
 
             // If triggerAt is already in the past, advance recurring items to next future occurrence;
             // one-shot past items are handled immediately by WebView's own tick().
@@ -134,7 +135,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 if ("once".equals(repeat) || "timeline".equals(kind)) {
                     continue;
                 }
-                long next = advanceToFuture(triggerAt, now, repeat, every, days);
+                long next = advanceToFuture(triggerAt, now, repeat, every, days, until);
                 if (next <= now) continue;
                 triggerAt = next;
             }
@@ -142,7 +143,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             String key = buildKey(kind, id, triggerAt, raw.optString("key", ""));
             if (isAlreadyFired(appCtx, key)) {
                 if (!"once".equals(repeat) && !"timeline".equals(kind)) {
-                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days);
+                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days, until);
                     if (next > now) {
                         triggerAt = next;
                         key = buildKey(kind, id, triggerAt, "");
@@ -167,6 +168,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 item.put("repeat", repeat);
                 item.put("every", every);
                 if (days != null) item.put("days", days);
+                if (until > 0) item.put("until", until);
 
                 stored.put(item);
                 int rc = requestCodeForId(id);
@@ -234,6 +236,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 String repeat = raw.optString("repeat", "once");
                 int every = Math.max(1, raw.optInt("every", 1));
                 JSONArray days = raw.optJSONArray("days");
+            long until = untilMs(raw);
                 String key = buildKey("cal", id, triggerAt, raw.optString("key", ""));
 
                 if (triggerAt <= now) {
@@ -249,7 +252,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                         );
                     }
                     if ("once".equals(repeat)) continue;
-                    long next = advanceToFuture(triggerAt, now, repeat, every, days);
+                    long next = advanceToFuture(triggerAt, now, repeat, every, days, until);
                     if (next <= now) continue;
                     triggerAt = next;
                     key = buildKey("cal", id, triggerAt, "");
@@ -257,7 +260,7 @@ public class ReminderReceiver extends BroadcastReceiver {
 
                 if (isAlreadyFired(appCtx, key)) {
                     if ("once".equals(repeat)) continue;
-                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days);
+                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days, until);
                     if (next <= now) continue;
                     triggerAt = next;
                     key = buildKey("cal", id, triggerAt, "");
@@ -276,6 +279,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                     item.put("repeat", repeat);
                     item.put("every", every);
                     if (days != null) item.put("days", days);
+                if (until > 0) item.put("until", until);
 
                     stored.put(item);
                     int rc = requestCodeForId(id);
@@ -322,6 +326,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             String repeat = item.optString("repeat", "once");
             int every = Math.max(1, item.optInt("every", 1));
             JSONArray days = item.optJSONArray("days");
+            long until = untilMs(item);
             String key = item.optString("key", buildKey(kind, id, triggerAt, ""));
 
             if (triggerAt <= now) {
@@ -338,7 +343,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                     );
                 }
                 if (!"once".equals(repeat) && !"timeline".equals(kind)) {
-                    long next = advanceToFuture(triggerAt, now, repeat, every, days);
+                    long next = advanceToFuture(triggerAt, now, repeat, every, days, until);
                     if (next > now) {
                         try {
                             item.put("triggerAt", next);
@@ -397,10 +402,11 @@ public class ReminderReceiver extends BroadcastReceiver {
                 String repeat = item.optString("repeat", "once");
                 int every = Math.max(1, item.optInt("every", 1));
                 JSONArray days = item.optJSONArray("days");
+            long until = untilMs(item);
                 long baseMs = firedTriggerAt > 0L ? firedTriggerAt : item.optLong("triggerAt", now);
 
                 if (!"once".equals(repeat) && !"timeline".equals(kind)) {
-                    long next = advanceToFuture(baseMs, Math.max(now, baseMs + 1000L), repeat, every, days);
+                    long next = advanceToFuture(baseMs, Math.max(now, baseMs + 1000L), repeat, every, days, until);
                     if (next > now) {
                         try {
                             item.put("triggerAt", next);
@@ -618,7 +624,20 @@ public class ReminderReceiver extends BroadcastReceiver {
     }
 
     /** Mirrors storage.js stepCal() so recurring reminders keep firing even when the app stays closed. */
-    private static long advanceToFuture(long baseMs, long afterMs, String repeat, int every, JSONArray days) {
+    private static long untilMs(JSONObject o) {
+        Object v = o.opt("until");
+        if (v instanceof Number) return ((Number) v).longValue();
+        if (v instanceof String && !((String) v).isEmpty()) {
+            try {
+                java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US);
+                f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                return f.parse((String) v).getTime();
+            } catch (Exception ignored) { }
+        }
+        return -1L;
+    }
+
+    private static long advanceToFuture(long baseMs, long afterMs, String repeat, int every, JSONArray days, long until) {
         if (repeat == null || "once".equals(repeat)) return -1L;
         Calendar cal = Calendar.getInstance();
         cal.setTimeInMillis(baseMs);
@@ -626,6 +645,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         while (cal.getTimeInMillis() <= afterMs && guard++ < 5000) {
             if (!stepCalendar(cal, repeat, every, days)) return -1L;
         }
+        if (until > 0 && cal.getTimeInMillis() > until) return -1L;
         return cal.getTimeInMillis() > afterMs ? cal.getTimeInMillis() : -1L;
     }
 

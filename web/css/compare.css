@@ -512,6 +512,9 @@ body.compact-ui .compare-empty-hint { margin: 16px 6px; padding: 14px 12px; font
 .cal-rep-row.nth-on .cal-nth-pair { flex: 1.6 1 0; min-width: 0; }
 .cal-nth-pair #calFNth { flex: 0.55 1 0; }
 .cal-nth-pair #calFWday { flex: 1 1 0; }
+.cal-recur { flex: 0 0 auto; white-space: nowrap; }
+.cal-days { flex-wrap: nowrap !important; }
+.cal-day-chip { flex: 1 1 0; min-width: 0 !important; padding: 5px 2px !important; text-align: center; }
 .cal-unit { font-size: 13px; color: var(--modal-muted); }
 .cal-days { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
 .cal-day-chip { min-width: 42px; padding: 5px 8px; border-radius: 999px; border: 1px solid var(--modal-border, rgba(127,127,127,0.35)); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
@@ -541,6 +544,7 @@ textarea.bn-input { resize: vertical; font-family: inherit; }
   .cal-form .cal-in { height: 34px; }
   .cal-rep-row { flex-direction: column; align-items: flex-start; align-self: stretch; width: 100%; }
   .cal-rep-row.nth-on .cal-field-rep { flex: 0 0 auto; }
+  .cal-days { gap: 4px; }
   .cal-rep-row.nth-on .cal-field-rep .cal-in { flex: 0 0 auto; width: auto; }
   .cal-rep-row.nth-on .cal-nth-pair { flex: 0 0 auto; align-self: stretch; width: 100%; }
   .cal-nth-pair #calFNth, .cal-nth-pair #calFWday { flex: 1 1 0; width: 0; }
