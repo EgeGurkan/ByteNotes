@@ -995,6 +995,30 @@
     // One overlay box per visual row, covering only the text (plain notes: exact browser row boxes)
     const spanRowPieces = (start, end, a, z) => {
       if (!richOn) { const rows = measureTextRowRects(start, end); if (rows.length) return rows; }
+      else if (richEl && richMap && editorStage) {
+        // Formatted notes: exact row boxes from a DOM Range over the link's text nodes
+        try {
+          const sp = resolveRichSpan(richMap, rawText, start, end);
+          const segs = richMap.segs || [];
+          const find = (off, isEnd) => segs.find((sg) => isEnd ? (off > sg.start && off <= sg.end) : (off >= sg.start && off < sg.end));
+          const s0 = find(sp.start, false), s1 = find(sp.end, true);
+          if (s0 && s1) {
+            const r = document.createRange();
+            r.setStart(s0.node, sp.start - s0.start);
+            r.setEnd(s1.node, sp.end - s1.start);
+            const sr = editorStage.getBoundingClientRect();
+            const rows = [];
+            Array.from(r.getClientRects()).forEach((q) => {
+              if (q.width < 1 || q.height < 1) return;
+              const x = q.left - sr.left, y = q.top - sr.top, cy = y + q.height / 2;
+              const row = rows.find((o) => Math.abs(o.cy - cy) < q.height / 2);
+              if (row) { const right = Math.max(row.x + row.w, x + q.width); row.x = Math.min(row.x, x); row.w = right - row.x; row.y = Math.min(row.y, y); row.h = Math.max(row.h, q.height); }
+              else rows.push({ x, y, w: q.width, h: q.height, cy });
+            });
+            if (rows.length) return rows;
+          }
+        } catch (_) {}
+      }
       const pieces = [];
       if (Math.abs(a.y - z.y) < 2) pieces.push({ x: a.x, y: a.y, w: z.x - a.x, h: a.lh });
       else {
