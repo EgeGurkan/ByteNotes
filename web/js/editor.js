@@ -552,11 +552,41 @@
   function textMetricsCss(cs) {
     return `font-weight:${cs.fontWeight};font-style:${cs.fontStyle};font-stretch:${cs.fontStretch};font-variant:${cs.fontVariant};font-feature-settings:${cs.fontFeatureSettings};font-kerning:${cs.fontKerning};text-transform:${cs.textTransform};text-rendering:${cs.textRendering};text-indent:${cs.textIndent};-webkit-text-size-adjust:100%;`;
   }
+  // Hidden measuring copy of the textarea: copies EVERY computed style (word-break, hyphens, line-break,
+  // ligatures, locale-dependent wrapping, Android WebView defaults...) so it wraps text exactly like the
+  // textarea on every platform. Its content box is the textarea's real text area (clientWidth minus padding).
+  let probeCssCache = { key: '', css: '' };
+  function textareaProbeCss() {
+    const cs = getComputedStyle(textarea);
+    const key = [textarea.clientWidth, cs.cssText || '', cs.fontSize, cs.fontFamily, cs.lineHeight, cs.letterSpacing, cs.padding, cs.wordBreak, cs.overflowWrap, cs.whiteSpace, cs.hyphens, document.documentElement.className, document.body.className].join('|');
+    if (probeCssCache.key === key) return probeCssCache.css;
+    const parts = [];
+    for (let i = 0; i < cs.length; i++) {
+      const p = cs[i];
+      if (/^(position|left|top|right|bottom|inset|width|height|min-|max-|margin|border|overflow|visibility|pointer-events|transform|translate|scale|rotate|transition|animation|display|z-index|opacity|filter|backdrop|resize|cursor|caret|color|background|box-shadow|outline|contain|content-visibility|will-change|scroll|overscroll|appearance|-webkit-appearance|grid|flex|align|justify|order|float|clear|zoom|perspective|clip|mask)/.test(p)) continue;
+      const v = cs.getPropertyValue(p);
+      if (v) parts.push(p + ':' + v);
+    }
+    const pl = parseFloat(cs.paddingLeft) || 0, pr = parseFloat(cs.paddingRight) || 0;
+    parts.push('position:absolute', 'left:0', 'top:0', 'visibility:hidden', 'pointer-events:none', 'display:block', 'margin:0', 'border:0 none', 'overflow:visible', 'height:auto', 'min-height:0', 'max-height:none', 'transform:none', 'transition:none', 'animation:none', 'box-sizing:content-box', 'zoom:1',
+      'width:' + Math.max(0, textarea.clientWidth - pl - pr) + 'px', '-webkit-text-size-adjust:100%', 'text-size-adjust:100%');
+    probeCssCache = { key, css: parts.join(';') + ';' };
+    return probeCssCache.css;
+  }
+  function makeTextareaProbe() {
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = textareaProbeCss();
+    const lang = textarea.closest('[lang]');
+    if (lang) probe.setAttribute('lang', lang.getAttribute('lang'));
+    return probe;
+  }
+
   let lineProbe = null;
   function measureLogicalLineHeights(lines) {
     const cs = getComputedStyle(textarea);
     if (!lineProbe) { lineProbe = document.createElement('div'); lineProbe.setAttribute('aria-hidden', 'true'); }
-    lineProbe.style.cssText = `position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;box-sizing:border-box;padding:0;width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};${textMetricsCss(cs)}`;
+    lineProbe.style.cssText = textareaProbeCss() + 'left:-99999px;';
     const frag = document.createDocumentFragment();
     for (const ln of lines) { const d = document.createElement('div'); d.textContent = ln.length ? ln : '​'; frag.appendChild(d); }
     lineProbe.textContent = ''; lineProbe.appendChild(frag);
@@ -1458,9 +1488,8 @@
   }
 
   function measureCaretCoords(pos) {
-    const probe = document.createElement('div');
     const cs = getComputedStyle(textarea);
-    probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};${textMetricsCss(cs)}`;
+    const probe = makeTextareaProbe();
     // Measure with the text after the caret too, so soft-wrapping matches the textarea exactly.
     // At the start of a wrapped word the caret must sit on the next visual row, not at the end of the row above.
     const val = textarea.value;
@@ -1486,8 +1515,7 @@
   // Exact per-visual-row boxes of text [start,end) in the plain textarea (wrapped links/phones/places)
   function measureTextRowRects(start, end) {
     const cs = getComputedStyle(textarea);
-    const probe = document.createElement('div');
-    probe.style.cssText = `position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};word-break:${cs.wordBreak};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};${textMetricsCss(cs)}`;
+    const probe = makeTextareaProbe();
     const val = textarea.value;
     const lineEnd = val.indexOf('\n', end);
     probe.appendChild(document.createTextNode(val.slice(0, start)));
