@@ -1024,7 +1024,10 @@
     };
     // One overlay box per visual row, covering only the text (plain notes: exact browser row boxes)
     const spanRowPieces = (start, end, a, z) => {
-      if (!richOn) { const rows = measureTextRowRects(start, end); if (rows.length) return rows; }
+      if (!richOn) {
+        const nat = measureTextRowRectsNative(start, end); if (nat.length) return nat;
+        const rows = measureTextRowRects(start, end); if (rows.length) return rows;
+      }
       else if (richEl && richMap && editorStage) {
         // Formatted notes: exact row boxes from a DOM Range over the link's text nodes
         try {
@@ -1537,6 +1540,72 @@
     fxLayer.removeChild(probe);
     // Same top reference as measureCaretCoords (inline box top), so overlays line up with the text
     return rows.map((r) => ({ x: r.x - (textarea.scrollLeft || 0), y: r.y - (textarea.scrollTop || 0), w: r.w, h: lh }));
+  }
+
+  // Row boxes measured with hidden <textarea> clones, i.e. the SAME text engine that draws the note
+  // (a <div> copy can wrap/measure differently, e.g. in Android WebView). Rows come from scrollHeight,
+  // x positions from the scrollWidth of a one-row clone, so the overlay follows the visible text exactly.
+  let taRowClone = null, taWidthClone = null;
+  function measureTextRowRectsNative(start, end) {
+    const cs = getComputedStyle(textarea);
+    const base = textareaProbeCss();
+    if (!taRowClone) { taRowClone = document.createElement('textarea'); taRowClone.setAttribute('aria-hidden', 'true'); taRowClone.tabIndex = -1; }
+    if (!taWidthClone) { taWidthClone = document.createElement('textarea'); taWidthClone.setAttribute('aria-hidden', 'true'); taWidthClone.tabIndex = -1; }
+    const padT = parseFloat(cs.paddingTop) || 0, padB = parseFloat(cs.paddingBottom) || 0;
+    const padL = parseFloat(cs.paddingLeft) || 0, padR = parseFloat(cs.paddingRight) || 0;
+    taRowClone.style.cssText = base + 'height:0;min-height:0;overflow:hidden;resize:none;';
+    taWidthClone.style.cssText = base + 'width:0;height:0;min-height:0;padding:0;white-space:pre;overflow:hidden;resize:none;';
+    const host = textarea.parentNode || document.body;
+    host.appendChild(taRowClone); host.appendChild(taWidthClone);
+    try {
+      const rowsOf = (s) => { taRowClone.value = s; return taRowClone.scrollHeight - padT - padB; };
+      const lh = parseFloat(cs.lineHeight) || rowsOf('x') || 24;
+      const rowCount = (s) => Math.max(1, Math.round(rowsOf(s) / lh));
+      const widthOf = (s) => { if (!s) return 0; taWidthClone.value = s; return taWidthClone.scrollWidth; };
+      const val = textarea.value;
+      const ls = val.lastIndexOf('\n', start - 1) + 1;
+      let le = val.indexOf('\n', end); if (le === -1) le = val.length;
+      const line = val.slice(ls, le);
+      // Top of the link's line: total height of everything above it (no per-row rounding drift)
+      const lineTop = ls > 0 ? Math.max(0, rowsOf(val.slice(0, ls) + 'x') - lh) : 0;
+      // Break segments ("words"): a segment ends after a whitespace run or after a hyphen
+      const segs = [];
+      for (let s = 0, k = 1; k <= line.length; k++) {
+        const prev = line[k - 1], next = line[k];
+        const brk = k === line.length || (/\s/.test(prev) && !/\s/.test(next)) || (prev === '-' && next && !/\s/.test(next));
+        if (brk) { segs.push([s, k]); s = k; }
+      }
+      const segAt = new Array(line.length);
+      segs.forEach((sg, n) => { for (let i = sg[0]; i < sg[1]; i++) segAt[i] = n; });
+      const cache = new Map();
+      const rc = (k) => { if (!cache.has(k)) cache.set(k, rowCount(line.slice(0, k))); return cache.get(k); };
+      const fits = new Map();
+      const rowOf = (i) => {
+        // A segment that fits in one row moves as a whole; a longer one is broken per character (overflow-wrap)
+        const n = segAt[i], sg = segs[n];
+        if (!fits.has(n)) fits.set(n, rowCount(line.slice(sg[0], sg[1]).replace(/\s+$/, '')) === 1);
+        return (fits.get(n) ? rc(sg[1]) : rc(i + 1)) - 1;
+      };
+      const rowStartIdx = new Map();
+      for (let i = 0; i < line.length && i < (end - ls); i++) { const r = rowOf(i); if (!rowStartIdx.has(r)) rowStartIdx.set(r, i); }
+      const groups = new Map();
+      for (let i = start - ls; i < end - ls; i++) {
+        const r = rowOf(i);
+        const g = groups.get(r) || { a: i, z: i };
+        g.z = i; groups.set(r, g); if (i < g.a) g.a = i;
+      }
+      // Inline-box top offset inside a row, same reference as measureCaretCoords
+      const yOff = (measureCaretCoords(0).y + (textarea.scrollTop || 0)) - padT;
+      const out = [];
+      groups.forEach((g, r) => {
+        const rs = rowStartIdx.has(r) ? rowStartIdx.get(r) : g.a;
+        const x0 = widthOf(line.slice(rs, g.a)), x1 = widthOf(line.slice(rs, g.z + 1));
+        out.push({ x: padL + x0 - (textarea.scrollLeft || 0), y: padT + yOff + lineTop + r * lh - (textarea.scrollTop || 0), w: Math.max(2, x1 - x0), h: lh });
+      });
+      void padR;
+      return out;
+    } catch (_) { return []; }
+    finally { taRowClone.remove(); taWidthClone.remove(); }
   }
 
   function updateCaretPosition() {
