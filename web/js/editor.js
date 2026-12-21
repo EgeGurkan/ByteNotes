@@ -992,6 +992,18 @@
       }
       return { a: measureCaretCoords(start), z: measureCaretCoords(end) };
     };
+    // One overlay box per visual row, covering only the text (plain notes: exact browser row boxes)
+    const spanRowPieces = (start, end, a, z) => {
+      if (!richOn) { const rows = measureTextRowRects(start, end); if (rows.length) return rows; }
+      const pieces = [];
+      if (Math.abs(a.y - z.y) < 2) pieces.push({ x: a.x, y: a.y, w: z.x - a.x, h: a.lh });
+      else {
+        pieces.push({ x: a.x, y: a.y, w: Math.max(8, width - a.x), h: a.lh });
+        for (let yy = a.y + a.lh; yy < z.y - 1; yy += a.lh) pieces.push({ x: 0, y: yy, w: width, h: a.lh });
+        pieces.push({ x: 0, y: z.y, w: z.x, h: z.lh || a.lh });
+      }
+      return pieces;
+    };
     const measureAt = (pos) => (richOn && richEl && richMap) ? measureRichOffsetFromMap(richEl, richMap, pos) : measureCaretCoords(pos);
     const t = global.BN_I18N.t;
     const desktop = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
@@ -1116,13 +1128,7 @@
       if (ch.type === 'phone' || ch.type === 'geo') {
         // the number / place stays as text; a clickable overlay over it asks what to do (phone) or opens a map (geo)
         const { a, z } = measureSpan(ch.start, ch.end);
-        const pieces = [];
-        if (Math.abs(a.y - z.y) < 2) pieces.push({ x: a.x, y: a.y, w: z.x - a.x, h: a.lh });
-        else {
-          pieces.push({ x: a.x, y: a.y, w: Math.max(8, width - a.x), h: a.lh });
-          for (let yy = a.y + a.lh; yy < z.y - 1; yy += a.lh) pieces.push({ x: 0, y: yy, w: width, h: a.lh });
-          pieces.push({ x: 0, y: z.y, w: z.x, h: z.lh || a.lh });
-        }
+        const pieces = spanRowPieces(ch.start, ch.end, a, z);
         pieces.forEach((pc) => {
           if (pc.w < 2) return;
           const el = document.createElement('button');
@@ -1146,13 +1152,7 @@
       if (ch.type === 'link') {
         // clickable overlay over the address (one piece per visual row when it wraps)
         const { a, z } = measureSpan(ch.start, ch.end);
-        const pieces = [];
-        if (Math.abs(a.y - z.y) < 2) pieces.push({ x: a.x, y: a.y, w: z.x - a.x, h: a.lh });
-        else {
-          pieces.push({ x: a.x, y: a.y, w: Math.max(8, width - a.x), h: a.lh });
-          for (let yy = a.y + a.lh; yy < z.y - 1; yy += a.lh) pieces.push({ x: 0, y: yy, w: width, h: a.lh });
-          pieces.push({ x: 0, y: z.y, w: z.x, h: z.lh || a.lh });
-        }
+        const pieces = spanRowPieces(ch.start, ch.end, a, z);
         pieces.forEach((p) => {
           if (p.w < 2) return;
           const el = document.createElement('a');
@@ -1457,6 +1457,34 @@
     };
     fxLayer.removeChild(probe);
     return coords;
+  }
+
+  // Exact per-visual-row boxes of text [start,end) in the plain textarea (wrapped links/phones/places)
+  function measureTextRowRects(start, end) {
+    const cs = getComputedStyle(textarea);
+    const probe = document.createElement('div');
+    probe.style.cssText = `position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:${cs.whiteSpace};word-wrap:${cs.wordWrap};overflow-wrap:${cs.overflowWrap};word-break:${cs.wordBreak};box-sizing:${cs.boxSizing};padding:${cs.padding};width:${textarea.clientWidth}px;font-family:${cs.fontFamily};font-size:${cs.fontSize};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};word-spacing:${cs.wordSpacing};tab-size:${cs.tabSize};${textMetricsCss(cs)}`;
+    const val = textarea.value;
+    const lineEnd = val.indexOf('\n', end);
+    probe.appendChild(document.createTextNode(val.slice(0, start)));
+    const sp = document.createElement('span');
+    sp.textContent = val.slice(start, end);
+    probe.appendChild(sp);
+    probe.appendChild(document.createTextNode(val.slice(end, lineEnd === -1 ? val.length : lineEnd)));
+    fxLayer.appendChild(probe);
+    const pr = probe.getBoundingClientRect();
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.65;
+    const rows = [];
+    Array.from(sp.getClientRects()).forEach((r) => {
+      if (r.width < 1) return;
+      const y = r.top - pr.top, x = r.left - pr.left;
+      const row = rows.find((q) => Math.abs(q.cy - (y + r.height / 2)) < lh / 2);
+      if (row) { const r2 = Math.max(row.x + row.w, x + r.width); row.x = Math.min(row.x, x); row.w = r2 - row.x; }
+      else rows.push({ x, y, w: r.width, h: r.height, cy: y + r.height / 2 });
+    });
+    fxLayer.removeChild(probe);
+    // Same top reference as measureCaretCoords (inline box top), so overlays line up with the text
+    return rows.map((r) => ({ x: r.x - (textarea.scrollLeft || 0), y: r.y - (textarea.scrollTop || 0), w: r.w, h: lh }));
   }
 
   function updateCaretPosition() {
