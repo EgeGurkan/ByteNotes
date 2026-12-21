@@ -864,6 +864,27 @@
     const flat = map.flat;
     const expected = String(rawText || '').slice(start, end).replace(/\u00A0/g, ' ');
     if (!expected) return { start, end };
+    // Formatted notes can hold zero-width spaces (e.g. "Remove Link" breaks an address with them) that the
+    // plain text lacks: map plain offsets onto the formatted text while skipping them, so spans never drift
+    if (flat.indexOf('\u200b') !== -1 && expected.indexOf('\u200b') === -1) {
+      const idx = [];
+      let p = 0;
+      for (let i = 0; i < flat.length; i++) if (flat.charCodeAt(i) !== 0x200b) idx[p++] = i;
+      idx[p] = flat.length;
+      const stripped = flat.replace(/\u200b/g, '');
+      let s = -1;
+      if (stripped.slice(start, end) === expected) s = start;
+      else {
+        const fwd = stripped.indexOf(expected, Math.max(0, start - 48));
+        const bwd = stripped.lastIndexOf(expected, Math.min(stripped.length, start + 48));
+        if (fwd !== -1 && bwd !== -1) s = (Math.abs(fwd - start) <= Math.abs(bwd - start)) ? fwd : bwd;
+        else s = fwd !== -1 ? fwd : bwd;
+      }
+      if (s !== -1) {
+        const fs = idx[s], fe = idx[s + expected.length - 1] + 1;
+        return { start: fs, end: fe, zw: flat.slice(fs, fe).indexOf('\u200b') !== -1 };
+      }
+    }
     if (flat.slice(start, end) === expected) return { start, end };
     // Drift-proof fallback: snap to the closest exact match of the expected command/chip slice
     const winStart = Math.max(0, start - 48);
@@ -1032,6 +1053,8 @@
         // Formatted notes: exact row boxes from a DOM Range over the link's text nodes
         try {
           const sp = resolveRichSpan(richMap, rawText, start, end);
+          // The address was broken on purpose ("Remove Link"): it is plain text, draw no link
+          if (sp.zw) return [];
           const segs = richMap.segs || [];
           const find = (off, isEnd) => segs.find((sg) => isEnd ? (off > sg.start && off <= sg.end) : (off >= sg.start && off < sg.end));
           const s0 = find(sp.start, false), s1 = find(sp.end, true);
