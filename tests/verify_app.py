@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 185" in gradle_text and 'versionName "3.8.42"' in gradle_text, "android/app/build.gradle must be versionCode 185 / 3.8.42")
+    assert_true("versionCode 186" in gradle_text and 'versionName "3.8.43"' in gradle_text, "android/app/build.gradle must be versionCode 186 / 3.8.43")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30 auto-update checks (Desktop .old swap + dotnet variant, Android APK install + Downloads cleanup, pre-update sync + post-update restore)
@@ -317,6 +317,8 @@ def run_tests() -> None:
     assert_true("slashDismissed" in ed_42 and "slashLastQuery !== fq" in ed_42, "slash menu must start at the first row and stay closed after Escape")
     assert_true("s.Length > 300" in cs_42 and "src.length > 300" in ed_42, "/calc needs a length limit (stack overflow)")
     assert_true("IsFenceLine(line)" in cs_42 and "FoldTr(" in cs_42 and '"pollMe"' in cs_42, "desktop widget slash parity missing")
+    # v3.8.43: tall widget cards never hide text; a failing weather service is not asked in a loop
+    assert_true("ApplyCardSpacing" in cs_42 and cs_42.count("NoteCardHeight(") == 6 and "old.text, old.bad" in cs_42, "widget card spacing / weather retry guard missing")
     assert_true("function readableLine" in wj_42 and "spoilerShow" in wj_42, "home-screen widget must show card lines as readable text")
     assert_true("BN_RICH.show(global.BN_RICH.plainToHtml(next))" not in app_42, "inserting a card must keep a formatted note's formatting")
     for xml_42 in ("backup_rules.xml", "data_extraction_rules.xml"):

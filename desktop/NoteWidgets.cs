@@ -1237,8 +1237,11 @@ internal static class WidgetWeatherCache
             }
             catch
             {
-                if (!_cache.ContainsKey(k))
-                    _cache[k] = (DateTime.UtcNow, lang == "tr" ? "⚠ Hava Durumu Alınamadı" : "⚠ Weather Unavailable", true);
+                // The last known value stays, but its time moves on: without that a stale value plus a failing service
+                // (no network, daily limit) asked again at once after every answer, thousands of times
+                _cache[k] = _cache.TryGetValue(k, out var old)
+                    ? (DateTime.UtcNow, old.text, old.bad)
+                    : (DateTime.UtcNow, lang == "tr" ? "⚠ Hava Durumu Alınamadı" : "⚠ Weather Unavailable", true);
             }
             finally
             {
@@ -4289,7 +4292,93 @@ internal sealed class NoteWidgetForm : Form
         CommandPopupRequested?.Invoke(this, "cmd", -1, extra);
     }
 
+    // ---- Room for cards that are taller than their line ----
+    // A card (voice note, drawing, poll …) covers its line and the empty lines under it. When that is not enough,
+    // its paragraph gets space after it (a display setting: the note's text stays the same), so no text is hidden.
+    private readonly SortedDictionary<int, int> _cardNeeds = new(); // line -> missing pixels
+    private string[] _cardLines = Array.Empty<string>();
+    private string _cardSpaceSig = "";
+    private int _cardsBottom, _cardsBottomNext;
+    private bool _cardRelayout;
+
+    private void NoteCardHeight(int lineIdx, int lineTop, int cardH, int coverH, int linePitch)
+    {
+        _cardsBottomNext = Math.Max(_cardsBottomNext, lineTop + cardH);
+        if (lineIdx < 0 || lineIdx >= _cardLines.Length - 1) return; // nothing under it
+        int room = coverH;
+        for (int j = lineIdx + 1; j < _cardLines.Length && _cardLines[j].Trim().Length == 0; j++) room += linePitch;
+        if (cardH + 2 > room) _cardNeeds[lineIdx] = cardH + 2 - room;
+    }
+
+    private void RefreshCardsSoon()
+    {
+        if (IsHandleCreated && !IsDisposed) try { BeginInvoke(new Action(() => RefreshCommandButtons())); } catch { }
+    }
+
+    private static object? Tom(object o, string name, System.Reflection.BindingFlags kind, params object[] args)
+        => o.GetType().InvokeMember(name, kind, null, o, args, CultureInfo.InvariantCulture);
+
+    // Writes the spacing through the editor's own document object: the selection does not move, and undo is
+    // suspended meanwhile, so Ctrl+Z still goes back through what the user typed. True when something changed.
+    private bool ApplyCardSpacing()
+    {
+        if (_cardNeeds.Count == 0 && _cardSpaceSig.Length == 0) return false;
+        const System.Reflection.BindingFlags Get = System.Reflection.BindingFlags.GetProperty, Set = System.Reflection.BindingFlags.SetProperty, Do = System.Reflection.BindingFlags.InvokeMethod;
+        const int EM_GETOLEINTERFACE = 0x0400 + 60, TomSuspend = -9999995, TomResume = -9999994;
+        IntPtr unk = IntPtr.Zero;
+        object? doc = null;
+        bool keepSetting = _settingText;
+        try
+        {
+            SendMessageOut(_editor.Handle, EM_GETOLEINTERFACE, IntPtr.Zero, out unk);
+            if (unk == IntPtr.Zero) return false;
+            doc = System.Runtime.InteropServices.Marshal.GetObjectForIUnknown(unk);
+            float ptPerPx = 72f / Math.Max(96, _editor.DeviceDpi);
+            var starts = new int[_cardLines.Length];
+            for (int i = 1; i < starts.Length; i++) starts[i] = starts[i - 1] + _cardLines[i - 1].Length + 1;
+            object Para(int from, int to) => Tom(Tom(doc!, "Range", Do, from, to)!, "Para", Get)!;
+            string sig = _cardNeeds.Count == 0 ? "" : _cardLines.Length + "|" + string.Join(",", _cardNeeds.Select(n => n.Key + ":" + n.Value));
+            if (sig == _cardSpaceSig && _cardNeeds.All(n => Math.Abs(Convert.ToSingle(Tom(Para(starts[n.Key], starts[n.Key] + 1), "SpaceAfter", Get), CultureInfo.InvariantCulture) - n.Value * ptPerPx) < 1f)) return false;
+            _settingText = true;
+            Tom(doc, "Undo", Do, TomSuspend);
+            Tom(doc, "Freeze", Do);
+            try
+            {
+                Tom(Para(0, _editor.TextLength), "SpaceAfter", Set, 0f);
+                foreach (var n in _cardNeeds) Tom(Para(starts[n.Key], starts[n.Key] + 1), "SpaceAfter", Set, n.Value * ptPerPx);
+            }
+            finally { Tom(doc, "Unfreeze", Do); Tom(doc, "Undo", Do, TomResume); }
+            _cardSpaceSig = sig;
+            return true;
+        }
+        catch { return false; }
+        finally
+        {
+            _settingText = keepSetting;
+            if (doc != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(doc);
+            if (unk != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(unk);
+        }
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessageOut(IntPtr hWnd, int msg, IntPtr wParam, out IntPtr lParam);
+
     private void RefreshCommandButtons(bool forceWeather = false)
+    {
+        _cardNeeds.Clear();
+        _cardsBottomNext = 0;
+        _cardLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
+        PlaceCards(forceWeather);
+        if (_missing || IsShowingLockedView || _lockAnimActive || _cardRelayout) return;
+        bool moved = ApplyCardSpacing();
+        if (!moved && _cardsBottomNext == _cardsBottom) return;
+        _cardsBottom = _cardsBottomNext;
+        // The text under the cards moved: place everything once more at the new positions
+        _cardRelayout = true;
+        try { LayoutEditor(); _cardsBottom = _cardsBottomNext; _contentH = MeasureContentHeight(); }
+        finally { _cardRelayout = false; }
+    }
+
+    private void PlaceCards(bool forceWeather)
     {
         foreach (var b in _cmdButtons) { _view.Controls.Remove(b); b.Dispose(); }
         _cmdButtons.Clear();
@@ -4327,7 +4416,7 @@ internal sealed class NoteWidgetForm : Form
                 if (y + h < 0 || y > _view.Height) continue;
                 var pill = new WidgetCmdPill(c.kind, cover, _theme.Accent, _theme.Fore, canDel, _theme.CmdOpacity)
                 {
-                    Bounds = new Rectangle(x, Math.Max(0, y), w, h)
+                    Bounds = new Rectangle(x, y, w, h)
                 };
                 var capturedKind = c.kind;
                 var capturedCmd = c.command;
@@ -4367,6 +4456,7 @@ internal sealed class NoteWidgetForm : Form
                     cardW = Math.Max(140, Math.Min(availW, customSz.Width));
                     cardH = Math.Max(defaultH, Math.Min(360, customSz.Height));
                 }
+                NoteCardHeight(tl.lineIdx, p1.Y, cardH, coverH, linePitch);
                 if (y + Math.Max(cardH, coverH) < 0 || y > _view.Height) continue;
                 if (groupItems.Count > 0)
                 {
@@ -4385,6 +4475,7 @@ internal sealed class NoteWidgetForm : Form
                     card.ResizeFinished += (_, sz) =>
                     {
                         if (!string.IsNullOrEmpty(szKey)) _tlCustomSizes[szKey] = sz;
+                        RefreshCardsSoon();
                     };
                     card.FullWidthRequested += _ =>
                     {
@@ -4445,6 +4536,7 @@ internal sealed class NoteWidgetForm : Form
                     cardW = Math.Max(140, Math.Min(availW, customSz.Width));
                     cardH = Math.Max(defaultH, Math.Min(420, customSz.Height));
                 }
+                NoteCardHeight(td.LineIdx, p1.Y, cardH, coverH, linePitch);
                 if (y + Math.Max(cardH, coverH) < 0 || y > _view.Height) continue;
                 var todoMask = new WidgetLineMask(cover) { Bounds = new Rectangle(x, y, availW, Math.Max(cardH, coverH)) };
                 _view.Controls.Add(todoMask);
@@ -4458,7 +4550,7 @@ internal sealed class NoteWidgetForm : Form
                 card.ToggleItemRequested += (lIdx, iIdx) => ToggleWidgetTodoItem(lIdx, iIdx);
                 card.EditRequested += (lIdx) => OpenTodoEditDialog(lIdx);
                 card.DeleteListRequested += (lIdx) => ReplaceWidgetTodoLine(lIdx, "");
-                card.ResizeFinished += (_, sz) => { if (!string.IsNullOrEmpty(szKey)) _todoCustomSizes[szKey] = sz; };
+                card.ResizeFinished += (_, sz) => { if (!string.IsNullOrEmpty(szKey)) _todoCustomSizes[szKey] = sz; RefreshCardsSoon(); };
                 card.FullWidthRequested += _ => { if (!string.IsNullOrEmpty(szKey)) _todoCustomSizes.Remove(szKey); };
                 card.DragMoved += (_, midY) =>
                 {
@@ -4522,6 +4614,7 @@ internal sealed class NoteWidgetForm : Form
                         cardH = Math.Max(pollMinH, Math.Min(900, ps.Height));
                     }
                 }
+                NoteCardHeight(bl.lineIdx, p1.Y, cardH, coverH, linePitch);
                 if (y + Math.Max(cardH, coverH) < 0 || y > _view.Height) continue;
                 var blMask = new WidgetLineMask(cover) { Bounds = new Rectangle(x, y, availW, Math.Max(cardH, coverH)) };
                 _view.Controls.Add(blMask);
@@ -4536,7 +4629,7 @@ internal sealed class NoteWidgetForm : Form
                 if (bl.kind == "poll")
                 {
                     string pk = pollKey;
-                    card.ResizeFinished += sz => { _pollCustomSizes[pk] = sz; };
+                    card.ResizeFinished += sz => { _pollCustomSizes[pk] = sz; RefreshCardsSoon(); };
                     card.FullWidthRequested += () => { if (_pollCustomSizes.TryGetValue(pk, out var cur)) _pollCustomSizes[pk] = new Size(availW, cur.Height); };
                 }
                 int lIdx = bl.lineIdx; string kind = bl.kind, txt = bl.text;
@@ -4602,6 +4695,7 @@ internal sealed class NoteWidgetForm : Form
                                 cardW = Math.Clamp(csz.Width, 220, availW);
                                 cardH = Math.Clamp(csz.Height, 58, 180);
                             }
+                            NoteCardHeight(i, p1.Y, cardH, coverH, linePitch);
                             if (y + Math.Max(cardH, coverH) >= 0 && y <= _view.Height)
                             {
                                 var lineMask = new WidgetLineMask(cover) { Bounds = new Rectangle(x, y, availW, Math.Max(cardH, coverH)) };
@@ -4621,7 +4715,7 @@ internal sealed class NoteWidgetForm : Form
                                     InlineAssetRequested?.Invoke(this, "delete", delId, "", "", "");
                                     ReplaceWidgetTodoLine(lIdx, "");
                                 };
-                                card.ResizeFinished += (_, sz) => _voiceDrawCustomSizes[szKey] = sz;
+                                card.ResizeFinished += (_, sz) => { _voiceDrawCustomSizes[szKey] = sz; RefreshCardsSoon(); };
                                 card.FullWidthRequested += _ => { _voiceDrawCustomSizes.Remove(szKey); RefreshCommandButtons(); };
                                 card.DragMoved += (_, midY) =>
                                 {
@@ -4669,6 +4763,7 @@ internal sealed class NoteWidgetForm : Form
                                 cardW = Math.Clamp(csz.Width, 160, availW);
                                 cardH = Math.Clamp(csz.Height, 90, 520);
                             }
+                            NoteCardHeight(i, p1.Y, cardH, coverH, linePitch);
                             if (y + Math.Max(cardH, coverH) >= 0 && y <= _view.Height)
                             {
                                 var lineMask = new WidgetLineMask(cover) { Bounds = new Rectangle(x, y, availW, Math.Max(cardH, coverH)) };
@@ -4694,7 +4789,7 @@ internal sealed class NoteWidgetForm : Form
                                     InlineAssetRequested?.Invoke(this, "delete", delId, "", "", "");
                                     ReplaceWidgetTodoLine(lIdx, "");
                                 };
-                                card.ResizeFinished += (_, sz) => _voiceDrawCustomSizes[szKey] = sz;
+                                card.ResizeFinished += (_, sz) => { _voiceDrawCustomSizes[szKey] = sz; RefreshCardsSoon(); };
                                 card.FullWidthRequested += _ => { _voiceDrawCustomSizes.Remove(szKey); RefreshCommandButtons(); };
                                 card.DragMoved += (_, midY) =>
                                 {
@@ -4770,7 +4865,7 @@ internal sealed class NoteWidgetForm : Form
                     int lineH = Math.Max(18, _editor.Font.Height);
                     int coverH = Math.Max(lineH, (pEnd.Y - p1.Y) + lineH);
                     int x = _editor.Left + Math.Max(0, p1.X - 2);
-                    int y = Math.Max(0, _editor.Top + p1.Y);
+                    int y = _editor.Top + p1.Y;
                     int availW = Math.Max(60, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) + 8, _view.ClientSize.Width - x - PAD_X + 10));
                     if (y + coverH < 0 || y > _view.Height) continue;
                     var cached = WidgetWeatherCache.TryGet(w.lat, w.lon, lang);
@@ -4832,7 +4927,7 @@ internal sealed class NoteWidgetForm : Form
                     // Stay inside the link's own line(s): a taller cover would hide the edge of the card above or below
                     int coverH = Math.Max(lineH, (pEnd.Y - p1.Y) + lineH);
                     int x = _editor.Left + Math.Max(0, p1.X - 2);
-                    int y = Math.Max(0, _editor.Top + p1.Y);
+                    int y = _editor.Top + p1.Y;
                     int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 2, _view.ClientSize.Width - x - PAD_X));
                     if (y + coverH < 0 || y > _view.Height) continue;
                     var lp = new WidgetLinkPill(label, cover, _theme.Accent, _theme.Dark, lineH, canDel)
@@ -4873,7 +4968,7 @@ internal sealed class NoteWidgetForm : Form
                     var p1 = _editor.GetPositionFromCharIndex(Math.Min(lineStart, Math.Max(0, _editor.TextLength - 1)));
                     int lineH = Math.Max(18, _editor.Font.Height);
                     int x = _editor.Left + Math.Max(0, p1.X - 2);
-                    int y = Math.Max(0, _editor.Top + p1.Y);
+                    int y = _editor.Top + p1.Y;
                     int availW = Math.Max(80, Math.Min(_editor.ClientSize.Width - Math.Max(0, p1.X - 2) - 2, _view.ClientSize.Width - x - PAD_X));
                     if (y + lineH < 0 || y > _view.Height) continue;
                     var pill = new WidgetLinkPill(ln.Trim(), cover, _theme.Accent, _theme.Dark, lineH, canDel, "") { Bounds = new Rectangle(x, y, availW, lineH) };
@@ -5530,7 +5625,7 @@ internal sealed class NoteWidgetForm : Form
 
     private bool DrawFormattedText(Graphics g, Rectangle r)
     {
-        if (!_formatted || !_editor.IsHandleCreated) return false;
+        if ((!_formatted && _cardSpaceSig.Length == 0) || !_editor.IsHandleCreated) return false;
         IntPtr hdc = IntPtr.Zero;
         try
         {
@@ -6237,7 +6332,7 @@ internal sealed class NoteWidgetForm : Form
     private int MeasureContentHeight()
     {
         int lineH = _editor.Font.Height;
-        if (HasCustomBg && !_editor.Visible && !_formatted)
+        if (HasCustomBg && !_editor.Visible && !_formatted && _cardSpaceSig.Length == 0)
         {
             int availW = Math.Max(10, _view.ClientSize.Width - PAD_X * 2);
             var txt = string.IsNullOrEmpty(_editor.Text) ? " " : _editor.Text;
@@ -6252,7 +6347,7 @@ internal sealed class NoteWidgetForm : Form
             int first = _editor.GetPositionFromCharIndex(0).Y;
             int last = _editor.GetPositionFromCharIndex(len - 1).Y;
             int extra = _editor.Text.EndsWith('\n') ? lineH : 0;
-            return Math.Max(lineH, last - first + lineH + extra);
+            return Math.Max(Math.Max(lineH, _cardsBottom - first), last - first + lineH + extra);
         }
         catch { return lineH; }
     }
