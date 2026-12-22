@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 184" in gradle_text and 'versionName "3.8.41"' in gradle_text, "android/app/build.gradle must be versionCode 184 / 3.8.41")
+    assert_true("versionCode 185" in gradle_text and 'versionName "3.8.42"' in gradle_text, "android/app/build.gradle must be versionCode 185 / 3.8.42")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30 auto-update checks (Desktop .old swap + dotnet variant, Android APK install + Downloads cleanup, pre-update sync + post-update restore)
@@ -305,6 +305,22 @@ def run_tests() -> None:
     for inp_id in ["obGoogleClientIdInput", "obGoogleSecretInput", "obGoogleTokenInput", "syncClientIdInput", "syncClientSecretInput"]:
         m_inp = re.search(rf'id="{inp_id}"[^>]*autocapitalize="off"[^>]*autocorrect="off"[^>]*autocomplete="off"[^>]*spellcheck="false"', app_js)
         assert_true(m_inp is not None, f"Input #{inp_id} missing autocapitalize/autocorrect/autocomplete/spellcheck attributes")
+
+    # v3.8.42: the "/" menu, /calc and cards behave the same in the app, the desktop widget and the home-screen widget
+    ed_42 = (ROOT / "web" / "js" / "editor.js").read_text(encoding="utf-8")
+    app_42 = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    wj_42 = (ROOT / "web" / "js" / "widgets.js").read_text(encoding="utf-8")
+    cs_42 = (ROOT / "desktop" / "NoteWidgets.cs").read_text(encoding="utf-8")
+    ids_js = re.findall(r"\{ id: '([a-z0-9]+)', trigger: '/", ed_42)
+    ids_cs = re.findall(r'Id = "([a-z0-9]+)", Trigger = "/', cs_42)
+    assert_true(len(ids_js) >= 24 and ids_js == ids_cs, "slash commands differ between the app and the desktop widget")
+    assert_true("slashDismissed" in ed_42 and "slashLastQuery !== fq" in ed_42, "slash menu must start at the first row and stay closed after Escape")
+    assert_true("s.Length > 300" in cs_42 and "src.length > 300" in ed_42, "/calc needs a length limit (stack overflow)")
+    assert_true("IsFenceLine(line)" in cs_42 and "FoldTr(" in cs_42 and '"pollMe"' in cs_42, "desktop widget slash parity missing")
+    assert_true("function readableLine" in wj_42 and "spoilerShow" in wj_42, "home-screen widget must show card lines as readable text")
+    assert_true("BN_RICH.show(global.BN_RICH.plainToHtml(next))" not in app_42, "inserting a card must keep a formatted note's formatting")
+    for xml_42 in ("backup_rules.xml", "data_extraction_rules.xml"):
+        assert_true("bn_oauth_private.xml" in (ROOT / "android" / "app" / "src" / "main" / "res" / "xml" / xml_42).read_text(encoding="utf-8"), xml_42 + " must exclude sign-in data")
 
     # If node is available, run live JS unit tests for normalizeGoogleCredentials & sync dedupe
     import shutil

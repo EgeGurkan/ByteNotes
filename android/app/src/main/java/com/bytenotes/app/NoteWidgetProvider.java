@@ -307,6 +307,7 @@ public class NoteWidgetProvider extends AppWidgetProvider {
                 note.put("content", "");
                 note.remove("runs");
                 note.remove("styles");
+                note.remove("attachments");
                 note.put("unlockExpiresAtMs", 0L);
                 p.edit().putString("n_" + noteId, note.toString()).apply();
             } catch (Exception ignored) {}

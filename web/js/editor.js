@@ -53,8 +53,8 @@
     { id: 'draw', trigger: '/draw', aliases: ['/ciz', '/çiz', '/cizim', '/çizim'], labelKey: 'slashDraw', action: 'draw' }
   ];
   const CMD_LINE_RE = /^[ \t\u00A0]*\/(cmd|bat|ps1|run|reg|registry)(?:[ \t\u00A0]+(.*))?$/i;
-  const CALC_LINE_RE = /^[ \t\u00A0]*\/calc[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i;
-  const SEARCH_LINE_RE = /^[ \t\u00A0]*\/search[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i;
+  const CALC_LINE_RE = /^[ \t\u00A0]*\/(?:calc|hesap)[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i;
+  const SEARCH_LINE_RE = /^[ \t\u00A0]*\/(?:search|ara)[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i;
   const WEATHER_LINE_RE = /^[ \t\u00A0]*\/weather[ \t\u00A0]+(.+?)[ \t\u00A0]+@(-?\d{1,3}(?:\.\d+)?),[ \t\u00A0]*(-?\d{1,3}(?:\.\d+)?)[ \t\u00A0]*$/i;
   const TIMELINE_LINE_RE = /^[ \t\u00A0]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t\u00A0]+(.+)$/i;
   const TIMELINE_ITEM_RE = /\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/;
@@ -88,7 +88,8 @@
   function linkHref(raw) { return /^https?:\/\//i.test(raw) ? raw : 'https://' + raw; }
   let typedLinkEnd = -1; // caret position right after an address that is still being typed (see handleInput)
 
-  // Four-operation calculator: + - * / (also x × ÷ :), parentheses, unary minus, "," or "." decimals
+  // Calculator: + - * / (also x × ÷ :), % (remainder), ^ (power), parentheses, unary minus, "," or "." decimals.
+  // The desktop widget follows the same rules (NoteWidgets.cs EvalCalc)
   function evalCalc(expr) {
     const src = String(expr || '').replace(/\s+/g, '').replace(/[x×]/gi, '*').replace(/[÷:]/g, '/').replace(/=+$/, '');
     if (!src || src.length > 300) return null;
@@ -103,14 +104,20 @@
     function factor() {
       if (peek() === '-') { i++; return -factor(); }
       if (peek() === '+') { i++; return factor(); }
-      if (peek() === '(') { i++; const v = sum(); if (peek() !== ')') throw new Error('paren'); i++; return v; }
-      return number();
+      return power();
+    }
+    function power() {
+      let v;
+      if (peek() === '(') { i++; v = sum(); if (peek() !== ')') throw new Error('paren'); i++; }
+      else v = number();
+      if (peek() === '^') { i++; v = Math.pow(v, factor()); }
+      return v;
     }
     function product() {
       let v = factor();
-      while (peek() === '*' || peek() === '/') {
+      while (peek() === '*' || peek() === '/' || peek() === '%') {
         const op = src[i++]; const r = factor();
-        v = op === '*' ? v * r : v / r;
+        v = op === '*' ? v * r : op === '/' ? v / r : v % r;
       }
       return v;
     }
@@ -138,7 +145,8 @@
   // Text encoding of the open note (file save format); picked on the format label at the bottom right
   let activeEncoding = 'utf-8';
   const ENCODING_LABELS = { 'utf-8': 'UTF-8', ansi: 'ANSI', 'windows-1254': 'Windows-1254', oem857: 'OEM 857' };
-  let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [];
+  let slashOpen = false, slashStartPos = -1, slashEndPos = -1, slashSelectedIdx = 0, filteredSlash = [], slashLastQuery = '';
+  let slashDismissed = null; // { node, start } of the "/query" closed with Escape: it stays closed until the text changes
   let slashInteracting = false, slashTouchX = 0, slashTouchY = 0, slashTouchScrollTop = 0, slashMoved = false, slashInteractTimer = 0;
   let onContentChanged = null, onMediaAdded = null, onMediaUpdated = null, onOpenReminder = null, onCreateGrid = null, onOpenEmoji = null, onFilesDropped = null;
 
@@ -391,7 +399,7 @@
     editorStage.appendChild(cmdLayer);
     cmdLayer.addEventListener('mousedown', (e) => { if (e.target.closest('.cmd-run-btn, .inline-chip, .pill-del-btn, .bn-tl-row, .bn-todo-card, .bn-todo-row, .bn-todo-chk, .bn-block-card, .link-overlay, .link-card')) e.preventDefault(); });
     // Slash commands & live pills inside formatted (rich) notes: the rich editor is created later, so listen on the stage
-    editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') { checkSlashTriggerRich(); scheduleCommandButtons(); } });
+    editorStage.addEventListener('input', (e) => { if (e.target && e.target.id === 'richEditor') { slashDismissed = null; checkSlashTriggerRich(); scheduleCommandButtons(); } });
     editorStage.addEventListener('keyup', (e) => { if (e.target && e.target.id === 'richEditor' && /^(Arrow|Home|End)/.test(e.key) && !slashOpen) checkSlashTriggerRich(); });
     // Capture phase: runs before the rich editor's own Enter/Tab handling
     editorStage.addEventListener('keydown', (e) => {
@@ -1734,7 +1742,11 @@
       if (e.key === 'ArrowDown') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx + 1) % filteredSlash.length; renderSlashMenu(); scrollSlashActiveIntoView(); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx - 1 + filteredSlash.length) % filteredSlash.length; renderSlashMenu(); scrollSlashActiveIntoView(); return; }
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applySlashCommand(filteredSlash[slashSelectedIdx]); return; }
-      if (e.key === 'Escape') { e.preventDefault(); closeSlashMenu(); return; }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        slashDismissed = slashHost === 'rich' && slashRich ? { node: slashRich.node, start: slashRich.start } : { node: textarea, start: slashStartPos };
+        closeSlashMenu(); return;
+      }
     }
     // The newline glide itself is started from the input event (see handleInput): on Android the IME
     // inserts the line break after keydown, so a keydown-timed effect landed on the line above.
@@ -1794,6 +1806,7 @@
     } else {
       caretEl.classList.remove('typing', 'visible');
     }
+    slashDismissed = null;
     updateCaretPosition(); checkSlashTrigger();
     requestAnimationFrame(keepCaretClearOfFooter);
     if (typeof onContentChanged === 'function') onContentChanged(textarea.value);
@@ -1852,7 +1865,8 @@
     const pos = textarea.selectionStart;
     if ((textarea.value || '').length > LARGE_TEXT_LIMIT) { closeSlashMenu(); return; }
     const match = textarea.value.slice(Math.max(0, pos - 64), pos).match(/(?:^|\s)(\/[a-z0-9ğüşıöçĞÜŞİÖÇ]*)$/i);
-    if (!match) { closeSlashMenu(); return; }
+    if (!match) { slashDismissed = null; closeSlashMenu(); return; }
+    if (slashDismissed && slashDismissed.node === textarea && slashDismissed.start === pos - match[1].length) { closeSlashMenu(); return; }
     slashStartPos = pos - match[1].length;
     slashEndPos = pos;
     slashHost = 'ta'; slashRich = null;
@@ -1871,7 +1885,8 @@
     if (node.nodeType !== 3 || !rich.contains(node)) { if (slashHost === 'rich') closeSlashMenu(); return; }
     const before = (node.nodeValue || '').slice(0, r.startOffset).replace(/ /g, ' ');
     const match = before.match(/(?:^|\s)(\/[a-z0-9ğüşıöçĞÜŞİÖÇ]*)$/i);
-    if (!match) { if (slashHost === 'rich') closeSlashMenu(); return; }
+    if (!match) { slashDismissed = null; if (slashHost === 'rich') closeSlashMenu(); return; }
+    if (slashDismissed && slashDismissed.node === node && slashDismissed.start === r.startOffset - match[1].length) { if (slashHost === 'rich') closeSlashMenu(); return; }
     slashHost = 'rich';
     slashRich = { node, start: r.startOffset - match[1].length, end: r.startOffset };
     const rect = r.getClientRects()[0] || r.getBoundingClientRect();
@@ -1897,6 +1912,9 @@
       matchesLabel(c)
     ).sort((a, b) => (foldTr(b.trigger).startsWith(fq) ? 1 : 0) - (foldTr(a.trigger).startsWith(fq) ? 1 : 0));
     if (!filteredSlash.length) { closeSlashMenu(); return; }
+    // A new menu or a new query starts at the first command (Enter must never pick a row left over from before)
+    if (!slashOpen || slashLastQuery !== fq) slashSelectedIdx = 0;
+    slashLastQuery = fq;
     slashOpen = true;
     slashSelectedIdx = Math.min(slashSelectedIdx, filteredSlash.length - 1);
     renderSlashMenu();
@@ -2571,5 +2589,5 @@
   function setEncoding(enc) { activeEncoding = ENCODING_LABELS[enc] ? enc : 'utf-8'; updateTelemetry(); }
   function getEncoding() { return activeEncoding; }
 
-  global.BN_EDITOR = { init, loadValue, setEncoding, getEncoding, ENCODING_LABELS, stepMatch, setMatchIndex, getMatchInfo, selectLastMatchOnNextLoad, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, calcText: (x) => { const v = evalCalc(x); return v == null ? '' : formatCalc(v); }, loadValue, setEncoding, getEncoding, ENCODING_LABELS, stepMatch, setMatchIndex, getMatchInfo, selectLastMatchOnNextLoad, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

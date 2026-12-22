@@ -2946,6 +2946,7 @@ internal sealed class WidgetBlockCard : Control
 internal sealed class WidgetCalcChip : Control
 {
     private readonly WidgetTheme _theme;
+    public string CopyText = ""; // plain number (no thousands separators), like the app's chip
     public WidgetCalcChip(string text, WidgetTheme theme, Color cover)
     {
         Text = text; _theme = theme; BackColor = cover; Cursor = Cursors.Hand;
@@ -2967,7 +2968,8 @@ internal sealed class WidgetCalcChip : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        try { Clipboard.SetText(Text.TrimStart('=', ' ')); } catch { }
+        if (CopyText.Length == 0) return;
+        try { Clipboard.SetText(CopyText); } catch { }
     }
 }
 
@@ -3598,6 +3600,19 @@ internal sealed class NoteWidgetForm : Form
         new WidgetSlashItem { Id = "draw", Trigger = "/draw", Aliases = new[] { "/ciz", "/çiz", "/cizim", "/çizim" }, LabelKey = "slashDraw", LabelEn = "Drawing", LabelTr = "Çizim", Action = "draw" }
     };
 
+    // Turkish letters count as their plain forms ("/GÖREV" = "/gorev"), like foldTr in web/js/editor.js
+    internal static string FoldTr(string s)
+    {
+        var sb = new System.Text.StringBuilder((s ?? "").Length);
+        foreach (var ch in s ?? "")
+            sb.Append(ch switch
+            {
+                'İ' or 'I' or 'ı' => 'i', 'Ğ' or 'ğ' => 'g', 'Ü' or 'ü' => 'u', 'Ş' or 'ş' => 's', 'Ö' or 'ö' => 'o', 'Ç' or 'ç' => 'c',
+                _ => char.ToLowerInvariant(ch)
+            });
+        return sb.ToString();
+    }
+
     private void CheckSlashTrigger()
     {
         // A programmatic text update (e.g. a sync from the app arriving while the user types "/ko") must not close the
@@ -3611,15 +3626,16 @@ internal sealed class NoteWidgetForm : Form
         int lineStart = text.LastIndexOf('\n', Math.Max(0, caret - 1));
         lineStart = lineStart < 0 ? 0 : lineStart + 1;
         var before = text.Substring(lineStart, caret - lineStart);
-        var m = Regex.Match(before, @"(?:^|[ \t])(/[a-zçğıöşü0-9]*)$", RegexOptions.IgnoreCase);
+        var m = Regex.Match(before, @"(?:^|[ \t\u00A0])(/[a-zA-Z0-9çğıöşüÇĞİÖŞÜ]*)$", RegexOptions.CultureInvariant);
         if (!m.Success) { _slashMenu.HideNoActivate(); _slashStart = -1; _slashDismissedAt = -1; return; }
-        string q = m.Groups[1].Value.ToLowerInvariant();
+        string q = FoldTr(m.Groups[1].Value);
         _slashStart = lineStart + m.Groups[1].Index;
         if (_slashDismissedAt == _slashStart) return;
         var matched = SlashItems.Where(it =>
-            it.Trigger.StartsWith(q, StringComparison.OrdinalIgnoreCase) ||
-            it.Aliases.Any(a => a.StartsWith(q, StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(it => it.Trigger.StartsWith(q, StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+            it.Trigger.StartsWith(q, StringComparison.Ordinal) ||
+            it.Aliases.Any(a => FoldTr(a).StartsWith(q, StringComparison.Ordinal)) ||
+            (q.Length > 1 && ("/" + Regex.Replace(FoldTr(_theme.T(it.LabelKey, _theme.Lang == "tr" ? it.LabelTr : it.LabelEn)), "^[^a-z0-9]+", "")).StartsWith(q, StringComparison.Ordinal)))
+            .OrderByDescending(it => it.Trigger.StartsWith(q, StringComparison.Ordinal) ? 1 : 0)
             .ToList();
         if (matched.Count == 0) { _slashMenu.HideNoActivate(); return; }
         try
@@ -3648,7 +3664,10 @@ internal sealed class NoteWidgetForm : Form
             _editor.Focus();
             FlushEdit();
             string popupKind = string.Equals(item.Trigger, "/weather", StringComparison.OrdinalIgnoreCase) ? "weather" : item.Action;
-            CommandPopupRequested?.Invoke(this, popupKind, -1, "");
+            // The card goes to the line the command was typed on
+            var headText = (_editor.Text ?? "").Replace("\r\n", "\n");
+            int atLine = headText.Substring(0, Math.Min(start, headText.Length)).Count(ch => ch == '\n');
+            CommandPopupRequested?.Invoke(this, popupKind, atLine, "");
             return;
         }
         if (item.Action == "emoji")
@@ -3661,6 +3680,7 @@ internal sealed class NoteWidgetForm : Form
             return;
         }
         string ins = item.BuildInsert(_theme.Lang == "tr");
+        if (item.Id == "poll") ins = ins.Replace("\"by\":\"\"", "\"by\":" + JsonStr(_theme.T("pollMe", "")));
         var all = (_editor.Text ?? "").Replace("\r\n", "\n");
         // Line commands only work at the start of a line: written after text, they go to a new line (like the app)
         if (item.LineStart && start > 0 && start <= all.Length)
@@ -3734,13 +3754,23 @@ internal sealed class NoteWidgetForm : Form
         try { return System.Text.Json.JsonSerializer.Deserialize<string>(s); } catch { return null; }
     }
 
+    // ``` / ~~~ lines: commands between them are shown as text, like in the app
+    private static bool IsFenceLine(string ln)
+    {
+        var s = ln.AsSpan().TrimStart();
+        return s.StartsWith("```") || s.StartsWith("~~~");
+    }
+
     private List<(string kind, string text, int lineIdx, int lineStart, int lineLen, int blanks)> ParseWidgetBlocks()
     {
         var list = new List<(string, string, int, int, int, int)>();
         var lines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
         int off = 0;
+        bool fence = false;
         for (int i = 0; i < lines.Length; i++)
         {
+            if (IsFenceLine(lines[i])) fence = !fence;
+            if (fence) { off += lines[i].Length + 1; continue; }
             string kind = "", text = "";
             var bm = BlockLineRx.Match(lines[i]);
             var pm = PollLineRx.Match(lines[i]);
@@ -3765,32 +3795,45 @@ internal sealed class NoteWidgetForm : Form
         CommandPopupRequested?.Invoke(this, "block", lineIdx, "");
     }
 
-    // Simple arithmetic for /calc (+ - * / % ^ and parentheses), same rules as the app's calculator
-    private static string? EvalCalc(string expr)
+    private static readonly Font CalcChipFont = new("Segoe UI Semibold", 9f);
+    private static readonly Regex VoiceLineRx = new(@"^[ \t\u00A0]*/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DrawLineRx = new(@"^[ \t\u00A0]*/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // Calculator for /calc: the same rules as evalCalc in web/js/editor.js. At most 300 characters: thousands of
+    // nested "(" in a synced or shared note would otherwise overflow the stack and close the whole app.
+    internal static double? EvalCalc(string expr)
     {
-        var s = (expr ?? "").Replace(" ", "").Replace(',', '.').Replace('×', '*').Replace('÷', '/');
-        if (s.Length == 0 || !Regex.IsMatch(s, @"^[0-9.+\-*/%^()]+$")) return null;
+        var s = Regex.Replace(expr ?? "", @"\s+", "");
+        s = Regex.Replace(s, "[xX×]", "*"); s = Regex.Replace(s, "[÷:]", "/").TrimEnd('=');
+        if (s.Length == 0 || s.Length > 300) return null;
         int p = 0;
-        double Expr() { var v = Term(); while (p < s.Length && (s[p] == '+' || s[p] == '-')) { var op = s[p++]; var r = Term(); v = op == '+' ? v + r : v - r; } return v; }
-        double Term() { var v = Pow(); while (p < s.Length && (s[p] == '*' || s[p] == '/' || s[p] == '%')) { var op = s[p++]; var r = Pow(); v = op == '*' ? v * r : op == '/' ? v / r : v % r; } return v; }
-        double Pow() { var v = Unary(); if (p < s.Length && s[p] == '^') { p++; v = Math.Pow(v, Pow()); } return v; }
-        double Unary() { if (p < s.Length && s[p] == '-') { p++; return -Unary(); } if (p < s.Length && s[p] == '+') { p++; return Unary(); } return Atom(); }
-        double Atom()
+        char Peek() => p < s.Length ? s[p] : '\0';
+        double Sum() { var v = Product(); while (Peek() is '+' or '-') { var op = s[p++]; var r = Product(); v = op == '+' ? v + r : v - r; } return v; }
+        double Product() { var v = Factor(); while (Peek() is '*' or '/' or '%') { var op = s[p++]; var r = Factor(); v = op == '*' ? v * r : op == '/' ? v / r : v % r; } return v; }
+        double Factor() { if (Peek() == '-') { p++; return -Factor(); } if (Peek() == '+') { p++; return Factor(); } return Power(); }
+        double Power()
         {
-            if (p < s.Length && s[p] == '(') { p++; var v = Expr(); if (p < s.Length && s[p] == ')') p++; else throw new FormatException(); return v; }
-            int st = p; while (p < s.Length && (char.IsDigit(s[p]) || s[p] == '.')) p++;
-            if (st == p) throw new FormatException();
-            return double.Parse(s.Substring(st, p - st), CultureInfo.InvariantCulture);
+            double v;
+            if (Peek() == '(') { p++; v = Sum(); if (Peek() != ')') throw new FormatException(); p++; }
+            else
+            {
+                var m = CalcNumRx.Match(s, p);
+                if (!m.Success) throw new FormatException();
+                p += m.Length;
+                v = double.Parse(m.Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture);
+            }
+            if (Peek() == '^') { p++; v = Math.Pow(v, Factor()); }
+            return v;
         }
         try
         {
-            var v = Expr();
+            var v = Sum();
             if (p != s.Length || double.IsNaN(v) || double.IsInfinity(v)) return null;
-            var r = Math.Round(v, 10);
-            return r.ToString(Math.Abs(r) >= 1e15 ? "G15" : "0.##########", CultureInfo.InvariantCulture);
+            return Math.Round(v, 10);
         }
         catch { return null; }
     }
+    private static readonly Regex CalcNumRx = new(@"\G(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)", RegexOptions.Compiled);
 
     private static readonly System.Text.RegularExpressions.Regex CmdLineRx =
         new(@"^[ \t]*/(cmd|bat|ps1|run|reg|registry)(?:[ \t]+(.*))?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
@@ -3865,10 +3908,10 @@ internal sealed class NoteWidgetForm : Form
         s = (s ?? "").Trim();
         var m = Regex.Match(s, @"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$");
         if (m.Success && int.TryParse(m.Groups[1].Value, out int d) && int.TryParse(m.Groups[2].Value, out int mo) && int.TryParse(m.Groups[3].Value, out int y))
-            if (mo >= 1 && mo <= 12 && d >= 1 && d <= DateTime.DaysInMonth(y, mo)) return new DateTime(y, mo, d);
+            if (y >= 1 && y < 9999 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return new DateTime(y, mo, 1).AddDays(d - 1);
         m = Regex.Match(s, @"^(\d{4})[./-](\d{1,2})[./-](\d{1,2})$");
         if (m.Success && int.TryParse(m.Groups[1].Value, out int y2) && int.TryParse(m.Groups[2].Value, out int mo2) && int.TryParse(m.Groups[3].Value, out int d2))
-            if (mo2 >= 1 && mo2 <= 12 && d2 >= 1 && d2 <= DateTime.DaysInMonth(y2, mo2)) return new DateTime(y2, mo2, d2);
+            if (y2 >= 1 && y2 < 9999 && mo2 >= 1 && mo2 <= 12 && d2 >= 1 && d2 <= 31) return new DateTime(y2, mo2, 1).AddDays(d2 - 1);
         return null;
     }
 
@@ -3881,11 +3924,14 @@ internal sealed class NoteWidgetForm : Form
         var text = (_editor.Text ?? "").Replace("\r\n", "\n");
         var lines = text.Split('\n');
         int pos = 0;
+        bool fence = false;
         for (int i = 0; i < lines.Length; i++)
         {
             var line = lines[i];
             int lineStart = pos;
             pos += line.Length + 1;
+            if (IsFenceLine(line)) { fence = !fence; continue; }
+            if (fence) continue;
             var m = TodoLineRx.Match(line);
             if (!m.Success) continue;
             var items = new List<WidgetTodoItem>();
@@ -4520,8 +4566,8 @@ internal sealed class NoteWidgetForm : Form
         {
             var vdLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
             int vdOff = 0;
-            var vnRx = new Regex(@"^[ \t\u00A0]*/(?:voicenote|seslinot)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase);
-            var drRx = new Regex(@"^[ \t\u00A0]*/(?:draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase);
+            // (static patterns: this runs on every key press)
+            var vnRx = VoiceLineRx; var drRx = DrawLineRx;
             for (int i = 0; i < vdLines.Length; i++)
             {
                 string ln = vdLines[i];
@@ -4678,22 +4724,25 @@ internal sealed class NoteWidgetForm : Form
         {
             var calcLines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
             int off = 0;
+            bool cFence = false;
             for (int i = 0; i < calcLines.Length; i++)
             {
-                var cm = CalcLineRx.Match(calcLines[i]);
-                if (cm.Success && EvalCalc(cm.Groups[1].Value) is string res)
+                if (IsFenceLine(calcLines[i])) cFence = !cFence;
+                var cm = cFence ? System.Text.RegularExpressions.Match.Empty : CalcLineRx.Match(calcLines[i]);
+                if (cm.Success)
                 {
                     try
                     {
                         int endIdx = Math.Min(off + Math.Max(0, calcLines[i].Length - 1), Math.Max(0, _editor.TextLength - 1));
                         var pe = _editor.GetPositionFromCharIndex(endIdx);
                         int lineH = Math.Max(18, _editor.Font.Height);
-                        string label = "= " + res;
-                        int w = TextRenderer.MeasureText(label, new Font("Segoe UI Semibold", 9f)).Width + 12;
+                        var val = EvalCalc(cm.Groups[1].Value);
+                        string label = "= " + (val.HasValue ? val.Value.ToString(Math.Abs(val.Value) >= 1e15 ? "G15" : "#,##0.##########", CultureInfo.GetCultureInfo(_theme.Lang == "tr" ? "tr-TR" : "en-US")) : "?");
+                        int w = TextRenderer.MeasureText(label, CalcChipFont).Width + 12;
                         int cx = _editor.Left + pe.X + 14, cy = _editor.Top + pe.Y;
                         if (cx + w <= _view.ClientSize.Width && cy >= 0 && cy <= _view.Height)
                         {
-                            var chip = new WidgetCalcChip(label, _theme, cover) { Bounds = new Rectangle(cx, cy, w, lineH) };
+                            var chip = new WidgetCalcChip(label, _theme, cover) { CopyText = val.HasValue ? val.Value.ToString("R", CultureInfo.InvariantCulture) : "", Bounds = new Rectangle(cx, cy, w, lineH) };
                             _view.Controls.Add(chip);
                             chip.BringToFront();
                             _cmdButtons.Add(chip);

@@ -296,12 +296,12 @@
             else if (kind === 'timeline' && lineIdx >= 0) openTimelineEditModal(lineIdx);
             else if (kind === 'block' && lineIdx >= 0) openBlockEditModal(lineIdx);
             else if (kind === 'poll' && lineIdx >= 0) openPollModal(lineIdx);
-            else if (kind === 'weather') openWeatherSearch((txt) => insertCardLineInActiveNote(txt + '\n\n'));
+            else if (kind === 'weather') openWeatherSearch((txt) => insertCardLineInActiveNote(txt + '\n\n', lineIdx));
             else if (kind === 'remind') openReminderModal(p.noteId);
-            else if (kind === 'voicenote') openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt));
+            else if (kind === 'voicenote') openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt, lineIdx));
             else if (kind === 'draw') {
               if (extra) openDrawModal(null, lineIdx >= 0 ? lineIdx : undefined, extra);
-              else openDrawModal((txt) => insertCardLineInActiveNote(txt));
+              else openDrawModal((txt) => insertCardLineInActiveNote(txt, lineIdx));
             } else if (kind === 'cmd' && extra) {
               try {
                 const parsed = JSON.parse(extra);
@@ -318,7 +318,7 @@
           if (!n || !query) return;
           await handleSelectNote(id);
           const v = String(($('noteContentInput') || {}).value || '');
-          const re = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/gim;
+          const re = /^[ \t]*\/(?:search|ara)[ \t]+(.+?)[ \t]*$/gim;
           let end = v.length, m;
           while ((m = re.exec(v))) if (m[1].trim().toLowerCase() === query.trim().toLowerCase()) end = m.index + m[0].length;
           runAiSearch(query, end);
@@ -5962,24 +5962,27 @@
     global.BN_STORAGE.notifyCloudDirty();
     global.BN_STORAGE.persist();
   }
-  function insertCardLineInActiveNote(lineText) {
+  // atLine: the line a desktop widget's caret was on when the command was picked (the card goes there)
+  function insertCardLineInActiveNote(lineText, atLine) {
     let note = global.BN_STORAGE.getActiveNote();
     // Nothing typed yet (empty page after start): the first location, contact, card … creates the note, like an attachment does
     if (!note && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas()) note = materializeBlankNote({ title: '', content: '' });
     if (!note || editBlocked(note)) return;
     const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
     const ta = $('noteContentInput');
+    const cur = String(ta ? ta.value : (note.content || '')).replace(/\r/g, '');
+    let linePos = -1;
+    if (typeof atLine === 'number' && atLine >= 0) {
+      const rows = cur.split('\n'), li = Math.min(atLine, rows.length - 1);
+      linePos = rows.slice(0, li).reduce((n, r) => n + r.length + 1, 0) + rows[li].length;
+    }
     if (richOn && global.BN_RICH.element) {
-      const rich = global.BN_RICH.element;
-      rich.focus();
-      const cur = String(ta ? ta.value : (note.content || ''));
-      const prefix = (cur.length && !cur.endsWith('\n')) ? '\n' : '';
-      const next = cur + prefix + lineText;
-      if (ta) ta.value = next;
-      global.BN_RICH.show(global.BN_RICH.plainToHtml(next));
-      global.BN_RICH.emit();
+      global.BN_RICH.element.focus();
+      // Only the new line is added: rebuilding the note from plain text would wipe its colours, bold and sizes
+      const p = linePos >= 0 ? linePos : cur.length;
+      global.BN_RICH.replaceSpan(p, p, ((p > 0 && cur[p - 1] !== '\n') ? '\n' : '') + lineText);
     } else if (ta) {
-      let p = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+      let p = linePos >= 0 ? linePos : typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
       let txt = lineText;
       if (p > 0 && ta.value[p - 1] !== '\n') txt = '\n' + txt;
       ta.value = ta.value.slice(0, p) + txt + ta.value.slice(p);
@@ -7276,7 +7279,7 @@
       const ta = $('noteContentInput');
       const v = ta ? ta.value : '';
       // Find the "/search …" line again (the user may have kept typing): closest match to where it was
-      const re = /^[ \t]*\/search[ \t]+(.+?)[ \t]*$/gim;
+      const re = /^[ \t]*\/(?:search|ara)[ \t]+(.+?)[ \t]*$/gim;
       let best = -1, m;
       while ((m = re.exec(v))) {
         if (m[1].trim().toLowerCase() !== id) continue;

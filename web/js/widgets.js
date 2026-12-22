@@ -108,8 +108,62 @@
       phoneAppMissing: t('phoneAppMissing'),
       blockEditTitle_code: t('blockEditTitle_code'), blockEditTitle_quote: t('blockEditTitle_quote'), blockEditTitle_spoiler: t('blockEditTitle_spoiler'),
       spoilerShow: t('spoilerShow'), spoilerHide: t('spoilerHide'),
+      // Creator id for a poll written in a desktop widget (without it the poll would belong to nobody)
+      pollMe: (isDesktop() && global.BN_POLL_ME) ? global.BN_POLL_ME() : '',
       lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
     };
+  }
+
+  // Home-screen widget (text only): a card line of the "/" menu as readable text instead of its stored form.
+  // null = the line stays as it is. A spoiler's text is never sent to the home screen.
+  const VIEW_HINT_RE = /^[ \t\u00A0]*\/[a-zçğıöşü]/i;
+  function readableLine(ln, n, st) {
+    if (!VIEW_HINT_RE.test(ln)) return null;
+    const t = ctx.t;
+    if (global.BN_POLL && global.BN_POLL.parse(ln)) return global.BN_POLL.summary(ln);
+    let m = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i.exec(ln);
+    if (m) {
+      let body = null;
+      try { body = JSON.parse(m[2]); } catch (_) {}
+      if (typeof body !== 'string') return null;
+      const kind = m[1].toLowerCase();
+      if (kind === 'spoiler') return '🙈 ' + t('spoilerShow');
+      return kind === 'quote' ? body.split('\n').map((x) => '▎ ' + x).join('\n') : body;
+    }
+    m = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i.exec(ln);
+    if (m) {
+      const rows = Array.from(m[1].matchAll(/\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/g)).map((r) => (r[1] === ' ' ? '☐ ' : '☑ ') + r[2].trim());
+      return rows.length ? rows.join('\n') : null;
+    }
+    m = /^[ \t\u00A0]*\/(?:timeline|zamançizelgesi|zamancizelgesi)[ \t\u00A0]+(.+)$/i.exec(ln);
+    if (m) {
+      const rows = Array.from(m[1].matchAll(/\(\s*["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s+["“”']([^"“”']+)["“”']\s*\)/g)).map((r) => '📅 ' + r[1].trim() + ' · ' + r[2].trim() + ' → ' + r[3].trim());
+      return rows.length ? rows.join('\n') : null;
+    }
+    m = /^[ \t\u00A0]*\/weather[ \t\u00A0]+(.+?)[ \t\u00A0]+@-?\d{1,3}(?:\.\d+)?,[ \t\u00A0]*-?\d{1,3}(?:\.\d+)?[ \t\u00A0]*$/i.exec(ln);
+    if (m) return '🌤️ ' + m[1].split(',')[0].trim();
+    m = /^[ \t\u00A0]*\/(voicenote|seslinot|draw|çiz|ciz|çizim|cizim)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$/i.exec(ln);
+    if (m) {
+      let o = null;
+      try { o = JSON.parse(m[2]); } catch (_) {}
+      if (!o || !o.id) return null;
+      if (!/^(voicenote|seslinot)$/i.test(m[1])) return '✏️ ' + t('slashDraw');
+      const sec = Math.max(0, Math.round(Number(o.dur) || 0));
+      return '🎙️ ' + t('slashVoiceNote') + ' · ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+    }
+    m = /^[ \t\u00A0]*\/(?:calc|hesap)[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i.exec(ln);
+    if (m) {
+      const res = global.BN_EDITOR && global.BN_EDITOR.calcText ? global.BN_EDITOR.calcText(m[1]) : '';
+      return res ? m[1].replace(/=+$/, '').trim() + ' = ' + res : null;
+    }
+    m = /^[ \t\u00A0]*\/(?:search|ara)[ \t\u00A0]+(.+?)[ \t\u00A0]*$/i.exec(ln);
+    if (m) return '🔎 ' + m[1];
+    if (!st.grid && /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i.test(ln)) {
+      st.grid = true;
+      const rows = (gridRowsOf(n, false) || []).filter((r) => r.some((c) => c.trim()));
+      return rows.length ? rows.map((r) => r.map((c) => c.replace(/\s+/g, ' ').trim()).join(' │ ').replace(/[ │]+$/, '')).join('\n') : '▦ ' + t('slashGrid');
+    }
+    return null;
   }
 
   // First sheet of a note's /grid table for the widget's table card (at most 12 rows × 8 columns)
@@ -191,7 +245,8 @@
         gridOnly = true;
       }
       // Desktop widgets are editable, so they get the whole text; very large notes are shown read-only and truncated
-      const limit = isDesktop() ? WIDGET_EDIT_LIMIT : 6000;
+      // (Android: whole lines are read up to a larger limit first, so a long card line is never cut in the middle)
+      const limit = isDesktop() ? WIDGET_EDIT_LIMIT : 60000;
       const truncated = full.length > limit;
       // Text colours from the format bar travel as [start, length, '#rrggbb'] runs on the plain text
       let runs = [], styles = [];
@@ -271,28 +326,33 @@
         : '';
       const noteCustomBgOp = n.customBgOpacity != null ? Math.min(1, Math.max(0.05, Number(n.customBgOpacity))) : null;
       // /poll lines: the desktop widget draws a card from a readable summary (its text stays editable as it is);
-      // the Android widget only shows text, so there the line itself becomes the summary and the runs move with it
+      // the Android widget only shows text, so there every card line becomes readable text and the runs move with it
       let outText = truncated ? full.slice(0, limit) : full;
       let pollViews = null;
-      if (global.BN_POLL && /\/(?:poll|anket|oylama)[ \t ]+\{/i.test(outText)) {
-        if (isDesktop()) {
+      if (isDesktop()) {
+        if (global.BN_POLL && /\/(?:poll|anket|oylama)[ \t\u00A0]+\{/i.test(outText)) {
           pollViews = {};
           outText.split('\n').forEach((ln) => { if (global.BN_POLL.parse(ln)) pollViews[ln.trim()] = global.BN_POLL.summary(ln); });
-        } else {
-          const moves = [];
-          let pos = 0;
+        }
+      } else {
+        if (!gridOnly) {
+          const moves = [], st = { grid: false };
+          let pos = 0, fence = false;
           outText = outText.split('\n').map((ln) => {
             const start = pos;
             pos += ln.length + 1;
-            if (!global.BN_POLL.parse(ln)) return ln;
-            const sum = global.BN_POLL.summary(ln);
+            if (/^\s*(```|~~~)/.test(ln)) { fence = !fence; return ln; }
+            const sum = fence ? null : readableLine(ln, n, st);
+            if (sum == null) return ln;
             moves.push({ start, end: start + ln.length, delta: sum.length - ln.length });
             return sum;
           }).join('\n');
           const fix = (arr) => arr.filter((r) => !moves.some((m) => r[0] < m.end && r[0] + r[1] > m.start))
             .map((r) => { const c = r.slice(); c[0] += moves.filter((m) => m.end <= r[0]).reduce((a, m) => a + m.delta, 0); return c; });
-          runs = fix(runs); styles = fix(styles);
+          if (moves.length) { runs = fix(runs); styles = fix(styles); }
         }
+        if (outText.length > 6000) outText = outText.slice(0, 6000);
+        runs = runs.filter((r) => r[0] < 6000); styles = styles.filter((r) => r[0] < 6000);
       }
       return Object.assign({
         id,
@@ -323,7 +383,9 @@
     if (!ctx || !isSupported()) return;
     const ids = Array.from(new Set((await boundNoteIds()).filter(Boolean)));
     const payload = buildPayload(ids);
-    const sig = JSON.stringify(payload);
+    // Pictures and recordings (data URLs) count by length and ends: this runs every 2 seconds and must stay cheap
+    const sig = JSON.stringify(payload, (k, v) => (typeof v === 'string' && v.length > 4096 && k !== 'content' && (k === 'customBgBase64' || v.startsWith('data:')))
+      ? v.length + ':' + v.slice(0, 48) + v.slice(v.length >> 1, (v.length >> 1) + 48) + v.slice(-48) : v);
     if (!force && sig === lastSig) return;
     lastSig = sig;
     try {

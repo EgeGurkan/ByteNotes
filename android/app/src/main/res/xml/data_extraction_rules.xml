@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google sign-in secrets and note text cached for the home-screen widget never leave the phone in a backup -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="bn_oauth_private.xml" />
+        <exclude domain="sharedpref" path="bn_widgets.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="bn_oauth_private.xml" />
+        <exclude domain="sharedpref" path="bn_widgets.xml" />
+    </device-transfer>
+</data-extraction-rules>
