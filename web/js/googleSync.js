@@ -71,6 +71,7 @@
         st.google.lastSyncAt = '';
         st.google.syncedNoteStamps = null;
         st.google.syncedNoteBases = null;
+        st.google.syncedNoteRich = null;
         st.google.groupsBase = null;
         st.google.comparesBase = null;
         st.google.sharedDetached = {};
@@ -1739,17 +1740,17 @@
     const updatedNoteIds = updatedNoteIdsPre;
     const basesBox = state.google.syncedNoteBases;
     const syncedBases = (basesBox && basesBox.sheet === spreadsheetId && basesBox.ids && typeof basesBox.ids === 'object') ? basesBox.ids : {};
+    const richBox = state.google.syncedNoteRich;
+    const syncedRich = (richBox && richBox.sheet === spreadsheetId && richBox.ids && typeof richBox.ids === 'object') ? richBox.ids : null;
     for (const [id, rNote] of remoteMap.entries()) {
       const lNote = localMap.get(id);
       // Both devices changed the text since their last common sync (e.g. one of them offline): merge the lines
       // instead of letting the newer copy overwrite the other one's additions
-      let mergedText = null;
+      let merged = null;
       if (lNote && !isLocalNote(lNote) && id !== CAL_ID && syncedStamps[id] && typeof syncedBases[id] === 'string' &&
         syncedStamps[id] !== (lNote.updatedAt || '') && syncedStamps[id] !== (rNote.updatedAt || '') &&
-        (lNote.content || '') !== (rNote.content || '') && textMergeable(lNote) && textMergeable(rNote)) {
-        const m = S_.mergeNoteText ? S_.mergeNoteText(syncedBases[id], lNote.content, rNote.content, tsOf(lNote) <= tsOf(rNote)) : null;
-        const winner = tsOf(rNote) > tsOf(lNote) ? (rNote.content || '') : (lNote.content || '');
-        if (m != null && m !== winner) mergedText = m; // the newer copy alone would drop the other side's lines
+        textMergeable(lNote) && textMergeable(rNote)) {
+        merged = mergeCopies(syncedBases[id], syncedRich ? (syncedRich[id] || '') : undefined, lNote, rNote);
       }
       // A cached copy whose photo / file / overflow bytes were left out gets them again from Drive
       if (lNote && !isLocalNote(lNote) && (
@@ -1765,8 +1766,8 @@
         if (!sameText(lNote, rNote) && !rNote.sourceProvider && !lNote.sourceProvider) {
           // (only when this device changed the note since its last sync: an unchanged copy is a state the
           //  other device already had, and that device keeps its own versions)
-          if (rTs > lTs && syncedStamps[id] !== (lNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(lNote));
-          else if (lTs > rTs && syncedStamps[id] && syncedStamps[id] !== (rNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(rNote));
+          if (rTs > lTs && syncedStamps[id] !== (lNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(lNote), true);
+          else if (lTs > rTs && syncedStamps[id] && syncedStamps[id] !== (rNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(rNote), true);
         }
       }
       if (!lNote) {
@@ -1873,8 +1874,8 @@
           }
         }
       }
-      if (mergedText != null && lNote && !lNote.deleted) {
-        applyMergedText(lNote, mergedText, Math.max(Date.now(), tsOf(rNote) + 1, tsOf(lNote) + 1));
+      if (merged && lNote && !lNote.deleted) {
+        applyMerged(lNote, merged, Math.max(Date.now(), tsOf(rNote) + 1, tsOf(lNote) + 1));
         if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id);
       }
     }
@@ -2012,6 +2013,14 @@
 
     // 4. Conditionally write Notes!A1:X ONLY if rows actually changed or pendingRemoteDeletes exist
     const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
+    // What this sync writes, noted down now: text typed while the upload is on its way is not in the cloud yet
+    const nextStamps = {}, nextBases = {}, nextRich = {};
+    cloudNotes.forEach((n) => {
+      nextStamps[n.id] = n.updatedAt || '';
+      if (!textMergeable(n)) return;
+      nextBases[n.id] = n.content || '';
+      const h = validHtml(n); if (h && h.length <= RICH_CELL_MAX) nextRich[n.id] = h;
+    });
     const remoteRawRows = remote.values || [];
     let sheetWritten = false;
     if (pendingDeleteSet.size > 0 || !sheetRowsEqual(remoteRawRows, values)) {
@@ -2025,14 +2034,9 @@
       sheetWritten = true;
     }
     state.pendingRemoteDeletes = (state.pendingRemoteDeletes || []).filter((id) => !pendingDeleteSet.has(id));
-    const nextStamps = {};
-    const nextBases = {};
-    cloudNotes.forEach((n) => {
-      nextStamps[n.id] = n.updatedAt || '';
-      if (textMergeable(n)) nextBases[n.id] = n.content || '';
-    });
     state.google.syncedNoteStamps = { sheet: spreadsheetId, ids: nextStamps };
     state.google.syncedNoteBases = { sheet: spreadsheetId, ids: nextBases };
+    state.google.syncedNoteRich = { sheet: spreadsheetId, ids: nextRich };
 
     // 4b. Delete orphaned custom backgrounds / cleared-version media & attachments from Google Drive
     const collectStillUsedDriveIds = () => {
@@ -2043,6 +2047,7 @@
         mark(n.customBgDriveId);
         mark(n.contentDriveId);
         mark(n.gridDriveId);
+        mark(n.share && n.share.sheetId);
         if (Array.isArray(n.media)) n.media.forEach((m) => mark(m && m.driveFileId));
         if (Array.isArray(n.attachments)) n.attachments.forEach((a) => mark(a && a.driveFileId));
         if (Array.isArray(n.versions)) n.versions.forEach((v) => {
@@ -2313,11 +2318,38 @@
     return !!n && !n.deleted && !n.isCompare && !n.grid && !n.sourceProvider && !n.localFilePath &&
       n.id !== global.BN_STORAGE.CALENDAR_NOTE_ID && !c.startsWith('BNENC1:') && c.length <= 200000;
   }
-  function applyMergedText(note, text, tsMs) {
+  function validHtml(n) {
+    if (!n || !n.richHtml || !n.richFor) return '';
+    return !global.BN_RICH || !global.BN_RICH.isRichValid || global.BN_RICH.isRichValid(n) ? n.richHtml : '';
+  }
+  // Two copies of a note that both changed since their common state (baseText / baseHtml; baseHtml undefined =
+  // not known): text and formatting merged line by line. null when the newer copy already holds everything.
+  function mergeCopies(baseText, baseHtml, l, r) {
+    const S_ = global.BN_STORAGE, R_ = global.BN_RICH;
+    const ts = (n) => Date.parse((n && n.updatedAt) || 0) || 0;
+    const win = ts(r) > ts(l) ? r : l;
+    const lt = l.content || '', rt = r.content || '', wt = win.content || '';
+    const text = lt === rt ? lt : (S_.mergeNoteText ? S_.mergeNoteText(baseText, lt, rt, ts(l) <= ts(r)) : null);
+    if (text == null) return null;
+    const lh = validHtml(l), rh = validHtml(r), wh = validHtml(win);
+    let html = text === wt ? wh : '';
+    if ((lh || rh) && R_ && R_.mergeHtml && lh.length + rh.length < 400000) {
+      try {
+        const base = baseHtml === undefined ? null : { text: baseText, html: baseHtml };
+        const L = { text: lt, html: lh }, R = { text: rt, html: rh }, W = { text: wt, html: wh };
+        const m = R_.mergeHtml(text, base, L, R, win === l) || '';
+        const same = text === wt && m === (R_.mergeHtml(wt, null, W, W, true) || '');
+        html = same ? wh : m;
+      } catch (_) {}
+    }
+    return text === wt && html === wh ? null : { text, html };
+  }
+  function applyMerged(note, merged, tsMs) {
     const S_ = global.BN_STORAGE;
-    // the formatting belongs to the old text: keep that copy as a version before the merged text replaces it
-    if (note.richHtml && S_.addNoteVersion && S_.snapshotOfNote) S_.addNoteVersion(note, S_.snapshotOfNote(note));
-    note.content = text; note.richHtml = null; note.richFor = '';
+    if (note.richHtml && (note.content || '') !== merged.text && S_.addNoteVersion && S_.snapshotOfNote) S_.addNoteVersion(note, S_.snapshotOfNote(note), true);
+    note.content = merged.text;
+    note.richHtml = merged.html || null;
+    note.richFor = merged.html ? (global.BN_RICH && global.BN_RICH.fingerprint ? global.BN_RICH.fingerprint(merged.text) : note.richFor) : '';
     note.updatedAt = new Date(tsMs).toISOString();
   }
   function sharedRowFor(note) {
@@ -2624,6 +2656,10 @@
           if (remote.customBgOpacity != null) n.customBgOpacity = remote.customBgOpacity;
           if (!n.bgStyle && remote.bgStyle) n.bgStyle = remote.bgStyle;
         }
+        // the state both sides have after this round; taken before each write, so later typing counts as unsynced
+        let agreed = null;
+        const agree = () => { agreed = { u: n.updatedAt || '', c: n.content || '', h: validHtml(n), ok: textMergeable(n) }; };
+        agree();
         const lt = Date.parse(n.updatedAt || 0) || 0;
         const rt = remote ? (Date.parse(remote.updatedAt || 0) || 0) : -1;
         // Version history travels in the shared row too; the side a sync replaces is kept as a version
@@ -2632,32 +2668,30 @@
         if (remote && S_.mergeNoteVersions) {
           S_.mergeNoteVersions(n, remote.versions);
           const differs = (n.title || '') !== (remote.title || '') || (n.content || '') !== (remote.content || '');
-          if (differs && rt > lt && n.share.seen !== (n.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(n));
-          else if (differs && lt > rt && n.share.seen && n.share.seen !== (remote.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(remote));
+          if (differs && rt > lt && n.share.seen !== (n.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(n), true);
+          else if (differs && lt > rt && n.share.seen && n.share.seen !== (remote.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(remote), true);
           versionsChanged = JSON.stringify(S_.cleanVersions(remote.versions)) !== JSON.stringify(n.versions || []);
         }
         // Both accounts / devices changed the text since this device last saw the row: merge the lines
-        let mergedText = null;
+        let merged = null;
         if (remote && n.share.seen && typeof n.share.base === 'string' && n.share.seen !== (n.updatedAt || '') &&
-          n.share.seen !== (remote.updatedAt || '') && (n.content || '') !== (remote.content || '') &&
-          textMergeable(n) && textMergeable(remote) && S_.mergeNoteText) {
-          const m = S_.mergeNoteText(n.share.base, n.content, remote.content, lt <= rt);
-          if (m != null && m !== (rt > lt ? (remote.content || '') : (n.content || ''))) mergedText = m;
+          n.share.seen !== (remote.updatedAt || '') && textMergeable(n) && textMergeable(remote)) {
+          merged = mergeCopies(n.share.base, n.share.baseHtml, n, remote);
         }
         if (remote && rt > lt) {
           const mine = (bgUploaded && n.customBgDataUrl) ? { key: n.customBgSheetKey, mime: n.customBgMime, data: n.customBgDataUrl, bg: n.bgStyle } : null;
-          adoptSharedFields(n, remote); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id);
+          adoptSharedFields(n, remote); agree(); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id);
           // the newer row has no picture yet: keep the one just published and write it into the row
           if (mine && !remote.customBgSheetKey && !remote.customBgDriveId) {
             n.customBgSheetKey = mine.key; n.share.bgHave = mine.key; n.customBgMime = mine.mime; n.customBgDataUrl = mine.data;
             if (!n.bgStyle) n.bgStyle = mine.bg || 'custom';
-            await writeSharedRow(n.share.sheetId, n);
+            agree(); await writeSharedRow(n.share.sheetId, n);
           }
         }
-        else if (mergedText == null && (!remote || lt > rt || bgUploaded)) { await writeSharedRow(n.share.sheetId, n); }
-        if (mergedText != null && !n.deleted) {
-          applyMergedText(n, mergedText, Math.max(Date.now(), rt + 1, lt + 1));
-          await writeSharedRow(n.share.sheetId, n);
+        else if (!merged && (!remote || lt > rt || bgUploaded)) { agree(); await writeSharedRow(n.share.sheetId, n); }
+        if (merged && !n.deleted) {
+          applyMerged(n, merged, Math.max(Date.now(), rt + 1, lt + 1));
+          agree(); await writeSharedRow(n.share.sheetId, n);
           if (!updated.includes(n.id)) updated.push(n.id);
         }
         // The picture itself: from the shared sheet (also after joining / on a fresh start / another account)
@@ -2669,12 +2703,22 @@
         }
         // Same text on both sides, but this device has versions the shared row lacks (only once: the cell keeps what fits)
         const cellBody = (x) => { const c = versionsCell(x, false); return c ? JSON.stringify(JSON.parse(c).v) : ''; };
-        if (remote && rt >= lt && versionsChanged && cellBody(n) !== cellBody(remote)) await writeSharedRow(n.share.sheetId, n);
-        n.share.seen = n.updatedAt || '';
+        if (remote && rt >= lt && versionsChanged && cellBody(n) !== cellBody(remote) && agreed.u === (n.updatedAt || '')) await writeSharedRow(n.share.sheetId, n);
+        n.share.seen = agreed.u;
         // the text both sides now share: the base of the next merge
-        if (textMergeable(n)) n.share.base = n.content || ''; else delete n.share.base;
+        if (agreed.ok) { n.share.base = agreed.c; n.share.baseHtml = agreed.h; } else { delete n.share.base; delete n.share.baseHtml; }
         if (n.share.error) delete n.share.error;
       } catch (err) {
+        // The owner deleted the shared note for good: a copy that was in the trash goes too, any other copy stays
+        // with this user as a note of their own
+        if (n.share.role === 'guest' && /\(404\)/.test((err && err.message) || String(err))) {
+          if (n.deleted) {
+            state.google.sharedDetached = Object.assign({}, state.google.sharedDetached, { [n.share.sheetId]: { at: new Date().toISOString(), removed: true } });
+            state.notes = state.notes.filter((x) => x !== n);
+          } else detachSharedNote(n.id);
+          updated.push(n.id);
+          continue;
+        }
         n.share.error = err.message || String(err);
         errors.push(n.share.error);
       }

@@ -7430,6 +7430,7 @@
       } else {
         global.BN_EDITOR.loadValue(note && !locked ? (note.content || '') : '', locked ? '' : searchQuery, note);
       }
+      editorLoaded(note);
       applyCanvasStyle(); updateCanvasChips(); updateCanvasDates(); renderInlineTagBar(); if (locked && plain) renderLockCountdownPill(note.id); renderAttachmentsBar(); renderRemindersBar(); renderNoteTimelines(); renderNoteGrid();
       applyNoteProtectionUi(note);
       if (note && !noteHistoryApplying) {
@@ -8464,7 +8465,7 @@
   }
 
   // Desktop widget edit -> note content (same save path as typing in the editor)
-  function applyWidgetEdit(noteId, content, runs, styles, widgetId) {
+  function applyWidgetEdit(noteId, content, runs, styles, widgetId, baseText) {
     const note = global.BN_STORAGE.getNoteById(noteId);
     if (!note || note.deleted) return false;
     // Edit-protected: the widget is read-only; a stray edit puts the note's text back on the widget
@@ -8510,6 +8511,20 @@
       patch.richHtml = nextRichHtml;
       patch.richFor = nextRichFor;
     }
+    // The note changed (a sync, the app itself) while the widget still showed its older text: join both
+    let joined = false;
+    const curText = normText(note.content);
+    if (baseText != null && !note.grid && normText(baseText) !== curText && normText(content) !== curText) {
+      const text = global.BN_STORAGE.mergeNoteText(normText(baseText), normText(content), curText, false);
+      if (text != null) {
+        const theirs = noteHtmlOf(note);
+        let html = '';
+        if (nextRichHtml || theirs) { try { html = global.BN_RICH.mergeHtml(text, null, { text: normText(content), html: nextRichHtml || '' }, { text: curText, html: theirs }, true) || ''; } catch (_) {} }
+        global.BN_STORAGE.addNoteVersion(note, global.BN_STORAGE.snapshotOfNote(note), true);
+        content = text; joined = true;
+        patch.content = text; patch.richHtml = html || null; patch.richFor = html ? global.BN_RICH.fingerprint(text) : '';
+      }
+    }
     // "/grid" written in the widget makes the table, the same as in the note (removing the line removes it: storage)
     if (!note.grid && /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/im.test(content) && global.BN_OFFICE) {
       patch.grid = global.BN_OFFICE.createDefaultGrid(t('gridSheetDefault') + '1');
@@ -8522,7 +8537,7 @@
     if (active && active.id === note.id && !global.BN_STORAGE.getActiveCompareJob()) loadActiveNoteIntoEditor(false);
     renderSidebar();
     scheduleEditSync();
-    return true;
+    return joined ? 'joined' : true;
   }
 
   function applyWidgetRename(noteId, title) {
@@ -8773,6 +8788,92 @@
   // selection moved underneath (a sync, another window), it is selected again or brought back with the same
   // id and what is on screen. It never falls through to "the first note in the list".
   let editorNoteId = null;
+
+  // The note's text can change underneath the open editor: a sync brings another device's text while the user is
+  // typing, so the screen still shows the older text. Saving the screen as it is would wipe what just arrived.
+  // editorSeen = what the editor and the note last agreed on; editorFork = the two sides since they went apart:
+  // every keystroke is merged into the arrived text, and the editor shows the result once typing pauses.
+  let editorSeen = null, editorFork = null, editorRefreshTimer = 0;
+  const normText = (v) => String(v || '').replace(/\r\n?/g, '\n');
+  const noteHtmlOf = (n) => (n && global.BN_RICH && global.BN_RICH.isRichValid(n) ? n.richHtml : '');
+  function editorLoaded(note, plain) {
+    editorFork = null;
+    editorSeen = note && !isNoteLocked(note) ? { id: note.id, content: note.content || '', html: note.richHtml || '', text: normText(note.content), rich: noteHtmlOf(note) } : null;
+  }
+  function mergeEditorEdit(note, text, html) {
+    const seen = editorSeen;
+    if (!seen || seen.id !== note.id || note.grid) return null;
+    const cur = note.content || '', curHtml = note.richHtml || '';
+    if (cur === seen.content && curHtml === seen.html) { if (!editorFork) return null; }
+    else if (normText(cur) === normText(text)) { editorFork = null; return null; }
+    else {
+      editorFork = { base: seen.text, baseHtml: seen.rich, their: normText(cur), theirHtml: noteHtmlOf(note) };
+      if (global.BN_STORAGE.addNoteVersion) global.BN_STORAGE.addNoteVersion(note, global.BN_STORAGE.snapshotOfNote(note), true);
+    }
+    const f = editorFork, mine = normText(text);
+    const merged = global.BN_STORAGE.mergeNoteText(f.base, mine, f.their, false);
+    if (merged == null) { editorFork = null; return null; }
+    let h = '';
+    if (global.BN_RICH && (html || f.theirHtml)) {
+      try { h = global.BN_RICH.mergeHtml(merged, { text: f.base, html: f.baseHtml }, { text: mine, html: html || '' }, { text: f.their, html: f.theirHtml }, true) || ''; } catch (_) { h = ''; }
+    }
+    return { text: merged, html: h };
+  }
+  function editorSaved(note, text, html) {
+    if (!note || isNoteLocked(note)) return;
+    editorSeen = { id: note.id, content: note.content || '', html: note.richHtml || '', text: normText(text), rich: html || '' };
+    if (editorFork) scheduleEditorRefresh();
+  }
+  // Shows the note's present text in the open editor as soon as the user pauses (never in the middle of a word)
+  function scheduleEditorRefresh() {
+    if (editorRefreshTimer) return;
+    const forId = editorNoteId;
+    const step = () => {
+      editorRefreshTimer = 0;
+      const cur = global.BN_STORAGE.getActiveNote();
+      if (!cur || cur.id !== forId || editorNoteId !== forId || global.BN_STORAGE.getActiveCompareJob()) return;
+      if (Date.now() - lastUserTypeAt < 1500 || editorComposing) { editorRefreshTimer = setTimeout(step, 400); return; }
+      refreshOpenEditor();
+    };
+    editorRefreshTimer = setTimeout(step, 400);
+  }
+  let editorComposing = false;
+  document.addEventListener('compositionstart', (e) => { if (e.target && (e.target.id === 'noteContentInput' || e.target.id === 'richEditor')) editorComposing = true; }, true);
+  document.addEventListener('compositionend', () => { editorComposing = false; }, true);
+  document.addEventListener('focusout', () => { editorComposing = false; }, true);
+  // Reload the open note's text, keeping the scroll position and the caret on the line it was on
+  function refreshOpenEditor() {
+    const ta = $('noteContentInput'), sc = $('editorScroll'), R = global.BN_RICH;
+    const top = sc ? sc.scrollTop : 0;
+    const flat = (lines, k) => lines.slice(0, k).reduce((a, x) => a + x.length, 0);
+    const oldLines = normText(ta.value).split('\n');
+    const wasRich = !!(R && R.isActive()), focused = document.activeElement === ta || (wasRich && document.activeElement === R.element);
+    let line = -1, col = 0;
+    if (focused) {
+      let off = wasRich ? R.caretTextOffset() : ta.selectionStart;
+      if (off != null) for (line = 0; line < oldLines.length - 1; line++) {
+        const len = oldLines[line].length + (wasRich ? 0 : 1);
+        if (off < len || (wasRich && off === len && len > 0)) break;
+        off -= len;
+      }
+      col = off || 0;
+    }
+    loadActiveNoteIntoEditor(false);
+    if (line >= 0) {
+      const next = normText(ta.value).split('\n');
+      const map = global.BN_STORAGE.matchLines(oldLines, next) || [];
+      let k = map[line] >= 0 ? map[line] : -1;
+      if (k < 0) { // the caret's line itself changed: count from the nearest kept line above it
+        let up = line - 1; while (up >= 0 && !(map[up] >= 0)) up--;
+        k = Math.min(next.length - 1, (up >= 0 ? map[up] : -1) + (line - up));
+      }
+      const c = Math.min(col, next[k].length), nowRich = !!(R && R.isActive());
+      if (nowRich) { R.element.focus({ preventScroll: true }); R.placeCaretAtTextOffset(flat(next, k) + c); }
+      else { ta.focus({ preventScroll: true }); const p = flat(next, k) + k + c; ta.setSelectionRange(p, p); }
+    }
+    if (sc) sc.scrollTop = top;
+  }
+
   function editorTargetNote(seed) {
     const S = global.BN_STORAGE;
     const note = S.getActiveNote();
@@ -8917,9 +9018,16 @@
       patch.richHtml = richHtml || null;
       patch.richFor = richHtml ? global.BN_RICH.fingerprint(newValue) : '';
     }
-    if (newValue === (note.content || '') && (richHtml === undefined || (patch.richHtml === (note.richHtml || null) && patch.richFor === (note.richFor || '')))) return;
+    const joined = note.protectEdit ? null : mergeEditorEdit(note, newValue, richHtml);
+    if (joined) {
+      patch.content = joined.text;
+      patch.richHtml = joined.html || null;
+      patch.richFor = joined.html ? global.BN_RICH.fingerprint(joined.text) : '';
+    }
+    if (patch.content === (note.content || '') && (patch.richHtml === undefined || (patch.richHtml === (note.richHtml || null) && patch.richFor === (note.richFor || '')))) { editorSaved(note, newValue, richHtml); return; }
     renderNoteTimelines(newValue);
     global.BN_STORAGE.updateNote(note.id, patch);
+    editorSaved(note, newValue, richHtml);
     updateCanvasDates();
     saveLocalFileSmart(note, true);
     scheduleEditSync();
@@ -11089,7 +11197,6 @@
 
   let pendingFollowupSync = false;
   let activeSyncPromise = null;
-  let deferredRemoteReloadTimer = null;
   async function runFullSync(manual, opts) {
     const o = opts || {};
     if (isSyncing) {
@@ -11163,26 +11270,11 @@
           )
         );
         if (activeIdChanged || (activeUpdatedByRemote && (manual || Date.now() - lastUserTypeAt > 1500))) {
-          if (deferredRemoteReloadTimer) { clearTimeout(deferredRemoteReloadTimer); deferredRemoteReloadTimer = null; }
-          const scroller = $('editorScroll');
-          const savedScrollTop = (!activeIdChanged && scroller) ? scroller.scrollTop : 0;
-          loadActiveNoteIntoEditor(false);
-          if (!activeIdChanged && scroller) scroller.scrollTop = savedScrollTop;
+          if (activeIdChanged || editorNoteId !== nextActive.id) loadActiveNoteIntoEditor(false);
+          else refreshOpenEditor();
           if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
         } else {
-          if (activeUpdatedByRemote && nextActive) {
-            const targetId = nextActive.id;
-            if (deferredRemoteReloadTimer) clearTimeout(deferredRemoteReloadTimer);
-            deferredRemoteReloadTimer = setTimeout(() => {
-              deferredRemoteReloadTimer = null;
-              const cur = global.BN_STORAGE.getActiveNote();
-              if (cur && cur.id === targetId && Date.now() - lastUserTypeAt > 1500) {
-                const sc = $('editorScroll'), top = sc ? sc.scrollTop : 0;
-                loadActiveNoteIntoEditor(false);
-                if (sc) sc.scrollTop = top;
-              }
-            }, 1600);
-          }
+          if (activeUpdatedByRemote && nextActive) scheduleEditorRefresh();
           global.BN_EDITOR.renderMedia(nextActive);
           renderAttachmentsBar();
         }

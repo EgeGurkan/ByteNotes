@@ -503,6 +503,18 @@ function check(cond, msg) {
   check(MT('x', 'old edit', 'new edit', true) === 'new edit', 'the same non-empty line rewritten on both: the newer text wins (the other is a version)');
   check(MT('a\n\nb', 'a\nfirst\nb', 'a\nsecond\nb', true) === 'a\nfirst\nsecond\nb', 'an empty line in the middle filled on both devices keeps both');
 
+  check(MT('last', 'last word', 'last\nadded 1\nadded 2', false) === 'last word\nadded 1\nadded 2', 'a line edited on one device never removes the lines another device added below it');
+  check(MT('a\nb\nc', 'a\nc', 'a\nb\nnew\nc', false) === 'a\nnew\nc' && MT('a\nb\nc', 'a\nc', 'a\nb\nnew\nc', true) === 'a\nnew\nc', 'a line removed on one device does not take the other device\'s new line with it');
+  check(MT('p\nq', 'top\np2\nq', 'p\nq2\nend', false) === 'top\np2\nq2\nend', 'edits and additions on both sides all survive');
+
+  console.log('3.8.44: the first change after "Clear previous versions" keeps its earlier state on every device');
+  const CV = web.S.createNote({ title: 'cv', content: 'old text', tags: ['GoogleDrive'], select: false }).id;
+  await sleep(3); await syncAll([web, phone, desk]);
+  web.edit(CV, 'x1'); web.S.commitNoteSessions(null); await sleep(3);
+  web.S.clearAllPreviousVersions(); await sleep(3);
+  web.edit(CV, 'x2'); web.S.commitNoteSessions(null); await sleep(3); await syncAll([web, phone, desk]); await syncAll([web, phone, desk]);
+  check(web.note(CV).versions.length === 1 && web.note(CV).versions[0].content === 'x1', 'the state before the first new edit is kept, the cleared ones stay away');
+
   console.log('Command-card opacity: the note\'s own value syncs, clearing it goes back to the general setting');
   const CO = web.S.createNote({ title: 'cards', content: '/todo ([ ] "a")', tags: ['GoogleDrive'], select: false }).id;
   await sleep(3); await syncAll([web, phone, desk]);

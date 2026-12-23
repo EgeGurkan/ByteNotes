@@ -403,7 +403,7 @@
   }
   function versionable(note) { return !!(note && !note.isCompare && !isCalendarNote(note)); }
   // Adds a version (e.g. the state a sync is about to replace). Empty states and states already kept are skipped.
-  function addNoteVersion(note, version) {
+  function addNoteVersion(note, version, keepOld) {
     if (!versionable(note)) return false;
     const v = cleanVersion(version);
     if (!v || (!v.title.trim() && !v.content.trim() && !v.grid && !(v.media && v.media.length) && !(v.attachments && v.attachments.length))) return false;
@@ -412,10 +412,20 @@
     const sig = versionSig(v);
     const list = Array.isArray(note.versions) ? note.versions : [];
     if (list.some((x) => versionSig(x) === sig)) return false;
+    // A state from before "Clear previous versions" that is kept now, by an edit made after it, counts from now:
+    // under its own older time the next sync would drop it together with the cleared ones
+    const clearedTs = (syncedNote(note) && state.settings && state.settings.versionsClearedAt) ? (Date.parse(state.settings.versionsClearedAt) || 0) : 0;
+    if (clearedTs && (Date.parse(v.at) || 0) <= clearedTs) v.at = new Date(Math.max(Date.now(), clearedTs + 1)).toISOString();
     while (list.some((x) => x.at === v.at)) {
       v.at = new Date((Date.parse(v.at) || Date.now()) + 1).toISOString();
     }
     note.versions = cleanVersions(list.concat([v]));
+    // The copy a sync replaces can be older than ten newer versions: it is kept under the present time then,
+    // otherwise the only copy of that text would be gone at once
+    if (keepOld && !note.versions.some((x) => versionSig(x) === sig)) {
+      v.at = new Date(Math.max(Date.now(), (Date.parse(list[0] && list[0].at) || 0) + 1)).toISOString();
+      note.versions = cleanVersions(list.concat([v]));
+    }
     return note.versions.some((x) => versionSig(x) === sig);
   }
   function syncedNote(n) { return !!n && ((n.share && n.share.sheetId) || (!n.isLocalOnly && !n.localFilePath)); }
@@ -633,6 +643,87 @@
     out.v = votes;
     return win.head + JSON.stringify(out);
   }
+  function lcsMatch(x, y) {
+    const m = new Array(x.length).fill(-1);
+    let s = 0, ex = x.length, ey = y.length;
+    while (s < ex && s < ey && x[s] === y[s]) { m[s] = s; s++; }
+    while (ex > s && ey > s && x[ex - 1] === y[ey - 1]) { ex--; ey--; m[ex] = ey; }
+    const n1 = ex - s, n2 = ey - s;
+    if (!n1 || !n2) return m;
+    if (n1 * n2 > 4000000) return null;
+    const w = n2 + 1, dp = new Uint32Array((n1 + 1) * w);
+    for (let i = n1 - 1; i >= 0; i--) {
+      for (let j = n2 - 1; j >= 0; j--) {
+        dp[i * w + j] = x[s + i] === y[s + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < n1 && j < n2) {
+      if (x[s + i] === y[s + j]) { m[s + i] = s + j; i++; j++; }
+      else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
+      else j++;
+    }
+    return m;
+  }
+  // One spot of the merge that both copies changed (B = the common lines, A / R = the two copies' lines): what each
+  // copy added, removed or rewrote is told apart line by line, so an edit on one device never removes the lines
+  // the other one added next to it.
+  function mergeSpot(B, A, R, aIsOlder, joinBoth) {
+    const n = B.length;
+    const like = (x, y) => {
+      const max = Math.max(x.length, y.length), min = Math.min(x.length, y.length);
+      if (!max) return 1;
+      let p = 0, q = 0;
+      while (p < min && x[p] === y[p]) p++;
+      while (q < min - p && x[x.length - 1 - q] === y[y.length - 1 - q]) q++;
+      return (p + q) / max;
+    };
+    const read = (X) => {
+      const m = lcsMatch(B, X);
+      if (!m) return null;
+      const lines = new Array(n).fill(null), add = Array.from({ length: n + 1 }, () => []);
+      let k = 0, px = 0;
+      while (k <= n) {
+        let e = k; while (e < n && m[e] < 0) e++;
+        const ins = X.slice(px, e < n ? m[e] : X.length), run = e - k;
+        if (!run) add[k].push(...ins);
+        else {
+          // rewritten lines are paired with the ones they look like, the rest is new (or removed)
+          const small = Math.min(run, ins.length), span = Math.max(run, ins.length) - small;
+          let best = 0, score = -1;
+          for (let o = 0; o <= span; o++) {
+            let sc = 0;
+            for (let z = 0; z < small; z++) sc += ins.length >= run ? like(B[k + z], ins[o + z]) : like(B[k + o + z], ins[z]);
+            if (sc > score + 1e-9) { score = sc; best = o; }
+          }
+          if (ins.length >= run) {
+            add[k].push(...ins.slice(0, best));
+            for (let z = 0; z < run; z++) lines[k + z] = ins[best + z];
+            add[e].push(...ins.slice(best + run));
+          } else for (let z = 0; z < small; z++) lines[k + best + z] = ins[z];
+        }
+        if (e < n) { lines[e] = B[e]; px = m[e] + 1; }
+        k = e + 1;
+        if (e >= n) break;
+      }
+      return { lines, add };
+    };
+    const a = read(A), r = read(R);
+    if (!a || !r) return aIsOlder ? R : A;
+    const out = [];
+    for (let k = 0; k <= n; k++) {
+      out.push(...joinBoth(a.add[k], r.add[k]));
+      if (k === n) break;
+      const x = B[k], la = a.lines[k], lr = r.lines[k];
+      if (la === lr) { if (la !== null) out.push(la); }
+      else if (la === x) { if (lr !== null) out.push(lr); }
+      else if (lr === x) { if (la !== null) out.push(la); }
+      else if (la === null || lr === null) out.push(la === null ? lr : la); // removed on one, rewritten on the other: the text stays
+      else if (!x.trim()) out.push(...(aIsOlder ? [la, lr] : [lr, la]));
+      else out.push(mergePollLine(x, la, lr, aIsOlder) || (aIsOlder ? lr : la));
+    }
+    return out;
+  }
   // Line-based 3-way merge of a note's text that two devices changed since their common synced text (base).
   // Lines added on both sides at the same place (e.g. both typed into the same empty line, one of them
   // offline) are all kept: the older side's lines first, the newer side's lines moved below them. A line both
@@ -640,32 +731,20 @@
   // Returns null when the texts are too large to compare.
   function mergeNoteText(baseRaw, aRaw, bRaw, aIsOlder) {
     const base = String(baseRaw || '').split('\n'), a = String(aRaw || '').split('\n'), b = String(bRaw || '').split('\n');
-    const lcsMatch = (x, y) => {
-      const m = new Array(x.length).fill(-1);
-      let s = 0, ex = x.length, ey = y.length;
-      while (s < ex && s < ey && x[s] === y[s]) { m[s] = s; s++; }
-      while (ex > s && ey > s && x[ex - 1] === y[ey - 1]) { ex--; ey--; m[ex] = ey; }
-      const n1 = ex - s, n2 = ey - s;
-      if (!n1 || !n2) return m;
-      if (n1 * n2 > 4000000) return null;
-      const w = n2 + 1, dp = new Uint32Array((n1 + 1) * w);
-      for (let i = n1 - 1; i >= 0; i--) {
-        for (let j = n2 - 1; j >= 0; j--) {
-          dp[i * w + j] = x[s + i] === y[s + j] ? dp[(i + 1) * w + j + 1] + 1 : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
-        }
-      }
-      let i = 0, j = 0;
-      while (i < n1 && j < n2) {
-        if (x[s + i] === y[s + j]) { m[s + i] = s + j; i++; j++; }
-        else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) i++;
-        else j++;
-      }
-      return m;
-    };
     const mA = lcsMatch(base, a), mB = lcsMatch(base, b);
     if (!mA || !mB) return null;
     const same = (x, y) => x.length === y.length && x.every((v, k) => v === y[k]);
     const isSubseq = (small, big) => { let k = 0; for (const v of big) { if (k < small.length && small[k] === v) k++; } return k === small.length; };
+    const joinBoth = (A, R) => {
+      if (!A.length || !R.length) return A.length ? A : R;
+      const first = aIsOlder ? A : R, second = aIsOlder ? R : A;
+      if (isSubseq(first, second)) return second;
+      if (isSubseq(second, first)) return first;
+      // blank lines left at the end of the spot go once, after both texts
+      const trim = (x) => { const c = x.slice(), t = []; while (c.length && !c[c.length - 1].trim()) t.unshift(c.pop()); return [c, t]; };
+      const [f, ft] = trim(first), [sc, st] = trim(second);
+      return [...f, ...sc, ...(ft.length >= st.length ? ft : st)];
+    };
     const out = [];
     let pb = 0, pa = 0, pr = 0;
     while (pb <= base.length) {
@@ -685,16 +764,8 @@
         });
       } else if (B.every((x) => !x.trim())) {
         // both sides wrote into the same (empty) place: keep everything, nothing is overwritten
-        const first = aIsOlder ? A : R, second = aIsOlder ? R : A;
-        if (isSubseq(first, second)) out.push(...second);
-        else if (isSubseq(second, first)) out.push(...first);
-        else {
-          // blank lines left at the end of the spot go once, after both texts
-          const trim = (x) => { const c = x.slice(), t = []; while (c.length && !c[c.length - 1].trim()) t.unshift(c.pop()); return [c, t]; };
-          const [f, ft] = trim(first), [sc, st] = trim(second);
-          out.push(...f, ...sc, ...(ft.length >= st.length ? ft : st));
-        }
-      } else out.push(...(aIsOlder ? R : A));
+        out.push(...joinBoth(A, R));
+      } else out.push(...mergeSpot(B, A, R, aIsOlder, joinBoth));
       if (i >= base.length) break;
       out.push(base[i]);
       pb = i + 1; pa = ea + 1; pr = eb + 1;
@@ -1494,6 +1565,11 @@
       state.google.sharedDetached = {};
     }
     state.google.sharedDetached[n.share.sheetId] = { at: new Date().toISOString(), removed: true };
+    // The owner's delete is final: the note's own spreadsheet leaves Google Drive too (it stayed there before)
+    if (n.share.role === 'owner') {
+      if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
+      if (!state.pendingRemoteDriveDeletes.includes(n.share.sheetId)) state.pendingRemoteDriveDeletes.push(n.share.sheetId);
+    }
     return true;
   }
   function deleteNoteForever(id, opts) {
@@ -1808,7 +1884,7 @@
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
-    createNote, updateNote, duplicateNote, VERSION_MAX, addNoteVersion, commitNoteSessions, mergeNoteVersions, getNoteVersions, restoreNoteVersion, snapshotOfNote, cleanVersions,
+    createNote, updateNote, duplicateNote, VERSION_MAX, addNoteVersion, commitNoteSessions, matchLines: lcsMatch, mergeNoteVersions, getNoteVersions, restoreNoteVersion, snapshotOfNote, cleanVersions,
 moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compareGroupsForList,
     toggleArchiveNote, moveNoteToTrash, restoreNote, undoLastAction, peekUndoAt,deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,

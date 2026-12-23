@@ -44,6 +44,11 @@ function backend(url, opts) {
     if (body.mimeType !== 'application/vnd.google-apps.spreadsheet') return res(400, {});
     return res(200, { id: newFile(who, { name: body.name }) });
   }
+  if ((m = url.match(/\/drive\/v3\/files\/([^/?]+)$/)) && o.method === 'DELETE') {
+    const f = files.get(m[1]); if (!f) return res(404, { error: { message: 'not found' } });
+    if (f.owner !== who) return res(403, { error: { message: 'forbidden' } });
+    files.delete(m[1]); return res(204, '');
+  }
   if ((m = url.match(/\/drive\/v3\/files\/([^/?]+)\?fields=modifiedTime/))) return res(200, { modifiedTime: 'm' + Date.now() + Math.random() });
   if ((m = url.match(/\/v4\/spreadsheets\/([^/:]+):batchUpdate/))) {
     const f = files.get(m[1]); if (!f || !f.acl.has(who)) return res(403, { error: { message: 'forbidden' } });
@@ -222,6 +227,28 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   check(!desk.S.getNoteById(inv2.note.id) && !phone.S.getNoteById(phoneCopy2.id), 'permanently deleted shared note is gone on both devices');
   const leakedRows = (files.get(personal.owner).notes || []).slice(1).filter((r) => r[0] === inv2.note.id || r[0] === phoneCopy2.id);
   check(leakedRows.length === 0, 'permanently deleted shared note was never converted into a personal Drive note');
+
+  check(!files.has(inv2.sheetId), 'the spreadsheet of a shared note its owner deleted forever left Google Drive too');
+  check(files.has(inv.sheetId), 'no other shared spreadsheet was deleted');
+
+  console.log('6c. The owner deletes a shared note forever: a guest copy in the trash goes, a copy in use stays as an own note');
+  const own3 = desk.S.createNote({ title: 'G3', content: 'both', isLocalOnly: false });
+  const inv3 = await desk.G.createSharedNote(own3, 'friend@example.com');
+  const g3 = (await friend.G.joinSharedNote(inv3.link)).note;
+  await friend.sync(); await sleep(5);
+  desk.S.moveNoteToTrash(inv3.note.id); await desk.sync(); await friend.sync();
+  check(friend.S.getNoteById(g3.id).deleted === true, 'trashing it reaches the guest');
+  desk.S.emptyTrash(); await desk.sync(); await friend.sync(); await friend.sync();
+  check(!files.has(inv3.sheetId) && !friend.S.getNoteById(g3.id), 'after emptying the trash the spreadsheet and the guest copy are gone');
+  const own4 = desk.S.createNote({ title: 'G4', content: 'keep me', isLocalOnly: false });
+  const inv4 = await desk.G.createSharedNote(own4, 'friend@example.com');
+  const g4 = (await friend.G.joinSharedNote(inv4.link)).note;
+  await friend.sync(); await sleep(5);
+  desk.S.deleteNoteForever(inv4.note.id, { ignoreProtect: true }); await desk.sync(); await friend.sync(); await friend.sync();
+  const kept4 = friend.S.getNoteById(g4.id);
+  check(kept4 && !kept4.deleted && !kept4.share && kept4.content === 'keep me', 'a guest who still uses the note keeps it as their own');
+  friend.G.detachSharedNote(rejoin.note.id); await friend.sync();
+  check(files.has(inv.sheetId), 'a guest never deletes the owner\'s spreadsheet');
 
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });

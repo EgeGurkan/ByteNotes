@@ -470,7 +470,10 @@
       // Text and formatting edited in a desktop widget are saved into the note (and synced like any other edit)
       global.BN_BRIDGE.onHostEvent('widgetEditNote', (p) => {
         if (!p || !p.noteId || typeof p.content !== 'string' || !ctx.editNote) return;
-        if (ctx.editNote(p.noteId, p.content, p.runs, p.styles, p.widgetId)) syncNow(false);
+        const saved = ctx.editNote(p.noteId, p.content, p.runs, p.styles, p.widgetId, typeof p.baseText === 'string' ? p.baseText : null);
+        // Joined with text that had arrived meanwhile: the widget shows the result now, or once its typing pauses
+        if (saved === 'joined') { syncNow(true); setTimeout(() => syncNow(true), 3600); }
+        else if (saved) syncNow(false);
       });
       global.BN_BRIDGE.onHostEvent('widgetInlineAsset', (p) => {
         if (!p || !p.noteId || !p.id) return;

@@ -3285,7 +3285,7 @@ internal sealed class NoteWidgetForm : Form
     private bool HasCustomBg => _bgComposite != null && WantsVisualComposite;
 
     public event Action<NoteWidgetForm>? OpenRequested, ChangeRequested, NewRequested, CloseRequested, LayoutChangedByUser, CustomizationChanged, Relocked;
-    public event Action<NoteWidgetForm, string, List<object[]>, List<object[]>>? EditRequested;
+    public event Action<NoteWidgetForm, string, List<object[]>, List<object[]>, string>? EditRequested; // …, text the edit started from
     public event Action<NoteWidgetForm, string, string, string, string, string>? InlineAssetRequested;
     public event Action<NoteWidgetForm, string>? RenameRequested;
     public event Action<NoteWidgetForm, string, int>? UnlockRequested;
@@ -5934,9 +5934,10 @@ internal sealed class NoteWidgetForm : Form
         _lastLocalEdit = DateTime.UtcNow;
         var text = _editor.Text.Replace("\r\n", "\n");
         var (colors, styles) = ExtractRuns();
+        var baseText = _syncedText.Replace("\r\n", "\n");
         _syncedText = text;
         _formatted = colors.Count > 0 || styles.Count > 0;
-        EditRequested?.Invoke(this, text, colors, styles);
+        EditRequested?.Invoke(this, text, colors, styles, baseText);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -7085,7 +7086,7 @@ internal sealed class NoteWidgetManager
     public event Action<string>? PickNote;          // widgetId
     public event Action<string>? NewNoteFor;        // widgetId: create a note and show it in this widget
     public event Action? NeedSync;
-    public event Action<string, string, string, List<object[]>, List<object[]>>? EditNote;  // widgetId, noteId, content, runs, styles
+    public event Action<string, string, string, List<object[]>, List<object[]>, string>? EditNote;  // widgetId, noteId, content, runs, styles, text the edit started from
     public event Action<string, string, string, string, string, string>? InlineAssetChanged; // noteId, action, id, name, mimeType, dataUrl
     public event Action<string, string>? RenameNote; // noteId, new title
     public event Action<string, string, string, int, string>? CommandPopup; // widgetId, noteId, kind, lineIdx, extra
@@ -7154,7 +7155,7 @@ internal sealed class NoteWidgetManager
         f.ChangeRequested += w => PickNote?.Invoke(w.Record.Id);
         f.NewRequested += w => NewNoteFor?.Invoke(w.Record.Id);
         f.CloseRequested += w => Remove(w.Record.Id);
-        f.EditRequested += (w, text, colors, styles) =>
+        f.EditRequested += (w, text, colors, styles, baseText) =>
         {
             var nid = w.Record.NoteId;
             if (string.IsNullOrEmpty(nid)) return;
@@ -7178,7 +7179,7 @@ internal sealed class NoteWidgetManager
                 _runs[nid] = nextFmt;
                 foreach (var other in _forms.Values) if (!ReferenceEquals(other, w) && other.Record.NoteId == nid) Apply(other);
             }
-            EditNote?.Invoke(w.Record.Id, nid, text, colors, styles);
+            EditNote?.Invoke(w.Record.Id, nid, text, colors, styles, baseText);
         };
         f.InlineAssetRequested += (w, action, id, name, mimeType, dataUrl) =>
         {

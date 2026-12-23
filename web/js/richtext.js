@@ -1332,15 +1332,13 @@
     });
   }
 
-  function rebuildLines(op) {
-    const oldPlain = String(textarea ? textarea.value : '').replace(/\r\n?/g, '\n');
-    const oldLines = oldPlain.split('\n');
-
+  // The rich HTML cut into its lines ({ tag, frag, hasContent }) and put together again
+  function htmlToLines(html) {
     const BLOCK_TAGS = new Set(['DIV', 'P', 'H1', 'H2', 'H3', 'BLOCKQUOTE', 'LI']);
     const KEEP_BLOCK_TAG = new Set(['H1', 'H2', 'H3', 'BLOCKQUOTE']);
 
     const root = document.createElement('div');
-    root.innerHTML = sanitize(el.innerHTML);
+    root.innerHTML = sanitize(html);
 
     const domLines = [];
     let curLine = { tag: 'div', frag: document.createDocumentFragment(), hasContent: false };
@@ -1398,6 +1396,91 @@
     };
     walk(root, [], 'div');
     domLines.push(curLine);
+    return domLines;
+  }
+  function linesToHtml(domLines) {
+    const out = document.createElement('div');
+    domLines.forEach((ln, idx) => {
+      if (ln.tag && ln.tag !== 'div') {
+        const box = document.createElement(ln.tag);
+        if (ln.hasContent && ln.frag.childNodes.length) box.appendChild(ln.frag);
+        else box.appendChild(document.createElement('br'));
+        out.appendChild(box);
+      } else {
+        if (idx > 0 && (!domLines[idx - 1].tag || domLines[idx - 1].tag === 'div')) {
+          out.appendChild(document.createElement('br'));
+        }
+        if (ln.hasContent && ln.frag.childNodes.length) {
+          out.appendChild(ln.frag);
+        }
+      }
+    });
+    if (domLines.length && !domLines[domLines.length - 1].hasContent && (!domLines[domLines.length - 1].tag || domLines[domLines.length - 1].tag === 'div')) {
+      out.appendChild(document.createElement('br'));
+    }
+    return sanitize(out.innerHTML);
+  }
+
+  // Formatting for a text merged from two copies of a note (two devices, or a sync that arrived while typing).
+  // Every line takes the formatting of the copy it came from. A line both copies have takes the one that changed
+  // against the common base; without a base, the formatted one. null when no line is formatted.
+  // base / a / b: { text, html } (html empty = plain text); preferA decides real clashes.
+  function mergeHtml(mergedText, base, a, b, preferA) {
+    const norm = (v) => String(v || '').replace(/\r\n?/g, '\n');
+    const side = (x) => {
+      const lines = norm(x && x.text).split('\n');
+      if (!x || !x.html) return { lines, dom: null, sig: lines.map(() => '') };
+      let dom = htmlToLines(x.html);
+      if (dom.length === lines.length + 1 && !dom[dom.length - 1].hasContent) dom.pop();
+      const textOf = (l) => String(l.frag.textContent || '').replace(/[\u00a0]/g, ' ').replace(/\u200b/g, '');
+      if (dom.length !== lines.length || dom.some((l, i) => textOf(l) !== lines[i].replace(/[\u00a0]/g, ' ').replace(/\u200b/g, ''))) {
+        const flat = fromMarks(norm(x.text), charMarks(x.html, norm(x.text)));
+        dom = flat ? htmlToLines(flat) : null;
+        if (dom && dom.length === lines.length + 1 && !dom[dom.length - 1].hasContent) dom.pop();
+        if (!dom || dom.length !== lines.length) return { lines, dom: null, sig: lines.map(() => '') };
+      }
+      const sig = dom.map((l) => {
+        const d = document.createElement('div'); d.appendChild(l.frag.cloneNode(true));
+        return (l.tag !== 'div' || d.querySelector('*')) ? l.tag + '|' + d.innerHTML : '';
+      });
+      return { lines, dom, sig };
+    };
+    const A = side(a), B = side(b), hasBase = !!base, O = hasBase ? side(base) : null;
+    if (!A.dom && !B.dom) return null;
+    const lines = norm(mergedText).split('\n');
+    const mapTo = (x) => (global.BN_STORAGE && global.BN_STORAGE.matchLines ? global.BN_STORAGE.matchLines(lines, x) : null) || lines.map(() => -1);
+    const mA = mapTo(A.lines), mB = mapTo(B.lines), mO = O ? mapTo(O.lines) : null;
+    const plainLine = (t) => { const frag = document.createDocumentFragment(); if (t) frag.appendChild(document.createTextNode(t)); return { tag: 'div', frag, hasContent: !!t }; };
+    let any = false;
+    const out = lines.map((t, i) => {
+      const ia = mA[i], ib = mB[i], io = mO ? mO[i] : -1;
+      let from = null, k = -1;
+      if (ia >= 0 && ib >= 0) {
+        const sa = A.sig[ia], sb = B.sig[ib], so = io >= 0 ? O.sig[io] : null;
+        let useA = preferA;
+        if (sa === sb) useA = true;
+        else if (so !== null) useA = sb === so ? true : sa === so ? false : preferA;
+        else if (!sa || !sb) useA = !!sa;
+        from = useA ? A : B; k = useA ? ia : ib;
+      } else if (ia >= 0) { from = A; k = ia; } else if (ib >= 0) { from = B; k = ib; }
+      if (!from || !from.dom || !from.sig[k]) return plainLine(t);
+      any = true;
+      const l = from.dom[k];
+      return { tag: l.tag, frag: l.frag.cloneNode(true), hasContent: l.hasContent };
+    });
+    return any ? linesToHtml(out) : null;
+  }
+  function fromMarks(text, marks) {
+    if (!marks) return null;
+    return fromRuns(text, runsOf(marks, (m) => m.c, (s, l, m) => [s, l, m.c]),
+      runsOf(marks, (m) => (m.f || m.em !== 1) ? m.f + '|' + m.em : '', (s, l, m) => [s, l, m.f, m.em]));
+  }
+
+  function rebuildLines(op) {
+    const oldPlain = String(textarea ? textarea.value : '').replace(/\r\n?/g, '\n');
+    const oldLines = oldPlain.split('\n');
+
+    const domLines = htmlToLines(el.innerHTML);
 
     // Strip a lone trailing placeholder line caused by a final <br> if it exceeds plain line count by 1
     if (domLines.length === oldLines.length + 1 && !domLines[domLines.length - 1].hasContent) {
@@ -1407,26 +1490,7 @@
     let nextHtml = null;
     if (domLines.length === oldLines.length) {
       if (!op(domLines, () => ({ tag: 'div', frag: document.createDocumentFragment(), hasContent: false }))) return false;
-      const out = document.createElement('div');
-      domLines.forEach((ln, idx) => {
-        if (ln.tag && ln.tag !== 'div') {
-          const box = document.createElement(ln.tag);
-          if (ln.hasContent && ln.frag.childNodes.length) box.appendChild(ln.frag);
-          else box.appendChild(document.createElement('br'));
-          out.appendChild(box);
-        } else {
-          if (idx > 0 && (!domLines[idx - 1].tag || domLines[idx - 1].tag === 'div')) {
-            out.appendChild(document.createElement('br'));
-          }
-          if (ln.hasContent && ln.frag.childNodes.length) {
-            out.appendChild(ln.frag);
-          }
-        }
-      });
-      if (domLines.length && !domLines[domLines.length - 1].hasContent && (!domLines[domLines.length - 1].tag || domLines[domLines.length - 1].tag === 'div')) {
-        out.appendChild(document.createElement('br'));
-      }
-      nextHtml = sanitize(out.innerHTML);
+      nextHtml = linesToHtml(domLines);
     } else {
       // Fallback: remap per-character color & style marks by line index so formatting still survives
       const marks = charMarks(el.innerHTML, oldPlain);
@@ -1485,7 +1549,7 @@
   }
 
   global.BN_RICH = {
-    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, pasteHasFormatting, rtfToHtml, htmlToRtf, htmlToNotepadMd, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, moveLine, spliceBlankLines, replaceSpan,
+    init, show, hide, hideBar, isActive, apply, sanitize, hasFormatting, pasteHasFormatting, rtfToHtml, htmlToRtf, htmlToNotepadMd, plainToHtml, fingerprint, isRichValid, colorRuns, styleRuns, fromRuns, mergeHtml, caretTextOffset, placeCaretAtTextOffset, moveLine, spliceBlankLines, replaceSpan,
     handleTextareaPaste, trimLeadText, trimLeadHtml, relabelBar, focusEnd, emit, hideBar, lineHeights,
     get element() { return el; }
   };

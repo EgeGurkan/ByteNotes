@@ -392,7 +392,7 @@ public sealed class MainForm : Form
             _widgets.PickNote += widgetId => { ShowAndFocus(); DispatchToWeb("widgetPickNote", new { widgetId }); };
             _widgets.NewNoteFor += widgetId => { ShowAndFocus(); DispatchToWeb("widgetNewNote", new { widgetId }); };
             _widgets.NeedSync += RequestWidgetSync;
-            _widgets.EditNote += (widgetId, noteId, content, runs, styles) => { if (_webReady) DispatchToWeb("widgetEditNote", new { widgetId, noteId, content, runs, styles }); };
+            _widgets.EditNote += (widgetId, noteId, content, runs, styles, baseText) => { if (_webReady) DispatchToWeb("widgetEditNote", new { widgetId, noteId, content, runs, styles, baseText }); };
             _widgets.InlineAssetChanged += (noteId, action, id, name, mimeType, dataUrl) => { if (_webReady) DispatchToWeb("widgetInlineAsset", new { noteId, action, id, name, mimeType, dataUrl }); };
             _widgets.RenameNote += (noteId, title) => { if (_webReady) DispatchToWeb("widgetRenameNote", new { noteId, title }); };
             // Every "/" command popup in a widget opens the exact same modal in the main app,

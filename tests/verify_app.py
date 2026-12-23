@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 186" in gradle_text and 'versionName "3.8.43"' in gradle_text, "android/app/build.gradle must be versionCode 186 / 3.8.43")
+    assert_true("versionCode 187" in gradle_text and 'versionName "3.8.44"' in gradle_text, "android/app/build.gradle must be versionCode 187 / 3.8.44")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30 auto-update checks (Desktop .old swap + dotnet variant, Android APK install + Downloads cleanup, pre-update sync + post-update restore)
@@ -317,6 +317,12 @@ def run_tests() -> None:
     assert_true("slashDismissed" in ed_42 and "slashLastQuery !== fq" in ed_42, "slash menu must start at the first row and stay closed after Escape")
     assert_true("s.Length > 300" in cs_42 and "src.length > 300" in ed_42, "/calc needs a length limit (stack overflow)")
     assert_true("IsFenceLine(line)" in cs_42 and "FoldTr(" in cs_42 and '"pollMe"' in cs_42, "desktop widget slash parity missing")
+    # v3.8.44: text that arrives while the user types is joined, never overwritten; merges keep the formatting
+    _s = {n: (ROOT / "web" / "js" / (n + ".js")).read_text(encoding="utf-8") for n in ("app", "storage", "googleSync", "richtext", "widgets")}
+    assert_true("mergeEditorEdit(note, newValue, richHtml)" in _s["app"] and "scheduleEditorRefresh()" in _s["app"], "typing over an outdated editor joins the arrived text")
+    assert_true("function mergeHtml(" in _s["richtext"] and "function mergeCopies(" in _s["googleSync"] and "applyMergedText" not in _s["googleSync"], "a merge of two devices keeps the formatting")
+    assert_true("function mergeSpot(" in _s["storage"] and _s["googleSync"].index("nextStamps[n.id] =") < _s["googleSync"].index("sheetWritten = true"), "line merge keeps both sides; sync marks are taken before the upload")
+    assert_true("p.baseText" in _s["widgets"], "desktop widget edits carry the text they started from")
     # v3.8.43: tall widget cards never hide text; a failing weather service is not asked in a loop
     assert_true("ApplyCardSpacing" in cs_42 and cs_42.count("NoteCardHeight(") == 6 and "old.text, old.bad" in cs_42, "widget card spacing / weather retry guard missing")
     assert_true("function readableLine" in wj_42 and "spoilerShow" in wj_42, "home-screen widget must show card lines as readable text")
