@@ -503,7 +503,7 @@
           const idx = note.attachments.findIndex((a) => a && a.id === p.id);
           if (idx >= 0) note.attachments[idx] = entry; else note.attachments.push(entry);
         }
-        note.updatedAt = new Date().toISOString();
+        note.updatedAt = global.BN_STORAGE.laterThan(note.updatedAt);
         global.BN_STORAGE.notifyCloudDirty();
         global.BN_STORAGE.persist();
         if (ctx && ctx.onInlineAssetChanged) ctx.onInlineAssetChanged(p.noteId);

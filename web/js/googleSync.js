@@ -1918,10 +1918,9 @@
     );
     if (activeDefaultWelcomes.length > 1) {
       activeDefaultWelcomes.sort((a, b) => (Date.parse(a.createdAt || a.updatedAt || 0) || 0) - (Date.parse(b.createdAt || b.updatedAt || 0) || 0));
-      const healTs = new Date().toISOString();
       for (let i = 1; i < activeDefaultWelcomes.length; i++) {
         activeDefaultWelcomes[i].deleted = true;
-        activeDefaultWelcomes[i].updatedAt = healTs;
+        activeDefaultWelcomes[i].updatedAt = global.BN_STORAGE.laterThan(activeDefaultWelcomes[i].updatedAt);
       }
     }
 
@@ -2163,7 +2162,7 @@
       const localComparable = JSON.stringify(localComparableObj);
       const shouldPushSettings = !remoteSettingsJson || (localComparable !== remoteComparable && localSettingsTs >= remoteSettingsTs);
       if (shouldPushSettings) {
-        const nowIso = new Date().toISOString();
+        const nowIso = global.BN_STORAGE.laterThan(localSettingsTs > remoteSettingsTs ? state.settings.updatedAt : remoteUpdatedAt);
         state.settings.updatedAt = nowIso;
         compareLocal.updatedAt = nowIso;
         await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Settings!A1:B3?valueInputOption=RAW`, {
@@ -2557,7 +2556,7 @@
     note.sourceProvider = '';
     note.tags = (note.tags || []).filter((x) => x !== SHARED_TAG && !/^(local|googledrive)$/i.test(String(x))).concat([toDrive ? 'GoogleDrive' : 'Local']);
     if (toDrive) state.pendingRemoteDeletes = (state.pendingRemoteDeletes || []).filter((x) => x !== note.id);
-    note.updatedAt = at || new Date().toISOString();
+    note.updatedAt = at || global.BN_STORAGE.laterThan(note.updatedAt);
     const det = (state.google.sharedDetached && typeof state.google.sharedDetached === 'object' && !Array.isArray(state.google.sharedDetached)) ? state.google.sharedDetached : {};
     det[sheetId] = at || note.updatedAt;
     state.google.sharedDetached = det;

@@ -830,7 +830,7 @@
             state.settings.globalStyle.customBgDriveId = '';
             state.settings.globalStyle.customBgMime = bgMime;
             state.settings.globalStyle.bgStyle = 'custom';
-            state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
+            state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty();
             scheduleEditSync();
           }
           global.BN_STORAGE.persist();
@@ -1598,7 +1598,7 @@
   function bindShortcutSettingsCard(body, rerender) {
     const card = body.querySelector('#shortcutCard'); if (!card) return;
     const s = global.BN_STORAGE.getState().settings;
-    const save = (sc) => { s.shortcuts = sc; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); };
+    const save = (sc) => { s.shortcuts = sc; s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); };
     card.querySelectorAll('[data-sc-rec]').forEach((b) => b.addEventListener('click', () => {
       const [action, slot] = b.getAttribute('data-sc-rec').split(':');
       recordingShortcut = { action, slot: Number(slot) };
@@ -1691,7 +1691,7 @@
     const before = note.content;
     const still = await verifySingleLocalFile(note);
     if (!still) return true;
-    if (note.content !== before) { note.updatedAt = new Date().toISOString(); note.dirty = false; }
+    if (note.content !== before) { note.updatedAt = global.BN_STORAGE.laterThan(note.updatedAt); note.dirty = false; }
     global.BN_STORAGE.persist(true);
     return true;
   }
@@ -2022,7 +2022,7 @@
     const S = global.BN_STORAGE, st = S.getState();
     const next = lang === 'tr' ? 'tr' : 'en';
     st.settings.language = next;
-    st.settings.updatedAt = new Date().toISOString();
+    st.settings.updatedAt = global.BN_STORAGE.laterThan(st.settings.updatedAt);
     global.BN_I18N.setLanguage(next);
     const title = next === 'tr' ? S.DEFAULT_WELCOME_TITLE_TR : S.DEFAULT_WELCOME_TITLE;
     const content = next === 'tr' ? S.DEFAULT_WELCOME_CONTENT_TR : S.DEFAULT_WELCOME_CONTENT;
@@ -2218,7 +2218,7 @@
   function toggleSidebarView() {
     const state = global.BN_STORAGE.getState();
     state.settings.sidebarView = isCardsView() ? 'list' : 'cards';
-    state.settings.updatedAt = new Date().toISOString();
+    state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt);
     global.BN_STORAGE.notifyCloudDirty();
     global.BN_STORAGE.persist();
     renderSidebar();
@@ -5943,7 +5943,7 @@
     } else {
       note.attachments.push(entry);
     }
-    note.updatedAt = new Date().toISOString();
+    note.updatedAt = global.BN_STORAGE.laterThan(note.updatedAt);
     global.BN_STORAGE.notifyCloudDirty();
     global.BN_STORAGE.persist();
     scheduleEditSync();
@@ -5958,7 +5958,7 @@
       if (!Array.isArray(st.pendingRemoteDriveDeletes)) st.pendingRemoteDriveDeletes = [];
       if (!st.pendingRemoteDriveDeletes.includes(removed.driveFileId)) st.pendingRemoteDriveDeletes.push(removed.driveFileId);
     }
-    note.updatedAt = new Date().toISOString();
+    note.updatedAt = global.BN_STORAGE.laterThan(note.updatedAt);
     global.BN_STORAGE.notifyCloudDirty();
     global.BN_STORAGE.persist();
   }
@@ -8324,7 +8324,7 @@
             }
             rem.triggerAt = next.toISOString();
           } else { rem.active = false; }
-          note.updatedAt = new Date().toISOString();
+          note.updatedAt = global.BN_STORAGE.laterThan(note.updatedAt);
           changed = true;
         }
       });
@@ -11667,7 +11667,7 @@
       if (isNote) {
         if (realNote) { global.BN_STORAGE.updateNote(realNote.id, { [key]: val }); updateCanvasDates(); scheduleEditSync(); }
         else { global.BN_STORAGE.updateBlankDraftStyle({ [key]: val }); }
-      } else { state.settings.globalStyle[key] = val; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); }
+      } else { state.settings.globalStyle[key] = val; state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); }
       applyCanvasStyle(); if (rerender !== false) renderSettingsAppearance(body);
     };
 
@@ -11739,7 +11739,7 @@
         g.customBgMime = '';
         if (g.bgStyle === 'custom') g.bgStyle = 'acrylic';
         state.notes.forEach((n) => { if (n.bgStyle === 'custom' && !n.customBgDataUrl) n.bgStyle = null; });
-        state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
+        state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty();
         global.BN_STORAGE.persist();
         applyCanvasStyle();
         if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(true);
@@ -11749,14 +11749,14 @@
     $('customBgOpRange').addEventListener('input', (e) => {
       g.customBgOpacity = Math.round(Number(e.target.value) * 100) / 100;
       $('customBgOpVal').textContent = Math.round(g.customBgOpacity * 100) + '%';
-      state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
+      state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty();
       global.BN_STORAGE.persist();
       applyCanvasStyle();
       if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(true);
     });
     body.querySelectorAll('[data-season-pick]').forEach((b) => b.addEventListener('click', () => {
       g.seasonalMode = b.getAttribute('data-season-pick');
-      state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty();
+      state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty();
       global.BN_STORAGE.persist();
       applyCanvasStyle();
       renderSettingsAppearance(body);
@@ -11767,8 +11767,8 @@
     body.querySelectorAll('[data-color-pick]').forEach((b) => b.addEventListener('click', () => updateTargetStyle('fontColor', b.getAttribute('data-color-pick'))));
     $('customColorPicker').addEventListener('input', (e) => { body.querySelectorAll('[data-color-pick]').forEach((d) => d.classList.remove('active')); updateTargetStyle('fontColor', e.target.value, false); });
     $('fontSizeRange').addEventListener('input', (e) => { const v = Number(e.target.value); $('fontSizeVal').textContent = v + 'px'; updateTargetStyle('fontSize', v, false); });
-    $('lineHeightRange').addEventListener('input', (e) => { g.lineHeight = Math.round(Number(e.target.value) * 100) / 100; $('lineHeightVal').textContent = String(g.lineHeight); state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('marginXRange').addEventListener('input', (e) => { g.marginX = Number(e.target.value); $('marginXVal').textContent = g.marginX + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('lineHeightRange').addEventListener('input', (e) => { g.lineHeight = Math.round(Number(e.target.value) * 100) / 100; $('lineHeightVal').textContent = String(g.lineHeight); state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('marginXRange').addEventListener('input', (e) => { g.marginX = Number(e.target.value); $('marginXVal').textContent = g.marginX + 'px'; state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('cmdOpRange').addEventListener('input', (e) => {
       const op = Math.round(Number(e.target.value) * 100) / 100;
       $('cmdOpVal').textContent = Math.round(op * 100) + '%';
@@ -11779,16 +11779,16 @@
       const op = Math.round(Number(e.target.value) * 100) / 100;
       wCfg.opacity = op;
       $('widgetOpVal').textContent = Math.round(op * 100) + '%';
-      state.settings.updatedAt = new Date().toISOString();
+      state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt);
       global.BN_STORAGE.notifyCloudDirty();
       global.BN_STORAGE.persist();
       if (global.BN_WIDGETS) global.BN_WIDGETS.scheduleSync();
     });
     $('widgetOpRange').addEventListener('change', () => { if (global.BN_WIDGETS) global.BN_WIDGETS.syncNow(false); });
-    $('cardGapRange').addEventListener('input', (e) => { g.cardGap = Number(e.target.value); $('cardGapVal').textContent = g.cardGap + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('maxWidthRange').addEventListener('input', (e) => { g.maxWidth = Number(e.target.value); $('maxWidthVal').textContent = g.maxWidth + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
-    $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('cardGapRange').addEventListener('input', (e) => { g.cardGap = Number(e.target.value); $('cardGapVal').textContent = g.cardGap + 'px'; state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('maxWidthRange').addEventListener('input', (e) => { g.maxWidth = Number(e.target.value); $('maxWidthVal').textContent = g.maxWidth + 'px'; state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('acrylicBlurRange').addEventListener('input', (e) => { g.acrylicBlur = Number(e.target.value); $('acrylicBlurVal').textContent = g.acrylicBlur + 'px'; state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
+    $('acrylicOpacityRange').addEventListener('input', (e) => { g.acrylicOpacity = Number(e.target.value); $('acrylicOpacityVal').textContent = Math.round(g.acrylicOpacity * 100) + '%'; state.settings.updatedAt = global.BN_STORAGE.laterThan(state.settings.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyCanvasStyle(); });
     $('chkLineNumbers').addEventListener('change', (e) => {
       if (isNote) updateTargetStyle('showLineNumbers', !!e.target.checked);
       else { state.settings.showLineNumbers = e.target.checked; global.BN_STORAGE.persist(); applyCanvasStyle(); }
@@ -11874,7 +11874,7 @@
     if (!$('btnAddWidget')) return;
     const s = global.BN_STORAGE.getState().settings;
     const w = global.BN_WIDGETS.getSettings();
-    const save = () => { s.widget = w; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); global.BN_WIDGETS.syncNow(true); };
+    const save = () => { s.widget = w; s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); global.BN_WIDGETS.syncNow(true); };
     $('widgetOpacityRange').addEventListener('input', (e) => { w.opacity = Math.round(Number(e.target.value) * 100) / 100; $('widgetOpacityVal').textContent = Math.round(w.opacity * 100) + '%'; save(); });
     $('widgetFontRange').addEventListener('input', (e) => { w.fontSize = Number(e.target.value); $('widgetFontVal').textContent = w.fontSize + 'px'; save(); });
     $('chkWidgetTitle').addEventListener('change', (e) => { w.showTitle = e.target.checked; save(); });
@@ -11908,15 +11908,15 @@
     bindWidgetSettingsCard(body, () => renderSettingsGeneral(body));
     bindShortcutSettingsCard(body, () => { const y = body.scrollTop; renderSettingsGeneral(body); body.scrollTop = y; });
     bindAiSearchSettingsCard();
-    body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
+    body.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => { s.theme = b.getAttribute('data-theme-pick'); s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyTheme(); applyCanvasStyle(); renderSettingsGeneral(body); }));
     body.querySelectorAll('[data-lang-pick]').forEach((b) => b.addEventListener('click', () => { applyLanguageChange(b.getAttribute('data-lang-pick')); renderInlineTagBar(); renderSettingsModal(true); }));
-    body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
+    body.querySelectorAll('[data-anim-pick]').forEach((b) => b.addEventListener('click', () => { s.animationIntensity = b.getAttribute('data-anim-pick'); s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); applyAllAppearance(); renderSettingsGeneral(body); }));
     if ($('chkAlwaysTop')) $('chkAlwaysTop').addEventListener('change', (e) => { s.alwaysOnTop = e.target.checked; global.BN_STORAGE.persist(); global.BN_BRIDGE.setAlwaysOnTop(s.alwaysOnTop); });
-    if ($('emailProviderSelect')) $('emailProviderSelect').addEventListener('change', (e) => { s.email.provider = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); });
-    if ($('emailCustomUrlInput')) $('emailCustomUrlInput').addEventListener('input', (e) => { s.email.customUrl = e.target.value.trim(); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
-    if ($('emailDefaultToInput')) $('emailDefaultToInput').addEventListener('input', (e) => { s.email.defaultTo = e.target.value.trim(); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
-    body.querySelectorAll('[data-email-mode]').forEach((b) => b.addEventListener('click', () => { s.email.mode = b.getAttribute('data-email-mode'); s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); }));
-    if ($('emailFormatSelect')) $('emailFormatSelect').addEventListener('change', (e) => { s.email.format = e.target.value; s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
+    if ($('emailProviderSelect')) $('emailProviderSelect').addEventListener('change', (e) => { s.email.provider = e.target.value; s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); });
+    if ($('emailCustomUrlInput')) $('emailCustomUrlInput').addEventListener('input', (e) => { s.email.customUrl = e.target.value.trim(); s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
+    if ($('emailDefaultToInput')) $('emailDefaultToInput').addEventListener('input', (e) => { s.email.defaultTo = e.target.value.trim(); s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
+    body.querySelectorAll('[data-email-mode]').forEach((b) => b.addEventListener('click', () => { s.email.mode = b.getAttribute('data-email-mode'); s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); renderSettingsGeneral(body); }));
+    if ($('emailFormatSelect')) $('emailFormatSelect').addEventListener('change', (e) => { s.email.format = e.target.value; s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(); });
   }
 
   // Windows-wide show/hide hotkey (Alt+Space): shown in Settings > General > Keyboard Shortcuts
@@ -12076,7 +12076,7 @@
     if ($('btnCopyOriginUri')) $('btnCopyOriginUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(webOrigin); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnCopyRedirectUri')) $('btnCopyRedirectUri').addEventListener('click', async () => { try { await navigator.clipboard.writeText(liveUri); showMiniPopup(t('appName'), t('copiedToast'), 'info'); } catch (_) {} });
     if ($('btnSaveLocalProf')) $('btnSaveLocalProf').addEventListener('click', () => { state.localProfile = { name: $('localProfName').value.trim(), email: $('localProfEmail').value.trim() }; global.BN_STORAGE.persist(true); showMiniPopup(t('appName'), t('accountLocalSavedToast'), 'info'); });
-    const touchSyncSetting = (immediate) => { s.updatedAt = new Date().toISOString(); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(!!immediate); };
+    const touchSyncSetting = (immediate) => { s.updatedAt = global.BN_STORAGE.laterThan(s.updatedAt); global.BN_STORAGE.notifyCloudDirty(); global.BN_STORAGE.persist(!!immediate); };
     $('chkSyncAfterEdit').addEventListener('change', (e) => { s.syncAfterEdit = e.target.checked; touchSyncSetting(false); });
     $('numDebounce').addEventListener('change', (e) => { s.syncDebounceSec = Math.max(1, Number(e.target.value) || 5); touchSyncSetting(false); });
     $('numInterval').addEventListener('change', (e) => { s.syncIntervalMin = Math.max(0, Number(e.target.value) || 0); touchSyncSetting(false); restartPeriodicSync(); });

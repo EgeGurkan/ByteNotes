@@ -515,6 +515,20 @@ function check(cond, msg) {
   web.edit(CV, 'x2'); web.S.commitNoteSessions(null); await sleep(3); await syncAll([web, phone, desk]); await syncAll([web, phone, desk]);
   check(web.note(CV).versions.length === 1 && web.note(CV).versions[0].content === 'x1', 'the state before the first new edit is kept, the cleared ones stay away');
 
+  check(MT('p\nq\nz', 'p\nq2\nz', 'q\nnew\nz', false) === 'q2\nnew\nz', 'one device removes a line and adds another, the other rewrites the line between: nothing typed is lost');
+
+  console.log('3.8.45: a phone whose clock runs ahead never undoes what is written or deleted later on another device');
+  const SK = web.S.createNote({ title: 'skew', content: 'a', tags: ['GoogleDrive'], select: false }).id;
+  await sleep(3); await syncAll([web, phone, desk]);
+  const ahead = (d) => { d.note(SK).updatedAt = new Date(Date.now() + 40000).toISOString(); };
+  phone.edit(SK, 'a\nphone'); ahead(phone); await phone.sync(); await desk.sync();
+  desk.edit(SK, 'a\nphone\ndesk'); await desk.sync(); await phone.sync(); await web.sync();
+  check([phone, web, desk].every((d) => d.note(SK).content === 'a\nphone\ndesk'), 'text written later on the desktop stays');
+  desk.S.moveNoteToTrash(SK); await desk.sync(); await phone.sync(); await web.sync();
+  check([phone, web, desk].every((d) => d.note(SK).deleted), 'moving to the trash stays');
+  desk.S.emptyTrash(); await desk.sync(); await phone.sync(); await web.sync(); await syncAll([phone, web, desk]);
+  check([phone, web, desk].every((d) => !d.note(SK)) && !inSheet(SK), 'emptying the trash is final on every device');
+
   console.log('Command-card opacity: the note\'s own value syncs, clearing it goes back to the general setting');
   const CO = web.S.createNote({ title: 'cards', content: '/todo ([ ] "a")', tags: ['GoogleDrive'], select: false }).id;
   await sleep(3); await syncAll([web, phone, desk]);

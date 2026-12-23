@@ -324,6 +324,11 @@
     return merged;
   }
 
+  // Time stamp for a change made on this device: now, but always later than the state it changes. Devices' clocks
+  // differ; with a plain "now", a change made here right after receiving a note from a phone whose clock runs ahead
+  // looked older than that note, and the next sync put the note's previous state back.
+  function laterThan(prevIso) { return new Date(Math.max(Date.now(), (Date.parse(prevIso || 0) || 0) + 1)).toISOString(); }
+
   // ---- Version history (3.7.2) ------------------------------------------------------------------------
   // Each note keeps its last VERSION_MAX earlier states (title, text, table, formatting), newest first.
   // A version is taken when the user leaves a note they changed (another note / view opened, app hidden or
@@ -754,15 +759,7 @@
       const B = base.slice(pb, i), A = a.slice(pa, ea), R = b.slice(pr, eb);
       if (same(A, B)) out.push(...R);
       else if (same(R, B) || same(A, R)) out.push(...A);
-      else if (B.length && A.length === B.length && R.length === B.length) {
-        // neighbouring lines changed on each side (no line count change): decide line by line
-        B.forEach((x, k) => {
-          if (A[k] === x || A[k] === R[k]) out.push(R[k]);
-          else if (R[k] === x) out.push(A[k]);
-          else if (!x.trim()) out.push(...(aIsOlder ? [A[k], R[k]] : [R[k], A[k]]));
-          else out.push(mergePollLine(x, A[k], R[k], aIsOlder) || (aIsOlder ? R[k] : A[k]));
-        });
-      } else if (B.every((x) => !x.trim())) {
+      else if (B.every((x) => !x.trim())) {
         // both sides wrote into the same (empty) place: keep everything, nothing is overwritten
         out.push(...joinBoth(A, R));
       } else out.push(...mergeSpot(B, A, R, aIsOlder, joinBoth));
@@ -898,9 +895,9 @@
     return n;
   }
   function upsertCalendarItem(item) {
-    const now = new Date().toISOString();
     const items = getCalendarItems(true);
-    const it = cleanCalItem(Object.assign({ id: 'cal_' + uid().slice(0, 10) }, item, { u: now }));
+    const known = item && item.id ? items.find((x) => x.id === item.id) : null;
+    const it = cleanCalItem(Object.assign({ id: 'cal_' + uid().slice(0, 10) }, item, { u: laterThan(known && known.u) }));
     if (!it) return null;
     const idx = items.findIndex((x) => x.id === it.id);
     const prev = idx >= 0 ? items[idx] : null;
@@ -926,7 +923,7 @@
     return it;
   }
   function deleteCalendarItem(id) {
-    const items = getCalendarItems(true).map((x) => (x.id === id ? { id, del: true, u: new Date().toISOString() } : x));
+    const items = getCalendarItems(true).map((x) => (x.id === id ? { id, del: true, u: laterThan(x.u) } : x));
     saveCalendarItems(items);
   }
   // Returns the items due now and moves each to its next occurrence (or deactivates a one-time item).
@@ -1102,7 +1099,7 @@
     // The default group can be renamed (empty = back to the localized default name); it can never be deleted
     if (!g || (!clean && !g.system)) return null;
     g.name = clean;
-    g.updatedAt = new Date().toISOString();
+    g.updatedAt = laterThan(g.updatedAt);
     state.notes.forEach((n) => { if (n.groupId === id) n.folder = getGroupName(id); });
     notifyCloudDirty();
     persist();
@@ -1139,7 +1136,7 @@
       siblings.splice(insertAt, 0, drag);
       siblings.forEach((g, idx) => { g.order = idx; });
     }
-    drag.updatedAt = new Date().toISOString();
+    drag.updatedAt = laterThan(drag.updatedAt);
     notifyCloudDirty();
     persist();
     return true;
@@ -1149,10 +1146,10 @@
     const g = getGroupById(id);
     if (!g || g.system) return false;
     const fallbackParent = g.parentId || PERSONAL_GROUP_ID;
-    const delAt = new Date().toISOString();
+    const delAt = laterThan(g.updatedAt);
     if (!state.deletedGroupTombstones || typeof state.deletedGroupTombstones !== 'object') state.deletedGroupTombstones = {};
     state.deletedGroupTombstones[id] = delAt;
-    state.groups.forEach((child) => { if (child.parentId === id) { child.parentId = g.parentId || null; child.updatedAt = delAt; } });
+    state.groups.forEach((child) => { if (child.parentId === id) { child.parentId = g.parentId || null; child.updatedAt = laterThan(child.updatedAt); } });
     state.notes.forEach((n) => { if (n.groupId === id) { n.groupId = fallbackParent; n.folder = getGroupName(fallbackParent); } });
     state.groups = state.groups.filter((x) => x.id !== id);
     notifyCloudDirty();
@@ -1291,7 +1288,7 @@
     }
     Object.assign(note, cleanPatch);
     if (!(opts && opts.silentTimestamp)) {
-      note.updatedAt = new Date().toISOString();
+      note.updatedAt = laterThan(note.updatedAt);
     }
     if (cleanPatch.groupId) note.folder = getGroupName(cleanPatch.groupId);
     // Any cloud/shared note update or compared local file edit must mark cloud sync dirty
@@ -1347,7 +1344,7 @@
     note.tags = (note.tags || []).filter((x) => !/^(local|googledrive)$/i.test(String(x))).concat(['Local']);
     note.sourceProvider = '';
     note.archived = false;
-    note.updatedAt = new Date().toISOString();
+    note.updatedAt = laterThan(note.updatedAt);
     if (wasCloud) {
       if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
       if (!state.pendingRemoteDeletes.includes(note.id)) state.pendingRemoteDeletes.push(note.id);
@@ -1364,7 +1361,7 @@
     note.groupId = groupId;
     note.folder = getGroupName(groupId);
     note.archived = false;
-    note.updatedAt = new Date().toISOString();
+    note.updatedAt = laterThan(note.updatedAt);
     notifyCloudDirty();
     persist();
     return false;
@@ -1396,7 +1393,7 @@
     const movedToLocal = target.groupId === LOCAL_GROUP_ID && !drag.isLocalOnly;
     if (movedToLocal) moveNoteToLocalGroup(dragId);
     else {
-      if (drag.groupId !== target.groupId) { drag.updatedAt = new Date().toISOString(); notifyCloudDirty(); }
+      if (drag.groupId !== target.groupId) { drag.updatedAt = laterThan(drag.updatedAt); notifyCloudDirty(); }
       drag.groupId = target.groupId;
       drag.folder = getGroupName(target.groupId);
       drag.archived = target.archived;
@@ -1408,7 +1405,7 @@
     const insertAt = position === 'above' ? Math.max(0, tIdx) : tIdx + 1;
     siblings.splice(insertAt, 0, drag);
     // The whole group's order is stamped so every device converges on the same list (synced via meta_json)
-    const orderAt = new Date().toISOString();
+    const orderAt = laterThan(siblings.reduce((a, n) => (String(n.orderAt || '') > a ? String(n.orderAt) : a), ''));
     siblings.forEach((n, idx) => { n.order = idx; n.orderAt = orderAt; });
     if (!movedToLocal) notifyCloudDirty();
     persist();
@@ -1420,7 +1417,7 @@
     if (!note) return null;
     note.archived = !note.archived;
     if (note.archived) fileNoteReleased(note);
-    note.updatedAt = new Date().toISOString();
+    note.updatedAt = laterThan(note.updatedAt);
     if (note.archived && state.activeNoteId === id) {
       const next = getActiveNotes()[0];
       if (next) state.activeNoteId = next.id;
@@ -1445,7 +1442,7 @@
     if (note.protectDelete && !(opts && opts.ignoreProtect)) return false;
     fileNoteReleased(note);
     note.deleted = true;
-    note.updatedAt = new Date().toISOString();
+    note.updatedAt = laterThan(note.updatedAt);
     // Ctrl+Z outside the editor brings back what the user just deleted (several notes deleted together undo together)
     if (!(opts && (opts.ignoreProtect || opts.noUndo))) {
       const nowMs = Date.now(), last = undoStack[undoStack.length - 1];
@@ -1487,7 +1484,7 @@
     const n = getNoteById(id);
     if (n) {
       n.deleted = false;
-      n.updatedAt = new Date().toISOString();
+      n.updatedAt = laterThan(n.updatedAt);
       if (!n.isLocalOnly && !n.isCompare) notifyCloudDirty();
       persist();
     }
@@ -1510,11 +1507,12 @@
   function clearAllPreviousVersions() {
     if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
     const candidateIds = new Set();
-    let cleared = 0;
+    let cleared = 0, newestAt = (state.settings && state.settings.versionsClearedAt) || '';
     (state.notes || []).forEach((n) => {
       if (!n || !Array.isArray(n.versions) || !n.versions.length) return;
       n.versions.forEach((v) => {
         cleared++;
+        if (v && String(v.at) > newestAt) newestAt = String(v.at);
         if (v && Array.isArray(v.media)) v.media.forEach((m) => { if (m && m.driveFileId) candidateIds.add(String(m.driveFileId).trim()); });
         if (v && Array.isArray(v.attachments)) v.attachments.forEach((a) => { if (a && a.driveFileId) candidateIds.add(String(a.driveFileId).trim()); });
       });
@@ -1537,7 +1535,7 @@
       }
     });
     if (cleared > 0 || queuedFiles > 0) {
-      const clearedAt = new Date().toISOString();
+      const clearedAt = laterThan(newestAt);
       state.settings.versionsClearedAt = clearedAt;
       state.settings.updatedAt = clearedAt;
       notifyCloudDirty();
@@ -1577,14 +1575,13 @@
     if (n && n.protectDelete && !(opts && opts.ignoreProtect)) return false;
     if (n && !n.deleted) fileNoteReleased(n, { noSave: true });
     sessionBase.delete(id);
-    const delAt = new Date().toISOString();
     if (markSharedNoteDetached(n)) {
       notifyCloudDirty();
     } else if (n && !n.isLocalOnly && !n.isCompare) {
       if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
       if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
       if (!state.deletedNoteTombstones || typeof state.deletedNoteTombstones !== 'object') state.deletedNoteTombstones = {};
-      state.deletedNoteTombstones[n.id] = delAt;
+      state.deletedNoteTombstones[n.id] = laterThan(n.updatedAt);
       queueNoteDriveFilesForDelete(n);
       notifyCloudDirty();
     }
@@ -1597,7 +1594,6 @@
     if (!state.deletedNoteTombstones || typeof state.deletedNoteTombstones !== 'object') state.deletedNoteTombstones = {};
     if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
     let hadCloud = false;
-    const delAt = new Date().toISOString();
     state.notes.forEach((n) => {
       if (!n || !n.deleted) return;
       sessionBase.delete(n.id);
@@ -1605,7 +1601,7 @@
         hadCloud = true;
       } else if (!n.isLocalOnly && !n.isCompare) {
         if (!state.pendingRemoteDeletes.includes(n.id)) state.pendingRemoteDeletes.push(n.id);
-        state.deletedNoteTombstones[n.id] = delAt;
+        state.deletedNoteTombstones[n.id] = laterThan(n.updatedAt);
         queueNoteDriveFilesForDelete(n);
         hadCloud = true;
       }
@@ -1710,7 +1706,7 @@
       existing.dirty = false;
       existing.isSessionEphemeral = ephemeral;
       existing.archived = false;
-      if (contentChanged || gridChanged) existing.updatedAt = new Date().toISOString();
+      if (contentChanged || gridChanged) existing.updatedAt = laterThan(existing.updatedAt);
       selectNote(existing.id, true);
       persist(true);
       return existing;
@@ -1801,7 +1797,7 @@
     const g = getGroupById(id);
     if (!g) return null;
     g.icon = String(icon || '');
-    g.updatedAt = new Date().toISOString();
+    g.updatedAt = laterThan(g.updatedAt);
     notifyCloudDirty();
     persist();
     return g;
@@ -1811,7 +1807,7 @@
     const g = getGroupById(id);
     if (!g) return null;
     g.color = String(color || '');
-    g.updatedAt = new Date().toISOString();
+    g.updatedAt = laterThan(g.updatedAt);
     notifyCloudDirty();
     persist();
     return g;
@@ -1880,7 +1876,7 @@
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, isBlankCanvas, getBlankDraftStyle, hasBlankDraftCustomizations, updateBlankDraftStyle, resetBlankDraftStyle, consumeBlankDraftStyle, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, DEFAULT_WELCOME_TITLE_TR, DEFAULT_WELCOME_CONTENT_TR, isWelcomeText, uid, init, mergeDefaults, getState, persist, notifyCloudDirty,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, isBlankCanvas, getBlankDraftStyle, hasBlankDraftCustomizations, updateBlankDraftStyle, resetBlankDraftStyle, consumeBlankDraftStyle, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, DEFAULT_WELCOME_TITLE_TR, DEFAULT_WELCOME_CONTENT_TR, isWelcomeText, uid, init, mergeDefaults, laterThan, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,
