@@ -268,6 +268,8 @@
       if (a === b || (a === ' ' && b === ' ')) { out[j] = marks[i]; i++; j++; }
       else if (a === '\n') i++;
       else if (b === '\n' || b === '\r') j++;
+      // Invisible marks (left by "Remove link") are not in txt: they take the look of the character before them
+      else if (b === '\u200b') { out[j] = marks[i ? i - 1 : 0]; j++; }
       else return null;
     }
     return out;

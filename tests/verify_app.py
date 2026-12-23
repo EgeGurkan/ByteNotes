@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 188" in gradle_text and 'versionName "3.8.45"' in gradle_text, "android/app/build.gradle must be versionCode 188 / 3.8.45")
+    assert_true("versionCode 189" in gradle_text and 'versionName "3.8.46"' in gradle_text, "android/app/build.gradle must be versionCode 189 / 3.8.46")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30 auto-update checks (Desktop .old swap + dotnet variant, Android APK install + Downloads cleanup, pre-update sync + post-update restore)
@@ -317,6 +317,12 @@ def run_tests() -> None:
     assert_true("slashDismissed" in ed_42 and "slashLastQuery !== fq" in ed_42, "slash menu must start at the first row and stay closed after Escape")
     assert_true("s.Length > 300" in cs_42 and "src.length > 300" in ed_42, "/calc needs a length limit (stack overflow)")
     assert_true("IsFenceLine(line)" in cs_42 and "FoldTr(" in cs_42 and '"pollMe"' in cs_42, "desktop widget slash parity missing")
+    # v3.8.46: one selection colour in formatted notes (bare lines and headings / bold / lists), invisible marks keep the formatting
+    ed_css_46 = (ROOT / "web" / "css" / "editor.css").read_text(encoding="utf-8")
+    for bg in ("white", "paper"):
+        assert_true(f'.canvas-pane[data-bg="{bg}"] .rich-editor::selection' in ed_css_46 and f'.canvas-pane[data-bg="{bg}"] .rich-editor ::selection' in ed_css_46, "bare lines and formatted text must be selected in the same colour")
+    assert_true("else if (b === '\\u200b')" in (ROOT / "web" / "js" / "richtext.js").read_text(encoding="utf-8"), "invisible marks in the plain text must not hide the note's formatting from widgets")
+
     # v3.8.45: stamps of local changes are always later than what they change (clocks of devices differ)
     assert_true("function laterThan(" in (ROOT / "web" / "js" / "storage.js").read_text(encoding="utf-8") and all(".updatedAt = new Date().toISOString()" not in (ROOT / "web" / "js" / (n + ".js")).read_text(encoding="utf-8") for n in ("app", "storage", "widgets")), "use laterThan() for updatedAt")
     # v3.8.44: text that arrives while the user types is joined, never overwritten; merges keep the formatting

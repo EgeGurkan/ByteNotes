@@ -215,10 +215,13 @@ body.no-word-wrap .rich-editor {
 }
 .editor-textarea::placeholder { color: var(--canvas-muted); opacity: 0.58; }
 body:not(.anim-off) .editor-textarea.custom-caret-active { caret-color: transparent; }
+/* ".rich-editor::selection" covers text written directly in the editor, ".rich-editor ::selection" text inside headings, bold, lists … */
 .canvas-pane[data-bg="white"] .editor-textarea::selection,
+.canvas-pane[data-bg="white"] .rich-editor::selection,
 .canvas-pane[data-bg="white"] .rich-editor ::selection,
 .canvas-pane[data-bg="white"] .note-title-input::selection,
 .canvas-pane[data-bg="paper"] .editor-textarea::selection,
+.canvas-pane[data-bg="paper"] .rich-editor::selection,
 .canvas-pane[data-bg="paper"] .rich-editor ::selection,
 .canvas-pane[data-bg="paper"] .note-title-input::selection { background: rgba(37, 99, 235, 0.22); }
 
