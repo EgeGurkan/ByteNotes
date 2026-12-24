@@ -10764,20 +10764,20 @@
   }
   const UPDATE_RESTORE_KEY = 'bn_update_restore_v1';
   let autoUpdateInProgress = false;
-  let updateProgressVersion = '';
 
-  function showUpdateProgressBar(text, pct) {
+  // One short text for the whole update (download, silent sync, install); only the bar moves
+  function showUpdateProgressBar(pct) {
     let el = document.getElementById('bnUpdateProgressPill');
     if (!el) {
       el = document.createElement('div');
       el.id = 'bnUpdateProgressPill';
       el.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:99999;min-width:240px;max-width:340px;padding:10px 14px;border-radius:12px;background:var(--modal-bg,#1d232c);color:var(--modal-text,#eef2f7);border:1px solid var(--border,rgba(255,255,255,.14));box-shadow:0 10px 28px rgba(0,0,0,.35);font-size:12.5px;line-height:1.35;pointer-events:auto;';
-      el.innerHTML = '<div id="bnUpdText" style="font-weight:600;margin-bottom:6px;"></div><div style="height:5px;border-radius:99px;background:rgba(128,128,128,.22);overflow:hidden;"><div id="bnUpdFill" style="height:100%;width:0%;background:var(--accent,#5b8cff);transition:width .15s linear;"></div></div>';
+      el.innerHTML = '<div id="bnUpdText" style="font-weight:600;margin-bottom:6px;white-space:nowrap;"></div><div style="height:5px;border-radius:99px;background:rgba(128,128,128,.22);overflow:hidden;"><div id="bnUpdFill" style="height:100%;width:0%;background:var(--accent,#5b8cff);transition:width .15s linear;"></div></div>';
       document.body.appendChild(el);
     }
     const txtEl = el.querySelector('#bnUpdText');
     const fillEl = el.querySelector('#bnUpdFill');
-    if (txtEl) txtEl.textContent = String(text || '');
+    if (txtEl) txtEl.textContent = t('updateRunning');
     if (fillEl) {
       const p = typeof pct === 'number' && pct >= 0 ? Math.min(100, Math.max(0, pct)) : 100;
       fillEl.style.width = p + '%';
@@ -10873,7 +10873,7 @@
         global.BN_BRIDGE.cleanupAndroidUpdateApks();
       }
       if (parseVersion(APP_VERSION) && snap.version && snap.version === APP_VERSION) {
-        setTimeout(() => showMiniPopup(t('appName'), t('updateUpdatedToast', { v: APP_VERSION }), 'info'), 400);
+        setTimeout(() => showMiniPopup(t('updateUpdatedToast'), t('updateUpdatedToast'), 'info'), 400);
       }
     } catch (_) {}
   }
@@ -10895,7 +10895,7 @@
   async function finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, skipSync) {
     try {
       if (!skipSync) {
-        showUpdateProgressBar(t('updateSyncingBefore'), -1);
+        showUpdateProgressBar(100);
         try {
           await syncBeforeUpdate();
         } catch (syncErr) {
@@ -10926,10 +10926,10 @@
       await global.BN_STORAGE.persist(true);
 
       if (global.BN_BRIDGE.isDesktop) {
-        showUpdateProgressBar(t('updateInstallingDesktop', { v: latest }), 100);
+        showUpdateProgressBar(100);
         await global.BN_BRIDGE.applyDesktopUpdate(downloadedPath);
       } else if (global.BN_BRIDGE.isAndroid) {
-        showUpdateProgressBar(t('updateInstallingAndroid', { v: latest }), 100);
+        showUpdateProgressBar(100);
         const inst = await global.BN_BRIDGE.installAndroidUpdate(downloadedPath);
         hideUpdateProgressBar();
         autoUpdateInProgress = false;
@@ -10962,7 +10962,6 @@
   async function startAutoUpdate(latest, rel) {
     if (autoUpdateInProgress) return;
     autoUpdateInProgress = true;
-    updateProgressVersion = latest;
     const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
     let want = '';
     if (global.BN_BRIDGE.isAndroid) {
@@ -10985,7 +10984,7 @@
     }
 
     try {
-      showUpdateProgressBar(t('updateDownloading', { v: latest }), 0);
+      showUpdateProgressBar(0);
       let dlRes;
       if (global.BN_BRIDGE.isDesktop) {
         dlRes = await global.BN_BRIDGE.downloadDesktopUpdate(downloadUrl);
@@ -11023,11 +11022,7 @@
   if (global.BN_BRIDGE && typeof global.BN_BRIDGE.onHostEvent === 'function') {
     global.BN_BRIDGE.onHostEvent('updateProgress', (data) => {
       if (!autoUpdateInProgress || !data) return;
-      const pct = typeof data.percent === 'number' ? data.percent : -1;
-      const label = pct >= 0
-        ? t('updateDownloadingPct', { v: updateProgressVersion, pct })
-        : t('updateDownloading', { v: updateProgressVersion });
-      showUpdateProgressBar(label, pct);
+      showUpdateProgressBar(typeof data.percent === 'number' ? data.percent : -1);
     });
     global.BN_BRIDGE.onHostEvent('hostUpdateCheck', (data) => {
       const reason = String((data && data.reason) || 'host');
@@ -11365,8 +11360,11 @@
     let msg = message == null ? '' : String(message).trim();
     if (!msg || msg === 'undefined' || msg === 'null') { try { console.warn('[Byte Notes] popup without message skipped:', title); } catch (_) {} return; }
     // A failed sync shows only "Sync Failed"; the technical reason goes to the console
-    const titleOnly = title === t('syncFailedTitle');
-    if (titleOnly) { try { console.warn('[Byte Notes] sync failed:', msg); } catch (_) {} msg = ''; }
+    const syncFailed = title === t('syncFailedTitle');
+    if (syncFailed) { try { console.warn('[Byte Notes] sync failed:', msg); } catch (_) {} }
+    // The same text as title and message is shown once, on one line
+    const titleOnly = syncFailed || msg === title;
+    if (titleOnly) msg = '';
     const popup = $('syncPopup'), baseSecs = Math.max(1, Number(global.BN_STORAGE.getState().settings.syncErrorPopupSec) || 5);
     const secs = Math.max(0.8, baseSecs / 2);
     $('syncPopupTitle').textContent = String(title || t('appName')); $('syncPopupMsg').textContent = msg;
