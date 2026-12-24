@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 189" in gradle_text and 'versionName "3.8.46"' in gradle_text, "android/app/build.gradle must be versionCode 189 / 3.8.46")
+    assert_true("versionCode 190" in gradle_text and 'versionName "3.8.47"' in gradle_text, "android/app/build.gradle must be versionCode 190 / 3.8.47")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30 auto-update checks (Desktop .old swap + dotnet variant, Android APK install + Downloads cleanup, pre-update sync + post-update restore)
@@ -317,6 +317,10 @@ def run_tests() -> None:
     assert_true("slashDismissed" in ed_42 and "slashLastQuery !== fq" in ed_42, "slash menu must start at the first row and stay closed after Escape")
     assert_true("s.Length > 300" in cs_42 and "src.length > 300" in ed_42, "/calc needs a length limit (stack overflow)")
     assert_true("IsFenceLine(line)" in cs_42 and "FoldTr(" in cs_42 and '"pollMe"' in cs_42, "desktop widget slash parity missing")
+    # v3.8.47: the popup's countdown stands still while the mouse is over it
+    app_47 = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    assert_true("function holdMiniPopup(on)" in app_47 and "e.pointerType === 'mouse') holdMiniPopup(true)" in app_47, "hovering the popup must pause it")
+
     # v3.8.46: one selection colour in formatted notes (bare lines and headings / bold / lists), invisible marks keep the formatting
     ed_css_46 = (ROOT / "web" / "css" / "editor.css").read_text(encoding="utf-8")
     for bg in ("white", "paper"):

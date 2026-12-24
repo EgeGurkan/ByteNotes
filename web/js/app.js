@@ -891,6 +891,9 @@
       }
     });
     $('btnSyncPopupClose').addEventListener('click', hideMiniPopup);
+    // Mouse only: a tap on a phone must not hold the popup
+    $('syncPopup').addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') holdMiniPopup(true); });
+    $('syncPopup').addEventListener('pointerleave', () => holdMiniPopup(false));
 
     // Web / GitHub Pages Cookie & Data-Loss Warning Banner actions
     if ($('btnWebCookieSignIn')) {
@@ -11364,7 +11367,7 @@
     // A failed sync shows only "Sync Failed"; the technical reason goes to the console
     const titleOnly = title === t('syncFailedTitle');
     if (titleOnly) { try { console.warn('[Byte Notes] sync failed:', msg); } catch (_) {} msg = ''; }
-    const popup = $('syncPopup'), prog = $('syncPopupProgress'), baseSecs = Math.max(1, Number(global.BN_STORAGE.getState().settings.syncErrorPopupSec) || 5);
+    const popup = $('syncPopup'), baseSecs = Math.max(1, Number(global.BN_STORAGE.getState().settings.syncErrorPopupSec) || 5);
     const secs = Math.max(0.8, baseSecs / 2);
     $('syncPopupTitle').textContent = String(title || t('appName')); $('syncPopupMsg').textContent = msg;
     $('syncPopupMsg').style.display = titleOnly ? 'none' : '';
@@ -11373,9 +11376,27 @@
     // Restart from hidden so the new text is painted in a fresh frame (Android WebView could keep the
     // old, blank frame of the box when a second popup arrived while the first one was still open)
     popup.classList.remove('visible'); void popup.offsetWidth; popup.classList.add('visible');
-    prog.style.transition = 'none'; prog.style.transform = 'scaleX(1)';
-    requestAnimationFrame(() => { prog.style.transition = `transform ${secs}s linear`; prog.style.transform = 'scaleX(0)'; });
-    if (popupTimer) clearTimeout(popupTimer); popupTimer = setTimeout(hideMiniPopup, secs * 1000);
+    popupTotalMs = popupLeftMs = secs * 1000;
+    runMiniPopup();
+  }
+  // The popup's countdown: stands still while the mouse is over it, goes on from the same point afterwards
+  let popupTotalMs = 1, popupLeftMs = 0, popupRunAt = 0, popupHeld = false;
+  function runMiniPopup() {
+    const prog = $('syncPopupProgress');
+    if (popupTimer) { clearTimeout(popupTimer); popupTimer = null; }
+    popupRunAt = 0;
+    prog.style.transition = 'none'; prog.style.transform = `scaleX(${popupLeftMs / popupTotalMs})`;
+    if (popupHeld) return;
+    void prog.offsetWidth; // paint the start point first, so the bar shrinks from there
+    prog.style.transition = `transform ${popupLeftMs}ms linear`; prog.style.transform = 'scaleX(0)';
+    popupRunAt = performance.now();
+    popupTimer = setTimeout(hideMiniPopup, popupLeftMs);
+  }
+  function holdMiniPopup(on) {
+    if (popupHeld === on || !$('syncPopup').classList.contains('visible')) return;
+    if (popupRunAt) popupLeftMs = Math.max(0, popupLeftMs - (performance.now() - popupRunAt));
+    popupHeld = on;
+    runMiniPopup();
   }
 
   // The popup sits centered under the sidebar as it is right now (its real width, also after the user resized it)
@@ -11402,7 +11423,7 @@
   }
   // keep it centered while it is shown and the window or the sidebar changes size
   window.addEventListener('resize', () => { const p = $('syncPopup'); if (p && p.classList.contains('visible')) centerPopupOnSidebar(p); });
-  function hideMiniPopup() { $('syncPopup').classList.remove('visible'); if (popupTimer) clearTimeout(popupTimer); }
+  function hideMiniPopup() { $('syncPopup').classList.remove('visible'); popupHeld = false; popupRunAt = 0; if (popupTimer) { clearTimeout(popupTimer); popupTimer = null; } }
   const modalPrevFocus = new Map();
   const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
   function modalFocusables(modal) {
