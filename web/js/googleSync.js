@@ -1238,6 +1238,7 @@
   }
   function metaCell(note) {
     const hasOrder = !!note.orderAt && typeof note.order === 'number' && isFinite(note.order);
+    const hasProtectAt = !!(note.protectAt && typeof note.protectAt === 'string');
     // "pd" / "pe": protected against deletion / editing (right-click menu), only written when on
     // "en": text encoding picked on the format label (ANSI / Windows-1254 / OEM 857); UTF-8 is not written
     const enc = note.encoding && note.encoding !== 'utf-8' ? String(note.encoding) : '';
@@ -1251,12 +1252,13 @@
     // "g" / "gd": /grid spreadsheet data (stored inline when <= 44k chars, else Drive overflow file ID)
     const hasGrid = !!(note.grid && typeof note.grid === 'object' && Array.isArray(note.grid.sheets));
     const hasGridDrive = !!(note.gridDriveId && String(note.gridDriveId).trim());
-    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww && co == null && !hasTw && !ty.typeSound && !ty.lampColor && !hasGrid && !hasGridDrive) return '';
+    if (!note.color && !hasOrder && !hasProtectAt && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww && co == null && !hasTw && !ty.typeSound && !ty.lampColor && !hasGrid && !hasGridDrive) return '';
     const o = { id: note.id || '' };
     if (note.color) o.c = String(note.color);
     if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
     if (note.protectDelete) o.pd = 1;
     if (note.protectEdit) o.pe = 1;
+    if (hasProtectAt) o.pa = String(note.protectAt);
     if (enc) o.en = enc;
     if (lr) o.lr = lr;
     if (ln) o.ln = note.showLineNumbers ? 1 : 0;
@@ -1288,6 +1290,7 @@
           grid: (o.g && typeof o.g === 'object' && Array.isArray(o.g.sheets)) ? o.g : null,
           gridDriveId: typeof o.gd === 'string' ? o.gd : '' };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
+        if (typeof o.pa === 'string' && o.pa) res.protectAt = o.pa;
         return res;
       }
     } catch (_) {}
@@ -1399,7 +1402,7 @@
       icon: row[19] || '',
       richHtml: rich.richHtml, richFor: rich.richFor,
       color: meta.color,
-      protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
+      protectDelete: meta.protectDelete, protectEdit: meta.protectEdit, ...(meta.protectAt ? { protectAt: meta.protectAt } : {}),
       encoding: meta.encoding,
       lineRuleStyle: meta.lineRuleStyle, showLineNumbers: meta.showLineNumbers, wordWrap: meta.wordWrap, ...(meta.cmdOpacity != null ? { cmdOpacity: meta.cmdOpacity } : {}), ...(meta.type || {}),
       grid: meta.grid !== undefined ? meta.grid : null,
@@ -1798,6 +1801,7 @@
         ((Date.parse(rNote.updatedAt || 0) || 0) === (Date.parse(lNote.updatedAt || 0) || 0) && rNote.deleted && !lNote.deleted)
       )) {
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
+        const wasSameText = sameText(lNote, rNote);
         updatedNoteIds.push(id);
         lNote.title = rNote.title;
         if (!isExternal) {
@@ -1819,8 +1823,7 @@
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
         lNote.icon = rNote.icon || '';
         if (rNote.color !== undefined) lNote.color = rNote.color || '';
-        if (rNote.protectDelete !== undefined) lNote.protectDelete = !!rNote.protectDelete;
-        if (rNote.protectEdit !== undefined) lNote.protectEdit = !!rNote.protectEdit;
+        mergeProtections(lNote, rNote, wasSameText);
         if (rNote.encoding !== undefined) lNote.encoding = rNote.encoding || '';
         if (rNote.lineRuleStyle !== undefined) { lNote.lineRuleStyle = rNote.lineRuleStyle; lNote.showLineNumbers = rNote.showLineNumbers; lNote.wordWrap = rNote.wordWrap; if (rNote.cmdOpacity != null) lNote.cmdOpacity = rNote.cmdOpacity; else delete lNote.cmdOpacity; global.BN_STORAGE.takeTypeFields(lNote, rNote); }
         lNote.tags = rNote.tags;
@@ -2449,14 +2452,46 @@
     return n;
   }
 
+  // Merge delete/edit protections on their own clock (protectAt) so a concurrent text edit from another
+  // device or an older app version cannot wipe a newer protection toggle. Returns true when local kept a
+  // newer protection that differs from remote (caller should write it back).
+  function mergeProtections(local, remote, textUnchanged) {
+    if (remote.protectDelete === undefined && remote.protectEdit === undefined) return false;
+    const lpa = String(local.protectAt || ''), rpa = String(remote.protectAt || '');
+    if (rpa && (!lpa || rpa >= lpa)) {
+      local.protectDelete = !!remote.protectDelete;
+      local.protectEdit = !!remote.protectEdit;
+      local.protectAt = rpa;
+      return false;
+    }
+    if (lpa && !rpa) {
+      const rTs = Date.parse(remote.updatedAt || 0) || 0, lPaTs = Date.parse(lpa) || 0;
+      if (textUnchanged && rTs > lPaTs) {
+        if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
+        if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
+        delete local.protectAt;
+        return false;
+      }
+      return (remote.protectDelete !== undefined && !!remote.protectDelete !== !!local.protectDelete) ||
+        (remote.protectEdit !== undefined && !!remote.protectEdit !== !!local.protectEdit);
+    }
+    if (lpa && rpa && lpa > rpa) {
+      return (remote.protectDelete !== undefined && !!remote.protectDelete !== !!local.protectDelete) ||
+        (remote.protectEdit !== undefined && !!remote.protectEdit !== !!local.protectEdit);
+    }
+    if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
+    if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
+    return false;
+  }
+
   function adoptSharedFields(local, remote) {
+    const wasSameText = (local.title || '') === (remote.title || '') && (local.content || '') === (remote.content || '');
     local.title = remote.title; local.content = remote.content;
     local.richHtml = remote.richHtml || null; local.richFor = remote.richFor || '';
     if (remote.grid !== undefined) local.grid = remote.grid;
     local.icon = remote.icon || local.icon || '';
     if (remote.color !== undefined) local.color = remote.color || '';
-    if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
-    if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
+    const keptLocalProtect = mergeProtections(local, remote, wasSameText);
     if (remote.encoding !== undefined) local.encoding = remote.encoding || '';
     if (remote.lineRuleStyle !== undefined) { local.lineRuleStyle = remote.lineRuleStyle; local.showLineNumbers = remote.showLineNumbers; local.wordWrap = remote.wordWrap; if (remote.cmdOpacity != null) local.cmdOpacity = remote.cmdOpacity; else delete local.cmdOpacity; global.BN_STORAGE.takeTypeFields(local, remote); }
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
@@ -2479,6 +2514,7 @@
     local.tags = (remote.tags || []).filter((x) => x !== SHARED_TAG && String(x).toLowerCase() !== 'local').concat([SHARED_TAG]);
     local.deleted = !!remote.deleted; local.archived = !!remote.archived;
     local.updatedAt = remote.updatedAt;
+    return keptLocalProtect;
   }
 
   // Invite: always starts a NEW shared note (copy of the given note) in its own spreadsheet.
@@ -2511,9 +2547,17 @@
         'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'typewriter', 'typeSound', 'lampColor', 'color', 'encoding'].forEach((k) => {
         if (srcNote[k] !== undefined && srcNote[k] !== null && srcNote[k] !== '') note[k] = srcNote[k];
       });
+      if (srcNote.pinned) note.pinned = true;
       if (srcNote.protectDelete) note.protectDelete = true;
       if (srcNote.protectEdit) note.protectEdit = true;
+      if (srcNote.protectAt) note.protectAt = String(srcNote.protectAt);
+      if (Array.isArray(srcNote.versions) && srcNote.versions.length) note.versions = JSON.parse(JSON.stringify(srcNote.versions));
       note.customBgDriveId = '';
+    }
+    if (srcNote && srcNote.id && global.BN_STORAGE.getCalendarItems && global.BN_STORAGE.upsertCalendarItem) {
+      global.BN_STORAGE.getCalendarItems(false).forEach((ci) => {
+        if (ci && ci.noteId === srcNote.id) global.BN_STORAGE.upsertCalendarItem(Object.assign({}, ci, { noteId: note.id }));
+      });
     }
     note.share = { sheetId, role: 'owner', owner: state.google.email || '', invited: [addr], since: now };
     note.updatedAt = now;
@@ -2692,11 +2736,14 @@
         }
         if (remote && rt > lt) {
           const mine = (bgUploaded && n.customBgDataUrl) ? { key: n.customBgSheetKey, mime: n.customBgMime, data: n.customBgDataUrl, bg: n.bgStyle } : null;
-          adoptSharedFields(n, remote); agree(); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id);
-          // the newer row has no picture yet: keep the one just published and write it into the row
+          const keptLocalProtect = adoptSharedFields(n, remote); agree(); if (S_.mergeNoteVersions) S_.mergeNoteVersions(n, []); updated.push(n.id);
+          // the newer row has no picture yet, or local kept a newer protection toggle: write it back into the row
           if (mine && !remote.customBgSheetKey && !remote.customBgDriveId) {
             n.customBgSheetKey = mine.key; n.share.bgHave = mine.key; n.customBgMime = mine.mime; n.customBgDataUrl = mine.data;
             if (!n.bgStyle) n.bgStyle = mine.bg || 'custom';
+            agree(); await writeSharedRow(n.share.sheetId, n);
+          } else if (keptLocalProtect && !merged) {
+            n.updatedAt = new Date(Math.max(Date.now(), rt + 1)).toISOString();
             agree(); await writeSharedRow(n.share.sheetId, n);
           }
         }

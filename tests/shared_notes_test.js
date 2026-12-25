@@ -250,15 +250,32 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   friend.G.detachSharedNote(rejoin.note.id); await friend.sync();
   check(files.has(inv.sheetId), 'a guest never deletes the owner\'s spreadsheet');
 
-  console.log('6d. Sharing a protected note preserves protectDelete and protectEdit');
+  console.log('6d. Sharing a protected note preserves protections, pin, versions, calendar links, and survives concurrent text edits');
   const protSrc = desk.S.createNote({ title: 'ProtectedShared', content: 'keep safe', isLocalOnly: false });
-  desk.S.updateNote(protSrc.id, { protectDelete: true, protectEdit: true });
+  desk.S.addNoteVersion(protSrc, desk.S.snapshotOfNote(protSrc), true);
+  desk.S.updateNote(protSrc.id, { content: 'keep safe v2', pinned: true, protectDelete: true, protectEdit: true, protectAt: desk.S.laterThan() });
+  const linkedCal = desk.S.upsertCalendarItem({ title: 'LinkedReminder', start: new Date(Date.now() + 86400000).toISOString(), repeat: 'once', every: 1, active: true, noteId: protSrc.id });
   const invProt = await desk.G.createSharedNote(protSrc, 'friend@example.com');
-  check(invProt.note.protectDelete === true && invProt.note.protectEdit === true, 'createSharedNote copies protectDelete and protectEdit');
+  check(invProt.note.protectDelete === true && invProt.note.protectEdit === true && invProt.note.pinned === true, 'createSharedNote copies protectDelete, protectEdit and pinned');
+  check(Array.isArray(invProt.note.versions) && invProt.note.versions.length >= 1, 'createSharedNote preserves previous versions');
+  check(desk.S.getCalendarItems(false).find((x) => x.id === linkedCal.id).noteId === invProt.note.id, 'createSharedNote re-links calendar reminders to the new shared note id');
   const friendProt = (await friend.G.joinSharedNote(invProt.link)).note;
   check(friendProt.protectDelete === true && friendProt.protectEdit === true, 'joined shared note receives protectDelete and protectEdit');
+  // Concurrent text edit from a collaborator with stale protectDelete=false must NOT wipe owner's newer protectAt
+  await sleep(5);
+  const fNote = friend.S.getNoteById(friendProt.id);
+  fNote.protectDelete = false; delete fNote.protectAt;
+  friend.S.updateNote(friendProt.id, { content: 'keep safe v2\nfriend line' }, { ignoreProtect: true });
+  await friend.sync(); await desk.sync(); await friend.sync();
+  check(desk.S.getNoteById(invProt.note.id).protectDelete === true && friend.S.getNoteById(friendProt.id).protectDelete === true, 'concurrent text edit from stale collaborator does not wipe protectDelete');
+  check(desk.S.getNoteById(invProt.note.id).content.includes('friend line'), 'concurrent text edit still arrives while protection stays intact');
+  // Explicit toggle off with newer protectAt DOES propagate
+  await sleep(5);
+  desk.S.updateNote(invProt.note.id, { protectDelete: false, protectAt: desk.S.laterThan(desk.S.getNoteById(invProt.note.id).protectAt) }, { ignoreProtect: true });
+  await desk.sync(); await friend.sync();
+  check(friend.S.getNoteById(friendProt.id).protectDelete === false, 'explicit protection toggle off with newer protectAt syncs to collaborator');
   desk.G.detachSharedNote(invProt.note.id);
-  check(desk.S.getNoteById(invProt.note.id).protectDelete === true && desk.S.getNoteById(invProt.note.id).protectEdit === true, 'detached shared note keeps protectDelete and protectEdit');
+  check(desk.S.getNoteById(invProt.note.id).protectEdit === true, 'detached shared note keeps remaining protections');
 
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });
