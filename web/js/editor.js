@@ -1663,11 +1663,13 @@
   // Phone layouts: the date + format footer floats over the bottom of the canvas. Keep the line
   // being edited scrolled above it, so the caret and the footer text never sit on top of each other.
   // Bottom of the caret line (viewport px), for the plain textarea and for formatted (rich) notes
-  function caretLineBottom() {
+  function caretLineBottom() { const r = caretRect(); return r ? r.bottom : null; }
+  // Caret line (viewport px): left = place of the caret, top / bottom = its line; null when nothing is edited
+  function caretRect() {
     const ae = document.activeElement;
     if (textarea && ae === textarea) {
-      const c = measureCaretCoords(textarea.selectionEnd || 0);
-      return textarea.getBoundingClientRect().top + c.y + c.lh;
+      const c = measureCaretCoords(textarea.selectionEnd || 0), box = textarea.getBoundingClientRect();
+      return { left: box.left + c.x, top: box.top + c.y, bottom: box.top + c.y + c.lh };
     }
     const rich = document.getElementById('richEditor');
     if (!rich || !ae || (ae !== rich && !rich.contains(ae))) return null;
@@ -1687,10 +1689,10 @@
       rect = n.getBoundingClientRect();
       if (n === rich) {
         const lh = parseFloat(getComputedStyle(rich).lineHeight) || 24;
-        return Math.min(rect.bottom, rect.top + lh);
+        return { left: rect.left, top: rect.top, bottom: Math.min(rect.bottom, rect.top + lh) };
       }
     }
-    return rect.bottom;
+    return { left: rect.left, top: rect.top, bottom: rect.bottom };
   }
   // Height of the bottom fade-out (CSS mask) of the editor, resolved to px
   let fadeProbe = null;
@@ -1704,6 +1706,8 @@
   }
 
   function keepCaretClearOfFooter() {
+    // Typewriter mode keeps the written line on its rail (always above the footer)
+    if (global.BN_TYPE && global.BN_TYPE.isModeOn()) { global.BN_TYPE.follow(true); return; }
     // The bottom of the note fades out (CSS mask) above the dates line: keep the caret line above that fade
     const scroller = document.getElementById('editorScroll');
     if (!scroller) return;
@@ -2589,5 +2593,5 @@
   function setEncoding(enc) { activeEncoding = ENCODING_LABELS[enc] ? enc : 'utf-8'; updateTelemetry(); }
   function getEncoding() { return activeEncoding; }
 
-  global.BN_EDITOR = { init, calcText: (x) => { const v = evalCalc(x); return v == null ? '' : formatCalc(v); }, loadValue, setEncoding, getEncoding, ENCODING_LABELS, stepMatch, setMatchIndex, getMatchInfo, selectLastMatchOnNextLoad, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, calcText: (x) => { const v = evalCalc(x); return v == null ? '' : formatCalc(v); }, loadValue, setEncoding, getEncoding, ENCODING_LABELS, stepMatch, setMatchIndex, getMatchInfo, selectLastMatchOnNextLoad, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, caretRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

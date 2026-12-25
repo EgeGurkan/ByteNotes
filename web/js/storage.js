@@ -115,6 +115,10 @@
         wordWrap: true,
         wordWrapDefaultV2: true,
         pasteFormatMode: 'ask', // 'ask' | 'keep' | 'plain'
+        typewriter: false,       // typewriter mode (a note can have its own value)
+        typeSound: 'auto',       // 'auto' (typewriter mode only) | 'off' | sound pack id (typewriter.js)
+        typeSoundVolume: 0.6,
+        lampColor: 'warm',       // light of the typewriter mode: 'warm' | '#rrggbb'
         syncAfterEdit: true,
         syncDebounceSec: 5,
         syncIntervalMin: 1,
@@ -543,7 +547,8 @@
   // The calendar is a hidden note with a fixed id (so it syncs like any Drive note); its content is JSON:
   // { v: 1, items: [{ id, title, msg, start, next, repeat, every, active, u, del }] }
   //   start  = first occurrence (ISO), next = next due time (ISO), repeat = once|daily|weekly|monthly|yearly,
-  //   every  = interval (every N days/weeks/...), u = last change (ISO, per-item merge), del = tombstone.
+  //   every  = interval (every N days/weeks/...), u = last change (ISO, per-item merge), del = deleted:
+  //   with was = in the trash (can be restored), without = gone for good (tombstone only).
   const CALENDAR_NOTE_ID = 'bn_calendar';
   // 'weekdays' = Mon–Fri, 'weekend' = Sat–Sun, 'days' = the week days listed in item.days (0 = Sunday … 6 = Saturday)
   const CAL_REPEATS = ['once', 'daily', 'weekdays', 'weekend', 'days', 'weekly', 'monthly', 'monthnth', 'yearly'];
@@ -563,7 +568,11 @@
   function isCalendarNote(n) { return !!n && n.id === CALENDAR_NOTE_ID; }
   function cleanCalItem(x) {
     if (!x || typeof x.id !== 'string' || !x.id) return null;
-    if (x.del) return { id: x.id, del: true, u: String(x.u || '') };
+    if (x.del) {
+      // In the trash the reminder keeps its data ("was") until it is restored or the trash is emptied
+      const was = x.was && typeof x.was === 'object' && !x.was.del ? cleanCalItem(Object.assign({}, x.was, { id: x.id })) : null;
+      return Object.assign({ id: x.id, del: true, u: String(x.u || '') }, was ? { was } : {});
+    }
     const repeat = CAL_REPEATS.includes(x.repeat) ? x.repeat : 'once';
     let every = Math.max(1, Math.min(999, parseInt(x.every, 10) || 1));
     if (repeat === 'monthnth') every = Math.min(4, every);
@@ -593,7 +602,7 @@
   }
   function serializeCalendar(items) {
     const cutoff = Date.now() - CAL_TOMBSTONE_DAYS * 86400000;
-    const list = (items || []).map(cleanCalItem).filter((x) => x && !(x.del && (Date.parse(x.u) || 0) < cutoff));
+    const list = (items || []).map(cleanCalItem).filter((x) => x && !(x.del && !x.was && (Date.parse(x.u) || 0) < cutoff));
     list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return JSON.stringify({ v: 1, items: list });
   }
@@ -610,6 +619,8 @@
       if (tx < tc) return;
       if (x.del && !cur.del) { out.set(x.id, x); return; }
       if (!x.del && cur.del) return;
+      // Same delete, but an older app version dropped the data for the trash: keep the copy that has it
+      if (x.del && cur.del && !!x.was !== !!cur.was) { if (x.was) out.set(x.id, x); return; }
       if (!x.del && !cur.del) {
         const fx = Date.parse(x.firedU || 0) || 0, fc = Date.parse(cur.firedU || 0) || 0;
         if (fx !== fc) { if (fx > fc) out.set(x.id, x); return; }
@@ -922,9 +933,40 @@
     saveCalendarItems(items);
     return it;
   }
+  // A deleted reminder goes to the trash (also a past one); it is erased when the trash is emptied
   function deleteCalendarItem(id) {
-    const items = getCalendarItems(true).map((x) => (x.id === id ? { id, del: true, u: laterThan(x.u) } : x));
+    const items = getCalendarItems(true).map((x) => (x.id === id && !x.del ? { id, del: true, u: laterThan(x.u), was: x } : x));
     saveCalendarItems(items);
+  }
+  // Newest delete first; at = when it was deleted
+  function getTrashCalendarItems() {
+    return getCalendarItems(true).filter((x) => x.del && x.was).map((x) => ({ id: x.id, at: x.u, item: x.was }))
+      .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  }
+  function restoreCalendarItem(id) {
+    const cur = getCalendarItems(true).find((x) => x.id === id && x.del && x.was);
+    if (!cur) return null;
+    const it = Object.assign({}, cur.was, { u: laterThan(cur.u) });
+    // Dates that went by in the trash are skipped silently: a repeating reminder goes on with its next date,
+    // a one-time reminder whose time has passed comes back as a past one
+    const now = Date.now(), start = new Date(it.start);
+    let d = new Date(it.next), guard = 0;
+    while (it.active !== false && d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, it.repeat, it.every, it.days, start.getDate(), start.getHours(), start.getMinutes(), !!it.skipShort, it.until);
+    if (it.active !== false) { if (d) it.next = d.toISOString(); else it.active = false; }
+    saveCalendarItems(getCalendarItems(true).map((x) => (x.id === id ? it : x)));
+    return it;
+  }
+  // Erases deleted reminders for good (one, or the whole trash): only the id stays, so other devices erase them too
+  function purgeCalendarTrash(id) {
+    if (!getTrashCalendarItems().some((x) => !id || x.id === id)) return 0;
+    let n = 0;
+    const items = getCalendarItems(true).map((x) => {
+      if (!x.del || !x.was || (id && x.id !== id)) return x;
+      n++;
+      return { id: x.id, del: true, u: laterThan(x.u) };
+    });
+    saveCalendarItems(items);
+    return n;
   }
   // Returns the items due now and moves each to its next occurrence (or deactivates a one-time item).
   function takeDueCalendarItems(nowMs) {
@@ -982,7 +1024,7 @@
   // Empty canvas (app start): no note is open until the user picks or creates one.
   // Local-only draft customizations live in localStorage until content/media starts a real note.
   const BLANK_DRAFT_KEY = 'bytenotes_blank_draft_style_v1';
-  const BLANK_DRAFT_KEYS = ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize', 'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'pinned'];
+  const BLANK_DRAFT_KEYS = ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize', 'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'typewriter', 'typeSound', 'lampColor', 'pinned'];
   let blankDraftStyle = {};
   (function loadBlankDraftStyle() {
     try {
@@ -1013,7 +1055,7 @@
     return BLANK_DRAFT_KEYS.some((k) => {
       const v = blankDraftStyle[k];
       if (k === 'pinned') return v === true;
-      if (k === 'showLineNumbers' || k === 'wordWrap') return typeof v === 'boolean';
+      if (k === 'showLineNumbers' || k === 'wordWrap' || k === 'typewriter') return typeof v === 'boolean';
       return v !== undefined && v !== null && v !== '';
     });
   }
@@ -1185,6 +1227,7 @@
       wordWrap: typeof o.wordWrap === 'boolean' ? o.wordWrap : null,
       // written only when the note has its own value (no empty field on every note)
       ...(cmdOpacityOrNull(o.cmdOpacity) != null ? { cmdOpacity: cmdOpacityOrNull(o.cmdOpacity) } : {}),
+      ...ownTypeFields(o),
       pinned: !!o.pinned,
       archived: !!o.archived,
       deleted: false,
@@ -1313,6 +1356,7 @@
       customBgDriveId: src.customBgDataUrl ? '' : (src.customBgDriveId || ''),
       customBgMime: src.customBgMime || '',
       ...(cmdOpacityOrNull(src.cmdOpacity) != null ? { cmdOpacity: cmdOpacityOrNull(src.cmdOpacity) } : {}),
+      ...ownTypeFields(src),
       fontFamily: src.fontFamily,
       fontColor: src.fontColor,
       fontSize: src.fontSize,
@@ -1590,6 +1634,7 @@
     return true;
   }
   function emptyTrash() {
+    purgeCalendarTrash();
     if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
     if (!state.deletedNoteTombstones || typeof state.deletedNoteTombstones !== 'object') state.deletedNoteTombstones = {};
     if (!Array.isArray(state.pendingRemoteDriveDeletes)) state.pendingRemoteDriveDeletes = [];
@@ -1628,6 +1673,20 @@
     return 'Local';
   }
 
+  // Typewriter mode / typing sound chosen on the note itself (missing = follows the general setting)
+  const cleanTypeSound = (v) => (typeof v === 'string' && /^[a-z][a-z0-9-]{1,23}$/.test(v) && v !== 'auto' ? v : '');
+  const cleanLamp = (v) => (typeof v === 'string' && /^(warm|#[0-9a-f]{6})$/i.test(v) ? v.toLowerCase() : '');
+  function ownTypeFields(n) {
+    const out = {};
+    if (n && typeof n.typewriter === 'boolean') out.typewriter = n.typewriter;
+    if (n && cleanTypeSound(n.typeSound)) out.typeSound = n.typeSound;
+    if (n && cleanLamp(n.lampColor)) out.lampColor = cleanLamp(n.lampColor);
+    return out;
+  }
+  function takeTypeFields(dst, src) {
+    delete dst.typewriter; delete dst.typeSound; delete dst.lampColor;
+    return Object.assign(dst, ownTypeFields(src));
+  }
   function cmdOpacityOrNull(v) {
     if (v == null || v === '') return null;
     const x = Number(v);
@@ -1649,6 +1708,9 @@
       showLineRules: lineRuleStyle !== 'none',
       showLineNumbers,
       wordWrap,
+      typewriter: (n && typeof n.typewriter === 'boolean') ? n.typewriter : state.settings.typewriter === true,
+      typeSound: (n && cleanTypeSound(n.typeSound)) || cleanTypeSound(state.settings.typeSound) || 'auto',
+      lampColor: cleanLamp(n && n.lampColor) || cleanLamp(state.settings.lampColor) || 'warm',
       // /todo, /timeline, /poll, /code... cards: background opacity, the note's own value first
       cmdOpacity: cmdOpacityOrNull(n && n.cmdOpacity) != null ? cmdOpacityOrNull(n.cmdOpacity) : (cmdOpacityOrNull(g.cmdOpacity) != null ? cmdOpacityOrNull(g.cmdOpacity) : 1),
       lineHeight: g.lineHeight,
@@ -1748,7 +1810,8 @@
           groups: JSON.parse(JSON.stringify(state.groups || [])),
           notes,
           sharedNotes,
-          calendarContent: calNote ? (calNote.content || '') : '',
+          // like deleted notes, reminders in the trash are not part of a backup
+          calendarContent: calNote ? serializeCalendar(parseCalendar(calNote.content).map((x) => (x.del ? { id: x.id, del: true, u: x.u } : x))) : '',
           calendarReminders,
           compareJobs,
           settings: settingsCopy
@@ -1886,6 +1949,6 @@ moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compare
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, mergeNoteText, calendarOccurrences,
-    getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, takeDueCalendarItems, openCalendar
+    getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, getTrashCalendarItems, restoreCalendarItem, purgeCalendarTrash, ownTypeFields, takeTypeFields, takeDueCalendarItems, openCalendar
   };
 })(window);

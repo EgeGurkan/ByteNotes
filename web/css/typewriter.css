@@ -1,0 +1,80 @@
+/* ==========================================================================
+   Byte Notes — Typewriter mode (typewriter.js): paper light, rail and carriage
+   ========================================================================== */
+.tw-light, .tw-machine { position: absolute; inset: 0; pointer-events: none; overflow: hidden; display: none; border-radius: inherit; }
+.canvas-pane.typewriter-on > .tw-light, .canvas-pane.typewriter-on > .tw-machine { display: block; }
+.tw-light { z-index: 1; }
+.tw-machine { z-index: 3; }
+
+/* The room is a little darker, the lamp of the carriage lights the paper above it */
+.tw-dim { position: absolute; inset: 0; background: rgba(71, 85, 116, 0.25); }
+.tw-dark .tw-dim { background: rgba(0, 0, 0, 0.26); }
+.tw-beam {
+  position: absolute; left: calc(var(--tw-reach) * -1.08); top: calc(var(--tw-rail) - var(--tw-reach) + 2px);
+  width: calc(var(--tw-reach) * 2.16); height: var(--tw-reach); will-change: transform;
+}
+/* Painted once by typewriter.js: a live blur and mask of this size is too much for weak phone graphics */
+.canvas-pane.typewriter-on .tw-beam { animation: twLampOn 520ms ease-out; }
+body.anim-off .canvas-pane.typewriter-on .tw-beam { animation: none; }
+@keyframes twLampOn { from { opacity: 0; } }
+.lamp-warm { background: radial-gradient(circle at 50% 70%, #fff6c8, #ffd98a); }
+.tw-beam canvas { display: block; width: 100%; height: 100%; }
+
+.tw-bed { position: absolute; left: 0; right: 0; top: var(--tw-rail); bottom: 0; background: linear-gradient(to bottom, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.10)); }
+.tw-dark .tw-bed { background: linear-gradient(to bottom, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.015)); }
+.tw-rail {
+  position: absolute; left: 0; right: 0; top: calc(var(--tw-rail) - 2px); height: 4px;
+  background: linear-gradient(to bottom, #2b2e35, #7d828c 42%, #24272d); box-shadow: 0 2px 5px rgba(15, 23, 42, 0.28);
+}
+.tw-dark .tw-rail { background: linear-gradient(to bottom, #4a4f59, #aab0bb 42%, #3a3e47); box-shadow: 0 2px 7px rgba(0, 0, 0, 0.6); }
+
+/* Origin = the caret: the type bar stands under the place of the next letter */
+.tw-carriage { position: absolute; left: 0; top: var(--tw-rail); width: 0; height: 0; will-change: transform; }
+.tw-body {
+  position: absolute; left: -23px; top: -9px; width: 46px; height: 18px; border-radius: 10px; box-sizing: border-box;
+  display: flex; align-items: center; gap: 3px; padding-left: 9px;
+  background: linear-gradient(to bottom, #ffffff, #e3e6ec 60%, #cfd4dd); border: 1px solid rgba(71, 85, 105, 0.22);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.30), 0 0 14px color-mix(in srgb, var(--tw-lamp, #ffe7ae) 60%, transparent);
+}
+.tw-body b { width: 3px; height: 3px; border-radius: 50%; background: #94a3b8; }
+.tw-body b:first-child { background: color-mix(in srgb, var(--tw-lamp, #f5c451) 70%, #c98a10); box-shadow: 0 0 4px var(--tw-lamp, #f5c451); }
+.tw-body b:last-child { background: #475569; }
+.tw-bar { position: absolute; left: 3px; top: -21px; width: 2px; height: 14px; margin-left: -1px; background: #3f444e; }
+.tw-bar::before { content: ''; position: absolute; left: -4px; top: 0; width: 10px; height: 3px; border-radius: 1px; background: #2f333b; }
+.tw-dark .tw-bar, .tw-dark .tw-bar::before { background: #d3d8e0; }
+
+.tw-machine, .tw-light { transition: opacity 220ms ease; }
+.tw-away .tw-light { opacity: 0.55; }
+.tw-away .tw-carriage, .tw-away .tw-rail { opacity: 0.3; }
+body.anim-off .tw-machine, body.anim-off .tw-light { transition: none; }
+
+/* Room so that the first and the last line can stand on the rail; older lines fade like dried ink,
+   lines below the rail are still inside the machine */
+.canvas-pane.typewriter-on .editor-scroll {
+  padding-top: calc(50px + var(--safe-top, 0px) + var(--tw-pad-top, 0px)); padding-bottom: var(--tw-pad-bottom, 64px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent var(--fade-from), rgba(0, 0, 0, 0.62) var(--fade-to), rgba(0, 0, 0, 0.74) calc(var(--tw-rail-s) - 120px), #000 calc(var(--tw-rail-s) - 60px), #000 calc(var(--tw-rail-s) - 9px), rgba(0, 0, 0, 0.30) calc(var(--tw-rail-s) - 7px), rgba(0, 0, 0, 0.30) calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
+  mask-image: linear-gradient(to bottom, transparent var(--fade-from), rgba(0, 0, 0, 0.62) var(--fade-to), rgba(0, 0, 0, 0.74) calc(var(--tw-rail-s) - 120px), #000 calc(var(--tw-rail-s) - 60px), #000 calc(var(--tw-rail-s) - 9px), rgba(0, 0, 0, 0.30) calc(var(--tw-rail-s) - 7px), rgba(0, 0, 0, 0.30) calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
+}
+/* Reading or choosing text elsewhere in the note: everything is fully readable again */
+.canvas-pane.typewriter-on.tw-away .editor-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to), #000 calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
+  mask-image: linear-gradient(to bottom, transparent var(--fade-from), #000 var(--fade-to), #000 calc(100% - var(--fade-b-to)), transparent calc(100% - var(--fade-b-from)));
+}
+/* The type bar shows the place of the next letter; the blinking line comes back while reading elsewhere */
+.canvas-pane.typewriter-on:not(.tw-away) .bn-caret { display: none; }
+@media (hover: hover) {
+  .canvas-pane.typewriter-on:not(.tw-away) .editor-textarea,
+  .canvas-pane.typewriter-on:not(.tw-away) .rich-editor { caret-color: transparent; }
+}
+@media (max-width: 768px) {
+  .tw-body { left: -19px; width: 38px; height: 16px; top: -8px; padding-left: 7px; }
+}
+
+.type-sound-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.type-sound-row .bn-btn { flex-shrink: 0; white-space: nowrap; }
+.type-sound-row .bn-select { min-width: 0; flex: 1 1 auto; max-width: 250px; }
+.nsp-row .type-sound-row { flex: 0 1 190px; }
+/* one row, also in the narrow note style window */
+.lamp-palette { gap: 4px; flex-wrap: nowrap; }
+.lamp-custom { flex-shrink: 0; width: 26px; height: 24px; padding: 0; border: none; background: transparent; cursor: pointer; }
+@media (max-width: 560px) { .setting-row .lamp-palette { flex-wrap: wrap; } }

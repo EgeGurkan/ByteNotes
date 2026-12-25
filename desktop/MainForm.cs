@@ -317,9 +317,19 @@ public sealed class MainForm : Form
         _trayIcon.Text = "Byte Notes";
         _trayIcon.ContextMenuStrip = _trayMenu;
         _trayIcon.Visible = _trayEnabled;
-        _trayIcon.DoubleClick += (_, _) => ToggleWindowVisibility();
+        // One click opens the window; a click while it is already in front hides it again. The click itself takes
+        // the focus to the taskbar, so "in front" is read from when the window lost it.
+        _trayIcon.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) _trayClickOnFrontWindow = Visible && WindowState != FormWindowState.Minimized && (GetForegroundWindow() == Handle || Environment.TickCount64 - _deactivatedAt < 400); };
+        _trayIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            if (_trayClickOnFrontWindow) ToggleWindowVisibility(); else ShowAndFocus();
+        };
+        Deactivate += (_, _) => _deactivatedAt = Environment.TickCount64;
     }
 
+    private bool _trayClickOnFrontWindow;
+    private long _deactivatedAt = long.MinValue / 2;
     private bool _initialized;
 
     private async Task InitializeAsync()
@@ -721,7 +731,8 @@ public sealed class MainForm : Form
     {
         _allowVisible = true;
         Show();
-        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        // Back to the size it had before (a maximized window comes back maximized)
+        if (WindowState == FormWindowState.Minimized) ShowWindow(Handle, 9 /* SW_RESTORE */);
         ForceForeground(Handle);
         Activate();
         BringToFront();
@@ -826,6 +837,17 @@ public sealed class MainForm : Form
                 Directory.Delete(_syncCacheDir, recursive: true);
         }
         catch { }
+    }
+
+    // The window has no system frame; without this style Windows does not minimize it from its taskbar button
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.Style |= 0x00020000; // WS_MINIMIZEBOX
+            return cp;
+        }
     }
 
     protected override void WndProc(ref Message m)

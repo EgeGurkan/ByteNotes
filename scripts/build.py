@@ -23,6 +23,7 @@ CSS_FILES = [
     WEB_DIR / "css" / "editor.css",
     WEB_DIR / "css" / "modals.css",
     WEB_DIR / "css" / "compare.css",
+    WEB_DIR / "css" / "typewriter.css",
 ]
 
 JS_FILES = [
@@ -43,6 +44,8 @@ JS_FILES = [
     WEB_DIR / "js" / "backgrounds.js",
     WEB_DIR / "js" / "widgets.js",
     WEB_DIR / "js" / "atlas.js",
+    WEB_DIR / "js" / "typesounds.js",
+    WEB_DIR / "js" / "typewriter.js",
     WEB_DIR / "js" / "app.js",
 ]
 

@@ -1226,6 +1226,11 @@
   // itself is the self-describing "BNENC1:" envelope.
   // Position inside its group ("o") travels only after a manual reorder ("oa" = when), so untouched
   // rows stay byte-identical to what older versions write.
+  // JSON with sorted keys: app versions list their settings in a different order, which is not a change
+  // (two devices with different versions would otherwise rewrite the settings again and again)
+  function stableJson(v) {
+    return JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, q) => { o[q] = x[q]; return o; }, {}) : x));
+  }
   function normCmdOpacity(v) {
     if (v == null || v === '') return null;
     const n = Number(v);
@@ -1241,10 +1246,12 @@
     const ln = typeof note.showLineNumbers === 'boolean', ww = typeof note.wordWrap === 'boolean';
     // "co": the note's own command-card opacity (missing = follows the general setting)
     const co = normCmdOpacity(note.cmdOpacity);
+    // "tw" / "ts" / "lc": the note's own typewriter mode, typing sound and light colour
+    const ty = global.BN_STORAGE.ownTypeFields(note), hasTw = typeof ty.typewriter === 'boolean';
     // "g" / "gd": /grid spreadsheet data (stored inline when <= 44k chars, else Drive overflow file ID)
     const hasGrid = !!(note.grid && typeof note.grid === 'object' && Array.isArray(note.grid.sheets));
     const hasGridDrive = !!(note.gridDriveId && String(note.gridDriveId).trim());
-    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww && co == null && !hasGrid && !hasGridDrive) return '';
+    if (!note.color && !hasOrder && !note.protectDelete && !note.protectEdit && !enc && !lr && !ln && !ww && co == null && !hasTw && !ty.typeSound && !ty.lampColor && !hasGrid && !hasGridDrive) return '';
     const o = { id: note.id || '' };
     if (note.color) o.c = String(note.color);
     if (hasOrder) { o.o = note.order; o.oa = String(note.orderAt); }
@@ -1255,6 +1262,9 @@
     if (ln) o.ln = note.showLineNumbers ? 1 : 0;
     if (ww) o.ww = note.wordWrap ? 1 : 0;
     if (co != null) o.co = co;
+    if (hasTw) o.tw = ty.typewriter ? 1 : 0;
+    if (ty.typeSound) o.ts = ty.typeSound;
+    if (ty.lampColor) o.lc = ty.lampColor;
     if (hasGrid) {
       const candidate = Object.assign({}, o, { g: note.grid });
       if (JSON.stringify(candidate).length <= 46000) o.g = note.grid;
@@ -1274,6 +1284,7 @@
           showLineNumbers: (o.ln === 0 || o.ln === 1) ? !!o.ln : null,
           wordWrap: (o.ww === 0 || o.ww === 1) ? !!o.ww : null,
           cmdOpacity: normCmdOpacity(o.co),
+          type: global.BN_STORAGE.ownTypeFields({ typewriter: (o.tw === 0 || o.tw === 1) ? !!o.tw : null, typeSound: o.ts, lampColor: o.lc }),
           grid: (o.g && typeof o.g === 'object' && Array.isArray(o.g.sheets)) ? o.g : null,
           gridDriveId: typeof o.gd === 'string' ? o.gd : '' };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
@@ -1390,7 +1401,7 @@
       color: meta.color,
       protectDelete: meta.protectDelete, protectEdit: meta.protectEdit,
       encoding: meta.encoding,
-      lineRuleStyle: meta.lineRuleStyle, showLineNumbers: meta.showLineNumbers, wordWrap: meta.wordWrap, ...(meta.cmdOpacity != null ? { cmdOpacity: meta.cmdOpacity } : {}),
+      lineRuleStyle: meta.lineRuleStyle, showLineNumbers: meta.showLineNumbers, wordWrap: meta.wordWrap, ...(meta.cmdOpacity != null ? { cmdOpacity: meta.cmdOpacity } : {}), ...(meta.type || {}),
       grid: meta.grid !== undefined ? meta.grid : null,
       gridDriveId: meta.gridDriveId || '',
       order: meta.order, orderAt: meta.orderAt,
@@ -1811,7 +1822,7 @@
         if (rNote.protectDelete !== undefined) lNote.protectDelete = !!rNote.protectDelete;
         if (rNote.protectEdit !== undefined) lNote.protectEdit = !!rNote.protectEdit;
         if (rNote.encoding !== undefined) lNote.encoding = rNote.encoding || '';
-        if (rNote.lineRuleStyle !== undefined) { lNote.lineRuleStyle = rNote.lineRuleStyle; lNote.showLineNumbers = rNote.showLineNumbers; lNote.wordWrap = rNote.wordWrap; if (rNote.cmdOpacity != null) lNote.cmdOpacity = rNote.cmdOpacity; else delete lNote.cmdOpacity; }
+        if (rNote.lineRuleStyle !== undefined) { lNote.lineRuleStyle = rNote.lineRuleStyle; lNote.showLineNumbers = rNote.showLineNumbers; lNote.wordWrap = rNote.wordWrap; if (rNote.cmdOpacity != null) lNote.cmdOpacity = rNote.cmdOpacity; else delete lNote.cmdOpacity; global.BN_STORAGE.takeTypeFields(lNote, rNote); }
         lNote.tags = rNote.tags;
         if (rNote.groupId) lNote.groupId = rNote.groupId;
         const prevDataById = new Map((lNote.media || []).map((x) => [x.id, x.dataUrl]));
@@ -2153,13 +2164,13 @@
           if (rObj && typeof rObj === 'object') {
             delete rObj.updatedAt;
             delete rObj.widget;
-            remoteComparable = JSON.stringify(rObj);
+            remoteComparable = stableJson(rObj);
           }
         } catch (_) {}
       }
       const localComparableObj = JSON.parse(JSON.stringify(compareLocal));
       delete localComparableObj.updatedAt;
-      const localComparable = JSON.stringify(localComparableObj);
+      const localComparable = stableJson(localComparableObj);
       const shouldPushSettings = !remoteSettingsJson || (localComparable !== remoteComparable && localSettingsTs >= remoteSettingsTs);
       if (shouldPushSettings) {
         const nowIso = global.BN_STORAGE.laterThan(localSettingsTs > remoteSettingsTs ? state.settings.updatedAt : remoteUpdatedAt);
@@ -2447,7 +2458,7 @@
     if (remote.protectDelete !== undefined) local.protectDelete = !!remote.protectDelete;
     if (remote.protectEdit !== undefined) local.protectEdit = !!remote.protectEdit;
     if (remote.encoding !== undefined) local.encoding = remote.encoding || '';
-    if (remote.lineRuleStyle !== undefined) { local.lineRuleStyle = remote.lineRuleStyle; local.showLineNumbers = remote.showLineNumbers; local.wordWrap = remote.wordWrap; if (remote.cmdOpacity != null) local.cmdOpacity = remote.cmdOpacity; else delete local.cmdOpacity; }
+    if (remote.lineRuleStyle !== undefined) { local.lineRuleStyle = remote.lineRuleStyle; local.showLineNumbers = remote.showLineNumbers; local.wordWrap = remote.wordWrap; if (remote.cmdOpacity != null) local.cmdOpacity = remote.cmdOpacity; else delete local.cmdOpacity; global.BN_STORAGE.takeTypeFields(local, remote); }
     local.bgStyle = remote.bgStyle; local.fontFamily = remote.fontFamily; local.fontColor = remote.fontColor; local.fontSize = remote.fontSize;
     if (remote.customBgSheetKey || !remote.customBgDriveId) {
       // picture kept in the shared sheet (all accounts can read it)
@@ -2497,7 +2508,7 @@
     // The note's look goes along: background (also a custom picture), font, color, encoding
     if (srcNote) {
       ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize',
-        'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'color', 'encoding'].forEach((k) => {
+        'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'typewriter', 'typeSound', 'lampColor', 'color', 'encoding'].forEach((k) => {
         if (srcNote[k] !== undefined && srcNote[k] !== null && srcNote[k] !== '') note[k] = srcNote[k];
       });
       note.customBgDriveId = '';
