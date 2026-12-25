@@ -158,7 +158,7 @@
     beam = layer.querySelector('.tw-beam'); carriage = machine.querySelector('.tw-carriage'); bar = machine.querySelector('.tw-bar');
   }
   // ---- The light -----------------------------------------------------------------------------------
-  // lampColor: 'warm' (default) or '#rrggbb'. A fan from the carriage up and to the left. It is painted once per
+  // lampColor: 'warm' (default) or '#rrggbb'. A symmetric fan straight up from the carriage. It is painted once per
   // colour: sharp at the lamp, softer the farther it gets, with a round end; fine noise keeps it free of rings.
   const LAMPS = ['warm', '#ffb060', '#fff6ea', '#d9e8ff', '#8cc4ff', '#9aefbd', '#ffb0cd', '#cbb2ff'];
   let beamTone = '';
@@ -181,8 +181,8 @@
       for (let i = 0; i < W; i++) {
         const x = ((i + 0.5) / W - 0.5) * 2, y = 1 - (j + 0.5) / H, d = Math.sqrt(x * x + y * y);
         if (d >= 1) continue;
-        const deg = Math.atan2(x * 1.08, y) * 180 / Math.PI, wl = 3 + 13 * d, wr = 3 + 21 * d;
-        const cone = soft((deg + 80 + wl) / (2 * wl)) * soft((42 + wr - deg) / (2 * wr));
+        const adeg = Math.abs(Math.atan2(x * 1.08, y) * 180 / Math.PI), w = 3 + 18 * d;
+        const cone = soft((58 + w - adeg) / (2 * w));
         const alpha = cone * (1 - soft(Math.pow(d, dark ? 1 : 1.45))) * top * 255 + Math.random() - 0.5;
         if (alpha <= 0.5) continue;
         const o = (j * W + i) * 4, k = soft(d * 1.15);
