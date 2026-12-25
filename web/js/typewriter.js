@@ -151,7 +151,7 @@
     layer.innerHTML = '<div class="tw-dim"></div><div class="tw-beam"><canvas width="560" height="260"></canvas></div>';
     machine = document.createElement('div');
     machine.className = 'tw-machine'; machine.setAttribute('aria-hidden', 'true');
-    machine.innerHTML = '<div class="tw-bed"></div><div class="tw-rail"></div><div class="tw-carriage"><i class="tw-bar"></i><span class="tw-body"><b></b><b></b><b></b></span></div>';
+    machine.innerHTML = '<div class="tw-bed"></div><div class="tw-rail"></div><div class="tw-carriage"><i class="tw-bar"></i><span class="tw-body"></span></div>';
     const sc = $('editorScroll');
     pane.insertBefore(layer, sc);
     pane.insertBefore(machine, sc.nextSibling);
