@@ -2505,12 +2505,14 @@
     });
     note.richHtml = srcNote && srcNote.richHtml ? srcNote.richHtml : null;
     note.richFor = srcNote && srcNote.richHtml ? (srcNote.richFor || '') : '';
-    // The note's look goes along: background (also a custom picture), font, color, encoding
+    // The note's look and protections go along: background (also a custom picture), font, color, encoding, delete/edit protection
     if (srcNote) {
       ['bgStyle', 'customBgDataUrl', 'customBgOpacity', 'customBgMime', 'fontFamily', 'fontColor', 'fontSize',
         'lineRuleStyle', 'showLineNumbers', 'wordWrap', 'cmdOpacity', 'typewriter', 'typeSound', 'lampColor', 'color', 'encoding'].forEach((k) => {
         if (srcNote[k] !== undefined && srcNote[k] !== null && srcNote[k] !== '') note[k] = srcNote[k];
       });
+      if (srcNote.protectDelete) note.protectDelete = true;
+      if (srcNote.protectEdit) note.protectEdit = true;
       note.customBgDriveId = '';
     }
     note.share = { sheetId, role: 'owner', owner: state.google.email || '', invited: [addr], since: now };

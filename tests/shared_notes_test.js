@@ -250,6 +250,16 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   friend.G.detachSharedNote(rejoin.note.id); await friend.sync();
   check(files.has(inv.sheetId), 'a guest never deletes the owner\'s spreadsheet');
 
+  console.log('6d. Sharing a protected note preserves protectDelete and protectEdit');
+  const protSrc = desk.S.createNote({ title: 'ProtectedShared', content: 'keep safe', isLocalOnly: false });
+  desk.S.updateNote(protSrc.id, { protectDelete: true, protectEdit: true });
+  const invProt = await desk.G.createSharedNote(protSrc, 'friend@example.com');
+  check(invProt.note.protectDelete === true && invProt.note.protectEdit === true, 'createSharedNote copies protectDelete and protectEdit');
+  const friendProt = (await friend.G.joinSharedNote(invProt.link)).note;
+  check(friendProt.protectDelete === true && friendProt.protectEdit === true, 'joined shared note receives protectDelete and protectEdit');
+  desk.G.detachSharedNote(invProt.note.id);
+  check(desk.S.getNoteById(invProt.note.id).protectDelete === true && desk.S.getNoteById(invProt.note.id).protectEdit === true, 'detached shared note keeps protectDelete and protectEdit');
+
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });
   check(desk.G.NOTES_HEADERS[20] === 'rich_json' && row.length === 24 && desk.G.NOTES_HEADERS[21] === 'meta_json' && desk.G.NOTES_HEADERS[22] === 'versions_json' && desk.G.NOTES_HEADERS[23] === 'custom_bg_json', 'row has 24 columns: rich_json, meta_json, versions_json, custom_bg_json');
