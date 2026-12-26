@@ -645,7 +645,7 @@
   function getDesktopUpdateInfo() { return isDesktop ? invokeDesktop('getUpdateInfo', {}) : Promise.resolve({ isSelfContained: false, assetName: '' }); }
   function downloadDesktopUpdate(url) { return isDesktop ? invokeDesktop('downloadDesktopUpdate', { url: String(url || '') }, 600000) : Promise.reject(new Error('Desktop only')); }
   function applyDesktopUpdate(path) { return isDesktop ? invokeDesktop('applyDesktopUpdate', { path: String(path || '') }, 30000) : Promise.reject(new Error('Desktop only')); }
-  function downloadAndroidUpdate(url) { return isAndroid ? invokeAndroidNative('downloadAndroidUpdate', 600000, String(url || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
+  function downloadAndroidUpdate(url, version) { return isAndroid ? invokeAndroidNative('downloadAndroidUpdate', 600000, String(url || ''), String(version || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
   function installAndroidUpdate(apkPath) { return isAndroid ? invokeAndroidNative('installAndroidUpdate', 30000, String(apkPath || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
   function isAndroidForeground() {
     if (!isAndroid) return !document.hidden;

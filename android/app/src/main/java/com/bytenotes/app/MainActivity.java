@@ -734,8 +734,8 @@ public class MainActivity extends AppCompatActivity {
                 if (f.exists() && verifyApkSignature(f)) {
                     try { launchApkInstaller(f); } catch (Exception ignored) {}
                 }
+                return;
             }
-            return;
         }
         if (wasBackgrounded && webAppReady) {
             wasBackgrounded = false;
@@ -774,6 +774,26 @@ public class MainActivity extends AppCompatActivity {
         return BYTENOTES_APK_PATTERN.matcher(name.trim()).matches();
     }
 
+    /** One update download at a time, also when the screen was rebuilt while the old download still runs. */
+    private static final java.util.concurrent.locks.ReentrantLock UPDATE_DOWNLOAD_LOCK = new java.util.concurrent.locks.ReentrantLock();
+
+    @SuppressWarnings("deprecation")
+    private static long versionCodeOf(PackageInfo pi) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+    }
+
+    /** A downloaded update that still waits for its installation: must not be cleaned up. */
+    private static boolean isNewerThanInstalled(Context ctx, File apk) {
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+            return archive != null && ctx.getPackageName().equals(archive.packageName)
+                    && versionCodeOf(archive) > versionCodeOf(pm.getPackageInfo(ctx.getPackageName(), 0));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public static void cleanupDownloadedApks(Context ctx) {
         if (ctx == null) return;
         // 1. Clean app-private updates cache directory
@@ -783,7 +803,8 @@ public class MainActivity extends AppCompatActivity {
                 File[] files = updDir.listFiles();
                 if (files != null) {
                     for (File f : files) {
-                        if (f != null && f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".apk")) {
+                        if (f != null && f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".apk")
+                                && !isNewerThanInstalled(ctx, f)) {
                             try { f.delete(); } catch (Exception ignored) {}
                         }
                     }
@@ -2140,12 +2161,14 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
-        public void downloadAndroidUpdate(String reqId, String url) {
+        public void downloadAndroidUpdate(String reqId, String url, String version) {
             new Thread(() -> {
                 JSONObject res = new JSONObject();
                 try { res.put("reqId", reqId != null ? reqId : ""); } catch (Exception ignored) {}
                 File partFile = null;
                 File outFile = null;
+                boolean network = false; // the failure came from the connection: worth another try
+                UPDATE_DOWNLOAD_LOCK.lock();
                 try {
                     if (!isAllowedUpdateUrl(url)) throw new IOException("Invalid update URL.");
                     File updDir = new File(getCacheDir(), "updates");
@@ -2154,6 +2177,20 @@ public class MainActivity extends AppCompatActivity {
                     outFile = new File(updDir, "ByteNotes-update.apk");
                     if (partFile.exists()) partFile.delete();
 
+                    // Already downloaded and verified (also before an app restart): no second download
+                    if (version != null && !version.isEmpty() && verifyApkSignature(outFile)) {
+                        PackageInfo have = getPackageManager().getPackageArchiveInfo(outFile.getAbsolutePath(), 0);
+                        if (have != null && version.equals(have.versionName)) {
+                            res.put("ok", true);
+                            res.put("path", outFile.getAbsolutePath());
+                            res.put("bytes", outFile.length());
+                            res.put("reused", true);
+                            dispatchToWeb("androidUpdateDownloadResult", res);
+                            return;
+                        }
+                    }
+
+                    network = true;
                     String currentUrl = url.trim();
                     HttpURLConnection conn = null;
                     int redirects = 0;
@@ -2162,7 +2199,7 @@ public class MainActivity extends AppCompatActivity {
                         conn = openNetworkConnection(u);
                         conn.setInstanceFollowRedirects(false);
                         conn.setConnectTimeout(20000);
-                        conn.setReadTimeout(120000);
+                        conn.setReadTimeout(30000);
                         conn.setRequestProperty("User-Agent", "ByteNotes-Android/1.0");
                         int code = conn.getResponseCode();
                         if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -2175,6 +2212,7 @@ public class MainActivity extends AppCompatActivity {
                         }
                         if (code < 200 || code >= 300) {
                             conn.disconnect();
+                            network = code >= 500;
                             throw new IOException("Update download failed (HTTP " + code + ").");
                         }
                         break;
@@ -2208,6 +2246,7 @@ public class MainActivity extends AppCompatActivity {
                         conn.disconnect();
                     }
 
+                    network = false;
                     if (downloaded < 500_000) throw new IOException("Downloaded APK is unexpectedly small.");
                     if (!verifyApkSignature(partFile)) {
                         throw new IOException("APK signature verification failed.");
@@ -2231,8 +2270,11 @@ public class MainActivity extends AppCompatActivity {
                     if (partFile != null && partFile.exists()) { try { partFile.delete(); } catch (Exception ignored) {} }
                     try {
                         res.put("ok", false);
+                        res.put("network", network);
                         res.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
                     } catch (Exception ignored) {}
+                } finally {
+                    UPDATE_DOWNLOAD_LOCK.unlock();
                 }
                 dispatchToWeb("androidUpdateDownloadResult", res);
             }).start();
