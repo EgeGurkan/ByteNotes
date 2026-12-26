@@ -73,6 +73,7 @@
         st.google.syncedNoteBases = null;
         st.google.syncedNoteRich = null;
         st.google.groupsBase = null;
+        st.google.recentPushes = null;
         st.google.comparesBase = null;
         st.google.sharedDetached = {};
         st.google.shareScopeGranted = false;
@@ -152,6 +153,8 @@
   const GROUPS_ROW = 'Settings!A5:B5';
   const DELETED_NOTES_ROW = 'Settings!C2:D2';
   const TOMBSTONE_TTL_MS = 90 * 86400000;
+  // Date.parse(0) is the year 2000, not 0: "no date" must stay 0 where it decides whether a delete mark exists
+  const timeOr0 = (v) => (v ? Date.parse(v) || 0 : 0);
   const PERSONAL_GID = () => global.BN_STORAGE.PERSONAL_GROUP_ID;
   const groupRecord = (g) => ({ name: String(g.name || ''), parentId: g.parentId || null, order: Number(g.order) || 0, icon: String(g.icon || ''), color: String(g.color || '') });
   const sameRecord = (a, b) => (!a && !b) || (!!a && !!b && a.name === b.name && a.parentId === b.parentId && a.order === b.order && a.icon === b.icon && (a.color || '') === (b.color || ''));
@@ -187,7 +190,7 @@
   // base = groups as this device last saw them in the cloud. Per group: unchanged here -> take the cloud
   // version (incl. deletion); changed here -> keep ours. When joining a sheet with no prior base (e.g. a
   // new device that loaded an older backup), remote changes and group tombstones win over stale backup data.
-  function mergeGroups(state, raw, sheetId) {
+  function mergeGroups(state, raw, sheetId, justAdded) {
     const parsedRemote = parseGroupsPayload(raw);
     const remote = parsedRemote ? parsedRemote.groups : null;
     const remoteUpdated = parsedRemote ? parsedRemote.updated : {};
@@ -198,8 +201,8 @@
     const localDeleted = (state.deletedGroupTombstones && typeof state.deletedGroupTombstones === 'object') ? state.deletedGroupTombstones : {};
     const mergedDeleted = {};
     new Set([...Object.keys(localDeleted), ...Object.keys(remoteDeleted)]).forEach((id) => {
-      const lt = Date.parse(localDeleted[id] || 0) || 0;
-      const rt = Date.parse(remoteDeleted[id] || 0) || 0;
+      const lt = timeOr0(localDeleted[id]);
+      const rt = timeOr0(remoteDeleted[id]);
       if (lt || rt) mergedDeleted[id] = lt >= rt ? localDeleted[id] : remoteDeleted[id];
     });
     const local = {};
@@ -212,7 +215,7 @@
       ids.forEach((id) => {
         const l = local[id], r = remote[id], b = base[id];
         const lg = localById.get(id);
-        const delTs = Date.parse(mergedDeleted[id] || 0) || 0;
+        const delTs = timeOr0(mergedDeleted[id]);
         const lTs = Date.parse((lg && (lg.updatedAt || lg._backupExportedAt)) || 0) || 0;
         const rTs = Date.parse(remoteUpdated[id] || 0) || 0;
         const untouchedSystem = !b && !!r && !!(lg && lg.system) && !!l && !l.name && !l.icon && !l.color && !l.parentId;
@@ -229,6 +232,8 @@
           }
         } else {
           pick = (sameRecord(l, b) || untouchedSystem) ? r : l;
+          // Added here moments ago and gone without a delete mark: another device wrote its older list over it
+          if (!pick && l && !delTs && justAdded && justAdded[id]) pick = l;
         }
         if (!pick && lg && lg.system) pick = l;
         if (pick) {
@@ -1065,6 +1070,12 @@
   }
 
   const CONTENT_CELL_MAX = 48000;
+  const PUSH_SETTLE_MS = 120000; // a row this device wrote counts as settled when it is still in the cloud after this
+  // Written lines of note b that note a does not have
+  function lacksLines(a, b) {
+    const have = new Set(String((a && a.content) || '').split('\n').map((x) => x.trim()));
+    return String((b && b.content) || '').split('\n').some((x) => x.trim() && !have.has(x.trim()));
+  }
   const OVERFLOW_PREFIX = 'BNDRV1:';
 
   async function uploadMediaItemToDrive(mediaItem, mediaFolderId) {
@@ -1112,7 +1123,8 @@
       if (fid) {
         try {
           const full = await downloadTextOverflowFromDrive(fid);
-          if (full) { note.content = full; note.contentDriveId = fid; }
+          // (not when the note was written to while the text was on its way)
+          if (full && note.content === OVERFLOW_PREFIX + fid) { note.content = full; note.contentDriveId = fid; }
         } catch (err) {
           console.warn('Overflow content download failed for', fid, err);
         }
@@ -1123,7 +1135,7 @@
         const rawGrid = await downloadTextOverflowFromDrive(note.gridDriveId);
         if (rawGrid) {
           const parsed = JSON.parse(rawGrid);
-          if (parsed && Array.isArray(parsed.sheets)) note.grid = parsed;
+          if (soundGrid(parsed)) note.grid = soundGrid(parsed);
         }
       } catch (err) {
         console.warn('Overflow grid download failed for', note.gridDriveId, err);
@@ -1231,6 +1243,16 @@
   function stableJson(v) {
     return JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, q) => { o[q] = x[q]; return o; }, {}) : x));
   }
+  // Table data from the cloud (a shared note's row can hold anything): only sheets with rows of text cells get
+  // through, one broken value would stop the whole note from being drawn. A sound table is returned as it is.
+  function soundGrid(g) {
+    if (!g || typeof g !== 'object' || !Array.isArray(g.sheets)) return null;
+    const okRows = (rows) => Array.isArray(rows) && rows.every((x) => Array.isArray(x) && x.every((c) => typeof c === 'string'));
+    if (g.sheets.every((s) => s && typeof s === 'object' && okRows(s.rows))) return g;
+    return Object.assign({}, g, { sheets: g.sheets.filter((s) => s && typeof s === 'object').map((s) => (okRows(s.rows) ? s : Object.assign({}, s, {
+      rows: (Array.isArray(s.rows) ? s.rows : []).map((x) => (Array.isArray(x) ? x : []).map((c) => (c == null || typeof c === 'object' ? '' : String(c))))
+    }))) });
+  }
   function normCmdOpacity(v) {
     if (v == null || v === '') return null;
     const n = Number(v);
@@ -1287,7 +1309,7 @@
           wordWrap: (o.ww === 0 || o.ww === 1) ? !!o.ww : null,
           cmdOpacity: normCmdOpacity(o.co),
           type: global.BN_STORAGE.ownTypeFields({ typewriter: (o.tw === 0 || o.tw === 1) ? !!o.tw : null, typeSound: o.ts, lampColor: o.lc }),
-          grid: (o.g && typeof o.g === 'object' && Array.isArray(o.g.sheets)) ? o.g : null,
+          grid: soundGrid(o.g),
           gridDriveId: typeof o.gd === 'string' ? o.gd : '' };
         if (typeof o.o === 'number' && isFinite(o.o) && typeof o.oa === 'string' && o.oa) { res.order = o.o; res.orderAt = o.oa; }
         if (typeof o.pa === 'string' && o.pa) res.protectAt = o.pa;
@@ -1336,7 +1358,8 @@
       if (o && o.id === id && Array.isArray(o.v)) {
         return o.v.map((x) => {
           const v = { at: x.at, title: x.t || '', content: x.c || '' };
-          if (x.g) v.grid = x.g;
+          const g = soundGrid(x.g);
+          if (g) v.grid = g;
           if (x.h) { v.richHtml = x.h; v.richFor = x.hf || ''; }
           if (Array.isArray(x.m) && x.m.length) v.media = x.m;
           if (Array.isArray(x.a) && x.a.length) v.attachments = x.a;
@@ -1434,6 +1457,14 @@
     const syncStartDirtySeq = localDirtySeq;
 
     const pendingDeleteSet = new Set(state.pendingRemoteDeletes || []);
+    // A note moved to Local here leaves a mark like a deleted one, so the other devices can tell "taken out of the
+    // cloud on purpose" from "its row was overwritten by a device that synced at the same moment"
+    pendingDeleteSet.forEach((id) => {
+      const n = state.notes.find((x) => x && x.id === id);
+      if (!n || !n.isLocalOnly || !n.updatedAt) return;
+      if (!state.deletedNoteTombstones || typeof state.deletedNoteTombstones !== 'object') state.deletedNoteTombstones = {};
+      if (!state.deletedNoteTombstones[id]) state.deletedNoteTombstones[id] = n.updatedAt;
+    });
     let checkedModifiedTime = '';
 
     // Drive-safe background poll: 1 lightweight metadata call when no local edits/deletes are pending
@@ -1569,6 +1600,20 @@
       }
     });
 
+    // The cloud as read now: the common state for the next merge when this round has to start over (see step 4)
+    const seenStamps = {}, seenBases = {}, seenRich = {};
+    remoteMap.forEach((n, id) => {
+      seenStamps[id] = n.updatedAt || '';
+      if (!textMergeable(n)) return;
+      seenBases[id] = n.content || '';
+      const h = validHtml(n); if (h) seenRich[id] = h;
+    });
+    // Rows / groups this device wrote in its last syncs, until they are seen in the cloud again
+    const pushBox = state.google.recentPushes;
+    const recent = (pushBox && pushBox.sheet === spreadsheetId && pushBox.ids && typeof pushBox.ids === 'object') ? Object.assign({}, pushBox.ids) : {};
+    const recentGroups = (pushBox && pushBox.sheet === spreadsheetId && pushBox.groups && typeof pushBox.groups === 'object') ? Object.assign({}, pushBox.groups) : {};
+    Object.keys(recent).forEach((id) => { if (remoteMap.has(id) && Date.now() - (Number(recent[id].at) || 0) > PUSH_SETTLE_MS) delete recent[id]; });
+
     // 3.6.3: first sync after this device was used without sync (a new sign-in, another account, or sync
     // turned back on). A blank note made here (the empty starter note, also when it only carries the automatic
     // #Local / #GoogleDrive tag) is not brought into an account that already has notes, and filled notes the
@@ -1659,12 +1704,12 @@
     }
     const localNoteTombstones = (state.deletedNoteTombstones && typeof state.deletedNoteTombstones === 'object' && !Array.isArray(state.deletedNoteTombstones)) ? state.deletedNoteTombstones : {};
     new Set([...Object.keys(localNoteTombstones), ...Object.keys(remoteNoteTombstones)]).forEach((id) => {
-      const lt = Date.parse(localNoteTombstones[id] || 0) || 0;
-      const rt = Date.parse(remoteNoteTombstones[id] || 0) || 0;
+      const lt = timeOr0(localNoteTombstones[id]);
+      const rt = timeOr0(remoteNoteTombstones[id]);
       if (lt || rt) mergedNoteTombstones[id] = lt >= rt ? localNoteTombstones[id] : remoteNoteTombstones[id];
     });
     for (const [id, rNote] of Array.from(remoteMap.entries())) {
-      const tombTs = Date.parse(mergedNoteTombstones[id] || 0) || 0;
+      const tombTs = timeOr0(mergedNoteTombstones[id]);
       if (!tombTs) continue;
       if (tsOf(rNote) > tombTs) delete mergedNoteTombstones[id];
       else { pendingDeleteSet.add(id); remoteMap.delete(id); }
@@ -1697,7 +1742,7 @@
       } catch (_) {}
     }
     let gres = null;
-    if (settingsReadOk) { try { gres = mergeGroups(state, groupsRaw, spreadsheetId); } catch (_) { gres = null; } }
+    if (settingsReadOk) { try { gres = mergeGroups(state, groupsRaw, spreadsheetId, recentGroups); } catch (_) { gres = null; } }
     const knownGroupIds = new Set((state.groups || []).map((g) => g.id));
 
     // Propagate "Clear Previous Versions" watermark before merging notes so cleared cloud versions never resurrect
@@ -1758,14 +1803,8 @@
     const syncedRich = (richBox && richBox.sheet === spreadsheetId && richBox.ids && typeof richBox.ids === 'object') ? richBox.ids : null;
     for (const [id, rNote] of remoteMap.entries()) {
       const lNote = localMap.get(id);
-      // Both devices changed the text since their last common sync (e.g. one of them offline): merge the lines
-      // instead of letting the newer copy overwrite the other one's additions
-      let merged = null;
-      if (lNote && !isLocalNote(lNote) && id !== CAL_ID && syncedStamps[id] && typeof syncedBases[id] === 'string' &&
-        syncedStamps[id] !== (lNote.updatedAt || '') && syncedStamps[id] !== (rNote.updatedAt || '') &&
-        textMergeable(lNote) && textMergeable(rNote)) {
-        merged = mergeCopies(syncedBases[id], syncedRich ? (syncedRich[id] || '') : undefined, lNote, rNote);
-      }
+      // Everything that waits for the network comes first: the user can type meanwhile, and the decisions below
+      // must see that text (taken before the wait, they put an older text over it)
       // A cached copy whose photo / file / overflow bytes were left out gets them again from Drive
       if (lNote && !isLocalNote(lNote) && (
         [].concat(lNote.media || [], lNote.attachments || []).some((x) => x && x.driveFileId && !x.dataUrl && !x.driveMissing) ||
@@ -1774,13 +1813,37 @@
       )) {
         await downloadMissingMedia(lNote);
       }
+      if (lNote && !isLocalNote(lNote) && tsOf(rNote) !== tsOf(lNote)) {
+        const have = new Map([].concat(lNote.media || [], lNote.attachments || []).filter((x) => x && x.id && x.dataUrl).map((x) => [x.id, x.dataUrl]));
+        [].concat(rNote.media || [], rNote.attachments || []).forEach((x) => { if (x && !x.dataUrl && have.has(x.id)) x.dataUrl = have.get(x.id); });
+        if (rNote.customBgDriveId && rNote.customBgDriveId === lNote.customBgDriveId && lNote.customBgDataUrl) rNote.customBgDataUrl = lNote.customBgDataUrl;
+        if (rNote.gridDriveId && rNote.gridDriveId === lNote.gridDriveId && lNote.grid) rNote.grid = lNote.grid;
+        await downloadMissingMedia(rNote);
+      }
+      // Both devices changed the text since their last common sync (e.g. one of them offline): merge the lines
+      // instead of letting the newer copy overwrite the other one's additions
+      let merged = null;
+      if (lNote && !isLocalNote(lNote) && id !== CAL_ID && syncedStamps[id] && typeof syncedBases[id] === 'string' &&
+        syncedStamps[id] !== (lNote.updatedAt || '') && syncedStamps[id] !== (rNote.updatedAt || '') &&
+        textMergeable(lNote) && textMergeable(rNote)) {
+        merged = mergeCopies(syncedBases[id], syncedRich ? (syncedRich[id] || '') : undefined, lNote, rNote);
+      }
+      if (merged && recent[id] && lacksLines({ content: merged.text }, lNote) && S_.addNoteVersion) S_.addNoteVersion(lNote, S_.snapshotOfNote(lNote), true);
+      let needBytes = false;
+      // Written on two devices in the same millisecond: every device picks the same copy (the other one is kept as a
+      // version), otherwise each would keep its own text for good
+      const tie = !!(lNote && !merged && !isLocalNote(lNote) && tsOf(rNote) === tsOf(lNote) && !!rNote.deleted === !!lNote.deleted &&
+        textMergeable(lNote) && textMergeable(rNote) && lNote.content.length <= CONTENT_CELL_MAX && !sameText(lNote, rNote));
+      const tieRemote = tie && ((rNote.title || '') + '\n' + (rNote.content || '')) > ((lNote.title || '') + '\n' + (lNote.content || ''));
+      if (tie && S_.addNoteVersion) S_.addNoteVersion(lNote, S_.snapshotOfNote(tieRemote ? lNote : rNote), true);
       if (lNote && !isLocalNote(lNote) && S_.mergeNoteVersions) {
         S_.mergeNoteVersions(lNote, rNote.versions);
         const rTs = tsOf(rNote), lTs = tsOf(lNote);
         if (!sameText(lNote, rNote) && !rNote.sourceProvider && !lNote.sourceProvider) {
           // (only when this device changed the note since its last sync: an unchanged copy is a state the
           //  other device already had, and that device keeps its own versions)
-          if (rTs > lTs && syncedStamps[id] !== (lNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(lNote), true);
+          //  A text this device sent moments ago and the newer copy lacks is kept too: both wrote at the same time.
+          if (rTs > lTs && (syncedStamps[id] !== (lNote.updatedAt || '') || (recent[id] && lacksLines(rNote, lNote)))) S_.addNoteVersion(lNote, S_.snapshotOfNote(lNote), true);
           else if (lTs > rTs && syncedStamps[id] && syncedStamps[id] !== (rNote.updatedAt || '')) S_.addNoteVersion(lNote, S_.snapshotOfNote(rNote), true);
         }
       }
@@ -1798,7 +1861,7 @@
         updatedNoteIds.push(id);
       } else if (!isLocalNote(lNote) && (
         (Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0) ||
-        ((Date.parse(rNote.updatedAt || 0) || 0) === (Date.parse(lNote.updatedAt || 0) || 0) && rNote.deleted && !lNote.deleted)
+        ((Date.parse(rNote.updatedAt || 0) || 0) === (Date.parse(lNote.updatedAt || 0) || 0) && rNote.deleted && !lNote.deleted) || tieRemote
       )) {
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
         const wasSameText = sameText(lNote, rNote);
@@ -1806,7 +1869,7 @@
         lNote.title = rNote.title;
         if (!isExternal) {
           lNote.content = rNote.content;
-          lNote.contentDriveId = '';
+          lNote.contentDriveId = rNote.contentDriveId || '';
           lNote.richHtml = rNote.richHtml || null;
           lNote.richFor = rNote.richFor || '';
           lNote.grid = rNote.grid !== undefined ? rNote.grid : null;
@@ -1817,7 +1880,7 @@
         if ((rNote.customBgDriveId || '') !== (lNote.customBgDriveId || '')) {
           lNote.customBgDriveId = rNote.customBgDriveId || '';
           lNote.customBgMime = rNote.customBgMime || '';
-          lNote.customBgDataUrl = null;
+          lNote.customBgDataUrl = rNote.customBgDataUrl || null;
         }
         lNote.customBgOpacity = rNote.customBgOpacity != null ? rNote.customBgOpacity : null;
         lNote.pinned = rNote.pinned; lNote.archived = rNote.archived;
@@ -1832,7 +1895,7 @@
         lNote.media = (rNote.media || []).map((m) => Object.assign({}, m, { dataUrl: m.dataUrl || prevDataById.get(m.id) || '' }));
         const prevAttById = new Map((lNote.attachments || []).map((x) => [x.id, x.dataUrl]));
         lNote.attachments = (rNote.attachments || []).map((a) => Object.assign({}, a, { dataUrl: a.dataUrl || prevAttById.get(a.id) || '' }));
-        await downloadMissingMedia(lNote);
+        needBytes = true;
         lNote.sourceProvider = rNote.sourceProvider || lNote.sourceProvider;
         lNote.sourceExternalId = rNote.sourceExternalId || lNote.sourceExternalId;
         if (!lNote.createdAt && rNote.createdAt) lNote.createdAt = rNote.createdAt;
@@ -1883,7 +1946,7 @@
             mediaOrAttAdded = true;
           }
           if (mediaOrAttAdded) {
-            await downloadMissingMedia(lNote);
+            needBytes = true;
             if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id);
           }
         }
@@ -1892,6 +1955,7 @@
         applyMerged(lNote, merged, Math.max(Date.now(), tsOf(rNote) + 1, tsOf(lNote) + 1));
         if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id);
       }
+      if (needBytes) await downloadMissingMedia(lNote);
     }
 
     // 2-order. Position inside the group merges on its own clock: the later manual reorder wins
@@ -1911,13 +1975,19 @@
     if ((remote.values || []).length >= 1) {
       state.notes = state.notes.filter((n) => {
         if (!n || isLocalNote(n) || n.isCompare || remoteMap.has(n.id) || pendingDeleteSet.has(n.id)) return true;
-        const tombTs = Date.parse(mergedNoteTombstones[n.id] || 0) || 0;
+        const tombTs = timeOr0(mergedNoteTombstones[n.id]);
         if (tombTs > 0) {
           if (tombTs >= tsOf(n) || n._fromBackup) { removedNoteIds.push(n.id); return false; }
           delete mergedNoteTombstones[n.id];
         }
         const stamp = syncedStamps[n.id];
-        if (stamp && stamp === (n.updatedAt || '')) { removedNoteIds.push(n.id); return false; }
+        if (stamp && stamp === (n.updatedAt || '')) {
+          // Written by this device moments ago and gone without a delete mark: another device that had read the sheet
+          // before wrote its copy over the row. Send it again (a few times at most, then the cloud is believed).
+          const p = recent[n.id];
+          if (p && (Number(p.c) || 0) < 5) { recent[n.id] = Object.assign({}, p, { c: (Number(p.c) || 0) + 1 }); return true; }
+          removedNoteIds.push(n.id); return false;
+        }
         return true;
       });
     }
@@ -2025,18 +2095,80 @@
     fixNoteGroups(state, gres && gres.hint);
 
     // 4. Conditionally write Notes!A1:X ONLY if rows actually changed or pendingRemoteDeletes exist
-    const values = [NOTES_HEADERS].concat(cloudNotes.map(serializeNoteToSheetRow));
+    const remoteRawRows = remote.values || [];
+    // A text / table too big for a cell whose upload failed: the cut text never goes into the sheet. The row stays
+    // as it was (a new note waits) and the next sync tries again.
+    const notReady = new Set(cloudNotes.filter((n) => !n.sourceProvider && !n.deleted && (
+      (typeof n.content === 'string' && n.content.length > CONTENT_CELL_MAX && !n.contentDriveId) ||
+      (n.grid && Array.isArray(n.grid.sheets) && !n.gridDriveId && JSON.stringify({ id: n.id || '', g: n.grid }).length > 45000)
+    )).map((n) => n.id));
+    const values = [NOTES_HEADERS];
+    cloudNotes.forEach((n) => {
+      if (!notReady.has(n.id)) { values.push(serializeNoteToSheetRow(n)); return; }
+      const old = remoteRawRows.slice(1).find((r) => r && r[0] === n.id);
+      if (old) values.push(NOTES_HEADERS.map((_, i) => (old[i] == null ? '' : old[i])));
+    });
     // What this sync writes, noted down now: text typed while the upload is on its way is not in the cloud yet
     const nextStamps = {}, nextBases = {}, nextRich = {};
     cloudNotes.forEach((n) => {
+      if (notReady.has(n.id)) {
+        if (syncedStamps[n.id]) nextStamps[n.id] = syncedStamps[n.id];
+        if (typeof syncedBases[n.id] === 'string') nextBases[n.id] = syncedBases[n.id];
+        if (syncedRich && syncedRich[n.id]) nextRich[n.id] = syncedRich[n.id];
+        return;
+      }
       nextStamps[n.id] = n.updatedAt || '';
       if (!textMergeable(n)) return;
       nextBases[n.id] = n.content || '';
       const h = validHtml(n); if (h && h.length <= RICH_CELL_MAX) nextRich[n.id] = h;
     });
-    const remoteRawRows = remote.values || [];
+    // 3b. Permanently-deleted note marks (Settings!C2:D2), written before the rows go: a device that reads in
+    //     between finds the reason first, never a row that is missing without one
+    let marksWritten = false;
+    const writeMarks = async () => {
+      if (settingsReadOk) {
+        const nextTombRaw = JSON.stringify(cleanNoteTombstones);
+        const prevTombRaw = JSON.stringify(pruneTombstoneMap(remoteNoteTombstones, 500));
+        if (nextTombRaw !== prevTombRaw && (Object.keys(cleanNoteTombstones).length > 0 || deletedNotesRaw)) {
+          try {
+            await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/${DELETED_NOTES_ROW}?valueInputOption=RAW`, {
+              method: 'PUT', body: { range: DELETED_NOTES_ROW, majorDimension: 'ROWS', values: [['deleted_notes_json', nextTombRaw]] }
+            });
+            marksWritten = true;
+          } catch (_) {}
+        }
+      }
+    };
     let sheetWritten = false;
     if (pendingDeleteSet.size > 0 || !sheetRowsEqual(remoteRawRows, values)) {
+      // The write replaces the whole table. Uploads and downloads since the read can take long, so look again right
+      // before it: when another device wrote meanwhile, start over from its rows instead of putting ours over them.
+      if ((o._again || 0) < 3) {
+        const fresh = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:X`);
+        if (epoch !== syncEpoch) return { skipped: true, updatedNoteIds: [] };
+        if (!sheetRowsEqual(fresh.values || [], remoteRawRows)) {
+          state.google.syncedNoteStamps = { sheet: spreadsheetId, ids: seenStamps };
+          state.google.syncedNoteBases = { sheet: spreadsheetId, ids: seenBases };
+          state.google.syncedNoteRich = { sheet: spreadsheetId, ids: seenRich };
+          state.google.recentPushes = { sheet: spreadsheetId, ids: recent, groups: recentGroups };
+          const seenGroups = gres ? parseGroupsPayload(groupsRaw) : null;
+          if (seenGroups) state.google.groupsBase = { sheet: spreadsheetId, groups: seenGroups.groups };
+          const res = await runSyncNow(Object.assign({}, o, { _again: (o._again || 0) + 1, force: true }));
+          if (res && !res.skipped) {
+            res.updatedNoteIds = Array.from(new Set(updatedNoteIds.concat(res.updatedNoteIds || [])));
+            res.removedNoteIds = Array.from(new Set(removedNoteIds.concat(res.removedNoteIds || [])));
+            res.groupsChanged = !!(res.groupsChanged || (gres && gres.localChanged));
+          }
+          return res;
+        }
+      }
+      await writeMarks();
+      // Noted before the request: its answer can get lost although the rows arrived
+      cloudNotes.forEach((n) => {
+        if (notReady.has(n.id) || nextStamps[n.id] === seenStamps[n.id]) return;
+        recent[n.id] = { at: Date.now(), c: (recent[n.id] && recent[n.id].c) || 0 };
+      });
+      state.google.recentPushes = { sheet: spreadsheetId, ids: recent, groups: recentGroups };
       // One atomic overwrite (no clear-then-write): leftover old rows are blanked in the same request, so
       // other devices never read a transiently empty sheet.
       const padded = values.slice();
@@ -2047,6 +2179,7 @@
       sheetWritten = true;
     }
     state.pendingRemoteDeletes = (state.pendingRemoteDeletes || []).filter((id) => !pendingDeleteSet.has(id));
+    if (!sheetWritten) await writeMarks();
     state.google.syncedNoteStamps = { sheet: spreadsheetId, ids: nextStamps };
     state.google.syncedNoteBases = { sheet: spreadsheetId, ids: nextBases };
     state.google.syncedNoteRich = { sheet: spreadsheetId, ids: nextRich };
@@ -2153,7 +2286,7 @@
       }
     } catch (_) {}
 
-    let settingsWritten = false;
+    let settingsWritten = marksWritten;
     if (!settingsPulled) {
       const localSettingsTs = Date.parse(state.settings.updatedAt || 0) || 0;
       const remoteSettingsTs = Date.parse(remoteUpdatedAt || 0) || 0;
@@ -2212,6 +2345,21 @@
       try {
         groupsChanged = gres.localChanged;
         if (gres.push) {
+          // The same second look for the group list
+          const again = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/${GROUPS_ROW}`);
+          const row = (again.values || []).find((x) => x && x[0] === 'groups_json');
+          const seenG = parseGroupsPayload(groupsRaw);
+          if (row && row[1] && row[1] !== (groupsRaw || '')) {
+            if (seenG) state.google.groupsBase = { sheet: spreadsheetId, groups: seenG.groups };
+            groupsRaw = row[1];
+            gres = mergeGroups(state, groupsRaw, spreadsheetId, recentGroups);
+            groupsChanged = groupsChanged || gres.localChanged;
+          }
+        }
+        const cloudG = parseGroupsPayload(groupsRaw), cloudIds = (cloudG && cloudG.groups) || {};
+        Object.keys(recentGroups).forEach((id) => { if ((cloudIds[id] && Date.now() - recentGroups[id] > PUSH_SETTLE_MS) || !gres.base[id]) delete recentGroups[id]; });
+        if (gres.push) {
+          Object.keys(gres.base).forEach((id) => { if (!cloudIds[id]) recentGroups[id] = Date.now(); });
           await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/${GROUPS_ROW}?valueInputOption=RAW`, {
             method: 'PUT', body: { range: GROUPS_ROW, majorDimension: 'ROWS', values: [['groups_json', gres.raw]] }
           });
@@ -2220,20 +2368,7 @@
         state.google.groupsBase = { sheet: spreadsheetId, groups: gres.base };
       } catch (_) {}
     }
-
-    // 5c. Permanently-deleted note tombstones (Settings!C2:D2)
-    if (settingsReadOk) {
-      const nextTombRaw = JSON.stringify(cleanNoteTombstones);
-      const prevTombRaw = JSON.stringify(pruneTombstoneMap(remoteNoteTombstones, 500));
-      if (nextTombRaw !== prevTombRaw && (Object.keys(cleanNoteTombstones).length > 0 || deletedNotesRaw)) {
-        try {
-          await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/${DELETED_NOTES_ROW}?valueInputOption=RAW`, {
-            method: 'PUT', body: { range: DELETED_NOTES_ROW, majorDimension: 'ROWS', values: [['deleted_notes_json', nextTombRaw]] }
-          });
-          settingsWritten = true;
-        } catch (_) {}
-      }
-    }
+    state.google.recentPushes = { sheet: spreadsheetId, ids: recent, groups: recentGroups };
 
     // 6. Shared (co-edited) notes: registry across own devices + one row per shared spreadsheet
     let sharedErrors = [], sharedNeedsScope = false;
@@ -2247,7 +2382,7 @@
       } catch (err) { sharedErrors.push(err.message || String(err)); }
     }
 
-    hasLocalUnsyncedChanges = (localDirtySeq !== syncStartDirtySeq);
+    hasLocalUnsyncedChanges = (localDirtySeq !== syncStartDirtySeq) || notReady.size > 0;
     if (sheetWritten || settingsWritten || !checkedModifiedTime) {
       try {
         const postMeta = await apiRequest(`${apiHost()}/drive/v3/files/${spreadsheetId}?fields=modifiedTime`);
@@ -2329,7 +2464,7 @@
   function textMergeable(n) {
     const c = String((n && n.content) || '');
     return !!n && !n.deleted && !n.isCompare && !n.grid && !n.sourceProvider && !n.localFilePath &&
-      n.id !== global.BN_STORAGE.CALENDAR_NOTE_ID && !c.startsWith('BNENC1:') && c.length <= 200000;
+      n.id !== global.BN_STORAGE.CALENDAR_NOTE_ID && !c.startsWith('BNENC1:') && !c.startsWith(OVERFLOW_PREFIX) && c.length <= 200000;
   }
   function validHtml(n) {
     if (!n || !n.richHtml || !n.richFor) return '';
@@ -2724,7 +2859,7 @@
         if (remote && S_.mergeNoteVersions) {
           S_.mergeNoteVersions(n, remote.versions);
           const differs = (n.title || '') !== (remote.title || '') || (n.content || '') !== (remote.content || '');
-          if (differs && rt > lt && n.share.seen !== (n.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(n), true);
+          if (differs && rt > lt && (n.share.seen !== (n.updatedAt || '') || (Date.now() - (Number(n.share.sentAt) || 0) < PUSH_SETTLE_MS && lacksLines(remote, n)))) S_.addNoteVersion(n, S_.snapshotOfNote(n), true);
           else if (differs && lt > rt && n.share.seen && n.share.seen !== (remote.updatedAt || '')) S_.addNoteVersion(n, S_.snapshotOfNote(remote), true);
           versionsChanged = JSON.stringify(S_.cleanVersions(remote.versions)) !== JSON.stringify(n.versions || []);
         }
@@ -2763,6 +2898,7 @@
         // Same text on both sides, but this device has versions the shared row lacks (only once: the cell keeps what fits)
         const cellBody = (x) => { const c = versionsCell(x, false); return c ? JSON.stringify(JSON.parse(c).v) : ''; };
         if (remote && rt >= lt && versionsChanged && cellBody(n) !== cellBody(remote) && agreed.u === (n.updatedAt || '')) await writeSharedRow(n.share.sheetId, n);
+        if (agreed.u !== n.share.seen && (!remote || agreed.u !== (remote.updatedAt || ''))) n.share.sentAt = Date.now();
         n.share.seen = agreed.u;
         // the text both sides now share: the base of the next merge
         if (agreed.ok) { n.share.base = agreed.c; n.share.baseHtml = agreed.h; } else { delete n.share.base; delete n.share.baseHtml; }

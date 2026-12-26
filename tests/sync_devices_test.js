@@ -15,6 +15,7 @@ let modCounter = 0;
 let sheetWrites = 0;
 let groupsCell = '';   // Settings!B5 (groups_json)
 let groupWrites = 0;
+let marksCell = '';    // Settings!D2 (deleted_notes_json)
 let compareRowsCloud = []; // Settings!A6:E (compares)
 let compareWrites = 0;
 
@@ -32,6 +33,7 @@ function makeDevice(name, flags) {
     savePortableState: () => {},
     httpFetch: async (url, opts) => {
       const o = opts || {};
+      if (sb.__hold && sb.__hold.test((o.method || 'GET') + ' ' + url)) { sb.__hold = null; await new Promise((go) => { sb.__go = go; sb.__held(); }); }
       if (url.includes('fields=modifiedTime')) return { ok: true, status: 200, body: JSON.stringify({ modifiedTime: 'm' + modCounter }) };
       if (url.includes('Notes!A1:X:clear')) { sheetRows = []; modCounter++; return { ok: true, status: 200, body: '{}' }; }
       if (url.includes('Notes!A1:X') && o.method === 'PUT') {
@@ -43,12 +45,14 @@ function makeDevice(name, flags) {
       }
       if (url.includes('Notes!A1:X')) return { ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) };
       if (url.includes('Settings!A5:B5') && o.method === 'PUT') { groupsCell = JSON.parse(o.body).values[0][1]; modCounter++; groupWrites++; return { ok: true, status: 200, body: '{}' }; }
+      if (url.includes('Settings!C2:D2') && o.method === 'PUT') { marksCell = JSON.parse(o.body).values[0][1]; modCounter++; return { ok: true, status: 200, body: '{}' }; }
       if (url.includes('Settings!A6:E200') && o.method === 'PUT') {
         const rows = JSON.parse(o.body).values; while (rows.length && rows[rows.length - 1].every((c) => c === '')) rows.pop();
         compareRowsCloud = rows; modCounter++; compareWrites++; return { ok: true, status: 200, body: '{}' };
       }
       if (url.includes('Settings!A1:') && o.method !== 'PUT') {
-        const head = groupsCell ? [['key', 'value'], [], [], [], ['groups_json', groupsCell]] : (compareRowsCloud.length ? [['key', 'value'], [], [], [], []] : []);
+        const head = groupsCell ? [['key', 'value'], [], [], [], ['groups_json', groupsCell]] : (compareRowsCloud.length || marksCell ? [['key', 'value'], [], [], [], []] : []);
+        if (marksCell) head[1] = ['', '', 'deleted_notes_json', marksCell];
         return { ok: true, status: 200, body: JSON.stringify({ values: head.concat(JSON.parse(JSON.stringify(compareRowsCloud))) }) };
       }
       if (url.includes('Settings!A1:B')) return { ok: true, status: 200, body: JSON.stringify({ values: [] }) };
@@ -79,6 +83,14 @@ function makeDevice(name, flags) {
       S.updateNote(id, { isLocalOnly: false, sourceProvider: '' });
     },
     edit(id, content) { S.updateNote(id, { content }); },
+    // Start a sync and stop it right before the request that matches; the returned function lets it go on
+    async holdSync(rx) {
+      const at = new Promise((ok) => { sb.__held = ok; });
+      sb.__hold = rx;
+      const run = sb.BN_GOOGLE_SYNC.syncNow({ force: true });
+      await at;
+      return async () => { sb.__go(); await run; };
+    },
   };
   return dev;
 }
@@ -150,11 +162,14 @@ function check(cond, msg) {
   check(inSheet(C.id) && phone.has(C.id) && web.has(C.id), 'desktop note shared after #GoogleDrive');
 
   console.log('7. Stale re-upload (device that missed the change, e.g. an old app version) is undone');
+  const rowC = sheetRows.find((r) => r[0] === C.id).slice();
   phone.toLocal(C.id); await sleep(3);
   await phone.sync(); await sleep(3);
   check(!inSheet(C.id), 'C removed from cloud by phone');
-  web.S.getState().google.syncedNoteStamps = null; // browser has no memory of the cloud -> re-uploads C
+  web.S.getState().google.syncedNoteStamps = null; // no memory of the cloud: the mark still tells it that C left on purpose
   await web.sync(); await sleep(3);
+  check(!inSheet(C.id), 'a device without memory of the cloud does not send C again');
+  sheetRows.push(rowC); modCounter++; // an old app version that knows no marks puts it back
   check(inSheet(C.id), 'browser re-uploaded C (simulated stale device)');
   await phone.sync(); await sleep(3);
   check(!inSheet(C.id), 'phone (Local, newer) removed the stale cloud copy again');
@@ -577,6 +592,32 @@ function check(cond, msg) {
   check(live(phone, 'old') && phone.S.expireDoneCalendarItems() === 1 && phone.S.expireDoneCalendarItems() === 0, 'one completed reminder is older than a year');
   await sleep(3); await syncAll([phone, web, desk]); await syncAll([web, desk, phone]);
   check(all.every((d) => !live(d, 'old') && !raw(d, 'old').was && live(d, 'recent') && live(d, free)), 'it is gone on every device; newer and waiting ones stay');
+
+  console.log('Simultaneous syncs: nothing written by one device is lost under another');
+  {
+    const PUT = /^PUT .*Notes!A1:X/, READ = /^GET .*Settings!A1:E200/;
+    const text = (d, id) => (d.note(id) || {}).content;
+    const mk = (d, title, content) => d.S.createNote({ title, content: content || title, tags: ['GoogleDrive'], isLocalOnly: false, select: false }).id;
+    for (const [rx, where] of [[READ, 'after reading'], [PUT, 'right before writing']]) {
+      const p = mk(phone, 'sim phone'), w = mk(web, 'sim web'); await sleep(3);
+      const go = await web.holdSync(rx); await phone.sync(); await go(); await sleep(3);
+      await syncAll([phone, web, desk]); await syncAll([phone, web, desk]);
+      check(all.every((d) => d.has(p) && d.has(w)) && inSheet(p) && inSheet(w), 'new notes of two devices survive (other device paused ' + where + ')');
+    }
+    const n = mk(phone, 'sim', 'base'); await sleep(3); await syncAll();
+    phone.edit(n, 'base\nfrom phone'); web.edit(n, 'base\nfrom web'); await sleep(3);
+    let go = await web.holdSync(READ); await phone.sync(); await go(); await sleep(3); await syncAll(); await syncAll();
+    check(all.every((d) => /from phone/.test(text(d, n)) && /from web/.test(text(d, n))), 'both additions to one note are merged');
+    phone.edit(n, text(phone, n) + '\nphone again'); web.edit(n, text(web, n) + '\nweb again'); await sleep(3);
+    go = await web.holdSync(PUT); await phone.sync(); await go(); await sleep(3); await syncAll(); await syncAll();
+    check(/web again/.test(text(phone, n)) && (/phone again/.test(text(phone, n)) || (phone.note(n).versions || []).some((v) => /phone again/.test(v.content))), 'writes in the very same moment: the replaced text is kept as an earlier version');
+    const g1 = phone.S.createGroup('SimG1').id, g2 = web.S.createGroup('SimG2').id;
+    go = await web.holdSync(/^PUT .*Settings!A5:B5/); await phone.sync(); await go(); await syncAll(); await syncAll();
+    check(all.every((d) => d.S.getGroupById(g1) && d.S.getGroupById(g2)), 'groups made on two devices at once both stay');
+    const old = mk(phone, 'from an old backup'); phone.note(old)._fromBackup = true; phone.note(old).updatedAt = '2024-01-02T03:04:05.000Z';
+    await syncAll();
+    check(all.every((d) => d.has(old)), 'a note restored from a backup that is not in the cloud is uploaded, not removed');
+  }
 
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });

@@ -31,7 +31,7 @@ function makeStorage(limit0) {
 }
 
 // The cloud sheet shared by the "devices" below
-let sheetRows = null, mod = 0;
+let sheetRows = null, mod = 0, marks = '';
 function httpFetch(url, opts) {
   const o = opts || {};
   if (url.includes('fields=modifiedTime')) return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ modifiedTime: 'm' + mod }) });
@@ -40,6 +40,8 @@ function httpFetch(url, opts) {
     sheetRows = rows; mod++; return Promise.resolve({ ok: true, status: 200, body: '{}' });
   }
   if (url.includes('Notes!A1:X')) return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ values: sheetRows ? JSON.parse(JSON.stringify(sheetRows)) : [] }) });
+  if (url.includes('Settings!C2:D2') && o.method === 'PUT') { marks = JSON.parse(o.body).values[0][1]; mod++; return Promise.resolve({ ok: true, status: 200, body: '{}' }); }
+  if (url.includes('Settings!A1:E200') && marks) return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ values: [['key', 'value'], ['', '', 'deleted_notes_json', marks]] }) });
   return Promise.resolve({ ok: true, status: 200, body: JSON.stringify({ values: [] }) });
 }
 
