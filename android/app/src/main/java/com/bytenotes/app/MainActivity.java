@@ -2,16 +2,21 @@ package com.bytenotes.app;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.KeyguardManager;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -24,6 +29,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
@@ -68,11 +74,15 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import androidx.activity.OnBackPressedCallback;
@@ -118,6 +128,8 @@ public class MainActivity extends AppCompatActivity {
     private final Object resumeLock = new Object();
     private volatile boolean activityResumed = false;
     private final ExecutorService httpPool = Executors.newCachedThreadPool();
+    private ScheduledExecutorService bgUpdateScheduler;
+    private BroadcastReceiver screenUnlockReceiver;
     private volatile int safeInsetTopCss = 0;
     private volatile int safeInsetBottomCss = 0;
     private volatile int safeInsetLeftCss = 0;
@@ -642,6 +654,39 @@ public class MainActivity extends AppCompatActivity {
         webView.loadUrl("file:///android_asset/index.html");
         handleOAuthIntent(getIntent());
         handleWidgetIntent(getIntent());
+
+        screenUnlockReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (!Intent.ACTION_USER_PRESENT.equals(intent != null ? intent.getAction() : null)) return;
+                if (activityResumed && webAppReady) {
+                    handleForegroundUpdateResume();
+                }
+            }
+        };
+        try {
+            ContextCompat.registerReceiver(
+                    this,
+                    screenUnlockReceiver,
+                    new IntentFilter(Intent.ACTION_USER_PRESENT),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+            );
+        } catch (Exception ignored) {}
+
+        bgUpdateScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "bn-bg-update-check");
+            t.setDaemon(true);
+            return t;
+        });
+        bgUpdateScheduler.scheduleWithFixedDelay(() -> {
+            try {
+                if (webAppReady && !isForegroundInteractive()) {
+                    JSONObject ev = new JSONObject();
+                    ev.put("reason", "android_bg_timer");
+                    dispatchToWeb("hostUpdateCheck", ev);
+                }
+            } catch (Exception ignored) {}
+        }, 30, 30, TimeUnit.MINUTES);
     }
 
     @Override
@@ -665,6 +710,43 @@ public class MainActivity extends AppCompatActivity {
     private volatile String pendingInstallApkPath = null;
     private volatile boolean wasBackgrounded = false;
 
+    private boolean isForegroundInteractive() {
+        if (!activityResumed) return false;
+        try {
+            KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+            if (km != null && km.isKeyguardLocked()) return false;
+        } catch (Exception ignored) {}
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) return false;
+        } catch (Exception ignored) {}
+        return true;
+    }
+
+    private void handleForegroundUpdateResume() {
+        if (!isForegroundInteractive()) return;
+        String pendingApk = pendingInstallApkPath;
+        if (pendingApk != null) {
+            boolean allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls();
+            if (allowed) {
+                pendingInstallApkPath = null;
+                File f = new File(pendingApk);
+                if (f.exists() && verifyApkSignature(f)) {
+                    try { launchApkInstaller(f); } catch (Exception ignored) {}
+                }
+            }
+            return;
+        }
+        if (wasBackgrounded && webAppReady) {
+            wasBackgrounded = false;
+            try {
+                org.json.JSONObject ev = new org.json.JSONObject();
+                ev.put("reason", "android_resume");
+                dispatchToWeb("hostUpdateCheck", ev);
+            } catch (Exception ignored) {}
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -673,24 +755,7 @@ public class MainActivity extends AppCompatActivity {
             resumeLock.notifyAll();
         }
         deliverPendingOAuthResult();
-        String pendingApk = pendingInstallApkPath;
-        if (pendingApk != null) {
-            boolean allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls();
-            if (allowed) {
-                pendingInstallApkPath = null;
-                File f = new File(pendingApk);
-                if (f.exists()) {
-                    try { launchApkInstaller(f); } catch (Exception ignored) {}
-                }
-            }
-        } else if (wasBackgrounded && webAppReady) {
-            wasBackgrounded = false;
-            try {
-                org.json.JSONObject ev = new org.json.JSONObject();
-                ev.put("reason", "android_resume");
-                dispatchToWeb("hostUpdateCheck", ev);
-            } catch (Exception ignored) {}
-        }
+        handleForegroundUpdateResume();
     }
 
     @Override
@@ -779,6 +844,74 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private PackageInfo getLegacyPackageInfo(PackageManager pm, String pkg) throws PackageManager.NameNotFoundException {
+        return pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES);
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo getLegacyArchiveInfo(PackageManager pm, String path) {
+        return pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES);
+    }
+
+    @SuppressWarnings("deprecation")
+    private Set<String> extractSigningDigests(PackageInfo pi) {
+        Set<String> out = new HashSet<>();
+        if (pi == null) return out;
+        Signature[] sigs = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            SigningInfo si = pi.signingInfo;
+            if (si != null) {
+                sigs = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+            }
+        } else {
+            sigs = pi.signatures;
+        }
+        if (sigs == null) return out;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (Signature s : sigs) {
+                if (s == null) continue;
+                byte[] digest = md.digest(s.toByteArray());
+                StringBuilder sb = new StringBuilder(digest.length * 2);
+                for (byte b : digest) sb.append(String.format("%02x", b & 0xff));
+                out.add(sb.toString());
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private boolean verifyApkSignature(File apkFile) {
+        if (apkFile == null || !apkFile.isFile() || apkFile.length() < 500_000L) return false;
+        try {
+            byte[] hdr = new byte[2];
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(apkFile)) {
+                if (fis.read(hdr) < 2 || hdr[0] != (byte) 'P' || hdr[1] != (byte) 'K') return false;
+            }
+            PackageManager pm = getPackageManager();
+            PackageInfo installed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES)
+                    : getLegacyPackageInfo(pm, getPackageName());
+            Set<String> installedDigests = extractSigningDigests(installed);
+            if (installedDigests.isEmpty()) return false;
+
+            PackageInfo archive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES)
+                    : getLegacyArchiveInfo(pm, apkFile.getAbsolutePath());
+            if (archive == null || archive.packageName == null || !getPackageName().equals(archive.packageName)) {
+                return false;
+            }
+            Set<String> archiveDigests = extractSigningDigests(archive);
+            if (archiveDigests.isEmpty()) return false;
+            for (String d : archiveDigests) {
+                if (installedDigests.contains(d)) return true;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void launchApkInstaller(File apkFile) {
         Uri apkUri = androidx.core.content.FileProvider.getUriForFile(
                 MainActivity.this, getPackageName() + ".files", apkFile);
@@ -793,6 +926,7 @@ public class MainActivity extends AppCompatActivity {
         synchronized (resumeLock) {
             activityResumed = false;
         }
+        if (webAppReady) wasBackgrounded = true;
         super.onPause();
     }
 
@@ -875,6 +1009,14 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (screenUnlockReceiver != null) {
+            try { unregisterReceiver(screenUnlockReceiver); } catch (Exception ignored) {}
+            screenUnlockReceiver = null;
+        }
+        if (bgUpdateScheduler != null) {
+            try { bgUpdateScheduler.shutdownNow(); } catch (Exception ignored) {}
+            bgUpdateScheduler = null;
+        }
         closeQuietly(activeOAuthServer);
         activeOAuthServer = null;
         httpPool.shutdownNow();
@@ -1978,17 +2120,39 @@ public class MainActivity extends AppCompatActivity {
         }
 
         @JavascriptInterface
+        public boolean isAppInForeground() {
+            return isForegroundInteractive();
+        }
+
+        @JavascriptInterface
+        public boolean hasVerifiedUpdateApk(String apkPath) {
+            try {
+                if (apkPath == null || apkPath.trim().isEmpty()) return false;
+                File updDir = new File(getCacheDir(), "updates").getCanonicalFile();
+                File apkFile = new File(apkPath).getCanonicalFile();
+                if (!apkFile.getPath().startsWith(updDir.getPath() + File.separator) || !apkFile.isFile()) {
+                    return false;
+                }
+                return verifyApkSignature(apkFile);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public void downloadAndroidUpdate(String reqId, String url) {
             new Thread(() -> {
                 JSONObject res = new JSONObject();
                 try { res.put("reqId", reqId != null ? reqId : ""); } catch (Exception ignored) {}
+                File partFile = null;
                 File outFile = null;
                 try {
                     if (!isAllowedUpdateUrl(url)) throw new IOException("Invalid update URL.");
                     File updDir = new File(getCacheDir(), "updates");
                     if (!updDir.exists()) updDir.mkdirs();
+                    partFile = new File(updDir, "ByteNotes-update.apk.part");
                     outFile = new File(updDir, "ByteNotes-update.apk");
-                    if (outFile.exists()) outFile.delete();
+                    if (partFile.exists()) partFile.delete();
 
                     String currentUrl = url.trim();
                     HttpURLConnection conn = null;
@@ -2021,7 +2185,7 @@ public class MainActivity extends AppCompatActivity {
                     long downloaded = 0;
                     long lastEmit = System.currentTimeMillis();
                     try (InputStream in = conn.getInputStream();
-                         FileOutputStream fos = new FileOutputStream(outFile)) {
+                         FileOutputStream fos = new FileOutputStream(partFile)) {
                         byte[] buf = new byte[32768];
                         int n;
                         while ((n = in.read(buf)) > 0) {
@@ -2045,15 +2209,12 @@ public class MainActivity extends AppCompatActivity {
                     }
 
                     if (downloaded < 500_000) throw new IOException("Downloaded APK is unexpectedly small.");
-                    byte[] hdr = new byte[2];
-                    try (java.io.FileInputStream fis = new java.io.FileInputStream(outFile)) {
-                        if (fis.read(hdr) < 2 || hdr[0] != (byte) 'P' || hdr[1] != (byte) 'K') {
-                            throw new IOException("Downloaded file is not a valid APK.");
-                        }
+                    if (!verifyApkSignature(partFile)) {
+                        throw new IOException("APK signature verification failed.");
                     }
-                    PackageInfo pi = getPackageManager().getPackageArchiveInfo(outFile.getAbsolutePath(), 0);
-                    if (pi == null || pi.packageName == null || !getPackageName().equals(pi.packageName)) {
-                        throw new IOException("APK package verification failed.");
+                    if (outFile.exists()) outFile.delete();
+                    if (!partFile.renameTo(outFile)) {
+                        throw new IOException("Could not finalize verified APK.");
                     }
 
                     JSONObject doneProg = new JSONObject();
@@ -2067,7 +2228,7 @@ public class MainActivity extends AppCompatActivity {
                     res.put("path", outFile.getAbsolutePath());
                     res.put("bytes", downloaded);
                 } catch (Exception e) {
-                    if (outFile != null && outFile.exists()) { try { outFile.delete(); } catch (Exception ignored) {} }
+                    if (partFile != null && partFile.exists()) { try { partFile.delete(); } catch (Exception ignored) {} }
                     try {
                         res.put("ok", false);
                         res.put("error", e.getMessage() != null ? e.getMessage() : e.toString());
@@ -2088,6 +2249,16 @@ public class MainActivity extends AppCompatActivity {
                     File apkFile = new File(apkPath).getCanonicalFile();
                     if (!apkFile.getPath().startsWith(updDir.getPath() + File.separator) || !apkFile.exists()) {
                         throw new IOException("Update APK not found.");
+                    }
+                    if (!verifyApkSignature(apkFile)) {
+                        throw new IOException("APK signature verification failed.");
+                    }
+                    if (!isForegroundInteractive()) {
+                        res.put("ok", false);
+                        res.put("deferred", true);
+                        res.put("error", "app_not_foreground");
+                        dispatchToWeb("androidUpdateInstallResult", res);
+                        return;
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
                         pendingInstallApkPath = apkFile.getAbsolutePath();

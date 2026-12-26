@@ -647,6 +647,17 @@
   function applyDesktopUpdate(path) { return isDesktop ? invokeDesktop('applyDesktopUpdate', { path: String(path || '') }, 30000) : Promise.reject(new Error('Desktop only')); }
   function downloadAndroidUpdate(url) { return isAndroid ? invokeAndroidNative('downloadAndroidUpdate', 600000, String(url || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
   function installAndroidUpdate(apkPath) { return isAndroid ? invokeAndroidNative('installAndroidUpdate', 30000, String(apkPath || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
+  function isAndroidForeground() {
+    if (!isAndroid) return !document.hidden;
+    if (global.ByteNotesAndroid && typeof global.ByteNotesAndroid.isAppInForeground === 'function') {
+      try { return !!global.ByteNotesAndroid.isAppInForeground(); } catch (_) {}
+    }
+    return !document.hidden;
+  }
+  function hasVerifiedAndroidUpdate(apkPath) {
+    if (!isAndroid || !apkPath || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.hasVerifiedUpdateApk !== 'function') return false;
+    try { return !!global.ByteNotesAndroid.hasVerifiedUpdateApk(String(apkPath)); } catch (_) { return false; }
+  }
   function cleanupAndroidUpdateApks() {
     if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.cleanupUpdateApks === 'function') {
       try { global.ByteNotesAndroid.cleanupUpdateApks(); } catch (_) {}
@@ -820,7 +831,7 @@
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
     requestLocation, pickContact, phoneAction, openGeo,
-    getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, cleanupAndroidUpdateApks,
+    getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, isAndroidForeground, hasVerifiedAndroidUpdate, cleanupAndroidUpdateApks,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, widgetPopupClosed,

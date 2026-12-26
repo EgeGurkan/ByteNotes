@@ -10816,6 +10816,45 @@
   }
   const UPDATE_RESTORE_KEY = 'bn_update_restore_v1';
   let autoUpdateInProgress = false;
+  let readyAndroidUpdate = null; // Verified APK pre-downloaded in background / locked screen
+
+  function isAndroidBackgrounded() {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid) return false;
+    if (document.hidden) return true;
+    if (typeof global.BN_BRIDGE.isAndroidForeground === 'function') {
+      return !global.BN_BRIDGE.isAndroidForeground();
+    }
+    return false;
+  }
+
+  function isReadyAndroidUpdateValid(expectedVersion) {
+    if (!readyAndroidUpdate || !readyAndroidUpdate.path) return false;
+    if (expectedVersion && readyAndroidUpdate.version !== expectedVersion) return false;
+    if (!isNewerVersion(readyAndroidUpdate.version, APP_VERSION)) {
+      readyAndroidUpdate = null;
+      return false;
+    }
+    if (global.BN_BRIDGE && typeof global.BN_BRIDGE.hasVerifiedAndroidUpdate === 'function') {
+      if (!global.BN_BRIDGE.hasVerifiedAndroidUpdate(readyAndroidUpdate.path)) {
+        readyAndroidUpdate = null;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function continueReadyAndroidUpdate() {
+    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid) return false;
+    if (autoUpdateInProgress) return false;
+    if (isAndroidBackgrounded()) return false;
+    if (document.querySelector('.modal-backdrop.open')) return false;
+    if (!isReadyAndroidUpdateValid()) return false;
+    const ready = readyAndroidUpdate;
+    readyAndroidUpdate = null;
+    autoUpdateInProgress = true;
+    await finalizeUpdateInstall(ready.version, ready.path, ready.fallbackUrl, false);
+    return true;
+  }
 
   // One short text for the whole update (download, silent sync, install); only the bar moves
   function showUpdateProgressBar(pct) {
@@ -10946,6 +10985,12 @@
 
   async function finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, skipSync) {
     try {
+      if (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded()) {
+        readyAndroidUpdate = { version: latest, path: downloadedPath, fallbackUrl };
+        hideUpdateProgressBar();
+        autoUpdateInProgress = false;
+        return;
+      }
       if (!skipSync) {
         showUpdateProgressBar(100);
         try {
@@ -10954,6 +10999,10 @@
           hideUpdateProgressBar();
           autoUpdateInProgress = false;
           const errMsg = (syncErr && syncErr.message) ? syncErr.message : String(syncErr || '');
+          if (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded()) {
+            readyAndroidUpdate = { version: latest, path: downloadedPath, fallbackUrl };
+            return;
+          }
           if (global.BN_BRIDGE.isDesktop && document.hidden) {
             try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
             return;
@@ -10974,6 +11023,13 @@
         await global.BN_STORAGE.persist(true);
       }
 
+      if (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded()) {
+        readyAndroidUpdate = { version: latest, path: downloadedPath, fallbackUrl };
+        hideUpdateProgressBar();
+        autoUpdateInProgress = false;
+        return;
+      }
+
       saveUpdateRestoreSnapshot(latest);
       await global.BN_STORAGE.persist(true);
 
@@ -10985,6 +11041,10 @@
         const inst = await global.BN_BRIDGE.installAndroidUpdate(downloadedPath);
         hideUpdateProgressBar();
         autoUpdateInProgress = false;
+        if (inst && inst.deferred) {
+          readyAndroidUpdate = { version: latest, path: downloadedPath, fallbackUrl };
+          return;
+        }
         if (!inst || !inst.ok) {
           throw new Error((inst && inst.error) || 'Install launch failed');
         }
@@ -10996,7 +11056,8 @@
       hideUpdateProgressBar();
       autoUpdateInProgress = false;
       const errMsg = (err && err.message) ? err.message : String(err || '');
-      if (global.BN_BRIDGE.isDesktop && document.hidden) {
+      if ((global.BN_BRIDGE.isDesktop && document.hidden) || (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded())) {
+        updateCheckAt = 0;
         try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
         return;
       }
@@ -11011,7 +11072,7 @@
     }
   }
 
-  async function startAutoUpdate(latest, rel) {
+  async function startAutoUpdate(latest, rel, manual) {
     if (autoUpdateInProgress) return;
     autoUpdateInProgress = true;
     const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
@@ -11035,8 +11096,21 @@
       return;
     }
 
+    if (global.BN_BRIDGE.isAndroid && isReadyAndroidUpdateValid(latest)) {
+      if (!manual && isAndroidBackgrounded()) {
+        autoUpdateInProgress = false;
+        return;
+      }
+      const readyPath = readyAndroidUpdate.path;
+      readyAndroidUpdate = null;
+      await finalizeUpdateInstall(latest, readyPath, fallbackUrl, false);
+      return;
+    }
+
     try {
-      showUpdateProgressBar(0);
+      if (!global.BN_BRIDGE.isAndroid || !isAndroidBackgrounded()) {
+        showUpdateProgressBar(0);
+      }
       let dlRes;
       if (global.BN_BRIDGE.isDesktop) {
         dlRes = await global.BN_BRIDGE.downloadDesktopUpdate(downloadUrl);
@@ -11046,12 +11120,20 @@
       if (!dlRes || !dlRes.ok || !dlRes.path) {
         throw new Error((dlRes && dlRes.error) || 'Download failed');
       }
+      if (global.BN_BRIDGE.isAndroid && !manual && isAndroidBackgrounded()) {
+        readyAndroidUpdate = { version: latest, url: downloadUrl, path: dlRes.path, fallbackUrl };
+        hideUpdateProgressBar();
+        autoUpdateInProgress = false;
+        return;
+      }
+      readyAndroidUpdate = null;
       await finalizeUpdateInstall(latest, dlRes.path, fallbackUrl, false);
     } catch (err) {
       hideUpdateProgressBar();
       autoUpdateInProgress = false;
       const errMsg = (err && err.message) ? err.message : String(err || '');
-      if (global.BN_BRIDGE.isDesktop && document.hidden) {
+      if ((global.BN_BRIDGE.isDesktop && document.hidden) || (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded())) {
+        updateCheckAt = 0;
         try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
         return;
       }
@@ -11074,12 +11156,21 @@
   if (global.BN_BRIDGE && typeof global.BN_BRIDGE.onHostEvent === 'function') {
     global.BN_BRIDGE.onHostEvent('updateProgress', (data) => {
       if (!autoUpdateInProgress || !data) return;
+      if (isAndroidBackgrounded()) return;
       showUpdateProgressBar(typeof data.percent === 'number' ? data.percent : -1);
     });
     global.BN_BRIDGE.onHostEvent('hostUpdateCheck', (data) => {
       const reason = String((data && data.reason) || 'host');
       if (reason === 'android_resume') {
-        if (!document.querySelector('.modal-backdrop.open')) checkForUpdate(false, { reason: 'resume' });
+        continueReadyAndroidUpdate().then((installed) => {
+          if (!installed && !document.querySelector('.modal-backdrop.open')) {
+            checkForUpdate(false, { reason: 'resume' });
+          }
+        });
+      } else if (reason === 'android_bg_timer') {
+        if (isAndroidBackgrounded() || !document.querySelector('.modal-backdrop.open')) {
+          checkForUpdate(false, { reason: 'timer', allowBackground: true });
+        }
       } else {
         // Desktop native timer fires even when minimized or hidden in tray
         if (document.hidden || !document.querySelector('.modal-backdrop.open')) {
@@ -11101,14 +11192,23 @@
     const isDesk = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
     const isAndr = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid);
     const reason = (opts && opts.reason) || (manual ? 'manual' : 'periodic');
-    const allowBg = !!(opts && opts.allowBackground) || isDesk;
+    const allowBg = !!(opts && opts.allowBackground) || isDesk || isAndr;
     if (!manual && document.hidden && !allowBg) return null;
-    if (!manual && !document.hidden && document.querySelector('.modal-backdrop.open')) return null;
+    if (!manual && !document.hidden && !isAndroidBackgrounded() && document.querySelector('.modal-backdrop.open')) return null;
+
+    if (!manual && isAndr && isReadyAndroidUpdateValid()) {
+      if (!isAndroidBackgrounded()) {
+        const v = readyAndroidUpdate.version;
+        await continueReadyAndroidUpdate();
+        return v;
+      }
+      return readyAndroidUpdate.version;
+    }
 
     const now = Date.now();
     if (!manual) {
       // Mobile returning to foreground uses a short 2-min anti-spam cooldown so updates are never missed;
-      // periodic & desktop background checks honor the built-in 30-min interval (rate-limit-free Pages + Atom feed).
+      // periodic & background checks honor the built-in 30-min interval (rate-limit-free Pages + Atom feed).
       const minGap = (reason === 'resume' && isAndr)
         ? UPDATE_RESUME_COOLDOWN_MS
         : (reason === 'startup' ? 0 : UPDATE_PERIODIC_MS);
@@ -11126,7 +11226,7 @@
       const latest = String(rel.tag_name).replace(/^v/i, '');
       let seen = {};
       try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
-      // Desktop & Android auto-update on startup, on background timer (Desktop), and on foreground resume (Android)
+      // Desktop & Android auto-update on startup, on background timer, and on foreground resume (Android)
       const firstCheck = (isDesk || isAndr) && !startupPromptDone;
       startupPromptDone = true;
       const retryMs = (reason === 'resume' && isAndr) ? UPDATE_RESUME_COOLDOWN_MS : UPDATE_SEEN_RETRY_MS;
@@ -11141,7 +11241,7 @@
         return latest;
       }
       // Desktop & Android: automatically download, sync notes, save state, and install
-      startAutoUpdate(latest, rel);
+      startAutoUpdate(latest, rel, !!manual);
       return latest;
     } finally {
       updateCheckInFlight = false;
@@ -11153,8 +11253,8 @@
     const isDesk = !!(global.BN_BRIDGE && global.BN_BRIDGE.isDesktop);
     const isAndr = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid);
     const run = (reason) => {
-      if (isDesk) {
-        if (document.hidden || !document.querySelector('.modal-backdrop.open')) {
+      if (isDesk || isAndr) {
+        if (document.hidden || isAndroidBackgrounded() || !document.querySelector('.modal-backdrop.open')) {
           checkForUpdate(false, { reason, allowBackground: true });
         }
       } else {
@@ -11166,7 +11266,15 @@
     setTimeout(() => run('startup'), isDesk ? 3000 : (isAndr ? 4000 : 8000));
     setInterval(() => run('periodic'), UPDATE_PERIODIC_MS);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) run('resume');
+      if (!document.hidden) {
+        if (isAndr) {
+          continueReadyAndroidUpdate().then((installed) => {
+            if (!installed) run('resume');
+          });
+        } else {
+          run('resume');
+        }
+      }
     });
   }
 
