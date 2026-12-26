@@ -2910,9 +2910,9 @@
     }
     const leftEl = tb.querySelector('.canvas-topbar-left');
     const rightEl = tb.querySelector('.canvas-topbar-right');
-    const leftPad = state.sidebarCollapsed ? 48 : 14;
-    const leftBound = Math.max(leftPad, (leftEl ? leftEl.offsetWidth : 0) + 22);
-    const rightBound = Math.max(20, (rightEl ? rightEl.offsetWidth : 0) + 24);
+    const leftPad = state.sidebarCollapsed ? 48 : 8;
+    const leftBound = Math.max(leftPad, (leftEl ? leftEl.offsetWidth : 0) + 16);
+    const rightBound = Math.max(20, (rightEl ? rightEl.offsetWidth : 0) + 18);
     tb.style.setProperty('--topbar-title-left', leftBound + 'px');
     tb.style.setProperty('--topbar-title-right', rightBound + 'px');
   }

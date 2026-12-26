@@ -100,7 +100,7 @@ html.bn-booting, html.bn-booting *, html.bn-booting *::before, html.bn-booting *
 
 .zen-reveal-btn {
   /* Same 27×27 square as the topbar "⋯"/"✕" and sidebar buttons, vertically centred on the 42px topbar */
-  position: fixed; top: calc(8.5px + var(--safe-top)); left: calc(14px + var(--safe-left)); z-index: 140; width: 27px; height: 27px; padding: 0;
+  position: fixed; top: calc(8.5px + var(--safe-top)); left: calc(8.5px + var(--safe-left)); z-index: 140; width: 27px; height: 27px; padding: 0;
   border-radius: 7px; border: 1px solid var(--canvas-border);
   background: rgba(128, 128, 128, 0.16); color: var(--canvas-text);
   display: none; align-items: center; justify-content: center;
@@ -373,7 +373,7 @@ body.is-android .app-shell.sidebar-collapsed .canvas-wrap { padding-bottom: 0; }
   transition: background var(--dur-slow) var(--ease-smooth), color var(--dur-med) var(--ease-smooth), border-radius var(--dur-med) var(--ease-spring), border-color var(--dur-med) ease;
 }
 .canvas-topbar {
-  position: absolute; top: 0; left: 0; right: 0; height: calc(42px + var(--safe-top)); padding: var(--safe-top) 14px 0 14px;
+  position: absolute; top: 0; left: 0; right: 0; height: calc(42px + var(--safe-top)); padding: var(--safe-top) 7.5px 0 7.5px; /* side gap = gap above the 27px buttons */
   display: flex; align-items: center; justify-content: space-between; gap: 10px; z-index: 30;
   pointer-events: auto; -webkit-app-region: drag;
 }
@@ -790,14 +790,14 @@ body.is-desktop .desktop-resize-grip { display: block; }
   #btnSidebarCloseMobile.sidebar-non-desktop-toggle { display: inline-flex; }
   /* Opened phone sidebar: the toggle stays on the exact spot of the floating button, not next to the other icons */
   .app-shell:not(.sidebar-collapsed) #btnSidebarCloseMobile.sidebar-non-desktop-toggle,
-  body.sidebar-swiping #btnSidebarCloseMobile.sidebar-non-desktop-toggle { position: relative; left: -2px; top: -3px; }
+  body.sidebar-swiping #btnSidebarCloseMobile.sidebar-non-desktop-toggle { position: relative; left: -4.5px; top: -3px; }
   /* The opened phone sidebar keeps the same rounded right edge it has while sliding */
   .sidebar { border-radius: 0 14px 14px 0; }
-  .canvas-topbar { height: calc(46px + var(--safe-top)); padding: var(--safe-top) 12px 0 12px; }
+  .canvas-topbar { height: calc(46px + var(--safe-top)); padding: var(--safe-top) 9.5px 0 9.5px; }
   .canvas-topbar-left { min-width: 30px; } /* room for the floating sidebar toggle */
   .zen-reveal-btn {
     display: flex !important;
-    top: calc(9.5px + var(--safe-top)); left: calc(12px + var(--safe-left));
+    top: calc(9.5px + var(--safe-top)); left: calc(9.5px + var(--safe-left));
     opacity: 0; pointer-events: none;
     backdrop-filter: none; -webkit-backdrop-filter: none;
   }
