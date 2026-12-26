@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 197" in gradle_text and 'versionName "3.8.54"' in gradle_text, "android/app/build.gradle must be versionCode 197 / 3.8.54")
+    assert_true("versionCode 198" in gradle_text and 'versionName "3.8.55"' in gradle_text, "android/app/build.gradle must be versionCode 198 / 3.8.55")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30 auto-update checks (Desktop .old swap + dotnet variant, Android APK install + Downloads cleanup, pre-update sync + post-update restore)
