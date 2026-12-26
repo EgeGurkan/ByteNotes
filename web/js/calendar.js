@@ -48,8 +48,10 @@
   function entriesBetween(from, to) {
     const out = [];
     const fromMs = from.getTime(), toMs = to.getTime();
+    // The past dates of a repeating reminder are shown for a year too, like completed reminders
+    const oldest = Date.now() - S().CAL_DONE_KEEP_MS;
     S().getCalendarItems().forEach((it) => {
-      S().calendarOccurrences(it, fromMs, toMs).forEach((d) => {
+      S().calendarOccurrences(it, it.active === false ? fromMs : Math.max(fromMs, oldest), toMs).forEach((d) => {
         out.push({ kind: 'cal', item: it, at: d, past: it.active === false || d.getTime() < Date.parse(it.next) - 1000 });
       });
     });
@@ -323,7 +325,14 @@
     setTimeout(() => { const el = modal.querySelector('#calFTitle'); if (el) el.focus(); }, 40);
   }
 
+  let expireAt = 0;
   function tick() {
+    if (Date.now() >= expireAt) { // hourly: completed reminders older than a year leave the calendar
+      expireAt = Date.now() + 3600000;
+      let gone = 0;
+      try { gone = S().expireDoneCalendarItems(); } catch (_) {}
+      if (gone) { if (isVisible()) render(); if (cb.onChanged) cb.onChanged(); }
+    }
     let due = [];
     try { due = S().takeDueCalendarItems(Date.now()); } catch (_) { due = []; }
     if (!due.length) return;

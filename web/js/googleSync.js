@@ -2584,7 +2584,7 @@
     await ensureFreshAuth();
     const state = global.BN_STORAGE.getState();
     const existing = state.notes.find((n) => isSharedNote(n) && n.share.sheetId === sheetId);
-    if (existing) { if (existing.deleted) { existing.deleted = false; global.BN_STORAGE.persist(true); } return { note: existing, sheetId, already: true }; }
+    if (existing) { if (existing.deleted) { existing.deleted = false; global.BN_STORAGE.restoreNoteReminders(existing.id); global.BN_STORAGE.persist(true); } return { note: existing, sheetId, already: true }; }
     const remote = await readSharedRow(sheetId);
     if (!remote) throw new Error('The shared note is empty or was removed.');
     const idTaken = state.notes.some((n) => n.id === remote.id);

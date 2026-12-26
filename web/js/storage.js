@@ -565,13 +565,15 @@
     return null;
   }
   const CAL_TOMBSTONE_DAYS = 90;
+  const CAL_DONE_KEEP_MS = 365 * 86400000; // completed reminders stay in the calendar for a year
   function isCalendarNote(n) { return !!n && n.id === CALENDAR_NOTE_ID; }
   function cleanCalItem(x) {
     if (!x || typeof x.id !== 'string' || !x.id) return null;
     if (x.del) {
       // In the trash the reminder keeps its data ("was") until it is restored or the trash is emptied
       const was = x.was && typeof x.was === 'object' && !x.was.del ? cleanCalItem(Object.assign({}, x.was, { id: x.id })) : null;
-      return Object.assign({ id: x.id, del: true, u: String(x.u || '') }, was ? { was } : {});
+      // wn = went to the trash together with its note (comes back together with it)
+      return Object.assign({ id: x.id, del: true, u: String(x.u || '') }, was ? { was } : {}, was && x.wn ? { wn: true } : {});
     }
     const repeat = CAL_REPEATS.includes(x.repeat) ? x.repeat : 'once';
     let every = Math.max(1, Math.min(999, parseInt(x.every, 10) || 1));
@@ -621,6 +623,7 @@
       if (!x.del && cur.del) return;
       // Same delete, but an older app version dropped the data for the trash: keep the copy that has it
       if (x.del && cur.del && !!x.was !== !!cur.was) { if (x.was) out.set(x.id, x); return; }
+      if (x.del && cur.del && !!x.wn !== !!cur.wn) { if (x.wn) out.set(x.id, x); return; }
       if (!x.del && !cur.del) {
         const fx = Date.parse(x.firedU || 0) || 0, fc = Date.parse(cur.firedU || 0) || 0;
         if (fx !== fc) { if (fx > fc) out.set(x.id, x); return; }
@@ -897,8 +900,10 @@
   function getCalendarItems(includeDeleted) {
     const n = getCalendarNote(false);
     const items = n ? parseCalendar(n.content) : [];
-    return includeDeleted ? items : items.filter((x) => !x.del);
+    // A reminder set on a note that is in the trash is not shown and does not ring
+    return includeDeleted ? items : items.filter((x) => !x.del && !(x.noteId && isNoteInTrash(x.noteId)));
   }
+  function isNoteInTrash(noteId) { const n = getNoteById(noteId); return !!(n && n.deleted); }
   function saveCalendarItems(items) {
     const n = getCalendarNote(true);
     updateNote(n.id, { content: serializeCalendar(items), dirty: false });
@@ -940,25 +945,66 @@
   }
   // Newest delete first; at = when it was deleted
   function getTrashCalendarItems() {
-    return getCalendarItems(true).filter((x) => x.del && x.was).map((x) => ({ id: x.id, at: x.u, item: x.was }))
+    // (reminders that went with their note are not listed on their own while that note is in the trash)
+    return getCalendarItems(true).filter((x) => x.del && x.was && !(x.wn && isNoteInTrash(x.was.noteId))).map((x) => ({ id: x.id, at: x.u, item: x.was }))
       .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
   }
   function restoreCalendarItem(id) {
     const cur = getCalendarItems(true).find((x) => x.id === id && x.del && x.was);
     if (!cur) return null;
-    const it = Object.assign({}, cur.was, { u: laterThan(cur.u) });
+    const it = skipMissedDates(Object.assign({}, cur.was, { u: laterThan(cur.u) }));
+    saveCalendarItems(getCalendarItems(true).map((x) => (x.id === id ? it : x)));
+    return it;
+  }
+  function skipMissedDates(it) {
     // Dates that went by in the trash are skipped silently: a repeating reminder goes on with its next date,
     // a one-time reminder whose time has passed comes back as a past one
     const now = Date.now(), start = new Date(it.start);
     let d = new Date(it.next), guard = 0;
     while (it.active !== false && d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, it.repeat, it.every, it.days, start.getDate(), start.getHours(), start.getMinutes(), !!it.skipShort, it.until);
     if (it.active !== false) { if (d) it.next = d.toISOString(); else it.active = false; }
-    saveCalendarItems(getCalendarItems(true).map((x) => (x.id === id ? it : x)));
     return it;
+  }
+  // Reminders set on a note follow it: to the trash, back from it, and away for good
+  function mapNoteReminders(noteId, fn) {
+    if (!noteId || !getCalendarNote(false)) return 0;
+    let n = 0;
+    const items = getCalendarItems(true).map((x) => { const y = fn(x); if (y !== x) n++; return y; });
+    if (n) saveCalendarItems(items);
+    return n;
+  }
+  function trashNoteReminders(noteId) {
+    return mapNoteReminders(noteId, (x) => (!x.del && x.noteId === noteId ? { id: x.id, del: true, u: laterThan(x.u), was: x, wn: true } : x));
+  }
+  function restoreNoteReminders(noteId) {
+    return mapNoteReminders(noteId, (x) => {
+      if (x.del) return x.wn && x.was && x.was.noteId === noteId ? skipMissedDates(Object.assign({}, x.was, { u: laterThan(x.u) })) : x;
+      // note trashed by an older app version: its reminder was only hidden
+      if (x.noteId !== noteId || x.active === false || Date.parse(x.next) > Date.now()) return x;
+      return skipMissedDates(Object.assign({}, x, { u: laterThan(x.u) }));
+    });
+  }
+  function purgeNoteReminders(noteId) {
+    return mapNoteReminders(noteId, (x) => ((x.del ? x.wn && x.was && x.was.noteId === noteId : x.noteId === noteId) ? { id: x.id, del: true, u: laterThan(x.u) } : x));
+  }
+  // Completed reminders are erased a year after they rang (or after their last edit, if that was later)
+  function expireDoneCalendarItems(nowMs) {
+    const now = typeof nowMs === 'number' ? nowMs : Date.now();
+    if (!getCalendarNote(false)) return 0;
+    let n = 0;
+    const items = getCalendarItems(true).map((x) => {
+      if (x.del || x.active !== false) return x;
+      const doneAt = Math.max(Date.parse(x.next) || 0, Date.parse(x.firedU || 0) || 0, Date.parse(x.u || 0) || 0);
+      if (!doneAt || now - doneAt < CAL_DONE_KEEP_MS) return x;
+      n++;
+      return { id: x.id, del: true, u: laterThan(x.u) };
+    });
+    if (n) saveCalendarItems(items);
+    return n;
   }
   // Erases deleted reminders for good (one, or the whole trash): only the id stays, so other devices erase them too
   function purgeCalendarTrash(id) {
-    if (!getTrashCalendarItems().some((x) => !id || x.id === id)) return 0;
+    if (!getCalendarItems(true).some((x) => x.del && x.was && (!id || x.id === id))) return 0;
     let n = 0;
     const items = getCalendarItems(true).map((x) => {
       if (!x.del || !x.was || (id && x.id !== id)) return x;
@@ -974,7 +1020,7 @@
     const items = getCalendarItems(true);
     const due = [];
     items.forEach((x) => {
-      if (x.del || x.active === false) return;
+      if (x.del || x.active === false || (x.noteId && isNoteInTrash(x.noteId))) return;
       const at = Date.parse(x.next);
       if (isNaN(at) || at > now) return;
       due.push(Object.assign({}, x));
@@ -1487,6 +1533,7 @@
     fileNoteReleased(note);
     note.deleted = true;
     note.updatedAt = laterThan(note.updatedAt);
+    trashNoteReminders(id);
     // Ctrl+Z outside the editor brings back what the user just deleted (several notes deleted together undo together)
     if (!(opts && (opts.ignoreProtect || opts.noUndo))) {
       const nowMs = Date.now(), last = undoStack[undoStack.length - 1];
@@ -1529,6 +1576,7 @@
     if (n) {
       n.deleted = false;
       n.updatedAt = laterThan(n.updatedAt);
+      restoreNoteReminders(id);
       if (!n.isLocalOnly && !n.isCompare) notifyCloudDirty();
       persist();
     }
@@ -1619,6 +1667,7 @@
     if (n && n.protectDelete && !(opts && opts.ignoreProtect)) return false;
     if (n && !n.deleted) fileNoteReleased(n, { noSave: true });
     sessionBase.delete(id);
+    if (n && !(opts && opts.keepReminders)) purgeNoteReminders(id);
     if (markSharedNoteDetached(n)) {
       notifyCloudDirty();
     } else if (n && !n.isLocalOnly && !n.isCompare) {
@@ -1634,6 +1683,7 @@
     return true;
   }
   function emptyTrash() {
+    state.notes.filter((n) => n && n.deleted && !isCalendarNote(n)).forEach((n) => trashNoteReminders(n.id));
     purgeCalendarTrash();
     if (!Array.isArray(state.pendingRemoteDeletes)) state.pendingRemoteDeletes = [];
     if (!state.deletedNoteTombstones || typeof state.deletedNoteTombstones !== 'object') state.deletedNoteTombstones = {};
@@ -1731,7 +1781,7 @@
       existing.title = ext.title || existing.title;
       if (typeof ext.content === 'string') existing.content = ext.content;
       if (ext.sourcePath) existing.sourcePath = ext.sourcePath;
-      existing.deleted = false;
+      if (existing.deleted) { existing.deleted = false; restoreNoteReminders(existing.id); }
       existing.updatedAt = ext.updatedAt || new Date().toISOString();
       if (!existing.isLocalOnly) notifyCloudDirty();
       persist();
@@ -1949,6 +1999,6 @@ moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compare
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, mergeNoteText, calendarOccurrences,
-    getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, getTrashCalendarItems, restoreCalendarItem, purgeCalendarTrash, ownTypeFields, takeTypeFields, takeDueCalendarItems, openCalendar
+    getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, getTrashCalendarItems, restoreCalendarItem, purgeCalendarTrash, restoreNoteReminders, expireDoneCalendarItems, CAL_DONE_KEEP_MS, ownTypeFields, takeTypeFields, takeDueCalendarItems, openCalendar
   };
 })(window);

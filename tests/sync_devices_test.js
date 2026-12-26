@@ -542,6 +542,42 @@ function check(cond, msg) {
   await syncAll([phone, web, desk]);
   check([web, desk].every((d) => d.note(CO).cmdOpacity == null) && web.S.getEffectiveStyle(web.note(CO)).cmdOpacity === 1, 'clearing it on the phone clears it everywhere');
 
+  console.log('3.8.56: reminders set on a note follow it to the trash, back and away for good; completed ones leave after a year');
+  const DAY = 86400000, iso = (off) => new Date(Date.now() + off).toISOString();
+  const live = (d, id) => d.S.getCalendarItems().find((x) => x.id === id);
+  const raw = (d, id) => d.S.getCalendarItems(true).find((x) => x.id === id);
+  const RN = web.S.createNote({ title: 'with reminder', content: 'r', tags: ['GoogleDrive'], select: false }).id;
+  const addR = (d, o) => d.S.upsertCalendarItem(Object.assign({ title: 'R', start: iso(DAY), repeat: 'once', every: 1, active: true }, o)).id;
+  const r1 = addR(web, { noteId: RN }), r2 = addR(web, { noteId: RN, repeat: 'daily', start: iso(-3 * DAY) });
+  const own = addR(web, { noteId: RN, title: 'removed before' }), free = addR(web, { title: 'free' });
+  web.S.deleteCalendarItem(own); await sleep(3); await syncAll([web, phone, desk]);
+  check(all.every((d) => live(d, r1) && live(d, r2) && live(d, free)), 'reminders on every device');
+  desk.S.moveNoteToTrash(RN); await sleep(3); await syncAll([desk, web, phone]);
+  check(all.every((d) => !live(d, r1) && !live(d, r2) && live(d, free) && raw(d, r1).del), 'trashing the note removes its reminders from every calendar, others stay');
+  check(all.every((d) => !d.S.getTrashCalendarItems().some((x) => x.id === r1) && d.S.getTrashCalendarItems().some((x) => x.id === own)), 'they are not listed on their own next to the trashed note');
+  check(all.every((d) => !d.S.takeDueCalendarItems(Date.now() + 5 * DAY).some((x) => x.id === r1 || x.id === r2)), 'and never ring');
+  phone.S.restoreNote(RN); await sleep(3); await syncAll([phone, web, desk]); await syncAll([phone, web, desk]);
+  check(all.every((d) => live(d, r1) && live(d, r2) && Date.parse(live(d, r2).next) > Date.now() && !live(d, own)), 'restoring the note brings them back (not the one removed before)');
+  // trashed by an older app version: the reminder is still live in the calendar
+  web.note(RN).deleted = true;
+  check(!live(web, r1) && !web.S.takeDueCalendarItems(Date.now() + 5 * DAY).some((x) => x.noteId === RN), 'a note already in the trash does not ring either');
+  web.note(RN).deleted = false;
+  desk.S.moveNoteToTrash(RN); desk.S.emptyTrash(); await sleep(3); await syncAll([desk, web, phone]); await syncAll([web, phone, desk]);
+  check(all.every((d) => !d.note(RN) && raw(d, r1).del && !raw(d, r1).was && !raw(d, r2).was && live(d, free)), 'emptying the trash erases them everywhere');
+  // a note that only leaves a device (moved to Local elsewhere) keeps its reminder
+  const LN = phone.S.createNote({ title: 'to local', content: 'l', tags: ['GoogleDrive'], select: false }).id;
+  const r3 = addR(phone, { noteId: LN }); await sleep(3); await syncAll([phone, web, desk]);
+  phone.toLocal(LN); await sleep(3); await syncAll([phone, web, desk]);
+  check(!web.note(LN) && all.every((d) => live(d, r3)), 'moving a note to Local does not delete its reminder');
+  phone.S.deleteNoteForever(LN); await sleep(3); await syncAll([phone, web, desk]);
+  check(all.every((d) => !live(d, r3)), 'deleting it for good does');
+  // a year
+  const setDone = (d, id, at) => { const n = d.S.getCalendarNote(true); const o = JSON.parse(n.content); o.items.push({ id, title: id, start: at, next: at, repeat: 'once', every: 1, active: false, u: at }); d.S.updateNote(n.id, { content: JSON.stringify(o) }); };
+  setDone(web, 'old', iso(-366 * DAY)); setDone(web, 'recent', iso(-364 * DAY)); await sleep(3); await syncAll([web, phone, desk]);
+  check(live(phone, 'old') && phone.S.expireDoneCalendarItems() === 1 && phone.S.expireDoneCalendarItems() === 0, 'one completed reminder is older than a year');
+  await sleep(3); await syncAll([phone, web, desk]); await syncAll([web, desk, phone]);
+  check(all.every((d) => !live(d, 'old') && !raw(d, 'old').was && live(d, 'recent') && live(d, free)), 'it is gone on every device; newer and waiting ones stay');
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 

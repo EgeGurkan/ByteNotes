@@ -1190,7 +1190,7 @@
       }
     }
     if (toRemove.length) {
-      toRemove.forEach((n) => global.BN_STORAGE.deleteNoteForever(n.id));
+      toRemove.forEach((n) => global.BN_STORAGE.deleteNoteForever(n.id, { keepReminders: true })); // the user did not delete it
       showMiniPopup(t('appName'), t('localFileMissingToast', { name: toRemove.map((x) => x.title).join(', ') }), 'info');
     }
   }
@@ -1201,7 +1201,7 @@
       const res = await global.BN_BRIDGE.fileExistsAndRead(note.localFilePath);
       if (!res || !res.exists) {
         const name = note.title || note.localFilePath;
-        global.BN_STORAGE.deleteNoteForever(note.id);
+        global.BN_STORAGE.deleteNoteForever(note.id, { keepReminders: true });
         renderSidebar(); loadActiveNoteIntoEditor(false);
         showMiniPopup(t('appName'), t('localFileMissingToast', { name }), 'info');
         return false;
@@ -1434,7 +1434,7 @@
       const nextId = seq[i + 1] || seq[i - 1] || null;
       global.BN_STORAGE.moveNoteToTrash(n.id);
       if (nextId && global.BN_STORAGE.getNoteById(nextId)) global.BN_STORAGE.selectNote(nextId, false);
-      renderSidebar(); loadActiveNoteIntoEditor(true);
+      renderSidebar(); loadActiveNoteIntoEditor(true); refreshCalendarView();
       if (document.activeElement && document.activeElement.blur && isEditableTarget(document.activeElement)) document.activeElement.blur();
       showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
       scheduleEditSync();
@@ -1555,7 +1555,7 @@
     e.preventDefault(); e.stopPropagation();
     const first = global.BN_STORAGE.getNoteById(ids[0]);
     if (first) global.BN_STORAGE.selectNote(first.id, false);
-    renderSidebar(); loadActiveNoteIntoEditor(true);
+    renderSidebar(); loadActiveNoteIntoEditor(true); refreshCalendarView();
     showMiniPopup(t('appName'), t('noteRestoredUndo', { n: ids.length }), 'info');
     scheduleEditSync();
   }, true);
@@ -7460,11 +7460,13 @@
   }
 
   // Right-click "Protect from deletion": the trash buttons, menu item and shortcut only explain why nothing happens
+  // A note's reminders go to the trash and come back with it: an open calendar shows that at once
+  function refreshCalendarView() { if (global.BN_CALENDAR && global.BN_CALENDAR.isVisible()) global.BN_CALENDAR.render(); }
   function trashNoteByUser(note) {
     if (!note) return false;
     if (note.protectDelete) { showMiniPopup(t('appName'), t('noteDeleteProtected'), 'info'); return false; }
     if (!global.BN_STORAGE.moveNoteToTrash(note.id)) return false;
-    renderSidebar(); loadActiveNoteIntoEditor(true);
+    renderSidebar(); loadActiveNoteIntoEditor(true); refreshCalendarView();
     showMiniPopup(t('appName'), t('noteMovedTrash'), 'info');
     scheduleEditSync();
     return true;
@@ -12185,7 +12187,7 @@
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('resetAppTitle')}</div><div class="setting-desc">${t('resetAppDesc')}</div></div><button type="button" class="bn-btn danger sm" id="btnResetAllData">${t('resetAppBtn')}</button></div></div>`;
     body.querySelectorAll('[data-export]').forEach((b) => b.addEventListener('click', () => { const exp = global.BN_STORAGE.exportAll(b.getAttribute('data-export')); downloadFile(exp.filename, exp.content, exp.mime); }));
     $('btnDataImport').addEventListener('click', () => { pendingImportService = ''; const inp = $('importFileInput'); inp.value = ''; inp.accept = '.json,.md,.txt,.html,.htm,.mht,.rtf,.csv,.jex,.enex'; inp.click(); });
-    body.querySelectorAll('[data-restore-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreNote(b.getAttribute('data-restore-trash')); renderSidebar(); renderSettingsData(body); scheduleEditSync(); }));
+    body.querySelectorAll('[data-restore-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreNote(b.getAttribute('data-restore-trash')); renderSidebar(); renderRemindersBar(); refreshCalendarView(); renderSettingsData(body); scheduleEditSync(); }));
     body.querySelectorAll('[data-del-trash]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.deleteNoteForever(b.getAttribute('data-del-trash')); renderSettingsData(body); scheduleEditSync(); }));
     const calTrashChanged = () => { renderSidebar(); renderRemindersBar(); renderSettingsData(body); scheduleEditSync(); syncAndroidReminders(); if (global.BN_CALENDAR && global.BN_CALENDAR.isVisible()) global.BN_CALENDAR.render(); };
     body.querySelectorAll('[data-restore-cal]').forEach((b) => b.addEventListener('click', () => { global.BN_STORAGE.restoreCalendarItem(b.getAttribute('data-restore-cal')); calTrashChanged(); }));

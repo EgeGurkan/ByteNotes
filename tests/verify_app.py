@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 198" in gradle_text and 'versionName "3.8.55"' in gradle_text, "android/app/build.gradle must be versionCode 198 / 3.8.55")
+    assert_true("versionCode 199" in gradle_text and 'versionName "3.8.56"' in gradle_text, "android/app/build.gradle must be versionCode 199 / 3.8.56")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30 auto-update checks (Desktop .old swap + dotnet variant, Android APK install + Downloads cleanup, pre-update sync + post-update restore)
@@ -329,7 +329,7 @@ def run_tests() -> None:
     assert_true("CC BY 4.0" in snd_49 and "Copyright (c) Thomas Lai" in snd_49 and i18n_49.count("mechvibes.com, CC BY 4.0") == 2, "sound credits are required by their licences")
     assert_true("lampColor: 'warm'," in st_49 and "function paintBeam(color, dark)" in ty_49 and "filter: blur" not in (ROOT / "web" / "css" / "typewriter.css").read_text(encoding="utf-8"), "the lamp is painted once (a live blur overloads weak phone graphics)")
     assert_true("typewriter: false," in st_49 and "typeSound: 'auto'," in st_49, "typewriter mode and typing sounds are off by default")
-    assert_true("function restoreCalendarItem(id)" in st_49 and "function emptyTrash() {\n    purgeCalendarTrash();" in st_49.replace("\r\n", "\n"), "deleted reminders go to the trash and are erased with it")
+    assert_true("function restoreCalendarItem(id)" in st_49 and "purgeCalendarTrash();" in st_49.split("function emptyTrash() {")[1][:300] and "trashNoteReminders(id);" in st_49, "deleted reminders go to the trash and are erased with it")
     assert_true("cp.Style |= 0x00020000" in cs_49 and "_trayIcon.MouseClick +=" in cs_49 and "_trayIcon.DoubleClick" not in cs_49, "taskbar click minimizes, one tray click opens")
 
     # v3.8.48: an update shows two short texts only, the sync before it is silent
