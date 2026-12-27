@@ -979,8 +979,7 @@ input[type="range"].bn-range-active { filter: brightness(1.12) saturate(1.1); }
 .bn-map-result span { color: var(--modal-muted); }
 .bn-map-result:hover { background: var(--sidebar-hover); }
 .bn-map-empty { padding: 10px 12px; color: var(--modal-muted); font-size: 12.5px; }
-.bn-map { position: relative; height: min(52vh, 420px); min-height: 240px; overflow: hidden; border-radius: 12px; background: #dfe3e8; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
-.bn-map:active { cursor: grabbing; }
+.bn-map { position: relative; height: min(52vh, 420px); min-height: 240px; overflow: hidden; border-radius: 12px; background: #dfe3e8; touch-action: none; cursor: move; user-select: none; -webkit-user-select: none; }
 .bn-map-tiles { position: absolute; inset: 0; }
 .bn-map-tile { position: absolute; left: 0; top: 0; width: 256px; height: 256px; max-width: none; pointer-events: none; user-select: none; }
 .bn-map-pin { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -92%); font-size: 30px; line-height: 1; pointer-events: none; filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.35)); }

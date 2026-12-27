@@ -463,7 +463,7 @@
       }
       if (e.pointerType === 'mouse') {
         const n = hit(e.clientX - r.left, e.clientY - r.top);
-        if (n !== hover) { hover = n; cv.style.cursor = n ? 'pointer' : 'grab'; }
+        if (n !== hover) { hover = n; cv.style.cursor = n ? 'pointer' : 'move'; }
       }
     });
     const up = (e) => {

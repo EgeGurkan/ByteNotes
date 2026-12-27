@@ -15,6 +15,7 @@ import security_test as base
 SHOTS = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 check = base.check
 RAN = "() => window.__host.filter((m) => m.action === 'runCommand').map((m) => m.payload)"
+SCHED = "/scheduledtasks " + json.dumps({"id": "hover1", "t": "Task", "at": "2099-01-01T10:00:00+00:00", "r": "once", "a": [{"k": "cmd", "sh": "cmd", "m": "file", "c": "echo hi"}]})
 LINE = "(i) => BN_STORAGE.getActiveNote().content.split('\\n')[i]"
 
 
@@ -143,6 +144,27 @@ def main():
         page.click("#btnBlockSave")
         page.wait_for_timeout(500)
         check(page.evaluate(LINE, 0) == '/code {"sh":"cmd","m":"file"} "whoami"', f"new card: typed text replaces the sample  {page.evaluate(LINE, 0)}")
+
+        # mouse over the cards: a system cursor (the browser's own "grab" hand is white and gets lost on a light note), and the card keeps its colour
+        open_note(page, '/code {"t":"T","sh":"cmd","m":"file"} "dir"\n\n\n\n\n/spoiler "secret"\n\n\n\n\n' + SCHED + '\n\n\n\n\nend\n')
+        for theme in ("light", "dark", "oled"):
+            page.evaluate("(v) => document.documentElement.setAttribute('data-theme', v)", theme)
+            page.mouse.move(2, 2)
+            page.wait_for_timeout(400)
+            cards = page.locator(".bn-block-card")
+            look = "(e) => { const s = getComputedStyle(e); return [s.backgroundColor, s.backgroundImage, s.color, s.opacity, s.filter]; }"
+            before = [cards.nth(i).evaluate(look) for i in range(cards.count())]
+            res = []
+            for i in range(cards.count()):
+                box = cards.nth(i).bounding_box()
+                page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] - 5)
+                page.wait_for_timeout(250)
+                cur = page.evaluate("([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor", [box["x"] + box["width"] / 2, box["y"] + box["height"] - 5])
+                res.append((cur, cards.nth(i).evaluate(look) == before[i]))
+                shot(page, f"hover_{theme}_{i}")
+            check(res == [("pointer", True)] * 3, f"hover: clear cursor and unchanged card colour ({theme}) {res}")
+        own = page.evaluate("() => [...document.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => /^(-webkit-)?grab/.test((r.style && r.style.cursor) || '')).map((r) => r.selectorText)")
+        check(own == [], f"hover: no white hand cursor left in the styles {own}")
 
         # narrow phone: popup fits
         page.set_viewport_size({"width": 360, "height": 740})
