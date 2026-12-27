@@ -167,6 +167,7 @@
       onRenderVoiceNoteInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineVoiceNoteCard(host, lineIdx, rawText, lineHeightPx),
       onRenderDrawInline: (host, lineIdx, rawText, lineHeightPx) => renderInlineDrawCard(host, lineIdx, rawText, lineHeightPx),
       onOpenVoiceNote: (insert) => openVoiceNoteModal(insert),
+      onOpenSchedule: (insert) => global.BN_SCHED.openEditor(-1, insert),
       onOpenDraw: (insert) => openDrawModal(insert),
       onRenderLinkCard: (mask, url, lineIdx, lh, raw) => renderLinkCard(mask, url, lineIdx, lh, raw),
       onOpenLink: (url) => openLinkExternal(url),
@@ -256,6 +257,12 @@
       onChanged: () => { renderSidebar(); renderRemindersBar(); scheduleEditSync(); }
     });
 
+    global.BN_SCHED.init({
+      openModal, closeModal, plainView, editBlocked,
+      toast: (title, msg) => showMiniPopup(title, msg, 'info'),
+      isShared: isSharedOrigin,
+      writeLine: (idx, line) => { markCardRefit(idx); updateTimelineLineInActiveNote(idx, line); }
+    }).catch(() => {});
     if ($('btnPopout') && isPureWebMode) $('btnPopout').style.display = 'inline-flex';
     if (isPureWebMode) consumeJoinHash(!state.onboarded);
     // built-in "Sign in with Google" (only the client ID; known before the user reaches the sign-in screen)
@@ -297,6 +304,8 @@
             else if (kind === 'timeline' && lineIdx >= 0) openTimelineEditModal(lineIdx);
             else if (kind === 'block' && lineIdx >= 0) openBlockEditModal(lineIdx);
             else if (kind === 'poll' && lineIdx >= 0) openPollModal(lineIdx);
+            else if (kind === 'sched' && lineIdx >= 0) global.BN_SCHED.openEditor(lineIdx);
+            else if (kind === 'schedule') global.BN_SCHED.openEditor(-1, (txt) => insertCardLineInActiveNote(txt, lineIdx));
             else if (kind === 'weather') openWeatherSearch((txt) => insertCardLineInActiveNote(txt + '\n\n', lineIdx));
             else if (kind === 'remind') openReminderModal(p.noteId);
             else if (kind === 'voicenote') openVoiceNoteModal((txt) => insertCardLineInActiveNote(txt, lineIdx));
@@ -306,7 +315,7 @@
             } else if (kind === 'cmd' && extra) {
               try {
                 const parsed = JSON.parse(extra);
-                if (parsed && parsed.kind && parsed.command) runNoteCommand(parsed);
+                if (parsed && parsed.kind && parsed.command) runNoteCommand(parsed, !!parsed.mode);
               } catch (_) {}
             }
           } catch (_) {}
@@ -2267,6 +2276,7 @@
     [/^\s*\/spoiler\s+(?:\{[^{}]*\}\s+)?".*$/i, (m) => blockPreviewName(m[0], 'cardPvSpoiler')],
     [/^\s*\/(?:voicenote|seslinot)\s+\{.*$/i, () => t('cardPvVoice')],
     [/^\s*\/(?:draw|çiz|ciz|çizim|cizim)\s+\{.*$/i, () => t('cardPvDraw')],
+    [/^\s*\/(?:scheduledtasks?|zamanlanm[ıi][şs]g[öo]rev)\s+\{.*$/i, (m) => { const d = global.BN_SCHED.parse(m[0]); return '⏱ ' + ((d && d.t) || t('schedLabel')); }],
     [/^\s*\/(?:poll|anket|oylama)\s+(\{.*)$/i, (m) => { try { return '📊 ' + (String(JSON.parse(m[1]).q || '').trim() || t('pollLabel')); } catch (_) { return '📊 ' + t('pollLabel'); } }]
   ];
   function blockPreviewName(line, key) { const b = parseBlockLine(line); return t(key) + (b && b.meta.t ? ' · ' + b.meta.t : ''); }
@@ -4040,7 +4050,8 @@
   // Command lines in notes (/cmd, /bat, /ps1, /run): ▶ runs them in a terminal (desktop app)
   // ------------------------------------------------------------------------
   const CMD_NOASK_KEY = 'bn_cmd_noask';
-  function runNoteCommand(cmd) {
+  function isSharedOrigin(note) { return !!(note && (() => { const b = originBadge(note); return b.svc && b.svc.provider === 'shared'; })()); }
+  function runNoteCommand(cmd, alwaysAsk) {
     if (!cmd || !String(cmd.command || '').trim()) return;
     if (!global.BN_BRIDGE.isDesktop) { showMiniPopup(t('appName'), t('cmdDesktopOnly'), 'info'); return; }
     const go = () => global.BN_BRIDGE.runCommand(cmd.kind, cmd.command, cmd.mode)
@@ -4050,10 +4061,10 @@
       });
     // A shared note can be written by someone else: its commands always ask first, whatever "don't ask" says
     const activeNote = global.BN_STORAGE.getActiveNote && global.BN_STORAGE.getActiveNote();
-    const fromShared = !!(activeNote && (() => { const b = originBadge(activeNote); return b.svc && b.svc.provider === 'shared'; })());
+    const fromShared = isSharedOrigin(activeNote);
     let noAsk = false;
     try { noAsk = global.localStorage.getItem(CMD_NOASK_KEY) === '1'; } catch (_) {}
-    if (noAsk && !fromShared) { go(); return; }
+    if (noAsk && !fromShared && !alwaysAsk) { go(); return; }
     const esc = global.BN_SEARCH.escapeHtml;
     const where = cmd.kind === 'sh' ? BLOCK_SHELLS.sh : t(cmd.kind === 'ps1' ? 'cmdWherePs' : cmd.kind === 'run' ? 'cmdWhereRun' : cmd.kind === 'reg' ? 'cmdWhereReg' : 'cmdWhereCmd');
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">▶ ${esc(t('cmdConfirmTitle'))}</h3><button type="button" class="icon-btn" id="btnCmdClose">✕</button></div>` +
@@ -4062,13 +4073,13 @@
       `<pre class="cmd-preview">${esc(cmd.command)}</pre>` +
       (fromShared
         ? `<p class="cmd-shared-warn" style="margin:8px 0 0;font-size:12.5px;line-height:1.45;color:var(--danger,#e5484d);">⚠ ${esc(t('cmdSharedWarn'))}</p></div>`
-        : `<label class="bn-check-row"><input type="checkbox" id="cmdNoAskChk" /> <span>${esc(t('cmdDontAsk'))}</span></label></div>`) +
+        : `<label class="bn-check-row"><input type="checkbox" id="cmdNoAskChk" ${noAsk ? 'checked ' : ''}/> <span>${esc(t('cmdDontAsk'))}</span></label></div>`) +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnCmdCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnCmdRun">▶ ${esc(t('cmdRunBtn'))}</button></div></div>`;
     const close = () => closeModal('confirmModal');
     $('btnCmdClose').addEventListener('click', close);
     $('btnCmdCancel').addEventListener('click', close);
     $('btnCmdRun').addEventListener('click', () => {
-      if ($('cmdNoAskChk') && $('cmdNoAskChk').checked) { try { global.localStorage.setItem(CMD_NOASK_KEY, '1'); } catch (_) {} }
+      if ($('cmdNoAskChk')) { try { if ($('cmdNoAskChk').checked) global.localStorage.setItem(CMD_NOASK_KEY, '1'); else global.localStorage.removeItem(CMD_NOASK_KEY); } catch (_) {} }
       close();
       go();
     });
@@ -4853,7 +4864,7 @@
     parseTimelines(pv.content || '').forEach((g) => tlKeys.add(g.items.map((x) => x.label).join('|') || ('line_' + g.lineIdx)));
     let changed = false;
     const blockKeys = new Set();
-    lines.forEach((l) => { const b = parseBlockLine(l); if (b) blockKeys.add(blockSizeKey(b.kind, b.text)); const pl = parsePollLine(l); if (pl) blockKeys.add(pollSizeKey(pl)); });
+    lines.forEach((l) => { const b = parseBlockLine(l); if (b) blockKeys.add(blockSizeKey(b.kind, b.text)); const pl = parsePollLine(l); if (pl) blockKeys.add(pollSizeKey(pl)); const sd = global.BN_SCHED.parse(l); if (sd) blockKeys.add(global.BN_SCHED.sizeKey(sd)); });
     [['todoSizes', todoKeys], ['timelineSizes', tlKeys], ['blockSizes', blockKeys]].forEach(([field, keep]) => {
       const m = note[field];
       if (!m) return;
@@ -5477,6 +5488,8 @@
     if (!host) return;
     const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
     if (parsePollLine(lines[lineIdx])) { renderInlinePollCard(host, lineIdx, rawText, lineHeightPx); return; }
+    const task = global.BN_SCHED.parse(lines[lineIdx]);
+    if (task) { renderInlineSchedCard(host, lineIdx, task, lineHeightPx); return; }
     const b = parseBlockLine(lines[lineIdx]);
     if (!b) return;
     const esc = global.BN_SEARCH.escapeHtml;
@@ -5552,6 +5565,34 @@
     attachCardMoveResize({
       host, card, lineIdx, lh, minH: 44,
       onTap: () => openBlockEditModal(lineIdx),
+      onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, Object.assign(cardWidthPatch(full ? null : w), { h })),
+      onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, cardWidthPatch(null))
+    });
+  }
+  // ---- /scheduledtasks cards (schedule.js holds the task itself) ----
+  function renderInlineSchedCard(host, lineIdx, def, lineHeightPx) {
+    const note = global.BN_STORAGE.getActiveNote();
+    if (!note) return;
+    const key = global.BN_SCHED.sizeKey(def), sz = (note.blockSizes && note.blockSizes[key]) || {};
+    const lh = (lineHeightPx && isFinite(lineHeightPx) && lineHeightPx > 10) ? lineHeightPx : 25.5;
+    const maxW = getNoteLineMaxWidth(parseFloat(host.style.width) || 600), savedW = savedCardWidth(sz);
+    host.style.width = (savedW ? Math.max(200, Math.min(maxW, Math.round(savedW))) : maxW) + 'px';
+    host.innerHTML = global.BN_SCHED.cardHtml(def, note.id, lineIdx);
+    const card = host.querySelector('.bn-sched-card');
+    if (sz.h) card.style.height = Math.max(80, Math.min(1400, Math.round(sz.h))) + 'px'; else card.style.maxHeight = '360px';
+    refitCardIfPending(lineIdx, card, lh);
+    const press = (sel, fn) => { const b = card.querySelector(sel); b.addEventListener('pointerdown', (ev) => ev.stopPropagation()); b.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); fn(); }); };
+    press('[data-block-del]', () => {
+      if (editBlocked(global.BN_STORAGE.getActiveNote())) return;
+      dropCardReservedLines(lineIdx, `.bn-block-card[data-block-line="${lineIdx}"]`);
+      updateTimelineLineInActiveNote(lineIdx, null);
+      setTimeout(global.BN_SCHED.plan, 60);
+      if (global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    });
+    press('.bn-block-run', () => global.BN_SCHED.runCard(def, note.id, lineIdx));
+    attachCardMoveResize({
+      host, card, lineIdx, lh, minH: 80,
+      onTap: () => global.BN_SCHED.openEditor(lineIdx),
       onResized: (w, h, full) => setBlockSize(global.BN_STORAGE.getActiveNote(), key, Object.assign(cardWidthPatch(full ? null : w), { h })),
       onFullWidth: () => setBlockSize(global.BN_STORAGE.getActiveNote(), key, cardWidthPatch(null))
     });

@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 204" in gradle_text and 'versionName "3.8.61"' in gradle_text, "android/app/build.gradle must be versionCode 204 / 3.8.61")
+    assert_true("versionCode 205" in gradle_text and 'versionName "3.8.62"' in gradle_text, "android/app/build.gradle must be versionCode 205 / 3.8.62")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30+ auto-update checks (Desktop .old swap + dotnet variant, Android background APK download/signature verification + direct unlock install + Downloads cleanup, pre-update sync + post-update restore)
@@ -334,7 +334,7 @@ def run_tests() -> None:
 
     # v3.8.48: an update shows two short texts only, the sync before it is silent
     i18n_48 = (ROOT / "web" / "js" / "i18n.js").read_text(encoding="utf-8")
-    assert_true("updateRunning: 'ByteNotes Güncelleniyor.'" in i18n_48 and "updateUpdatedToast: 'ByteNotes Güncellendi.'" in i18n_48 and "updateSyncingBefore" not in i18n_48, "update texts must stay short")
+    assert_true("updateRunning: 'Byte Notes Güncelleniyor.'" in i18n_48 and "updateUpdatedToast: 'Byte Notes Güncellendi.'" in i18n_48 and "updateSyncingBefore" not in i18n_48, "update texts must stay short")
 
     # v3.8.47: the popup's countdown stands still while the mouse is over it
     app_47 = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")

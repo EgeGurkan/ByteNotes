@@ -102,7 +102,7 @@
       slashH1: t('slashH1'), slashH2: t('slashH2'), slashQuote: t('slashQuote'), slashSpoiler: t('slashSpoiler'), slashHr: t('slashHr'),
       slashDate: t('slashDate'), slashTime: t('slashTime'), slashCmd: t('slashCmd'), slashPs1: t('slashPs1'), slashBat: t('slashBat'),
       slashRun: t('slashRun'), slashReg: t('slashReg'), slashTimeline: t('slashTimeline'), slashCalc: t('slashCalc'),
-      slashWeather: t('slashWeather'), slashSearch: t('slashSearch'), slashPoll: t('slashPoll'), pollCardHint: t('pollCardHint'),
+      slashWeather: t('slashWeather'), slashSearch: t('slashSearch'), slashSchedule: t('slashSchedule'), slashPoll: t('slashPoll'), pollCardHint: t('pollCardHint'),
       phoneActionHint: t('phoneActionHint'), geoOpenHint: t('geoOpenHint'), phoneCall: t('phoneCall'), phoneSms: t('phoneSms'),
       phoneOther: t('phoneOther'), phoneWhatsApp: t('phoneWhatsApp'), phoneTelegram: t('phoneTelegram'), phoneSignal: t('phoneSignal'),
       phoneAppMissing: t('phoneAppMissing'),
@@ -121,6 +121,7 @@
     if (!VIEW_HINT_RE.test(ln)) return null;
     const t = ctx.t;
     if (global.BN_POLL && global.BN_POLL.parse(ln)) return global.BN_POLL.summary(ln);
+    if (global.BN_SCHED && global.BN_SCHED.parse(ln)) return global.BN_SCHED.summary(ln, n && n.id);
     const b = global.BN_EDITOR && global.BN_EDITOR.parseBlockLine ? global.BN_EDITOR.parseBlockLine(ln) : null;
     if (b) {
       if (b.kind === 'spoiler') return '🙈 ' + (b.meta.t || t('spoilerShow'));
@@ -326,9 +327,12 @@
       let outText = truncated ? full.slice(0, limit) : full;
       let pollViews = null;
       if (isDesktop()) {
-        if (global.BN_POLL && /\/(?:poll|anket|oylama)[ \t\u00A0]+\{/i.test(outText)) {
+        if (global.BN_POLL && /\/(?:poll|anket|oylama|scheduledtasks?|zamanlanm[ıi][şs]g[öo]rev)[ \t\u00A0]+\{/i.test(outText)) {
           pollViews = {};
-          outText.split('\n').forEach((ln) => { if (global.BN_POLL.parse(ln)) pollViews[ln.trim()] = global.BN_POLL.summary(ln); });
+          outText.split('\n').forEach((ln) => {
+            if (global.BN_POLL.parse(ln)) pollViews[ln.trim()] = global.BN_POLL.summary(ln);
+            else if (global.BN_SCHED.parse(ln)) pollViews[ln.trim()] = global.BN_SCHED.summary(ln, n.id);
+          });
         }
       } else {
         if (!gridOnly) {

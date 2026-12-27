@@ -40,6 +40,7 @@ HOST = r"""
     if (u.includes('/values/Notes')) return p.method === 'GET' && u.includes('sheetEvil') ? { values: window.__evilRows } : {};
     return {};
   };
+  window.__emit = (event, data) => listeners.forEach((f) => f({ data: { event, data } })); // a message of the Windows app
   window.chrome = window.chrome || {};
   window.chrome.webview = {
     addEventListener: (t, f) => listeners.push(f),

@@ -2931,6 +2931,15 @@ internal sealed class WidgetBlockCard : Control
                 TextRenderer.DrawText(g, BodyText, bf, new Rectangle(inner.X, inner.Y + hh + 2, inner.Width, Math.Max(10, inner.Height - hh - 2)), _theme.Fore, flags);
             }
         }
+        else if (Kind == "sched")
+        {
+            var rows = BodyText.Replace("\r\n", "\n").Split('\n');
+            var one = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+            using var hf = new Font("Segoe UI Semibold", 9.5f);
+            using var bf = new Font("Segoe UI", 9f);
+            for (int i = 0; i < rows.Length && 6 + (i + 1) * 19 <= Height; i++)
+                TextRenderer.DrawText(g, rows[i], i == 0 ? hf : bf, new Rectangle(inner.X, 6 + i * 19, inner.Width, 19), i == 0 ? _theme.Accent : i == 1 || i == rows.Length - 1 ? _theme.Muted : _theme.Fore, one);
+        }
         else if (Kind == "poll")
         {
             // question, then one row per option under each other (a bar shows the share when results may be seen), status last
@@ -3642,6 +3651,7 @@ internal sealed class NoteWidgetForm : Form
     {
         new WidgetSlashItem { Id = "emoji", Trigger = "/emoji", Aliases = new[] { "/ifade" }, LabelKey = "slashEmoji", LabelEn = "Emoji Picker", LabelTr = "Emoji Seçici", Action = "emoji" },
         new WidgetSlashItem { Id = "remind", Trigger = "/remind", Aliases = new[] { "/hatirlat", "/hatırlat", "/hatırlatıcı", "/hatirlatici" }, LabelKey = "slashRemind", LabelEn = "Set Reminder", LabelTr = "Hatırlatıcı Kur", Action = "remind" },
+        new WidgetSlashItem { Id = "schedule", Trigger = "/scheduledtasks", Aliases = new[] { "/scheduledtask", "/zamanlanmisgorev", "/zamanlanmışgörev", "/zamanla" }, LabelKey = "slashSchedule", LabelEn = "Scheduled Task", LabelTr = "Zamanlanmış Görev", Action = "schedule" },
         new WidgetSlashItem { Id = "grid", Trigger = "/grid", Aliases = new[] { "/table", "/tablo", "/excel" }, LabelKey = "slashGrid", LabelEn = "Spreadsheet Grid", LabelTr = "Excel / Grid Tablosu", BuildInsert = _ => "/grid\n\n", LineStart = true },
         new WidgetSlashItem { Id = "code", Trigger = "/code", Aliases = new[] { "/kod" }, LabelKey = "slashCode", LabelEn = "Code Block", LabelTr = "Kod Bloğu", BuildInsert = tr => "/code " + JsonStr(tr ? "// kod" : "// code") + "\n\n", LineStart = true },
         new WidgetSlashItem { Id = "todo", Trigger = "/todo", Aliases = new[] { "/yapilacak", "/yapılacak", "/gorev", "/görev", "/liste" }, LabelKey = "slashTodo", LabelEn = "To-Do Item", LabelTr = "Yapılacak Maddesi", BuildInsert = tr => tr ? "/todo ([ ] \"Görev 1\")\n\n" : "/todo ([ ] \"Task 1\")\n\n", LineStart = true },
@@ -3731,7 +3741,7 @@ internal sealed class NoteWidgetForm : Form
         int caret = _editor.SelectionStart;
         int start = (_slashStart >= 0 && _slashStart <= caret) ? _slashStart : caret;
         if (string.Equals(item.Trigger, "/weather", StringComparison.OrdinalIgnoreCase)
-            || item.Action == "voicenote" || item.Action == "draw" || item.Action == "remind")
+            || item.Action == "voicenote" || item.Action == "draw" || item.Action == "remind" || item.Action == "schedule")
         {
             _editor.Select(start, Math.Max(0, caret - start));
             _editor.SelectedText = "";
@@ -3805,6 +3815,12 @@ internal sealed class NoteWidgetForm : Form
     // ---- /code, /quote, /spoiler and /grid cards ----
     private static readonly Regex BlockLineRx = new(@"^[ \t]*/(code|quote|spoiler)[ \t]+(?:(\{[^{}]*\})[ \t]+)?("".*"")[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex PollLineRx = new(@"^[ \t\u00A0]*/(?:poll|anket|oylama)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SchedLineRx = new(@"^[ \t\u00A0]*/(?:scheduledtasks?|zamanlanm[ıi][şs]g[öo]rev)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static string SchedFallbackText(string json)
+    {
+        try { using var d = JsonDocument.Parse(json); return "⏱ " + (d.RootElement.TryGetProperty("t", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : ""); }
+        catch { return "⏱"; }
+    }
     // Question and options only (used until the app sends the poll's summary)
     private static string PollFallbackText(string json)
     {
@@ -3852,6 +3868,7 @@ internal sealed class NoteWidgetForm : Form
             var pm = PollLineRx.Match(lines[i]);
             if (bm.Success && ParseJsonString(bm.Groups[3].Value) is string bt) { kind = bm.Groups[1].Value.ToLowerInvariant(); text = bt; meta = WidgetBlockMeta.Parse(kind, bm.Groups[2].Value); }
             else if (pm.Success) { kind = "poll"; text = _pollViews.TryGetValue(lines[i].Trim(), out var pv) ? pv : PollFallbackText(pm.Groups[1].Value); }
+            else if (SchedLineRx.Match(lines[i]) is { Success: true } sm) { kind = "sched"; text = _pollViews.TryGetValue(lines[i].Trim(), out var sv) ? sv : SchedFallbackText(sm.Groups[1].Value); }
             else if (GridLineRx.IsMatch(lines[i])) kind = "grid";
             if (kind.Length > 0)
             {
@@ -4679,6 +4696,7 @@ internal sealed class NoteWidgetForm : Form
                 // never over text: only the line itself and the empty lines reserved under it
                 int lines = Math.Max(1, Math.Min(wantLines, 1 + bl.blanks));
                 int cardH = Math.Max(linePitch, lines * linePitch);
+                if (bl.kind == "sched") cardH = 14 + 19 * Math.Min(14, bl.text.Split('\n').Length); // everything it will do is visible
                 if (bl.kind == "spoiler" || bl.meta.HasCodeHeader) cardH = Math.Max(cardH, bl.meta.HeaderHeight + 6);
                 int cardW = availW;
                 string pollKey = "";
@@ -4719,6 +4737,7 @@ internal sealed class NoteWidgetForm : Form
                 {
                     if (kind == "grid") { OpenRequested?.Invoke(this); return; } // the table is edited in the app
                     if (kind == "poll") { if (!_readOnly) { FlushEdit(); CommandPopupRequested?.Invoke(this, "poll", lIdx, ""); } return; }
+                    if (kind == "sched") { if (!_readOnly) { FlushEdit(); CommandPopupRequested?.Invoke(this, "sched", lIdx, ""); } return; }
                     // spoiler: its header shows / hides the text; a click on the shown text edits it
                     if (kind == "spoiler" && (!_spoilerOpen.Contains(txt) || pt.Y < 26 || _readOnly))
                     {
@@ -5593,7 +5612,7 @@ internal sealed class NoteWidgetForm : Form
     }
 
     private static readonly Regex HiddenCardLineRx = new(
-        @"^[ \t\u00A0]*(?:/(?:timeline|zamançizelgesi|zamancizelgesi|todo|yapilacak|yapılacak|liste|code|quote|spoiler|voicenote|seslinot|draw|çiz|ciz|çizim|cizim|weather|poll|anket|oylama)[ \t\u00A0]+.+|" + WidgetLinkDetect.UrlSrc + @")/?[ \t\u00A0]*$",
+        @"^[ \t\u00A0]*(?:/(?:timeline|zamançizelgesi|zamancizelgesi|todo|yapilacak|yapılacak|liste|code|quote|spoiler|voicenote|seslinot|draw|çiz|ciz|çizim|cizim|weather|poll|anket|oylama|scheduledtasks?|zamanlanm[ıi][şs]g[öo]rev)[ \t\u00A0]+.+|" + WidgetLinkDetect.UrlSrc + @")/?[ \t\u00A0]*$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // Prevent hidden card command lines (e.g. /timeline, /todo, /voicenote, /draw, /weather, standalone URLs)

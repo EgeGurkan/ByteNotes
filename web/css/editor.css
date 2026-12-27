@@ -1033,6 +1033,26 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 .bn-block-title-tools .bn-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .bn-block-title-tools .bn-select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; }
 .bn-block-title-tools input[type=color] { width: 32px; height: 32px; padding: 3px; border: 1px solid var(--input-border); border-radius: 8px; background: transparent; cursor: pointer; }
+.bn-sched-when { font-weight: 500; text-align: right; }
+.bn-sched-steps { font-size: 12.5px; line-height: 1.55; }
+.bn-sched-steps > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bn-sched-state { margin-top: 4px; font: 500 11px/1.35 var(--font-ui); color: var(--canvas-muted, #94a3b8); }
+.bn-sched-card.is-waiting .bn-sched-state, .bn-sched-card.is-running .bn-sched-state { color: var(--accent); }
+.bn-sched-card.is-failed .bn-sched-state, .bn-sched-card.is-inactive .bn-sched-state { color: var(--danger, #e5484d); }
+.bn-sched-edit { display: flex; flex-direction: column; gap: 8px; }
+.bn-sched-step { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--input-border); border-radius: 10px; }
+.bn-sched-step .bn-input { width: 100%; box-sizing: border-box; font-size: 13px; }
+.bn-sched-step textarea.bn-input { height: auto; min-height: 84px; resize: vertical; }
+.bn-sched-row { display: flex; align-items: center; gap: 6px; }
+.bn-sched-row > .bn-input, .bn-sched-row > .bn-select, .bn-sched-grow { flex: 1 1 0; min-width: 0; }
+.bn-sched-row > .bn-btn { flex: 0 0 auto; }
+.bn-sched-row > .bn-input.bn-sched-port { flex: 0 0 84px; }
+.bn-sched-code { font-family: var(--font-mono, Consolas, monospace); white-space: pre; resize: vertical; }
+.bn-sched-att { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.bn-sched-att span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bn-sched-warn { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--danger, #e5484d); }
+.bn-sched-err { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--danger, #e5484d); }
+.bn-sched-err:empty { display: none; }
 .bn-block-run-opts { display: flex; flex-wrap: wrap; gap: 8px; }
 .bn-block-run-hint { margin: -8px 0 -4px; font-size: 12px; line-height: 1.4; color: var(--modal-muted); }
 .bn-block-copy { border: 1px solid var(--canvas-border); background: transparent; color: inherit; border-radius: 6px; padding: 2px 7px; font: inherit; cursor: pointer; }

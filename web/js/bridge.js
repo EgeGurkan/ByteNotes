@@ -381,6 +381,8 @@
   function localFileDone(path) { return isDesktop ? invokeDesktop('localFileDone', { path }) : Promise.resolve({ ok: false }); }
   function saveLocalFileBase64(path, base64) { return isDesktop ? invokeDesktop('saveLocalFileBase64', { path, base64 }) : Promise.resolve({ ok: false }); }
   function runLocalScript(path, mode) { return isDesktop ? invokeDesktop('runLocalScript', { path, mode }) : Promise.resolve({ ok: false }); }
+  // /scheduledtasks: every request of schedule.js to the Windows app
+  function sched(action, payload, timeout) { return isDesktop ? invokeDesktop(action, payload || {}, timeout) : Promise.reject(new Error('unsupported')); }
   // /code cards: kind = cmd | ps1 | sh with mode = file | lines.
   // Note command lines: kind = cmd | bat | ps1 | run; opens a terminal (or Win+R style start) on the desktop app
   function runCommand(kind, command, mode) { return isDesktop ? invokeDesktop('runCommand', mode ? { kind, command, mode } : { kind, command }) : Promise.resolve({ ok: false, unsupported: true }); }
@@ -849,7 +851,7 @@
     isDesktop, isAndroid, haptic, onHostEvent, loadPortableState, savePortableState, clearSessionTokens, clearSyncTempCache, sanitizeStateForLocalStorage,
     windowAction, setBackdrop, setAlwaysOnTop, setTrayEnabled, setDesktopBehaviors, resetAllData, updateTrayLocale,
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
-    openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, saveFileDialog, saveFileDialogBase64,
+    openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, sched, saveFileDialog, saveFileDialogBase64,
     requestLocation, pickContact, phoneAction, openGeo,
     getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, isAndroidForeground, hasVerifiedAndroidUpdate, cleanupAndroidUpdateApks,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,

@@ -43,6 +43,7 @@ JS_FILES = [
     WEB_DIR / "js" / "richtext.js",
     WEB_DIR / "js" / "compare.js",
     WEB_DIR / "js" / "calendar.js",
+    WEB_DIR / "js" / "schedule.js",
     WEB_DIR / "js" / "office.js",
     WEB_DIR / "js" / "backgrounds.js",
     WEB_DIR / "js" / "widgets.js",

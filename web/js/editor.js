@@ -10,6 +10,8 @@
   const SLASH_COMMANDS = [
     { id: 'emoji', trigger: '/emoji', aliases: ['/ifade'], labelKey: 'slashEmoji', action: 'emoji' },
     { id: 'remind', trigger: '/remind', aliases: ['/hatirlat', '/hatırlat', '/hatırlatıcı', '/hatirlatici'], labelKey: 'slashRemind', action: 'remind' },
+    // /scheduledtasks: a task that runs at a time in the Windows app; it can be written on every device
+    { id: 'schedule', trigger: '/scheduledtasks', aliases: ['/scheduledtask', '/zamanlanmisgorev', '/zamanlanmışgörev', '/zamanla'], labelKey: 'slashSchedule', action: 'schedule' },
     { id: 'grid', trigger: '/grid', aliases: ['/table', '/tablo', '/excel'], labelKey: 'slashGrid', insert: '/grid\n\n', cursorOffset: 0, block: true },
     // /code, /quote and /spoiler are cards (like /todo): the text is kept as one JSON string on the line
     { id: 'code', trigger: '/code', aliases: ['/kod'], labelKey: 'slashCode', insert: () => '/code ' + JSON.stringify(trText('// kod', '// code')) + '\n\n', cursorOffset: 0, block: true },
@@ -167,7 +169,7 @@
 
   let textarea, mirror, caretEl, fxLayer, telemetryEl, slashMenu, searchBar, searchCountEl, mediaLayer, editorStage, lineGutter, cmdLayer;
   let onPhoneAction = null, onGeoAction = null;
-  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null, onRenderBlockInline = null, onRenderVoiceNoteInline = null, onRenderDrawInline = null, onOpenVoiceNote = null, onOpenDraw = null, onRenderLinkCard = null, onOpenLink = null, onLinkMenu = null;
+  let onRunCommand = null, cmdRaf = 0, onOpenWeather = null, onWeatherChip = null, onChipAction = null, onSearchState = null, onRenderTimelineInline = null, onRenderTodoInline = null, onPlaceGridInline = null, onRenderBlockInline = null, onRenderVoiceNoteInline = null, onRenderDrawInline = null, onOpenVoiceNote = null, onOpenSchedule = null, onOpenDraw = null, onRenderLinkCard = null, onOpenLink = null, onLinkMenu = null;
   let slashHost = 'ta', slashRich = null; // where the "/query" is typed: textarea or the formatted (rich) editor
   let currentQuery = '', matchCount = 0, activeMatchIdx = 0, typingTimer = null, activeCodeLang = '';
   // Text encoding of the open note (file save format); picked on the format label at the bottom right
@@ -372,6 +374,7 @@
     onRenderVoiceNoteInline = callbacks && callbacks.onRenderVoiceNoteInline;
     onRenderDrawInline = callbacks && callbacks.onRenderDrawInline;
     onOpenVoiceNote = callbacks && callbacks.onOpenVoiceNote;
+    onOpenSchedule = callbacks && callbacks.onOpenSchedule;
     onOpenDraw = callbacks && callbacks.onOpenDraw;
     onRenderLinkCard = callbacks && callbacks.onRenderLinkCard;
     onOpenLink = callbacks && callbacks.onOpenLink;
@@ -758,6 +761,7 @@
         try { o = JSON.parse(m[1]); } catch (_) { o = null; }
         if (o && typeof o === 'object' && Array.isArray(o.o)) { out.push({ type: 'block', kind: 'poll', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
       }
+      if (global.BN_SCHED && global.BN_SCHED.parse(line)) { out.push({ type: 'block', kind: 'sched', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
       // /code, /quote, /spoiler cards: the text is one JSON string on the line
       const block = parseBlockLine(line);
       if (block) { out.push({ type: 'block', kind: block.kind, lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
@@ -2040,8 +2044,9 @@
     else if (cmd.action === 'remind' && typeof onOpenReminder === 'function') onOpenReminder();
     else if ((cmd.action === 'weather' && typeof onOpenWeather === 'function')
       || (cmd.action === 'voicenote' && typeof onOpenVoiceNote === 'function')
+      || (cmd.action === 'schedule' && typeof onOpenSchedule === 'function')
       || (cmd.action === 'draw' && typeof onOpenDraw === 'function')) {
-      const opener = cmd.action === 'weather' ? onOpenWeather : (cmd.action === 'voicenote' ? onOpenVoiceNote : onOpenDraw);
+      const opener = cmd.action === 'weather' ? onOpenWeather : cmd.action === 'schedule' ? onOpenSchedule : (cmd.action === 'voicenote' ? onOpenVoiceNote : onOpenDraw);
       // Drop a DOM anchor at the exact caret so mobile IME/modal focus loss never moves insertion to top of note
       rich.querySelectorAll('[data-bn-wx-anchor]').forEach((n) => n.remove());
       const anchor = document.createElement('span');
@@ -2092,8 +2097,8 @@
     if (slashHost === 'rich') { applySlashCommandRich(cmd); return; }
     const start = Math.max(0, Math.min(slashStartPos >= 0 ? slashStartPos : textarea.selectionStart, textarea.value.length));
     const pos = Math.max(start, Math.min(slashEndPos >= start ? slashEndPos : textarea.selectionStart, textarea.value.length));
-    if (cmd.action === 'weather' || cmd.action === 'voicenote' || cmd.action === 'draw') {
-      const opener = cmd.action === 'weather' ? onOpenWeather : (cmd.action === 'voicenote' ? onOpenVoiceNote : onOpenDraw);
+    if (cmd.action === 'weather' || cmd.action === 'schedule' || cmd.action === 'voicenote' || cmd.action === 'draw') {
+      const opener = cmd.action === 'weather' ? onOpenWeather : cmd.action === 'schedule' ? onOpenSchedule : (cmd.action === 'voicenote' ? onOpenVoiceNote : onOpenDraw);
       const before = textarea.value.slice(0, start);
       textarea.value = before + textarea.value.slice(pos);
       textarea.setSelectionRange(before.length, before.length);

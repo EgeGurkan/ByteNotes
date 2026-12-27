@@ -426,6 +426,9 @@ public sealed class MainForm : Form
         InitWidgets();
     }
 
+    private ScheduledTaskHost? _tasks;
+    private ScheduledTaskHost Tasks => _tasks ??= new ScheduledTaskHost(_appDataRoot, _tempDir, (name, data) => { if (_webReady) DispatchToWeb(name, data); });
+
     private void InitWidgets()
     {
         try
@@ -1451,6 +1454,7 @@ public sealed class MainForm : Form
                         try { if (File.Exists(_settingsFile)) File.Delete(_settingsFile); } catch { }
                         try { if (File.Exists(_windowStateFile)) File.Delete(_windowStateFile); } catch { }
                         try { if (File.Exists(RefreshTokenFile)) File.Delete(RefreshTokenFile); } catch { }
+                        Tasks.Reset();
                         try { _widgets?.ResetAll(); var wf = Path.Combine(_appDataRoot, "Widgets.json"); if (File.Exists(wf)) File.Delete(wf); } catch { }
                         try { if (Directory.Exists(_notesDir)) Directory.Delete(_notesDir, recursive: true); } catch { }
                         try
@@ -1820,6 +1824,38 @@ public sealed class MainForm : Form
                         SendBridgeReply(id, true, new { ok = true });
                     }
                     catch (Exception runEx) { SendBridgeReply(id, false, null, runEx.Message); }
+                    break;
+                }
+                // /scheduledtasks (ScheduledTasks.cs)
+                case "schedLoad": SendBridgeReply(id, true, new { json = Tasks.LoadStore() }); break;
+                case "schedSave": Tasks.SaveStore(payload.GetProperty("json").GetString() ?? "{}"); SendBridgeReply(id, true, new { ok = true }); break;
+                case "schedArm": Tasks.Arm(payload); SendBridgeReply(id, true, new { ok = true }); break;
+                case "schedCheck": SendBridgeReply(id, true, new { problems = payload.GetProperty("steps").EnumerateArray().Select(ScheduledTaskHost.Problem).ToArray() }); break;
+                case "schedMailGet": SendBridgeReply(id, true, Tasks.MailInfo()); break;
+                case "schedMailSet":
+                    Tasks.SaveMail(payload.GetProperty("address").GetString() ?? "", payload.GetProperty("host").GetString() ?? "", payload.GetProperty("port").GetInt32(), payload.GetProperty("password").GetString() ?? "");
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
+                case "schedMailTest":
+                    try { await Tasks.SendTestMailAsync(payload.GetProperty("subject").GetString() ?? "", payload.GetProperty("body").GetString() ?? ""); SendBridgeReply(id, true, new { ok = true }); }
+                    catch (Exception mailEx) { SendBridgeReply(id, false, null, ScheduledTaskHost.Message(mailEx)); }
+                    break;
+                case "schedPick":
+                {
+                    var pickKind = payload.GetProperty("kind").GetString();
+                    var picked = Array.Empty<string>();
+                    if (pickKind == "folder")
+                    {
+                        using var fd = new FolderBrowserDialog();
+                        if (fd.ShowDialog(this) == DialogResult.OK) picked = new[] { fd.SelectedPath };
+                    }
+                    else
+                    {
+                        // a shortcut is picked as itself: "open" and "delete" mean the thing that was clicked
+                        using var od = new OpenFileDialog { Filter = "*.*|*.*", Multiselect = pickKind == "files", DereferenceLinks = false };
+                        if (od.ShowDialog(this) == DialogResult.OK) picked = od.FileNames;
+                    }
+                    SendBridgeReply(id, true, new { paths = picked });
                     break;
                 }
                 case "saveFileDialog":
