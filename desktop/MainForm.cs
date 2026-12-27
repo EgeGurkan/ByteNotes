@@ -1813,7 +1813,10 @@ public sealed class MainForm : Form
                     var command = payload.TryGetProperty("command", out var cEl) ? cEl.GetString() ?? "" : "";
                     try
                     {
-                        ExecuteNoteCommand(kind, command, _tempDir);
+                        // /code cards name how they run: "file" or "lines"
+                        var how = payload.TryGetProperty("mode", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+                        if (how.Length > 0) await CodeRunner.RunAsync(kind, command, how, _tempDir);
+                        else ExecuteNoteCommand(kind, command, _tempDir);
                         SendBridgeReply(id, true, new { ok = true });
                     }
                     catch (Exception runEx) { SendBridgeReply(id, false, null, runEx.Message); }

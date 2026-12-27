@@ -1012,6 +1012,29 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 .bn-block-card:hover .bn-tl-resize-handle, .bn-block-card.resizing .bn-tl-resize-handle { opacity: 0.95; }
 .bn-block-card.drag-armed { box-shadow: 0 0 0 2px var(--accent, #3b82f6); }
 .bn-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; font: 600 11px/1.2 var(--font-ui); color: var(--canvas-muted, #94a3b8); }
+.bn-block-head-main { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.bn-block-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.35; color: var(--canvas-text, inherit); }
+.bn-block-title.z-s { font-size: 11px; }
+.bn-block-title.z-l { font-size: 16px; }
+.bn-block-title.z-xl { font-size: 20px; }
+.bn-block-title { font-weight: 500; }
+.t-b { font-weight: 750 !important; }
+.t-i { font-style: italic; }
+.t-u { text-decoration: underline; }
+.t-s { text-decoration: line-through; }
+.t-u.t-s { text-decoration: underline line-through; }
+.bn-block-run.cmd-run-btn { position: static; flex: 0 0 auto; }
+.bn-block-run span:empty { display: none; }
+.bn-block-copy { flex: 0 0 auto; }
+.bn-block-title-edit { display: flex; flex-wrap: wrap; gap: 8px; }
+.bn-block-title-edit > .bn-input { flex: 1 1 200px; min-width: 0; color: var(--modal-text); }
+.bn-block-title-tools { display: flex; align-items: center; gap: 4px; }
+.bn-block-title-tools .bn-btn { width: 32px; height: 32px; padding: 0; justify-content: center; }
+.bn-block-title-tools .bn-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.bn-block-title-tools .bn-select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; }
+.bn-block-title-tools input[type=color] { width: 32px; height: 32px; padding: 3px; border: 1px solid var(--input-border); border-radius: 8px; background: transparent; cursor: pointer; }
+.bn-block-run-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.bn-block-run-hint { margin: -8px 0 -4px; font-size: 12px; line-height: 1.4; color: var(--modal-muted); }
 .bn-block-copy { border: 1px solid var(--canvas-border); background: transparent; color: inherit; border-radius: 6px; padding: 2px 7px; font: inherit; cursor: pointer; }
 .bn-block-copy:hover { border-color: var(--accent); color: var(--accent); }
 .bn-block-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; margin: 0; }

@@ -107,7 +107,7 @@
       phoneOther: t('phoneOther'), phoneWhatsApp: t('phoneWhatsApp'), phoneTelegram: t('phoneTelegram'), phoneSignal: t('phoneSignal'),
       phoneAppMissing: t('phoneAppMissing'),
       blockEditTitle_code: t('blockEditTitle_code'), blockEditTitle_quote: t('blockEditTitle_quote'), blockEditTitle_spoiler: t('blockEditTitle_spoiler'),
-      spoilerShow: t('spoilerShow'), spoilerHide: t('spoilerHide'),
+      blockLabel_code: t('blockLabel_code'), spoilerShow: t('spoilerShow'), spoilerHide: t('spoilerHide'),
       // Creator id for a poll written in a desktop widget (without it the poll would belong to nobody)
       pollMe: (isDesktop() && global.BN_POLL_ME) ? global.BN_POLL_ME() : '',
       lang: (global.BN_I18N && global.BN_I18N.getLanguage) ? global.BN_I18N.getLanguage() : 'en'
@@ -121,16 +121,12 @@
     if (!VIEW_HINT_RE.test(ln)) return null;
     const t = ctx.t;
     if (global.BN_POLL && global.BN_POLL.parse(ln)) return global.BN_POLL.summary(ln);
-    let m = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i.exec(ln);
-    if (m) {
-      let body = null;
-      try { body = JSON.parse(m[2]); } catch (_) {}
-      if (typeof body !== 'string') return null;
-      const kind = m[1].toLowerCase();
-      if (kind === 'spoiler') return '🙈 ' + t('spoilerShow');
-      return kind === 'quote' ? body.split('\n').map((x) => '▎ ' + x).join('\n') : body;
+    const b = global.BN_EDITOR && global.BN_EDITOR.parseBlockLine ? global.BN_EDITOR.parseBlockLine(ln) : null;
+    if (b) {
+      if (b.kind === 'spoiler') return '🙈 ' + (b.meta.t || t('spoilerShow'));
+      return b.kind === 'quote' ? b.text.split('\n').map((x) => '▎ ' + x).join('\n') : (b.meta.t ? '⌨ ' + b.meta.t + '\n' : '') + b.text;
     }
-    m = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i.exec(ln);
+    let m = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i.exec(ln);
     if (m) {
       const rows = Array.from(m[1].matchAll(/\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/g)).map((r) => (r[1] === ' ' ? '☐ ' : '☑ ') + r[2].trim());
       return rows.length ? rows.join('\n') : null;

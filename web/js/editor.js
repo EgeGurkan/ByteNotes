@@ -61,7 +61,35 @@
   const TODO_LINE_RE = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i;
   const TODO_ITEM_RE = /\[( |x|X)\]\s*["“”']([^"“”']+)["“”']/;
   const GRID_LINE_RE = /^[ \t]*\/(?:grid|table|tablo|excel)[ \t]*$/i;
-  const BLOCK_LINE_RE = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
+  // Optional settings stand before the text: /code {"t":"Title","b":1,"sh":"ps1","m":"file"} "text"
+  // t title, b i u s its style, c colour, z size; code: sh shell (cmd | ps1 | sh), m how ▶ runs it (file | lines)
+  const BLOCK_LINE_RE = /^[ \t]*\/(code|quote|spoiler)[ \t]+(?:(\{[^{}]*\})[ \t]+)?(".*")[ \t]*$/i;
+  function cleanBlockMeta(kind, o) {
+    const m = {};
+    if (!o || typeof o !== 'object' || kind === 'quote') return m;
+    const title = typeof o.t === 'string' ? o.t.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, 200) : '';
+    if (title) {
+      m.t = title;
+      ['b', 'i', 'u', 's'].forEach((k) => { if (o[k]) m[k] = 1; });
+      if (/^#[0-9a-f]{6}$/i.test(o.c || '')) m.c = o.c.toLowerCase();
+      if (['s', 'l', 'xl'].includes(o.z)) m.z = o.z;
+    }
+    if (kind === 'code' && ['cmd', 'ps1', 'sh'].includes(o.sh)) { m.sh = o.sh; m.m = o.m === 'lines' ? 'lines' : 'file'; }
+    return m;
+  }
+  function parseBlockLine(line) {
+    const m = BLOCK_LINE_RE.exec(String(line || ''));
+    if (!m) return null;
+    try {
+      const kind = m[1].toLowerCase(), text = JSON.parse(m[3]);
+      return typeof text === 'string' ? { kind, text, meta: cleanBlockMeta(kind, m[2] ? JSON.parse(m[2]) : null) } : null;
+    } catch (_) { return null; }
+  }
+  function formatBlockLine(kind, text, meta) {
+    const m = cleanBlockMeta(kind, meta);
+    const head = Object.keys(m).length ? '{' + JSON.stringify(m).slice(1, -1).replace(/[{}]/g, (c) => (c === '{' ? '\\u007b' : '\\u007d')) + '} ' : '';
+    return '/' + kind + ' ' + head + JSON.stringify(String(text || ''));
+  }
   // A contact line ("👤 Name · +90 555 …") and a location line ("📍 Place: 41.0, 28.9") added from the attachment menu:
   // the number / place is clickable (call, message, WhatsApp, Signal / open in a map app)
   const PHONE_LINE_RE = /^([ \t\u00A0]*👤[ \t\u00A0]*(?:.*?[ \t\u00A0]·[ \t\u00A0]*)?)(\+?\d[\d \t().\-]{4,}\d)[ \t\u00A0]*$/u;
@@ -731,12 +759,8 @@
         if (o && typeof o === 'object' && Array.isArray(o.o)) { out.push({ type: 'block', kind: 'poll', lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
       }
       // /code, /quote, /spoiler cards: the text is one JSON string on the line
-      m = BLOCK_LINE_RE.exec(line);
-      if (m) {
-        let body = null;
-        try { body = JSON.parse(m[2]); } catch (_) { body = null; }
-        if (typeof body === 'string') { out.push({ type: 'block', kind: m[1].toLowerCase(), lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
-      }
+      const block = parseBlockLine(line);
+      if (block) { out.push({ type: 'block', kind: block.kind, lineStart: end - line.length, pos: end, lineIdx: i }); continue; }
       // A web address alone on its line: a one-line preview card (inside < > it stays a plain clickable link)
       const typingHere = typedLinkEnd >= 0 && document.activeElement === textarea && textarea.selectionStart === typedLinkEnd && textarea.selectionEnd === typedLinkEnd;
       m = LINK_LINE_RE.exec(line);
@@ -2593,5 +2617,5 @@
   function setEncoding(enc) { activeEncoding = ENCODING_LABELS[enc] ? enc : 'utf-8'; updateTelemetry(); }
   function getEncoding() { return activeEncoding; }
 
-  global.BN_EDITOR = { init, calcText: (x) => { const v = evalCalc(x); return v == null ? '' : formatCalc(v); }, loadValue, setEncoding, getEncoding, ENCODING_LABELS, stepMatch, setMatchIndex, getMatchInfo, selectLastMatchOnNextLoad, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, caretRect, isCodeMode, parseCommandBlocks, refreshCommandButtons: scheduleCommandButtons, evalCalc };
+  global.BN_EDITOR = { init, calcText: (x) => { const v = evalCalc(x); return v == null ? '' : formatCalc(v); }, loadValue, setEncoding, getEncoding, ENCODING_LABELS, stepMatch, setMatchIndex, getMatchInfo, selectLastMatchOnNextLoad, renderMedia, setSearchHighlight, autoResize, updateCaretPosition, insertTextAtCursor, insertTextAt, deleteTextSpan, replaceLineText, moveLineText, spliceBlankLines, getLineCoords, refreshLineMetrics, getTextareaSelectionRect, keepCaretClearOfFooter, caretRect, isCodeMode, parseCommandBlocks, parseBlockLine, formatBlockLine, refreshCommandButtons: scheduleCommandButtons, evalCalc };
 })(window);

@@ -2723,6 +2723,48 @@ internal sealed class WidgetUnlockDialog : Form
     }
 }
 
+/// <summary>Title, its style, and where ▶ runs the text: the settings before the text of a /code or /spoiler line.</summary>
+internal sealed class WidgetBlockMeta
+{
+    public static readonly WidgetBlockMeta None = new();
+    public string Title = "", Shell = "", Mode = "file", Size = "";
+    public FontStyle Style = FontStyle.Regular;
+    public Color? TitleColor;
+    public bool HasCodeHeader; // a code card without title and shell looks as before
+    public int HeaderHeight => Size == "xl" ? 28 : Size == "l" ? 24 : 20;
+    public Font CreateTitleFont() => new(Style.HasFlag(FontStyle.Bold) ? "Segoe UI" : "Segoe UI Semibold", Size switch { "s" => 8.25f, "l" => 11.5f, "xl" => 14f, _ => 9.5f }, Style);
+
+    public static WidgetBlockMeta Parse(string kind, string json)
+    {
+        if (string.IsNullOrEmpty(json) || kind == "quote") return None;
+        try
+        {
+            using var d = JsonDocument.Parse(json);
+            string S(string k) => d.RootElement.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            bool On(string k) => d.RootElement.TryGetProperty(k, out var v) && (v.ValueKind == JsonValueKind.True || (v.ValueKind == JsonValueKind.Number && v.GetDouble() != 0));
+            var m = new WidgetBlockMeta { Title = Regex.Replace(S("t"), @"[\x00-\x1f\x7f]+", " ").Trim() };
+            if (m.Title.Length > 200) m.Title = m.Title.Substring(0, 200);
+            if (m.Title.Length > 0)
+            {
+                if (On("b")) m.Style |= FontStyle.Bold;
+                if (On("i")) m.Style |= FontStyle.Italic;
+                if (On("u")) m.Style |= FontStyle.Underline;
+                if (On("s")) m.Style |= FontStyle.Strikeout;
+                if (Regex.IsMatch(S("c"), "^#[0-9a-fA-F]{6}$")) m.TitleColor = ColorTranslator.FromHtml(S("c"));
+                if (S("z") is "s" or "l" or "xl") m.Size = S("z");
+            }
+            if (kind == "code")
+            {
+                if (S("sh") is "cmd" or "ps1" or "sh") m.Shell = S("sh");
+                if (S("m") == "lines") m.Mode = "lines";
+                m.HasCodeHeader = m.Title.Length > 0 || m.Shell.Length > 0;
+            }
+            return m;
+        }
+        catch { return None; }
+    }
+}
+
 /// <summary>
 /// Card over a "/code", "/quote", "/spoiler" or "/grid" line in a desktop widget, like the cards in the app:
 /// click to edit (grid: opens the note), spoiler: click to show / hide, × on hover removes the card line.
@@ -2739,6 +2781,10 @@ internal sealed class WidgetBlockCard : Control
     public List<string[]> Rows { get; }
     public event Action<Point>? Clicked;
     public event Action? DeleteRequested;
+    public WidgetBlockMeta Meta = WidgetBlockMeta.None;
+    /// <summary>▶ beside the title of a code card.</summary>
+    public event Action? RunRequested;
+    private Rectangle _runRect = Rectangle.Empty;
     // poll cards: drag the bottom-right corner to resize, right-click for the full width
     public event Action<Size>? ResizeFinished;
     public event Action? FullWidthRequested;
@@ -2813,6 +2859,7 @@ internal sealed class WidgetBlockCard : Control
         }
         if (e.Button != MouseButtons.Left) return;
         if (_canEdit && DelRect.Contains(e.Location)) { DeleteRequested?.Invoke(); return; }
+        if (_runRect.Contains(e.Location)) { RunRequested?.Invoke(); return; }
         Clicked?.Invoke(e.Location);
     }
 
@@ -2840,7 +2887,31 @@ internal sealed class WidgetBlockCard : Control
         if (Kind == "code")
         {
             using var mono = new Font("Consolas", 9.5f);
-            TextRenderer.DrawText(g, BodyText, mono, inner, _theme.Fore, flags);
+            if (Meta.HasCodeHeader)
+            {
+                int hh = Meta.HeaderHeight;
+                var one = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+                var fit = one & ~TextFormatFlags.EndEllipsis; // with the ellipsis flag Windows measures only the dots
+                using var hf = Meta.CreateTitleFont();
+                using var rf = new Font("Consolas", 8f, FontStyle.Bold);
+                var title = Meta.Title.Length > 0 ? Meta.Title : "⌨ " + _theme.T("blockLabel_code", "Code");
+                var run = Meta.Shell.Length > 0 ? "▶ " + Meta.Shell : "";
+                int rw = run.Length > 0 ? TextRenderer.MeasureText(g, run, rf, Size.Empty, fit).Width + 8 : 0;
+                int tw = Math.Min(TextRenderer.MeasureText(g, title, hf, Size.Empty, fit).Width, Math.Max(10, inner.Width - rw - 6));
+                TextRenderer.DrawText(g, title, hf, new Rectangle(inner.X, 3, tw, hh), Meta.Title.Length > 0 ? Meta.TitleColor ?? _theme.Fore : _theme.Muted, one);
+                if (rw > 0)
+                {
+                    _runRect = new Rectangle(inner.X + tw + 4, 3 + (hh - 17) / 2, rw, 17);
+                    using var rp = WidgetDrawUtil.RoundedRect(_runRect, 8f);
+                    using var rb = new SolidBrush(Color.FromArgb(55, _theme.Accent));
+                    using var rpen = new Pen(Color.FromArgb(150, _theme.Accent), 1f);
+                    g.FillPath(rb, rp);
+                    g.DrawPath(rpen, rp);
+                    TextRenderer.DrawText(g, run, rf, _runRect, _theme.Accent, one | TextFormatFlags.HorizontalCenter);
+                }
+                inner = new Rectangle(inner.X, hh + 5, inner.Width, Height - hh - 9);
+            }
+            if (inner.Height >= 12) TextRenderer.DrawText(g, BodyText, mono, inner, _theme.Fore, flags);
         }
         else if (Kind == "quote")
         {
@@ -2850,13 +2921,14 @@ internal sealed class WidgetBlockCard : Control
         }
         else if (Kind == "spoiler")
         {
-            using var hf = new Font("Segoe UI Semibold", 9.5f);
-            var head = (Open ? "▾ " : "▸ ") + (Open ? _theme.T("spoilerHide", "Hide Spoiler") : _theme.T("spoilerShow", "Show Spoiler"));
-            TextRenderer.DrawText(g, head, hf, new Rectangle(inner.X, inner.Y, inner.Width, 20), _theme.Accent, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            using var hf = Meta.CreateTitleFont();
+            int hh = Meta.HeaderHeight;
+            var head = (Open ? "▾ " : "▸ ") + (Meta.Title.Length > 0 ? Meta.Title : Open ? _theme.T("spoilerHide", "Hide Spoiler") : _theme.T("spoilerShow", "Show Spoiler"));
+            TextRenderer.DrawText(g, head, hf, new Rectangle(inner.X, inner.Y - 2, inner.Width, hh), Meta.TitleColor ?? _theme.Accent, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
             if (Open)
             {
                 using var bf = new Font("Segoe UI", 9.5f);
-                TextRenderer.DrawText(g, BodyText, bf, new Rectangle(inner.X, inner.Y + 22, inner.Width, Math.Max(10, inner.Height - 22)), _theme.Fore, flags);
+                TextRenderer.DrawText(g, BodyText, bf, new Rectangle(inner.X, inner.Y + hh + 2, inner.Width, Math.Max(10, inner.Height - hh - 2)), _theme.Fore, flags);
             }
         }
         else if (Kind == "poll")
@@ -3731,7 +3803,7 @@ internal sealed class NoteWidgetForm : Form
     }
 
     // ---- /code, /quote, /spoiler and /grid cards ----
-    private static readonly Regex BlockLineRx = new(@"^[ \t]*/(code|quote|spoiler)[ \t]+("".*"")[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex BlockLineRx = new(@"^[ \t]*/(code|quote|spoiler)[ \t]+(?:(\{[^{}]*\})[ \t]+)?("".*"")[ \t]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex PollLineRx = new(@"^[ \t\u00A0]*/(?:poll|anket|oylama)[ \t\u00A0]+(\{.*\})[ \t\u00A0]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     // Question and options only (used until the app sends the poll's summary)
     private static string PollFallbackText(string json)
@@ -3764,9 +3836,9 @@ internal sealed class NoteWidgetForm : Form
         return s.StartsWith("```") || s.StartsWith("~~~");
     }
 
-    private List<(string kind, string text, int lineIdx, int lineStart, int lineLen, int blanks)> ParseWidgetBlocks()
+    private List<(string kind, string text, int lineIdx, int lineStart, int lineLen, int blanks, WidgetBlockMeta meta)> ParseWidgetBlocks()
     {
-        var list = new List<(string, string, int, int, int, int)>();
+        var list = new List<(string, string, int, int, int, int, WidgetBlockMeta)>();
         var lines = (_editor.Text ?? "").Replace("\r\n", "\n").Split('\n');
         int off = 0;
         bool fence = false;
@@ -3775,16 +3847,17 @@ internal sealed class NoteWidgetForm : Form
             if (IsFenceLine(lines[i])) fence = !fence;
             if (fence) { off += lines[i].Length + 1; continue; }
             string kind = "", text = "";
+            var meta = WidgetBlockMeta.None;
             var bm = BlockLineRx.Match(lines[i]);
             var pm = PollLineRx.Match(lines[i]);
-            if (bm.Success && ParseJsonString(bm.Groups[2].Value) is string bt) { kind = bm.Groups[1].Value.ToLowerInvariant(); text = bt; }
+            if (bm.Success && ParseJsonString(bm.Groups[3].Value) is string bt) { kind = bm.Groups[1].Value.ToLowerInvariant(); text = bt; meta = WidgetBlockMeta.Parse(kind, bm.Groups[2].Value); }
             else if (pm.Success) { kind = "poll"; text = _pollViews.TryGetValue(lines[i].Trim(), out var pv) ? pv : PollFallbackText(pm.Groups[1].Value); }
             else if (GridLineRx.IsMatch(lines[i])) kind = "grid";
             if (kind.Length > 0)
             {
                 int blanks = 0;
                 for (int j = i + 1; j < lines.Length && lines[j].Trim().Length == 0 && blanks < 24; j++) blanks++;
-                list.Add((kind, text, i, off, lines[i].Length, blanks));
+                list.Add((kind, text, i, off, lines[i].Length, blanks, meta));
             }
             off += lines[i].Length + 1;
         }
@@ -4284,6 +4357,13 @@ internal sealed class NoteWidgetForm : Form
         CommandPopupRequested?.Invoke(this, "timeline", lineIdx, "");
     }
 
+    private void RunWidgetCode(string shell, string code, string mode)
+    {
+        if (_missing || string.IsNullOrWhiteSpace(code)) return;
+        FlushEdit();
+        CommandPopupRequested?.Invoke(this, "cmd", -1, JsonSerializer.Serialize(new { kind = shell, command = code, mode }));
+    }
+
     private void RunWidgetCommand(string kind, string command)
     {
         if (_missing || string.IsNullOrWhiteSpace(command)) return;
@@ -4594,11 +4674,12 @@ internal sealed class NoteWidgetForm : Form
                 {
                     "grid" => Math.Max(2, Math.Min(10, _gridRows.Count + 1)),
                     "spoiler" => open ? 1 + Math.Max(1, bl.text.Split('\n').Length) : 1,
-                    _ => Math.Max(1, bl.text.Split('\n').Length)
+                    _ => Math.Max(1, bl.text.Split('\n').Length) + (bl.meta.HasCodeHeader ? 1 : 0)
                 };
                 // never over text: only the line itself and the empty lines reserved under it
                 int lines = Math.Max(1, Math.Min(wantLines, 1 + bl.blanks));
                 int cardH = Math.Max(linePitch, lines * linePitch);
+                if (bl.kind == "spoiler" || bl.meta.HasCodeHeader) cardH = Math.Max(cardH, bl.meta.HeaderHeight + 6);
                 int cardW = availW;
                 string pollKey = "";
                 if (bl.kind == "poll")
@@ -4622,6 +4703,7 @@ internal sealed class NoteWidgetForm : Form
                 _cmdButtons.Add(blMask);
                 var card = new WidgetBlockCard(bl.kind, bl.text, open, _gridRows, _theme, cover, canDel)
                 {
+                    Meta = bl.meta,
                     Bounds = new Rectangle(x, y, cardW, cardH),
                     MaxWidth = availW,
                     MinHeight = bl.kind == "poll" ? WidgetBlockCard.MeasurePollHeight(Math.Min(Math.Max(1, bl.text.Split('\n').Length - 2), 2)) : 40
@@ -4646,6 +4728,8 @@ internal sealed class NoteWidgetForm : Form
                     }
                     if (!_readOnly) OpenBlockEditDialog(lIdx);
                 };
+                var blMeta = bl.meta;
+                card.RunRequested += () => RunWidgetCode(blMeta.Shell, txt, blMeta.Mode);
                 card.DeleteRequested += () => ReplaceWidgetTodoLine(lIdx, "");
                 _view.Controls.Add(card);
                 _cardTip.SetToolTip(card, kind == "poll" ? _theme.T("pollCardHint", "Tap an Option to Vote, Tap the Card for Details") : _theme.T("cardEditHint", "Click to edit, right-click for full width"));

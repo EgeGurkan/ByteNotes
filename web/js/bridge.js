@@ -381,8 +381,9 @@
   function localFileDone(path) { return isDesktop ? invokeDesktop('localFileDone', { path }) : Promise.resolve({ ok: false }); }
   function saveLocalFileBase64(path, base64) { return isDesktop ? invokeDesktop('saveLocalFileBase64', { path, base64 }) : Promise.resolve({ ok: false }); }
   function runLocalScript(path, mode) { return isDesktop ? invokeDesktop('runLocalScript', { path, mode }) : Promise.resolve({ ok: false }); }
+  // /code cards: kind = cmd | ps1 | sh with mode = file | lines.
   // Note command lines: kind = cmd | bat | ps1 | run; opens a terminal (or Win+R style start) on the desktop app
-  function runCommand(kind, command) { return isDesktop ? invokeDesktop('runCommand', { kind, command }) : Promise.resolve({ ok: false, unsupported: true }); }
+  function runCommand(kind, command, mode) { return isDesktop ? invokeDesktop('runCommand', mode ? { kind, command, mode } : { kind, command }) : Promise.resolve({ ok: false, unsupported: true }); }
   function saveFileDialog(filename, content, encoding) { return isDesktop ? invokeDesktop('saveFileDialog', { filename, content, encoding }, 0) : Promise.resolve({ saved: false }); }
   function saveFileDialogBase64(filename, base64) { return isDesktop ? invokeDesktop('saveFileDialogBase64', { filename, base64 }, 0) : Promise.resolve({ saved: false }); }
   function openExternalUrl(url) { return isDesktop ? invokeDesktop('openExternalUrl', { url }) : Promise.resolve({ ok: false }); }

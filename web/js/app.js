@@ -2262,13 +2262,14 @@
     [/^\s*\/(?:timeline|zamançizelgesi|zamancizelgesi)\b.*$/i, () => t('cardPvTimeline')],
     [/^\s*\/(?:grid|table|tablo|excel)\s*$/i, () => t('cardPvGrid')],
     [/^\s*\/weather\s+(.+?)\s+@-?[\d.]+,\s*-?[\d.]+\s*$/i, (m) => t('cardPvWeather') + ' · ' + m[1].split(',')[0].trim()],
-    [/^\s*\/code\s+".*$/i, () => t('cardPvCode')],
+    [/^\s*\/code\s+(?:\{[^{}]*\}\s+)?".*$/i, (m) => blockPreviewName(m[0], 'cardPvCode')],
     [/^\s*\/quote\s+(".*")\s*$/i, (m) => { try { return '“' + JSON.parse(m[1]).split('\n')[0] + '”'; } catch (_) { return t('cardPvQuote'); } }],
-    [/^\s*\/spoiler\s+".*$/i, () => t('cardPvSpoiler')],
+    [/^\s*\/spoiler\s+(?:\{[^{}]*\}\s+)?".*$/i, (m) => blockPreviewName(m[0], 'cardPvSpoiler')],
     [/^\s*\/(?:voicenote|seslinot)\s+\{.*$/i, () => t('cardPvVoice')],
     [/^\s*\/(?:draw|çiz|ciz|çizim|cizim)\s+\{.*$/i, () => t('cardPvDraw')],
     [/^\s*\/(?:poll|anket|oylama)\s+(\{.*)$/i, (m) => { try { return '📊 ' + (String(JSON.parse(m[1]).q || '').trim() || t('pollLabel')); } catch (_) { return '📊 ' + t('pollLabel'); } }]
   ];
+  function blockPreviewName(line, key) { const b = parseBlockLine(line); return t(key) + (b && b.meta.t ? ' · ' + b.meta.t : ''); }
   function hasCardLines(text) { return String(text || '').split('\n').some((ln) => CARD_PREVIEW_RULES.some(([re]) => re.test(ln))); }
   function friendlyCardLines(text) {
     return String(text || '').split('\n').map((ln) => {
@@ -4040,10 +4041,13 @@
   // ------------------------------------------------------------------------
   const CMD_NOASK_KEY = 'bn_cmd_noask';
   function runNoteCommand(cmd) {
-    if (!cmd || !cmd.command) return;
+    if (!cmd || !String(cmd.command || '').trim()) return;
     if (!global.BN_BRIDGE.isDesktop) { showMiniPopup(t('appName'), t('cmdDesktopOnly'), 'info'); return; }
-    const go = () => global.BN_BRIDGE.runCommand(cmd.kind, cmd.command)
-      .catch((err) => showMiniPopup(t('appName'), t('cmdFailed', { err: (err && err.message) || String(err) }), 'error'));
+    const go = () => global.BN_BRIDGE.runCommand(cmd.kind, cmd.command, cmd.mode)
+      .catch((err) => {
+        const why = (err && err.message) || String(err);
+        showMiniPopup(t('appName'), why.includes('NO_LINUX_SHELL') ? t('codeNoLinux') : t('cmdFailed', { err: why }), 'error');
+      });
     // A shared note can be written by someone else: its commands always ask first, whatever "don't ask" says
     const activeNote = global.BN_STORAGE.getActiveNote && global.BN_STORAGE.getActiveNote();
     const fromShared = !!(activeNote && (() => { const b = originBadge(activeNote); return b.svc && b.svc.provider === 'shared'; })());
@@ -4051,9 +4055,10 @@
     try { noAsk = global.localStorage.getItem(CMD_NOASK_KEY) === '1'; } catch (_) {}
     if (noAsk && !fromShared) { go(); return; }
     const esc = global.BN_SEARCH.escapeHtml;
-    const where = t(cmd.kind === 'ps1' ? 'cmdWherePs' : cmd.kind === 'run' ? 'cmdWhereRun' : cmd.kind === 'reg' ? 'cmdWhereReg' : 'cmdWhereCmd');
+    const where = cmd.kind === 'sh' ? BLOCK_SHELLS.sh : t(cmd.kind === 'ps1' ? 'cmdWherePs' : cmd.kind === 'run' ? 'cmdWhereRun' : cmd.kind === 'reg' ? 'cmdWhereReg' : 'cmdWhereCmd');
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">▶ ${esc(t('cmdConfirmTitle'))}</h3><button type="button" class="icon-btn" id="btnCmdClose">✕</button></div>` +
       `<div class="modal-body"><p style="margin:0 0 8px;font-size:13px;">${esc(t('cmdConfirmBody', { where }))}</p>` +
+      (cmd.mode ? `<p class="bn-block-run-hint">${esc(t(cmd.mode === 'lines' ? 'codeAsCommandHint' : 'codeAsFileHint'))}</p>` : '') +
       `<pre class="cmd-preview">${esc(cmd.command)}</pre>` +
       (fromShared
         ? `<p class="cmd-shared-warn" style="margin:8px 0 0;font-size:12.5px;line-height:1.45;color:var(--danger,#e5484d);">⚠ ${esc(t('cmdSharedWarn'))}</p></div>`
@@ -5358,13 +5363,12 @@
   }
 
   // ---- /code, /quote, /spoiler cards: same behavior as the todo / timeline cards ----
-  const BLOCK_LINE_RE_APP = /^[ \t]*\/(code|quote|spoiler)[ \t]+(".*")[ \t]*$/i;
-  function parseBlockLine(line) {
-    const m = BLOCK_LINE_RE_APP.exec(String(line || ''));
-    if (!m) return null;
-    try { const text = JSON.parse(m[2]); return typeof text === 'string' ? { kind: m[1].toLowerCase(), text } : null; } catch (_) { return null; }
-  }
-  const formatBlockLine = (kind, text) => '/' + kind + ' ' + JSON.stringify(String(text || ''));
+  function parseBlockLine(line) { return global.BN_EDITOR.parseBlockLine(line); }
+  const formatBlockLine = (kind, text, meta) => global.BN_EDITOR.formatBlockLine(kind, text, meta);
+  const BLOCK_SHELLS = { cmd: 'Command Prompt', ps1: 'PowerShell', sh: 'Linux Shell' };
+  const BLOCK_RUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>';
+  // The title's own style (values are checked by the parser)
+  const blockTitleClass = (m) => 'bn-block-title' + ['b', 'i', 'u', 's'].map((k) => (m[k] ? ' t-' + k : '')).join('') + (m.z ? ' z-' + m.z : '');
   function blockSizeKey(kind, text) {
     let h = 0; const s = String(text || '');
     for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
@@ -5382,7 +5386,7 @@
     if (Object.keys(v).length) note.blockSizes[key] = v; else delete note.blockSizes[key];
     global.BN_STORAGE.persist();
   }
-  function updateBlockLine(lineIdx, nextText) {
+  function updateBlockLine(lineIdx, nextText, nextMeta) {
     const note = global.BN_STORAGE.getActiveNote();
     const pv = note ? plainView(note) : null;
     if (!note || !pv) return;
@@ -5398,7 +5402,7 @@
       const ok = blockSizeKey(old.kind, old.text), nk = blockSizeKey(old.kind, nextText);
       if (note.blockSizes && note.blockSizes[ok] && ok !== nk) { note.blockSizes[nk] = note.blockSizes[ok]; delete note.blockSizes[ok]; }
       markCardRefit(lineIdx);
-      updateTimelineLineInActiveNote(lineIdx, formatBlockLine(old.kind, nextText));
+      updateTimelineLineInActiveNote(lineIdx, formatBlockLine(old.kind, nextText, nextMeta || old.meta));
     }
     if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
   }
@@ -5413,12 +5417,52 @@
     const esc = global.BN_SEARCH.escapeHtml;
     const icon = b.kind === 'code' ? '⌨' : b.kind === 'quote' ? '❝' : '🙈';
     const host = $('confirmModal');
+    const meta = Object.assign({}, b.meta);
+    if (b.kind === 'code' && !meta.sh) { meta.sh = 'cmd'; meta.m = 'file'; }
+    const fmt = [['b', 'B', 'widgetBold'], ['i', 'I', 'widgetItalic'], ['u', 'U', 'widgetUnderline'], ['s', 'S', 'widgetStrike']];
+    const titleRow = `<div class="bn-block-title-edit"><input type="text" id="blockEditTitle" class="bn-input" maxlength="200" autocomplete="off" placeholder="${esc(t('blockTitlePh'))}" aria-label="${esc(t('blockTitlePh'))}" value="${esc(meta.t || '')}" />` +
+      `<div class="bn-block-title-tools">${fmt.map(([k, l, lk]) => `<button type="button" class="bn-btn t-${k}" data-title-fmt="${k}" title="${esc(t(lk))}" aria-label="${esc(t(lk))}">${l}</button>`).join('')}` +
+      `<select id="blockTitleSize" class="bn-select" title="${esc(t('blockTitleSize'))}" aria-label="${esc(t('blockTitleSize'))}">${[['s', 'S'], ['', 'M'], ['l', 'L'], ['xl', 'XL']].map(([v, l]) => `<option value="${v}"${(meta.z || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` +
+      `<input type="color" id="blockTitleColor" title="${esc(t('widgetColor'))}" aria-label="${esc(t('widgetColor'))}" value="${meta.c || '#3b82f6'}" />` +
+      `<button type="button" class="bn-btn" id="blockTitleColorReset" title="${esc(t('widgetDefaultColor'))}" aria-label="${esc(t('widgetDefaultColor'))}">↺</button></div></div>`;
+    const seg = (name, cur, opts) => `<div class="segmented" role="group" data-block-seg="${name}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${cur === v ? 'active' : ''}" aria-pressed="${cur === v}">${esc(l)}</button>`).join('')}</div>`;
+    const runRow = `<div class="bn-block-run-opts">${seg('sh', meta.sh, Object.entries(BLOCK_SHELLS))}${seg('m', meta.m, [['file', t('codeAsFile')], ['lines', t('codeAsCommand')]])}</div><p class="bn-block-run-hint" id="blockRunHint"></p>`;
     host.innerHTML = `<div class="modal-dialog"><div class="modal-header"><h3 class="modal-title">${icon} ${esc(t('blockEditTitle_' + b.kind))}</h3><button type="button" class="icon-btn" id="btnBlockClose">✕</button></div>` +
-      `<div class="modal-body"><textarea id="blockEditText" class="bn-input bn-block-edit-text${b.kind === 'code' ? ' mono' : ''}" spellcheck="${b.kind === 'code' ? 'false' : 'true'}" rows="10">${esc(b.text)}</textarea></div>` +
+      `<div class="modal-body">${b.kind === 'quote' ? '' : titleRow}${b.kind === 'code' ? runRow : ''}<textarea id="blockEditText" class="bn-input bn-block-edit-text${b.kind === 'code' ? ' mono' : ''}" spellcheck="${b.kind === 'code' ? 'false' : 'true'}" rows="10">${esc(b.text)}</textarea></div>` +
       `<div class="modal-footer"><button type="button" class="bn-btn" id="btnBlockCancel">${esc(t('cancel'))}</button><button type="button" class="bn-btn primary" id="btnBlockSave">${esc(t('save'))}</button></div></div>`;
     openModal('confirmModal');
     const ta = $('blockEditText');
-    setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 40);
+    // the sample text of a new card is selected, so typing replaces it
+    const sample = ['// kod', '// code', 'Gizli metin', 'Hidden text'].includes(b.text) && !b.meta.t && !b.meta.sh;
+    setTimeout(() => { ta.focus(); ta.setSelectionRange(sample ? 0 : ta.value.length, ta.value.length); }, 40);
+    const titleIn = $('blockEditTitle');
+    if (titleIn) {
+      const paint = () => {
+        titleIn.className = 'bn-input ' + blockTitleClass(meta);
+        titleIn.style.color = meta.c || '';
+        host.querySelectorAll('[data-title-fmt]').forEach((x) => { const on = !!meta[x.dataset.titleFmt]; x.classList.toggle('active', on); x.setAttribute('aria-pressed', String(on)); });
+        $('blockTitleColorReset').disabled = !meta.c;
+      };
+      host.querySelectorAll('[data-title-fmt]').forEach((x) => x.addEventListener('click', () => { const k = x.dataset.titleFmt; if (meta[k]) delete meta[k]; else meta[k] = 1; paint(); }));
+      $('blockTitleSize').addEventListener('change', (ev) => { meta.z = ev.target.value; paint(); });
+      $('blockTitleColor').addEventListener('input', (ev) => { meta.c = ev.target.value; paint(); });
+      $('blockTitleColorReset').addEventListener('click', () => { delete meta.c; paint(); });
+      titleIn.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' || ev.isComposing) return;
+        ev.preventDefault();
+        if (ev.ctrlKey || ev.metaKey) $('btnBlockSave').click(); else ta.focus();
+      });
+      paint();
+    }
+    if (b.kind === 'code') {
+      const hint = () => { $('blockRunHint').textContent = t(meta.m === 'lines' ? 'codeAsCommandHint' : 'codeAsFileHint'); };
+      host.querySelectorAll('[data-block-seg] button').forEach((x) => x.addEventListener('click', () => {
+        meta[x.parentElement.dataset.blockSeg] = x.dataset.v;
+        x.parentElement.querySelectorAll('button').forEach((y) => { y.classList.toggle('active', y === x); y.setAttribute('aria-pressed', String(y === x)); });
+        hint();
+      }));
+      hint();
+    }
     // Tab inserts a tab in code; Ctrl+Enter saves
     ta.addEventListener('keydown', (ev) => {
       if (ev.key === 'Tab' && b.kind === 'code') { ev.preventDefault(); const s = ta.selectionStart; ta.setRangeText('\t', s, ta.selectionEnd, 'end'); }
@@ -5427,7 +5471,7 @@
     const close = () => closeModal('confirmModal');
     $('btnBlockClose').addEventListener('click', close);
     $('btnBlockCancel').addEventListener('click', close);
-    $('btnBlockSave').addEventListener('click', () => { const v = ta.value.replace(/\r\n?/g, '\n'); close(); updateBlockLine(lineIdx, v); });
+    $('btnBlockSave').addEventListener('click', () => { const v = ta.value.replace(/\r\n?/g, '\n'); if (titleIn) meta.t = titleIn.value; close(); updateBlockLine(lineIdx, v, meta); });
   }
   function renderInlineBlockCard(host, lineIdx, rawText, lineHeightPx) {
     if (!host) return;
@@ -5449,10 +5493,14 @@
     if (b.kind === 'code') body = `<pre class="bn-block-body bn-block-code"><code>${esc(b.text)}</code></pre>`;
     else if (b.kind === 'quote') body = `<div class="bn-block-body bn-block-quote">${esc(b.text).replace(/\n/g, '<br>')}</div>`;
     else body = open ? `<div class="bn-block-body bn-block-spoiler-text">${esc(b.text).replace(/\n/g, '<br>')}</div>` : '';
+    const m = b.meta;
+    const titleHtml = m.t ? `<span class="${blockTitleClass(m)}"${m.c ? ` style="color:${m.c}"` : ''}>${esc(m.t)}</span>` : '';
+    const runTip = esc(m.sh ? t('cmdRunTitle', { kind: BLOCK_SHELLS[m.sh] }) + ' · ' + t(m.m === 'lines' ? 'codeAsCommand' : 'codeAsFile') : t('codePickShell'));
     const head = b.kind === 'code'
-      ? `<div class="bn-block-head"><span class="bn-block-tag">⌨ ${esc(t('blockLabel_code'))}</span><button type="button" class="bn-block-copy" title="${esc(t('blockCopy'))}">⧉ ${esc(t('blockCopy'))}</button></div>`
+      ? `<div class="bn-block-head"><span class="bn-block-head-main">${titleHtml || `<span class="bn-block-tag">⌨ ${esc(t('blockLabel_code'))}</span>`}` +
+        `<button type="button" class="cmd-run-btn bn-block-run${global.BN_BRIDGE.isDesktop ? '' : ' unavailable'}" title="${runTip}" aria-label="${runTip}">${BLOCK_RUN_SVG}<span>${m.sh || ''}</span></button></span><button type="button" class="bn-block-copy" title="${esc(t('blockCopy'))}">⧉ ${esc(t('blockCopy'))}</button></div>`
       : b.kind === 'spoiler'
-        ? `<button type="button" class="bn-block-head bn-block-spoiler-toggle" aria-expanded="${open}"><span class="bn-block-chev">${open ? '▾' : '▸'}</span> ${esc(t(open ? 'spoilerHide' : 'spoilerShow'))}</button>`
+        ? `<button type="button" class="bn-block-head bn-block-spoiler-toggle" aria-expanded="${open}"><span class="bn-block-chev">${open ? '▾' : '▸'}</span> ${titleHtml || esc(t(open ? 'spoilerHide' : 'spoilerShow'))}</button>`
         : '';
     host.innerHTML = `<div class="bn-block-card bn-card-${b.kind}${open ? '' : ' collapsed'}" data-block-line="${lineIdx}" title="${esc(t('cardEditHint'))}">` +
       `<button type="button" class="pill-del-btn" data-block-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
@@ -5471,6 +5519,16 @@
     }
     card.querySelector('[data-block-del]').addEventListener('pointerdown', (ev) => ev.stopPropagation());
     card.querySelector('[data-block-del]').addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); if (!editBlocked(global.BN_STORAGE.getActiveNote())) updateBlockLine(lineIdx, null); });
+    const runBtn = card.querySelector('.bn-block-run');
+    if (runBtn) {
+      runBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      runBtn.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        // a block from an older version has no shell yet: pick one first
+        if (!m.sh && global.BN_BRIDGE.isDesktop) openBlockEditModal(lineIdx);
+        else runNoteCommand({ kind: m.sh || 'cmd', command: b.text, mode: m.m || 'file' });
+      });
+    }
     const copyBtn = card.querySelector('.bn-block-copy');
     if (copyBtn) {
       copyBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
