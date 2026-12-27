@@ -1575,7 +1575,7 @@
     const keepSidebar = isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed;
     handleSelectNote(target).then(() => {
       if (document.activeElement && isEditableTarget(document.activeElement) && noteShortcutScope) document.activeElement.blur();
-      const row = $('sidebarNotesList') && $('sidebarNotesList').querySelector(`[data-note-id="${target}"]`);
+      const row = $('sidebarNotesList') && $('sidebarNotesList').querySelector(`[data-note-id="${CSS.escape(target)}"]`);
       if (row && row.scrollIntoView && !keepSidebar) row.scrollIntoView({ block: 'nearest' });
     });
   }
@@ -2335,7 +2335,7 @@
               if (leadEmoji) return global.BN_SEARCH.escapeHtml(leadEmoji);
               return global.BN_SEARCH.escapeHtml(title.replace(/[^A-Za-z0-9ğüşıöçĞÜŞİÖÇ]/g, '').slice(0, 2).toUpperCase() || 'BN');
             })();
-        return `<button type="button" class="tab-pill ${active ? 'active' : ''}" data-note-id="${n.id}"${colorAttr(n.color)} title="${global.BN_SEARCH.escapeHtml(title)}">${badgeHtml}<span class="tab-origin-dot"></span></button>`;
+        return `<button type="button" class="tab-pill ${active ? 'active' : ''}" data-note-id="${global.BN_SEARCH.escapeHtml(n.id)}"${colorAttr(n.color)} title="${global.BN_SEARCH.escapeHtml(title)}">${badgeHtml}<span class="tab-origin-dot"></span></button>`;
       }).join('');
       html += `<button type="button" id="btnSidebarNewNote" class="tab-pill new-tab-pill" title="${t('newNote')}">+</button>`;
       listEl.innerHTML = html;
@@ -2374,8 +2374,8 @@
         const canDragGrp = !grp.system;
         const touchPrimary = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
           !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
-        out += `<div class="folder-group ${collapsed ? 'collapsed' : ''}" style="--depth:${depth}" data-group-id="${grp.id}">`;
-        out += `<div class="folder-header${grp.id === selectedGroupId ? ' group-selected' : ''}" data-can-drag="${canDragGrp ? '1' : '0'}" draggable="${canDragGrp && !touchPrimary}" data-group-header="${grp.id}"${colorAttr(grp.color)}>`;
+        out += `<div class="folder-group ${collapsed ? 'collapsed' : ''}" style="--depth:${depth}" data-group-id="${global.BN_SEARCH.escapeHtml(grp.id)}">`;
+        out += `<div class="folder-header${grp.id === selectedGroupId ? ' group-selected' : ''}" data-can-drag="${canDragGrp ? '1' : '0'}" draggable="${canDragGrp && !touchPrimary}" data-group-header="${global.BN_SEARCH.escapeHtml(grp.id)}"${colorAttr(grp.color)}>`;
         out += `<div class="folder-header-left"><svg class="folder-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>${iconHtml(grp.icon || (grp.system ? DEFAULT_GROUP_ICON : ''))}<span>${global.BN_SEARCH.escapeHtml(groupLabel(grp))}</span></div>`;
         out += `<span class="folder-count">${grpNotes.length}</span></div>`;
         out += `<div class="folder-children">`;
@@ -2453,7 +2453,7 @@
       `<div class="sidebar-actions-row section">` + quickBtn('btnSidebarNewCompare', t('newCompare')) + `</div>` +
       cmpJobs.map((j) => {
         const jIcon = iconHtml(j.icon || (j.kind === 'folders' ? 'svg:folder' : 'svg:doc'));
-        return `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${j.id}"><span class="compare-job-title">${jIcon}<span>${global.BN_SEARCH.highlightHtml(j.title || t('newCompare'), searchQuery)}${global.BN_COMPARE.hasUnsavedDrafts(j) ? ' <span class="cmp-unsaved-dot" title="' + t('cmpDraftUnsaved') + '">●</span>' : ''}</span></span><button type="button" class="compare-job-close" data-cmp-close="${j.id}" title="${t('close')}">×</button></div>`;
+        return `<div class="compare-job-item ${j.id === state.activeCompareId ? 'active' : ''}" data-cmp-id="${global.BN_SEARCH.escapeHtml(j.id)}"><span class="compare-job-title">${jIcon}<span>${global.BN_SEARCH.highlightHtml(j.title || t('newCompare'), searchQuery)}${global.BN_COMPARE.hasUnsavedDrafts(j) ? ' <span class="cmp-unsaved-dot" title="' + t('cmpDraftUnsaved') + '">●</span>' : ''}</span></span><button type="button" class="compare-job-close" data-cmp-close="${global.BN_SEARCH.escapeHtml(j.id)}" title="${t('close')}">×</button></div>`;
       }).join('') +
       `</div></div></div>`;
 
@@ -2495,7 +2495,7 @@
     // Locked note: a closed padlock; opened in this session: an open padlock button that locks it again
     if (isNoteLocked(note)) {
       html += (NL() && NL().hasSession(note.id))
-        ? `<button type="button" class="note-status-ico lock unlocked" data-relock-note="${note.id}" title="${escB(t('lockRelockNow'))}" aria-label="${escB(t('lockRelockNow'))}">${NOTE_STATUS_ICONS.unlocked}</button>`
+        ? `<button type="button" class="note-status-ico lock unlocked" data-relock-note="${escB(note.id)}" title="${escB(t('lockRelockNow'))}" aria-label="${escB(t('lockRelockNow'))}">${NOTE_STATUS_ICONS.unlocked}</button>`
         : icon('lock', t('lockedSnippet'));
     }
     // Right to left: sync or local (same slot), reminder, shared, lock
@@ -2534,7 +2534,7 @@
       const showHead = hasTitle || !body || !!metaHtml;
       const touchPrimary = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
         !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
-      return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="${!touchPrimary}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
+      return `<div class="note-item note-card ${active ? 'active' : ''}" draggable="${!touchPrimary}" data-note-id="${global.BN_SEARCH.escapeHtml(note.id)}"${colorAttr(note.color)}>` +
         (showHead ? `<div class="note-card-head">${(hasTitle || !body) ? `<span class="note-card-title-wrap">${nIcon}<span class="note-card-title">${titleHtml}</span></span>` : ''}${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` : '') +
         (snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : (richBody ? `<div class="note-card-body rich">${richBody}</div>` : body ? `<div class="note-card-body">${escB(body)}</div>` : '')) +
         (chips ? `<div class="note-card-chips">${chips}</div>` : '') +
@@ -2544,7 +2544,7 @@
     }
     const touchPrimaryList = !!(global.BN_BRIDGE && global.BN_BRIDGE.isAndroid) ||
       !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(hover: hover)').matches);
-    return `<div class="note-item ${active ? 'active' : ''}" draggable="${!touchPrimaryList}" data-note-id="${note.id}"${colorAttr(note.color)}>` +
+    return `<div class="note-item ${active ? 'active' : ''}" draggable="${!touchPrimaryList}" data-note-id="${global.BN_SEARCH.escapeHtml(note.id)}"${colorAttr(note.color)}>` +
       `<div class="note-item-row"><span class="note-item-title-wrap">${nIcon}<span class="note-item-title">${titleHtml}</span></span>` +
       `${metaHtml ? `<span class="note-item-meta">${metaHtml}</span>` : ''}</div>` +
       `${snippetHtml ? `<div class="note-item-snippet">${snippetHtml}</div>` : ''}</div>`;
@@ -6839,6 +6839,8 @@
   async function loadLinkMeta(url) {
     // a found title is kept for 7 days; a failed try is repeated after 10 minutes
     if (linkMetaLoading.has(url) || (linkMeta[url] && Date.now() - (linkMeta[url].at || 0) < (linkMeta[url].title ? 7 * 86400000 : 600000))) return;
+    // A note can come from someone else: it must not make this device call its router or other local machines
+    if (!global.BN_BRIDGE.isPublicHttpUrl(url)) { linkMeta[url] = { at: Date.now(), title: '', icon: '' }; return; }
     linkMetaLoading.add(url);
     let meta = { at: Date.now(), title: '', icon: '' };
     // The preview shows the page's own tab title (its <title>, e.g. "Video name - YouTube")
@@ -6846,7 +6848,7 @@
     const generic = (s) => /^(before you continue|devam etmeden önce|youtube|just a moment|attention required|access denied|404|error)\b/i.test(s || '');
     try {
       if (global.BN_BRIDGE.isDesktop || global.BN_BRIDGE.isAndroid) {
-        const get = (u, accept) => global.BN_BRIDGE.httpFetch(u, { method: 'GET', headers: { 'Accept': accept || 'text/html', 'Accept-Language': (global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR,tr;q=0.9,en;q=0.8' : 'en-US,en;q=0.9'), 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' }, responseType: 'text', maxBytes: 400000 });
+        const get = (u, accept) => global.BN_BRIDGE.httpFetch(u, { method: 'GET', headers: { 'Accept': accept || 'text/html', 'Accept-Language': (global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR,tr;q=0.9,en;q=0.8' : 'en-US,en;q=0.9'), 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36' }, responseType: 'text', maxBytes: 400000, publicOnly: true });
         // YouTube shows a consent page to apps; its oEmbed answer has the real video title
         let host = '';
         try { host = new URL(url).hostname.replace(/^www\.|^m\./, ''); } catch (_) {}
@@ -6891,7 +6893,7 @@
           for (const bot of ['facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)', 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)']) {
             if (!m1.weak) break;
             try {
-              const r2 = await global.BN_BRIDGE.httpFetch(url, { method: 'GET', maxBytes: 400000, headers: { 'Accept': 'text/html', 'User-Agent': bot }, responseType: 'text' });
+              const r2 = await global.BN_BRIDGE.httpFetch(url, { method: 'GET', maxBytes: 400000, publicOnly: true, headers: { 'Accept': 'text/html', 'User-Agent': bot }, responseType: 'text' });
               const m2 = readMeta(String((r2 && r2.body) || ''));
               if (m2.title && !m2.weak) m1 = { title: m2.title, weak: false, icon: m1.icon || m2.icon };
             } catch (_) {}
@@ -6921,7 +6923,8 @@
     const esc = global.BN_SEARCH.escapeHtml;
     let origin = '';
     try { origin = new URL(url).origin; } catch (_) {}
-    const icon = (meta && meta.icon) || (origin ? origin + '/favicon.ico' : '');
+    const iconUrl = (meta && meta.icon) || (origin ? origin + '/favicon.ico' : '');
+    const icon = global.BN_BRIDGE.isPublicHttpUrl(iconUrl) ? iconUrl : '';
     const title = (meta && meta.title) || host;
     const h = Math.max(20, Math.round(lineHeightPx || 22));
     const delLabel = esc(t('pillDelete'));
@@ -8001,8 +8004,8 @@
     const esc = global.BN_SEARCH.escapeHtml;
     bar.innerHTML = atts.map((a) =>
       `<span class="att-chip">📎 <span>${esc(a.name)}</span>` +
-      `<button type="button" data-att-dl="${a.id}" title="${t('attachDownload')}">⬇</button>` +
-      `<button type="button" class="del" data-att-rm="${a.id}" title="${t('attachRemove')}">×</button></span>`
+      `<button type="button" data-att-dl="${esc(a.id)}" title="${t('attachDownload')}">⬇</button>` +
+      `<button type="button" class="del" data-att-rm="${esc(a.id)}" title="${t('attachRemove')}">×</button></span>`
     ).join('');
     bar.querySelectorAll('[data-att-dl]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -8038,7 +8041,7 @@
     ).join('') + rems.map((r) => {
       const dt = new Date(r.triggerAt);
       const label = isNaN(dt.getTime()) ? r.triggerAt : dt.toLocaleString();
-      return `<span class="rem-chip">${r.alarm ? '⏰' : '🔔'} <span>${esc(label)} (${esc(r.repeat || 'once')})${r.message ? ' · ' + esc(r.message) : ''}</span><button type="button" class="del" data-rem-rm="${r.id}">×</button></span>`;
+      return `<span class="rem-chip">${r.alarm ? '⏰' : '🔔'} <span>${esc(label)} (${esc(r.repeat || 'once')})${r.message ? ' · ' + esc(r.message) : ''}</span><button type="button" class="del" data-rem-rm="${esc(r.id)}">×</button></span>`;
     }).join('');
     bar.querySelectorAll('[data-cal-open]').forEach((chip) => chip.addEventListener('click', (ev) => {
       if (ev.target.closest('[data-cal-rm]')) return;
@@ -9182,7 +9185,7 @@
       `<div class="nsp-row"><span class="nsp-section-lbl" style="margin:0;">${t('fontSizeLabel')}</span>` +
       `<div class="nsp-size-stepper"><button type="button" class="bn-btn sm" id="nspSizeDown">−</button><span class="nsp-size-val" id="nspSizeVal">${curSize}px</span><button type="button" class="bn-btn sm" id="nspSizeUp">+</button></div></div>` +
       `<div><div class="nsp-section-lbl">${t('fontColorLabel')}</div>` +
-      `<div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-nsp-color="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="nspColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:26px;height:24px;border:none;background:transparent;cursor:pointer;" /></div></div>` +
+      `<div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-nsp-color="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="nspColorPicker" type="color" value="${isHexColor(curColor) ? curColor : '#63b3ff'}" style="width:26px;height:24px;border:none;background:transparent;cursor:pointer;" /></div></div>` +
       `<div><div class="nsp-section-lbl">${t('lineRulesLabel')}</div>` +
       `<div class="nsp-seg">` +
       `<button type="button" class="nsp-seg-btn ${curLineRule === 'none' ? 'active' : ''}" data-nsp-rule="none">${t('lineRuleOff')}</button>` +
@@ -10210,7 +10213,7 @@
     const note = global.BN_STORAGE.getActiveNote(); if (!note) return;
     const groups = global.BN_STORAGE.getState().groups;
     const host = $('confirmModal');
-    host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('folderModalTitle')}</h3><button type="button" class="icon-btn" id="btnCloseFolderDlg">✕</button></div><div class="modal-body"><div style="display:flex;flex-wrap:wrap;gap:6px;">${groups.map((g) => `<button type="button" class="bn-btn sm ${note.groupId === g.id ? 'primary' : ''}" data-pick-grp="${g.id}">${global.BN_SEARCH.escapeHtml(groupLabel(g))}</button>`).join('')}</div><div style="display:flex;gap:8px;margin-top:6px;"><input id="newFolderNameInput" class="bn-input" style="flex:1;" placeholder="${t('folderNamePlaceholder')}" /><button type="button" class="bn-btn primary sm" id="btnCreateFolder">${t('newFolder')}</button></div></div></div>`;
+    host.innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">${t('folderModalTitle')}</h3><button type="button" class="icon-btn" id="btnCloseFolderDlg">✕</button></div><div class="modal-body"><div style="display:flex;flex-wrap:wrap;gap:6px;">${groups.map((g) => `<button type="button" class="bn-btn sm ${note.groupId === g.id ? 'primary' : ''}" data-pick-grp="${global.BN_SEARCH.escapeHtml(g.id)}">${global.BN_SEARCH.escapeHtml(groupLabel(g))}</button>`).join('')}</div><div style="display:flex;gap:8px;margin-top:6px;"><input id="newFolderNameInput" class="bn-input" style="flex:1;" placeholder="${t('folderNamePlaceholder')}" /><button type="button" class="bn-btn primary sm" id="btnCreateFolder">${t('newFolder')}</button></div></div></div>`;
     const moveTo = (gid) => {
       const movedFromCloud = global.BN_STORAGE.moveNoteToGroup(note.id, gid);
       if (movedFromCloud) showMiniPopup(t('appName'), t('localFileMovedToast'), 'info');
@@ -11897,7 +11900,7 @@
         return `<button type="button" class="bg-swatch ${active ? 'active' : ''}" data-bg-pick="${bg}"><span class="bg-preview ${bg}" style="${styleAttr}">${inner}</span><span>${t('bg' + bg[0].toUpperCase() + bg.slice(1))}</span></button>`;
       }).join('')}</div><input id="settingsBgColorPicker" type="color" value="${curBgHex}" style="position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;" /></div>
       ${customBgCardHtml}
-      <div class="setting-card"><div class="setting-row font-family-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row font-custom-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${curColor && curColor.startsWith('#') ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
+      <div class="setting-card"><div class="setting-row font-family-row"><div class="setting-label">${t('fontFamilyLabel')}</div><div class="font-picker-wrap"><button type="button" id="fontPickerTrigger" class="font-picker-trigger" style="font-family:${esc(curFont)};"><span>${esc(curPreset.label)}</span><span>▾</span></button><div id="fontPickerMenu" class="font-picker-menu">${FONT_PRESETS.map((f) => `<button type="button" class="font-picker-opt ${curFont === f.value ? 'active' : ''}" data-font-val="${esc(f.value)}" style="font-family:${esc(f.value)};"><span>${esc(f.label)}</span><span style="font-size:11px;opacity:0.65;">ğüşıöç</span></button>`).join('')}</div></div></div><div class="setting-row font-custom-row"><input id="customFontInput" class="bn-input" style="flex:1;" placeholder="${t('customFontPlaceholder')}" value="${esc(curFont)}" /><button type="button" class="bn-btn sm" id="applyCustomFontBtn">${t('save')}</button></div><div class="setting-row"><div class="setting-label">${t('fontColorLabel')}</div><div class="color-palette">${COLOR_PRESETS.map((c) => `<button type="button" class="color-dot ${curColor === c ? 'active' : ''}" data-color-pick="${c}" title="${c}" style="background:${c === 'auto' ? 'conic-gradient(#1b1f24 0 50%, #f8fafc 50% 100%)' : c};"></button>`).join('')}<input id="customColorPicker" type="color" value="${isHexColor(curColor) ? curColor : '#63b3ff'}" style="width:28px;height:26px;border:none;background:transparent;cursor:pointer;" /></div></div></div>
       <div class="setting-card"><div class="setting-row slider-row"><div class="setting-label">${t('fontSizeLabel')} (<span id="fontSizeVal">${curSize}px</span>)</div><input id="fontSizeRange" type="range" min="10" max="26" value="${curSize}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('lineHeightLabel')} (<span id="lineHeightVal">${g.lineHeight}</span>)</div><input id="lineHeightRange" type="range" min="1" max="3" step="0.05" value="${g.lineHeight}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('marginXLabel')} (<span id="marginXVal">${curMargin}px</span>)</div><input id="marginXRange" type="range" min="0" max="600" step="1" value="${curMargin}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('cardGapLabel')} (<span id="cardGapVal">${curCardGap}px</span>)</div><input id="cardGapRange" type="range" min="0" max="24" step="1" value="${curCardGap}" /></div><div class="setting-row slider-row" title="${t('cmdOpacityDesc')}"><div class="setting-label">${t('cmdOpacityLabel')} (<span id="cmdOpVal">${Math.round(curCmdOp * 100)}%</span>)</div><input id="cmdOpRange" type="range" min="0" max="1" step="0.01" value="${curCmdOp}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('widgetMenuOpacity')} (<span id="widgetOpVal">${Math.round(curWidgetOp * 100)}%</span>)</div><input id="widgetOpRange" type="range" min="0.15" max="1" step="0.01" value="${curWidgetOp}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('maxWidthLabel')} (<span id="maxWidthVal">${g.maxWidth}px</span>)</div><input id="maxWidthRange" type="range" min="540" max="2500" step="20" value="${g.maxWidth}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicBlurLabel')} (<span id="acrylicBlurVal">${g.acrylicBlur}px</span>)</div><input id="acrylicBlurRange" type="range" min="8" max="48" value="${g.acrylicBlur}" /></div><div class="setting-row slider-row"><div class="setting-label">${t('acrylicOpacityLabel')} (<span id="acrylicOpacityVal">${Math.round(g.acrylicOpacity * 100)}%</span>)</div><input id="acrylicOpacityRange" type="range" min="0.05" max="0.95" step="0.01" value="${g.acrylicOpacity}" /></div></div>
       <div class="setting-card"><div class="setting-row"><div><div class="setting-label">${t('showLineNumbersLabel')}</div><div class="setting-desc">${t('showLineNumbersDesc')}</div></div><label class="toggle"><input id="chkLineNumbers" type="checkbox" ${(isNote ? ((typeof note.showLineNumbers === 'boolean') ? note.showLineNumbers : !!state.settings.showLineNumbers) : !!state.settings.showLineNumbers) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row setting-row-word-wrap"><div><div class="setting-label">${t('wordWrapLabel')}</div><div class="setting-desc">${t('wordWrapDesc')}</div></div><label class="toggle"><input id="chkWordWrap" type="checkbox" ${(isNote ? ((typeof note.wordWrap === 'boolean') ? note.wordWrap : (state.settings.wordWrap !== false)) : (state.settings.wordWrap === true)) ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row"><div><div class="setting-label">${t('lineRulesLabel')}</div><div class="setting-desc">${t('lineRulesDesc')}</div></div><label class="toggle"><input id="chkLineRules" type="checkbox" ${state.settings.showLineRules ? 'checked' : ''} /><span class="toggle-track"></span></label></div><div class="setting-row line-rule-row${state.settings.showLineRules ? '' : ' is-off'}" id="lineRuleRow"><div class="segmented" id="segLineRuleStyle">${['line', 'dots'].map((m) => `<button type="button" data-rule-style="${m}" class="${(state.settings.lineRuleStyle === 'dots' ? 'dots' : 'line') === m ? 'active' : ''}"><span class="rule-swatch rule-swatch-${m}"></span>${t(m === 'dots' ? 'lineRuleDots' : 'lineRuleLine')}</button>`).join('')}</div><label class="line-rule-op"><span>${t('lineRuleOpacity')}</span><input id="lineRuleOpRange" type="range" min="0.05" max="1" step="0.01" value="${clampRuleOpacity(state.settings.lineRuleOpacity)}" /><span id="lineRuleOpVal" class="mono">${Math.round(clampRuleOpacity(state.settings.lineRuleOpacity) * 100)}%</span></label></div><div class="setting-row"><div><div class="setting-label">${t('pasteFormatLabel')}</div><div class="setting-desc">${t('pasteFormatDesc')}</div></div><div class="segmented" id="segPasteFormat">${['ask', 'keep', 'plain'].map((m) => `<button type="button" data-paste-mode="${m}" class="${(state.settings.pasteFormatMode || 'ask') === m ? 'active' : ''}">${t('pasteMode_' + m)}</button>`).join('')}</div></div></div>`;
 
@@ -12033,7 +12036,7 @@
     const hasW = (nid) => !!(showStatus && global.BN_WIDGETS && global.BN_WIDGETS.hasWidget && global.BN_WIDGETS.hasWidget(nid));
     $('confirmModal').innerHTML = `<div class="modal-dialog compact"><div class="modal-header"><h3 class="modal-title">🪟 ${t('widgetPickTitle')}</h3><button type="button" class="icon-btn" id="btnCloseWidgetPick">✕</button></div>` +
       `<div class="modal-body"><input id="widgetPickSearch" class="bn-input" placeholder="${t('searchPlaceholder')}" style="width:100%;margin-bottom:8px;" />` +
-      `<div id="widgetPickList" class="widget-pick-list">${notes.map((n) => `<button type="button" class="widget-pick-item" data-wpick="${n.id}"><span class="widget-pick-title">${esc(n.title || t('untitled'))}${hasW(n.id) ? ` <span style="opacity:.7;font-size:11px;">(${esc(t('widgetClose'))})</span>` : ''}</span><span class="widget-pick-snippet">${isNoteLocked(n) ? '🔒' : esc(String(n.content || '').split('\n').find((l) => l.trim()) || '').slice(0, 80)}</span></button>`).join('')}</div></div></div>`;
+      `<div id="widgetPickList" class="widget-pick-list">${notes.map((n) => `<button type="button" class="widget-pick-item" data-wpick="${esc(n.id)}"><span class="widget-pick-title">${esc(n.title || t('untitled'))}${hasW(n.id) ? ` <span style="opacity:.7;font-size:11px;">(${esc(t('widgetClose'))})</span>` : ''}</span><span class="widget-pick-snippet">${isNoteLocked(n) ? '🔒' : esc(String(n.content || '').split('\n').find((l) => l.trim()) || '').slice(0, 80)}</span></button>`).join('')}</div></div></div>`;
     $('btnCloseWidgetPick').addEventListener('click', () => closeModal('confirmModal'));
     $('widgetPickSearch').addEventListener('input', (e) => {
       const q = e.target.value.trim().toLowerCase();

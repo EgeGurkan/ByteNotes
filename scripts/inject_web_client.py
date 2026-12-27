@@ -3,6 +3,10 @@ GitHub Pages serves. Runs only in the Pages deploy on the copied _site/index.htm
 index.html keeps the placeholder. A client ID is not a secret (Google shows it in every sign-in address);
 web sign-in uses no client secret at all."""
 import os, re, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import csp
 
 path = sys.argv[1]
 cid = os.environ.get("BN_GOOGLE_WEB_CLIENT_ID", "").strip().lower()
@@ -15,5 +19,5 @@ html = open(path, encoding="utf-8").read()
 mark = "%%BN_GOOGLE_WEB_CLIENT_ID%%"
 if html.count(mark) != 1:
     sys.exit("placeholder not found exactly once")
-open(path, "w", encoding="utf-8").write(html.replace(mark, cid))
+open(path, "w", encoding="utf-8").write(csp.apply(html.replace(mark, cid)))
 print("built-in web client id injected")

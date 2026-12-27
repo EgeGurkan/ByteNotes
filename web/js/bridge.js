@@ -664,6 +664,23 @@
     }
   }
 
+  // http(s) address on the open internet: not this device, not the home / company network. Names are checked here,
+  // what a name (or a redirect) really points to is checked natively (publicOnly).
+  function isPublicHttpUrl(raw) {
+    let u;
+    try { u = new URL(String(raw || '')); } catch (_) { return false; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const h = u.hostname.toLowerCase().replace(/\.$/, '');
+    if (h.startsWith('[')) return /^\[[23][0-9a-f]{3}:/.test(h); // only global IPv6
+    const ip = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+    if (ip) {
+      const a = Number(ip[1]), b = Number(ip[2]);
+      return !(a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)));
+    }
+    return h.includes('.') && !/\.(local|localhost|lan|home|internal|intranet|corp|home\.arpa)$/.test(h);
+  }
+
   async function httpFetch(url, options) {
     const opts = options || {};
     if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.httpFetch === 'function') {
@@ -674,7 +691,8 @@
         body: opts.body || null,
         bodyBase64: opts.bodyBase64 || null,
         responseType: opts.responseType || 'text',
-        maxBytes: opts.maxBytes || 0
+        maxBytes: opts.maxBytes || 0,
+        publicOnly: !!opts.publicOnly
       });
     }
     if (isDesktop) {
@@ -685,7 +703,8 @@
         body: opts.body || null,
         bodyBase64: opts.bodyBase64 || null,
         responseType: opts.responseType || 'text',
-        maxBytes: opts.maxBytes || 0
+        maxBytes: opts.maxBytes || 0,
+        publicOnly: !!opts.publicOnly
       });
     }
     let fetchBody = opts.body || undefined;
@@ -835,7 +854,7 @@
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, widgetPopupClosed,
-    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch,
+    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch, isPublicHttpUrl,
     startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh, getBuiltinGoogleClientId
   };
 })(window);

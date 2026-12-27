@@ -129,7 +129,8 @@ internal static class Program
             if (a.StartsWith(CleanupOldPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 var p = a.Substring(CleanupOldPrefix.Length).Trim();
-                if (!string.IsNullOrEmpty(p)) cleanupPaths.Add(p);
+                // only this app's own renamed copy, never any other file named on the command line
+                try { if (string.Equals(Path.GetFullPath(p), Environment.ProcessPath + ".old", StringComparison.OrdinalIgnoreCase)) cleanupPaths.Add(p); } catch { }
                 continue;
             }
             cleanArgs.Add(a);

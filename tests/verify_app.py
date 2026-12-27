@@ -191,7 +191,7 @@ def run_tests() -> None:
     assert_true("byId.TryGetValue(cid" in main_cs, "Missing sync_display_cache id deduplication in desktop/MainForm.cs")
     assert_true("normalizeOAuthCredential" in main_java, "Missing OAuth normalization in android MainActivity.java")
     gradle_text = (ROOT / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
-    assert_true("versionCode 202" in gradle_text and 'versionName "3.8.59"' in gradle_text, "android/app/build.gradle must be versionCode 202 / 3.8.59")
+    assert_true("versionCode 203" in gradle_text and 'versionName "3.8.60"' in gradle_text, "android/app/build.gradle must be versionCode 203 / 3.8.60")
     app_js_src = (ROOT / "web" / "js" / "app.js").read_text(encoding="utf-8")
     assert_true("aiFetchFreeWebContext" in app_js_src and "AI_SEARCH_FALLBACK_MODELS" in app_js_src and "summarized: false" in app_js_src, "app.js must include keyless direct /search and free-tier Gemini summary")
     # v3.8.30+ auto-update checks (Desktop .old swap + dotnet variant, Android background APK download/signature verification + direct unlock install + Downloads cleanup, pre-update sync + post-update restore)
@@ -566,6 +566,14 @@ def run_tests() -> None:
         if _exe_path.exists():
             _tail = _exe_path.read_bytes()[-131072:]
             assert_true(b"\x02\x12WebView2Loader.dll" in _tail, f"desktop/{_exe_name} is missing bundled WebView2Loader.dll (single-file self-extract)")
+    # Security: the page may run only its own scripts (hashes match the built page); ids and addresses from notes stay harmless
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import csp as _csp
+    _page = (ROOT / "index.html").read_text(encoding="utf-8")
+    assert_true('content="' + _csp.policy(_page) + '"' in _page and "'unsafe-eval'" not in _page.split("</head>")[0].split("<style>")[0], "Content-Security-Policy missing or out of date")
+    assert_true(not re.search(r'="\$\{(?:n|note|grp|g|a|r|j)\.id\}"', (ROOT / "web/js/app.js").read_text(encoding="utf-8") + (ROOT / "web/js/compare.js").read_text(encoding="utf-8")), "an id is written into HTML without escaping")
+    assert_true("isSafeForeignId(remote.id)" in (ROOT / "web/js/googleSync.js").read_text(encoding="utf-8"), "a shared note's id must be checked")
+    assert_true("_publicHttp.SendAsync" in (ROOT / "desktop/MainForm.cs").read_text(encoding="utf-8") and "requirePublicHost(target)" in (ROOT / "android/app/src/main/java/com/bytenotes/app/MainActivity.java").read_text(encoding="utf-8"), "link previews must stay on the public internet")
     print(f"[verify] ALL v3.4.0 CHECKS PASSED ({len(en_keys)} EN/TR i18n keys, {len(html):,} byte standalone index.html)")
 
 

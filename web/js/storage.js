@@ -30,6 +30,14 @@
     '- Fotoğrafları serbestçe yerleştirmek için doğrudan sayfaya sürükle ya da yapıştır.';
   const isWelcomeText = (title, content) => (title === DEFAULT_WELCOME_TITLE && content === DEFAULT_WELCOME_CONTENT) || (title === DEFAULT_WELCOME_TITLE_TR && content === DEFAULT_WELCOME_CONTENT_TR);
 
+  // An id written by someone else (shared note) is only taken over when it is a plain one: never markup, a name the
+  // app uses itself (the calendar's hidden note) or a JavaScript object's own property name
+  function isSafeForeignId(id) {
+    return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id) && id !== 'bn_calendar' && !(id in Object.prototype);
+  }
+  // Photos and files of a note are always data: URLs (anything else would load from, or run as, an outside address)
+  function dataUrlOrEmpty(v) { return typeof v === 'string' && /^data:/i.test(v) ? v : ''; }
+
   function uid() {
     if (global.crypto && typeof global.crypto.randomUUID === 'function') return global.crypto.randomUUID();
     if (global.crypto && typeof global.crypto.getRandomValues === 'function') {
@@ -355,7 +363,7 @@
       };
       if (m.behind) o.behind = true;
       if (m.locked) o.locked = true;
-      if (typeof m.dataUrl === 'string' && m.dataUrl) o.dataUrl = m.dataUrl;
+      if (dataUrlOrEmpty(m.dataUrl)) o.dataUrl = m.dataUrl;
       return o;
     });
   }
@@ -369,7 +377,7 @@
         size: Number(a.size) || 0,
         driveFileId: String(a.driveFileId || '')
       };
-      if (typeof a.dataUrl === 'string' && a.dataUrl) o.dataUrl = a.dataUrl;
+      if (dataUrlOrEmpty(a.dataUrl)) o.dataUrl = a.dataUrl;
       return o;
     });
   }
@@ -1989,7 +1997,7 @@
   }
 
   global.BN_STORAGE = {
-    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, isBlankCanvas, getBlankDraftStyle, hasBlankDraftCustomizations, updateBlankDraftStyle, resetBlankDraftStyle, consumeBlankDraftStyle, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, DEFAULT_WELCOME_TITLE_TR, DEFAULT_WELCOME_CONTENT_TR, isWelcomeText, uid, init, mergeDefaults, laterThan, getState, persist, notifyCloudDirty,
+    PERSONAL_GROUP_ID, LOCAL_GROUP_ID, ROOT_GROUP_ID, clearSelection, isBlankCanvas, getBlankDraftStyle, hasBlankDraftCustomizations, updateBlankDraftStyle, resetBlankDraftStyle, consumeBlankDraftStyle, setSectionIcon, getSectionIcon, DEFAULT_WELCOME_TITLE, DEFAULT_WELCOME_CONTENT, DEFAULT_WELCOME_TITLE_TR, DEFAULT_WELCOME_CONTENT_TR, isWelcomeText, uid, isSafeForeignId, dataUrlOrEmpty, init, mergeDefaults, laterThan, getState, persist, notifyCloudDirty,
     getActiveNotes, getArchivedNotes, getTrashNotes, getNoteById, getActiveNote,
     selectNote, canGoBack, canGoForward, goBack, goForward,
     getGroupById, getGroupName, findOrCreateGroupByName, createGroup, renameGroup, moveGroup, deleteGroup, toggleGroupCollapsed, setGroupIcon, setGroupColor,

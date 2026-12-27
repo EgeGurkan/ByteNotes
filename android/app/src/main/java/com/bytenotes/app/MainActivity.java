@@ -967,6 +967,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** Link previews: the address comes from a note (also a shared one), so only the open internet is contacted. */
+    private static void requirePublicHost(URL url) throws IOException {
+        String p = url.getProtocol();
+        if (!"https".equalsIgnoreCase(p) && !"http".equalsIgnoreCase(p)) throw new IOException("Unsupported address.");
+        for (InetAddress a : InetAddress.getAllByName(url.getHost())) {
+            byte[] b = a.getAddress();
+            int b0 = b[0] & 0xff, b1 = b[1] & 0xff;
+            boolean open = b.length == 16
+                    ? (b0 & 0xE0) == 0x20 // global unicast only
+                    : !(b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224 || (b0 == 100 && b1 >= 64 && b1 <= 127) || (b0 == 169 && b1 == 254)
+                        || (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168) || (b0 == 198 && (b1 == 18 || b1 == 19)));
+            if (!open) throw new IOException("Address is not on the public internet.");
+        }
+    }
+
     private HttpURLConnection openNetworkConnection(URL url) throws IOException {
         try {
             ConnectivityManager cm = (ConnectivityManager) getApplicationContext().getSystemService(CONNECTIVITY_SERVICE);
@@ -1713,16 +1728,19 @@ public class MainActivity extends AppCompatActivity {
                     String method = req.optString("method", "GET").toUpperCase();
                     String responseType = req.optString("responseType", "text");
 
-                    int status = 0;
+                    int status = 0, hops = 0;
+                    boolean publicOnly = req.optBoolean("publicOnly", false);
                     byte[] rawBytes = new byte[0];
                     for (int attempt = 0; attempt < 3; attempt++) {
                         HttpURLConnection conn = null;
                         try {
-                            conn = openNetworkConnection(new URL(url));
+                            URL target = new URL(url);
+                            if (publicOnly) requirePublicHost(target);
+                            conn = openNetworkConnection(target);
                             conn.setRequestMethod(method);
                             conn.setConnectTimeout(20000);
                             conn.setReadTimeout(45000);
-                            conn.setInstanceFollowRedirects(true);
+                            conn.setInstanceFollowRedirects(!publicOnly);
 
                             JSONObject hdrs = req.optJSONObject("headers");
                             if (hdrs != null) {
@@ -1751,6 +1769,12 @@ public class MainActivity extends AppCompatActivity {
                             }
 
                             status = conn.getResponseCode();
+                            String next = publicOnly && status >= 301 && status <= 308 ? conn.getHeaderField("Location") : null;
+                            if (next != null && hops++ < 5) { // each hop is checked again
+                                url = new URL(target, next).toString();
+                                attempt--;
+                                continue;
+                            }
                             int maxBytes = req.optInt("maxBytes", 0);
                             java.io.InputStream rs = status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream();
                             // link previews only need the start of a page (title, icon)
@@ -2058,7 +2082,7 @@ public class MainActivity extends AppCompatActivity {
                     if (!outDir.exists()) outDir.mkdirs();
                     File outFile = new File(outDir, safeName);
                     try (FileOutputStream fos = new FileOutputStream(outFile)) { fos.write(bytes); fos.flush(); }
-                    Uri shareUri = androidx.core.content.FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", outFile);
+                    Uri shareUri = androidx.core.content.FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".files", outFile);
                     Intent share = new Intent(Intent.ACTION_SEND);
                     share.setType(safeMime);
                     share.putExtra(Intent.EXTRA_STREAM, shareUri);

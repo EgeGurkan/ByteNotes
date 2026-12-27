@@ -945,7 +945,7 @@
       const sel = selId ? global.BN_STORAGE.getNoteById(selId) : null;
       if (sel && !list.some((n) => n.id === sel.id)) list.unshift(sel);
       return `<option value="" ${!sel ? 'selected' : ''}>— ${t('cmpPickNote')} —</option>` +
-        list.map((n) => `<option value="${n.id}" ${sel && n.id === sel.id ? 'selected' : ''}>${esc(n.title || t('untitled'))}</option>`).join('');
+        list.map((n) => `<option value="${esc(n.id)}" ${sel && n.id === sel.id ? 'selected' : ''}>${esc(n.title || t('untitled'))}</option>`).join('');
     };
     const unsaved = dirtySides(job);
     // Same lines in another order? Offer to reorder one side (content stays identical, only the order changes)

@@ -13,6 +13,9 @@ from pathlib import Path
 import struct
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import csp
+
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
 SIMGE_B64_PATH = ROOT / "assets" / "simge_source.png.b64"
@@ -233,6 +236,7 @@ def build() -> None:
         .replace("<!-- INLINE_JS -->", inlined_js)
         .replace("__BN_APP_VERSION__", app_version())
     )
+    compiled = csp.apply(compiled)  # last: names the scripts by their final content
 
     for target in TARGETS:
         target.parent.mkdir(parents=True, exist_ok=True)

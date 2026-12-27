@@ -78,6 +78,17 @@
     });
   }
 
+  // JPEG XL decoder: loaded only when such a photo is opened. Fixed version; the browser checks every file against
+  // its fingerprint (scripts: "integrity" import map in index.template.html, wasm: here), so a changed file is refused.
+  const JXL_BASE = 'https://cdn.jsdelivr.net/npm/@jsquash/jxl@1.2.0/';
+  const JXL_WASM_SRI = 'sha384-nJrefhoZ7HToq7VA6kbP3TG/g8+eD4UjhgDkyl0D6a6JtkP/2kj3MlygJWP6k/Ex';
+  async function loadJxlDecoder() {
+    const mod = await import(JXL_BASE + 'decode.js');
+    const res = await fetch(JXL_BASE + 'codec/dec/jxl_dec.wasm', { integrity: JXL_WASM_SRI });
+    if (!res.ok) throw new Error('JPEG XL decoder unavailable');
+    await mod.init(await WebAssembly.compile(await res.arrayBuffer()));
+    return mod;
+  }
   let jxlDecoderPromise = null;
   function dataUrlToArrayBuffer(dataUrl) {
     try {
@@ -94,7 +105,7 @@
       const buf = file && typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : dataUrlToArrayBuffer(dataUrl);
       if (!buf || buf.byteLength < 8) return null;
       if (!jxlDecoderPromise) {
-        jxlDecoderPromise = import('https://cdn.jsdelivr.net/npm/@jsquash/jxl@1.2.0/decode.js').catch((e) => {
+        jxlDecoderPromise = loadJxlDecoder().catch((e) => {
           jxlDecoderPromise = null;
           throw e;
         });

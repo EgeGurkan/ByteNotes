@@ -38,6 +38,34 @@ public sealed class MainForm : Form
     private readonly ToolStripMenuItem _miSettings = new("Settings");
     private readonly ToolStripMenuItem _miExit = new("Exit");
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(35) };
+    // Link previews: addresses come from notes (also shared ones), so only machines on the open internet are contacted.
+    // Checked on the real IP of every connection, which also covers redirects and names that point into the home network.
+    private readonly HttpClient _publicHttp = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        UseCookies = false,
+        MaxAutomaticRedirections = 5,
+        ConnectCallback = async (ctx, ct) =>
+        {
+            foreach (var ip in await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, ct))
+            {
+                if (!IsPublicAddress(ip)) continue;
+                var s = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try { await s.ConnectAsync(ip, ctx.DnsEndPoint.Port, ct); return new NetworkStream(s, ownsSocket: true); }
+                catch (SocketException) { s.Dispose(); }
+                catch { s.Dispose(); throw; }
+            }
+            throw new HttpRequestException("Address is not on the public internet.");
+        }
+    }) { Timeout = TimeSpan.FromSeconds(20) };
+    internal static bool IsPublicAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        var b = ip.GetAddressBytes();
+        if (b.Length == 16) return (b[0] & 0xE0) == 0x20; // global unicast only
+        return !(b[0] is 0 or 10 or 127 or >= 224 || (b[0] == 100 && b[1] is >= 64 and <= 127) || (b[0] == 169 && b[1] == 254)
+            || (b[0] == 172 && b[1] is >= 16 and <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 198 && b[1] is 18 or 19));
+    }
     private readonly CancellationTokenSource _pipeCts = new();
     private readonly List<string> _pendingStartupFiles = new();
     // Files opened from an archive: path -> archive entry key (see Program.ArchiveKeyPrefix)
@@ -347,10 +375,15 @@ public sealed class MainForm : Form
 
         _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
         _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+        _webView.CoreWebView2.Settings.AreDevToolsEnabled = Program.IsIsolated;
         _webView.CoreWebView2.PermissionRequested += (_, args) =>
         {
-            if (args.PermissionKind == CoreWebView2PermissionKind.Microphone)
+            // the microphone (voice notes) for the app's own page, nothing else for anybody
+            var own = (args.Uri ?? "").StartsWith("https://appassets.bytenotes.local/", StringComparison.OrdinalIgnoreCase);
+            if (own && args.PermissionKind == CoreWebView2PermissionKind.Microphone)
                 args.State = CoreWebView2PermissionState.Allow;
+            else if (!own)
+                args.State = CoreWebView2PermissionState.Deny;
         };
         _webView.CoreWebView2.ContextMenuRequested += OnContextMenuRequested;
         _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
@@ -385,7 +418,7 @@ public sealed class MainForm : Form
         _webView.CoreWebView2.SetVirtualHostNameToFolderMapping(
             "appassets.bytenotes.local",
             wwwDir,
-            CoreWebView2HostResourceAccessKind.Allow);
+            CoreWebView2HostResourceAccessKind.DenyCors);
         // Content fingerprint in the URL: WebView2 can serve a stale cached index.html from the
         // virtual host after an update, so every new build gets a fresh address.
         var htmlVersion = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(html)), 0, 6).ToLowerInvariant();
@@ -1882,7 +1915,8 @@ public sealed class MainForm : Form
                         req.Content = new StringContent(bodyProp.GetString() ?? "", Encoding.UTF8, contentType);
                     }
 
-                    using var resp = await _http.SendAsync(req);
+                    var publicOnly = payload.TryGetProperty("publicOnly", out var po) && po.ValueKind == JsonValueKind.True;
+                    using var resp = publicOnly ? await _publicHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead) : await _http.SendAsync(req);
                     if (respType == "base64")
                     {
                         var respBytes = await resp.Content.ReadAsByteArrayAsync();
@@ -2821,6 +2855,14 @@ public sealed class MainForm : Form
                 if (checkFs.Read(hdr, 0, 2) < 2 || hdr[0] != (byte)'M' || hdr[1] != (byte)'Z')
                     throw new InvalidOperationException("Downloaded file is not a valid Windows executable.");
             }
+            if (total > 0 && downloaded != total)
+                throw new InvalidOperationException("Update download is incomplete.");
+            // Only this app, and never an older version (its known holes would come back)
+            var got = System.Diagnostics.FileVersionInfo.GetVersionInfo(tmpPath);
+            var cur = System.Diagnostics.FileVersionInfo.GetVersionInfo(exePath);
+            if (!string.Equals(got.ProductName, "Byte Notes", StringComparison.Ordinal)
+                || !Version.TryParse(got.FileVersion, out var gotV) || (Version.TryParse(cur.FileVersion, out var curV) && gotV < curV))
+                throw new InvalidOperationException("Downloaded file is not a newer Byte Notes.");
             DispatchToWeb("updateProgress", new { stage = "downloading", percent = 100, downloaded, total = total > 0 ? total : downloaded });
             return (tmpPath, downloaded, assetName);
         }

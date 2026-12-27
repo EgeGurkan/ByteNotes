@@ -37,13 +37,26 @@
     return out;
   }
 
-  async function inflateRaw(bytes) {
+  // A small file can unpack to gigabytes ("zip bomb"): unpacking stops at this size for the whole document
+  const UNZIP_MAX_BYTES = 256 * 1024 * 1024;
+  async function inflateRaw(bytes, limit) {
     if (typeof DecompressionStream !== 'function') {
       throw new Error('Deflate decompression is unavailable in this environment.');
     }
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-    const buf = await new Response(stream).arrayBuffer();
-    return new Uint8Array(buf);
+    const reader = stream.getReader(), parts = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > limit) { reader.cancel().catch(() => {}); throw new Error('The document is too large to open.'); }
+      parts.push(value);
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const p of parts) { out.set(p, at); at += p.length; }
+    return out;
   }
 
   async function unzipEntries(arrayBuffer) {
@@ -60,7 +73,7 @@
     const cdOffset = dv.getUint32(eocdOff + 16, true);
     const decoder = new TextDecoder('utf-8');
     const entries = new Map();
-    let ptr = cdOffset;
+    let ptr = cdOffset, unpacked = 0;
 
     for (let idx = 0; idx < cdTotal && ptr + 46 <= bytes.length; idx++) {
       if (dv.getUint32(ptr, true) !== 0x02014b50) break;
@@ -84,8 +97,10 @@
       if (method === 0) {
         entries.set(name, new Uint8Array(rawSlice));
       } else if (method === 8) {
-        entries.set(name, await inflateRaw(rawSlice));
-      }
+        entries.set(name, await inflateRaw(rawSlice, UNZIP_MAX_BYTES - unpacked));
+      } else continue;
+      unpacked += entries.get(name).length;
+      if (unpacked > UNZIP_MAX_BYTES) throw new Error('The document is too large to open.');
     }
     return entries;
   }
@@ -281,7 +296,7 @@
         if (c.nodeType === 3) { out += c.nodeValue; return; }
         if (c.nodeType !== 1) return;
         const ln = c.localName;
-        if (ln === 's') out += ' '.repeat(Math.max(1, Number(c.getAttribute('text:c') || c.getAttribute('c')) || 1));
+        if (ln === 's') out += ' '.repeat(Math.min(1000, Math.max(1, Number(c.getAttribute('text:c') || c.getAttribute('c')) || 1)));
         else if (ln === 'tab') out += '\t';
         else if (ln === 'line-break') out += '\n';
         else if (ln === 'note' || ln === 'annotation') return;
@@ -840,11 +855,8 @@
     const nums = [];
     for (let r = r1; r <= r2 && r < rows.length; r++) {
       for (let c = c1; c <= c2 && c < (rows[r] || []).length; c++) {
-        const key = r + ',' + c;
-        if (visited.has(key)) continue;
-        const nextVisited = new Set(visited);
-        nextVisited.add(key);
-        const val = evalCellInternal((rows[r] || [])[c] || '', rows, nextVisited);
+        const val = evalCellAt(r, c, rows, visited);
+        if (val === null) continue;
         const num = Number(val);
         if (val !== '' && !isNaN(num)) nums.push(num);
       }
@@ -884,11 +896,8 @@
     s = s.replace(/\$?[A-Z]{1,3}\$?\d+/gi, (tok) => {
       const ref = parseCellRef(tok);
       if (!ref || ref.row >= rows.length || ref.col >= (rows[ref.row] || []).length) return '0';
-      const key = ref.row + ',' + ref.col;
-      if (visited.has(key)) return '0';
-      const nextVisited = new Set(visited);
-      nextVisited.add(key);
-      const v = evalCellInternal(rows[ref.row][ref.col], rows, nextVisited);
+      const v = evalCellAt(ref.row, ref.col, rows, visited);
+      if (v === null) return '0';
       const n = Number(v);
       return (!isNaN(n) && v !== '') ? String(n) : '0';
     });
@@ -937,6 +946,23 @@
     return Number.isInteger(res) ? String(res) : String(Math.round(res * 1e6) / 1e6);
   }
 
+  // Value of another cell; null when it is part of the formula itself (a circle). Every cell is worked out once per
+  // formula: "=B1+B1", "=C1+C1", … in a chain would otherwise double the work at each step and freeze the app.
+  const EVAL_MAX_CELLS = 200000;
+  function evalCellAt(r, c, rows, visited) {
+    const raw = (rows[r] || [])[c] || '';
+    if (++visited.steps > EVAL_MAX_CELLS) throw new Error('Too large');
+    if (!String(raw).startsWith('=')) return String(raw);
+    const key = r + ',' + c;
+    if (visited.has(key)) return null;
+    if (visited.done.has(key)) return visited.done.get(key);
+    visited.add(key);
+    const v = evalCellInternal(raw, rows, visited);
+    visited.delete(key);
+    visited.done.set(key, v);
+    return v;
+  }
+
   function evalCellInternal(raw, rows, visited) {
     const str = String(raw == null ? '' : raw);
     if (!str.startsWith('=') || str.length < 2) return str;
@@ -945,7 +971,7 @@
   }
 
   function evalCellDisplay(raw, rows) {
-    return evalCellInternal(raw, rows, new Set());
+    return evalCellInternal(raw, rows, Object.assign(new Set(), { steps: 0, done: new Map() }));
   }
 
   // ------------------------------------------------------------------------

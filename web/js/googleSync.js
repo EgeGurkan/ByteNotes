@@ -1406,6 +1406,14 @@
     ];
   }
 
+  // Look of a note as read from a sheet: only values the app itself writes (they end up in style attributes)
+  const okFont = (v) => (/^[\w\s,'".-]{1,200}$/.test(v || '') ? v : null);
+  const okColor = (v) => (/^(auto|#[0-9a-f]{3,8})$/i.test(v || '') ? v : null);
+  const okBg = (v) => (/^[\w#:.-]{1,60}$/.test(v || '') ? v : null);
+  const okSize = (v) => { const n = Number(v); return v && isFinite(n) && n > 0 && n <= 200 ? n : null; };
+  const okFiles = (list) => (Array.isArray(list) ? list : []).filter((m) => m && typeof m === 'object')
+    .map((m) => (m.dataUrl && !global.BN_STORAGE.dataUrlOrEmpty(m.dataUrl) ? Object.assign({}, m, { dataUrl: '' }) : m));
+
   function deserializeRowToNote(row) {
     let tags = [], media = [], attachments = [];
     try { if (row[14]) tags = JSON.parse(row[14]); } catch (_) {}
@@ -1418,8 +1426,8 @@
     const cbg = parseCustomBgCell(row[23], row[0] || '');
     return {
       id: row[0] || global.BN_STORAGE.uid(), title: row[1] || '', content: row[2] || '', folder: 'Personal',
-      bgStyle: row[4] || null, customBgDataUrl: null, customBgOpacity: cbg.customBgOpacity, customBgDriveId: cbg.customBgDriveId, customBgMime: cbg.customBgMime, customBgSheetKey: cbg.customBgSheetKey,
-      fontFamily: row[5] || null, fontColor: row[6] || null, fontSize: row[7] ? Number(row[7]) : null,
+      bgStyle: okBg(row[4]), customBgDataUrl: null, customBgOpacity: cbg.customBgOpacity, customBgDriveId: cbg.customBgDriveId, customBgMime: cbg.customBgMime, customBgSheetKey: cbg.customBgSheetKey,
+      fontFamily: okFont(row[5]), fontColor: okColor(row[6]), fontSize: okSize(row[7]),
       pinned: row[8] === 'true', sourceProvider: row[9] || '', sourceExternalId: row[10] || '',
       createdAt: row[11] || '', updatedAt: row[12] || '', deleted: row[13] === 'true',
       icon: row[19] || '',
@@ -1433,8 +1441,8 @@
       order: meta.order, orderAt: meta.orderAt,
       versions: global.BN_STORAGE.cleanVersions ? global.BN_STORAGE.cleanVersions(parseVersionsCell(row[22], row[0] || '')) : [],
       tags: Array.isArray(tags) ? tags : [],
-      media: Array.isArray(media) ? media : [],
-      attachments: Array.isArray(attachments) ? attachments : [],
+      media: okFiles(media),
+      attachments: okFiles(attachments),
       reminders: [],
       archived: row[16] === 'true',
       groupId: String(row[17] || '').trim() || global.BN_STORAGE.PERSONAL_GROUP_ID,
@@ -2722,7 +2730,7 @@
     if (existing) { if (existing.deleted) { existing.deleted = false; global.BN_STORAGE.restoreNoteReminders(existing.id); global.BN_STORAGE.persist(true); } return { note: existing, sheetId, already: true }; }
     const remote = await readSharedRow(sheetId);
     if (!remote) throw new Error('The shared note is empty or was removed.');
-    const idTaken = state.notes.some((n) => n.id === remote.id);
+    const idTaken = !global.BN_STORAGE.isSafeForeignId(remote.id) || state.notes.some((n) => n.id === remote.id);
     const note = global.BN_STORAGE.createNote({ id: idTaken ? undefined : remote.id, title: remote.title, content: remote.content, isLocalOnly: true, select: !(opts && opts.noSelect) });
     adoptSharedFields(note, remote);
     note.share = { sheetId, role: (opts && opts.role) || 'guest', since: (opts && opts.since) || new Date().toISOString() };
