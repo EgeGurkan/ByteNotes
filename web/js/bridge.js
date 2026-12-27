@@ -467,6 +467,7 @@
   function widgetUnlockResult(payload) { return isDesktop ? invokeDesktop('widgetUnlockResult', payload || {}) : Promise.resolve({}); }
   function widgetSyncUnlock(payload) { return isDesktop ? invokeDesktop('widgetSyncUnlock', payload || {}) : Promise.resolve({}); }
   function widgetSyncRelock(noteId) { return isDesktop ? invokeDesktop('widgetSyncRelock', { noteId: String(noteId || '') }) : Promise.resolve({}); }
+  function flushWidgetEdits() { return isDesktop ? invokeDesktop('widgetFlushEdits', {}, 3000) : Promise.resolve({}); }
   function widgetPopupClosed() { return isDesktop ? invokeDesktop('widgetPopupClosed', {}) : Promise.resolve({}); }
 
   function notifyWebReady() { if (isDesktop) invokeDesktop('webReady', {}).catch(() => {}); }
@@ -860,7 +861,7 @@
     getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, isAndroidForeground, hasVerifiedAndroidUpdate, findDownloadedAndroidUpdate, cleanupAndroidUpdateApks,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
-    widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, widgetPopupClosed,
+    widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, flushWidgetEdits, widgetPopupClosed,
     notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch, isPublicHttpUrl,
     startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh, getBuiltinGoogleClientId
   };

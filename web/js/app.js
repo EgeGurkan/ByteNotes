@@ -955,6 +955,7 @@
     }
   }
 
+  const pendingExitTasks = new Set(); // widget edits of locked notes that are still being encrypted
   function bindHostEvents() {
     global.BN_BRIDGE.onHostEvent('trayNewNote', () => createAndOpenNewNote());
     global.BN_BRIDGE.onHostEvent('unsupportedDrop', (p) => { showUnsupportedDropPopup(p && p.name ? [p.name] : []); });
@@ -963,7 +964,6 @@
     global.BN_BRIDGE.onHostEvent('trayOpenSettings', () => openSettingsModal('appearance'));
     global.BN_BRIDGE.onHostEvent('appMinimized', () => relockUntilClosedNotes());
     // Real app exit (Desktop): flush pending unsaved edits to Google Drive and disk before closing
-    const pendingExitTasks = new Set();
     global.BN_TRACK_EXIT_TASK = (p) => {
       if (!p || typeof p.finally !== 'function') return p;
       pendingExitTasks.add(p);
@@ -11089,17 +11089,34 @@
     } catch (_) {}
   }
 
+  // The last typed characters wait a moment before they are saved (widget 0.7 s, locked note 0.4 s): save them now
+  async function flushOpenEdits() {
+    try { await global.BN_BRIDGE.flushWidgetEdits(); } catch (_) {}
+    if (lockSealTimer && lockSealNoteId) { try { await sealLockedNow(lockSealNoteId); } catch (_) {} }
+    const until = Date.now() + 2500;
+    while ((pendingExitTasks.size > 0 || lockSealInFlight.size > 0) && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+    try { await flushLocalFileSave(); } catch (_) {}
+    await global.BN_STORAGE.persist(true);
+  }
+
   async function syncBeforeUpdate() {
-    flushLocalFileSave();
+    await flushOpenEdits();
     if (global.BN_STORAGE && typeof global.BN_STORAGE.commitNoteSessions === 'function') {
       global.BN_STORAGE.commitNoteSessions(null);
     }
-    await global.BN_STORAGE.persist(true);
     const st = global.BN_STORAGE.getState();
     const hasCloud = !!(st && st.mode === 'sync' && st.google && (st.google.accessToken || st.google.email || st.google.spreadsheetId));
     if (hasCloud) {
-      await runFullSync(false, { force: true, waitForActive: true, background: true, throwOnError: true });
-      await global.BN_STORAGE.persist(true);
+      const dirty = () => !!(global.BN_GOOGLE_SYNC.hasLocalDirty && global.BN_GOOGLE_SYNC.hasLocalDirty());
+      // Text typed while the sync ran goes up with one more round
+      for (let round = 0; round < 3; round++) {
+        if (editSyncTimer) { clearTimeout(editSyncTimer); editSyncTimer = null; }
+        try {
+          await runFullSync(false, { force: true, waitForActive: true, background: true, throwOnError: true });
+        } catch (err) { scheduleEditSync(); throw err; }
+        await flushOpenEdits();
+        if (!dirty()) break;
+      }
     }
   }
 
@@ -11138,9 +11155,6 @@
           });
           return;
         }
-      } else {
-        flushLocalFileSave();
-        await global.BN_STORAGE.persist(true);
       }
 
       if (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded()) {
@@ -11151,7 +11165,7 @@
       }
 
       saveUpdateRestoreSnapshot(latest);
-      await global.BN_STORAGE.persist(true);
+      await flushOpenEdits();
 
       if (global.BN_BRIDGE.isDesktop) {
         showUpdateProgressBar(100);
@@ -11500,11 +11514,11 @@
   async function runFullSync(manual, opts) {
     const o = opts || {};
     if (isSyncing) {
-      if (manual || o.force || !o.background) pendingFollowupSync = true;
       if (o.waitForActive && activeSyncPromise) {
         try { await activeSyncPromise; } catch (_) {}
-        if (!isSyncing) return runFullSync(manual, Object.assign({}, o, { waitForActive: false }));
+        return runFullSync(manual, o); // still waits when another sync was faster, never skips its own
       }
+      if (manual || o.force || !o.background) pendingFollowupSync = true;
       return;
     }
     let resolveActiveSync;

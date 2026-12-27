@@ -1300,6 +1300,10 @@ public sealed class MainForm : Form
                     _widgets?.ApplyAppRelockSync(payload);
                     SendBridgeReply(id, true, new { ok = true });
                     break;
+                case "widgetFlushEdits": // the edits are posted before this answer, so the page has them first
+                    _widgets?.FlushEdits();
+                    SendBridgeReply(id, true, new { ok = true });
+                    break;
                 case "widgetPopupClosed":
                     CloseWidgetCommandPopup();
                     SendBridgeReply(id, true, new { ok = true });

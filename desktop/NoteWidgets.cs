@@ -7638,6 +7638,12 @@ internal sealed class NoteWidgetManager
         NeedSync?.Invoke();
     }
 
+    /// <summary>Before an update: hand pending widget edits to the app now; the widgets stay open.</summary>
+    public void FlushEdits()
+    {
+        foreach (var f in _forms.Values.ToList()) { try { f.FlushPendingEdit(); } catch { } }
+    }
+
     /// <summary>Quitting: hand pending widget edits and layout changes to the app, then hide the widgets at once.</summary>
     public void HideAllForExit()
     {
