@@ -2184,6 +2184,19 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        /** Path of the update of this version that was already downloaded (also before an app restart), else "". */
+        @JavascriptInterface
+        public String findDownloadedUpdate(String version) {
+            try {
+                File apk = new File(new File(getCacheDir(), "updates"), "ByteNotes-update.apk");
+                if (version == null || version.isEmpty() || !verifyApkSignature(apk)) return "";
+                PackageInfo have = getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+                return have != null && version.equals(have.versionName) ? apk.getAbsolutePath() : "";
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
         @JavascriptInterface
         public void downloadAndroidUpdate(String reqId, String url, String version) {
             new Thread(() -> {

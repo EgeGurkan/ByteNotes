@@ -2279,7 +2279,7 @@
     [/^\s*\/(?:scheduledtasks?|zamanlanm[ıi][şs]g[öo]rev)\s+\{.*$/i, (m) => { const d = global.BN_SCHED.parse(m[0]); return '⏱ ' + ((d && d.t) || t('schedLabel')); }],
     [/^\s*\/(?:poll|anket|oylama)\s+(\{.*)$/i, (m) => { try { return '📊 ' + (String(JSON.parse(m[1]).q || '').trim() || t('pollLabel')); } catch (_) { return '📊 ' + t('pollLabel'); } }]
   ];
-  function blockPreviewName(line, key) { const b = parseBlockLine(line); return t(key) + (b && b.meta.t ? ' · ' + b.meta.t : ''); }
+  function blockPreviewName(line, key) { const b = parseBlockLine(line); return t(key) + (b && b.meta.t ? ' • ' + b.meta.t : ''); }
   function hasCardLines(text) { return String(text || '').split('\n').some((ln) => CARD_PREVIEW_RULES.some(([re]) => re.test(ln))); }
   function friendlyCardLines(text) {
     return String(text || '').split('\n').map((ln) => {
@@ -5434,7 +5434,7 @@
     const titleRow = `<div class="bn-block-title-edit"><input type="text" id="blockEditTitle" class="bn-input" maxlength="200" autocomplete="off" placeholder="${esc(t('blockTitlePh'))}" aria-label="${esc(t('blockTitlePh'))}" value="${esc(meta.t || '')}" />` +
       `<div class="bn-block-title-tools">${fmt.map(([k, l, lk]) => `<button type="button" class="bn-btn t-${k}" data-title-fmt="${k}" title="${esc(t(lk))}" aria-label="${esc(t(lk))}">${l}</button>`).join('')}` +
       `<select id="blockTitleSize" class="bn-select" title="${esc(t('blockTitleSize'))}" aria-label="${esc(t('blockTitleSize'))}">${[['s', 'S'], ['', 'M'], ['l', 'L'], ['xl', 'XL']].map(([v, l]) => `<option value="${v}"${(meta.z || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` +
-      `<input type="color" id="blockTitleColor" title="${esc(t('widgetColor'))}" aria-label="${esc(t('widgetColor'))}" value="${meta.c || '#3b82f6'}" />` +
+      `<span class="bn-title-color"><button type="button" class="bn-btn" id="blockTitleWheel" title="${esc(t('fmtColorPick'))}" aria-label="${esc(t('fmtColorPick'))}"><span class="rfb-wheel"></span></button><input type="color" id="blockTitleColor" tabindex="-1" aria-hidden="true" value="${meta.c || '#ef4444'}" /></span>` +
       `<button type="button" class="bn-btn" id="blockTitleColorReset" title="${esc(t('widgetDefaultColor'))}" aria-label="${esc(t('widgetDefaultColor'))}">↺</button></div></div>`;
     const seg = (name, cur, opts) => `<div class="segmented" role="group" data-block-seg="${name}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${cur === v ? 'active' : ''}" aria-pressed="${cur === v}">${esc(l)}</button>`).join('')}</div>`;
     const runRow = `<div class="bn-block-run-opts">${seg('sh', meta.sh, Object.entries(BLOCK_SHELLS))}${seg('m', meta.m, [['file', t('codeAsFile')], ['lines', t('codeAsCommand')]])}</div><p class="bn-block-run-hint" id="blockRunHint"></p>`;
@@ -5456,7 +5456,9 @@
       };
       host.querySelectorAll('[data-title-fmt]').forEach((x) => x.addEventListener('click', () => { const k = x.dataset.titleFmt; if (meta[k]) delete meta[k]; else meta[k] = 1; paint(); }));
       $('blockTitleSize').addEventListener('change', (ev) => { meta.z = ev.target.value; paint(); });
-      $('blockTitleColor').addEventListener('input', (ev) => { meta.c = ev.target.value; paint(); });
+      const colorIn = $('blockTitleColor');
+      ['input', 'change'].forEach((n) => colorIn.addEventListener(n, () => { meta.c = colorIn.value; paint(); }));
+      $('blockTitleWheel').addEventListener('click', () => { try { if (typeof colorIn.showPicker === 'function') colorIn.showPicker(); else colorIn.click(); } catch (_) { colorIn.click(); } });
       $('blockTitleColorReset').addEventListener('click', () => { delete meta.c; paint(); });
       titleIn.addEventListener('keydown', (ev) => {
         if (ev.key !== 'Enter' || ev.isComposing) return;
@@ -5507,13 +5509,13 @@
     else if (b.kind === 'quote') body = `<div class="bn-block-body bn-block-quote">${esc(b.text).replace(/\n/g, '<br>')}</div>`;
     else body = open ? `<div class="bn-block-body bn-block-spoiler-text">${esc(b.text).replace(/\n/g, '<br>')}</div>` : '';
     const m = b.meta;
-    const titleHtml = m.t ? `<span class="${blockTitleClass(m)}"${m.c ? ` style="color:${m.c}"` : ''}>${esc(m.t)}</span>` : '';
+    const titleHtml = m.t ? `<span class="bn-block-dot" aria-hidden="true"></span><span class="${blockTitleClass(m)}"${m.c ? ` style="color:${m.c}"` : ''}>${esc(m.t)}</span>` : '';
     const runTip = esc(m.sh ? t('cmdRunTitle', { kind: BLOCK_SHELLS[m.sh] }) + ' · ' + t(m.m === 'lines' ? 'codeAsCommand' : 'codeAsFile') : t('codePickShell'));
     const head = b.kind === 'code'
-      ? `<div class="bn-block-head"><span class="bn-block-head-main">${titleHtml || `<span class="bn-block-tag">⌨ ${esc(t('blockLabel_code'))}</span>`}` +
+      ? `<div class="bn-block-head"><span class="bn-block-head-main"><span class="bn-block-tag">⌨ ${esc(t('blockLabel_code'))}</span>${titleHtml}` +
         `<button type="button" class="cmd-run-btn bn-block-run${global.BN_BRIDGE.isDesktop ? '' : ' unavailable'}" title="${runTip}" aria-label="${runTip}">${BLOCK_RUN_SVG}<span>${m.sh || ''}</span></button></span><button type="button" class="bn-block-copy" title="${esc(t('blockCopy'))}">⧉ ${esc(t('blockCopy'))}</button></div>`
       : b.kind === 'spoiler'
-        ? `<button type="button" class="bn-block-head bn-block-spoiler-toggle" aria-expanded="${open}"><span class="bn-block-chev">${open ? '▾' : '▸'}</span> ${titleHtml || esc(t(open ? 'spoilerHide' : 'spoilerShow'))}</button>`
+        ? `<button type="button" class="bn-block-head bn-block-spoiler-toggle" aria-expanded="${open}"><span class="bn-block-chev">${open ? '▾' : '▸'}</span> <span class="bn-block-tag">${esc(t(open ? 'spoilerHide' : 'spoilerShow'))}</span>${titleHtml}</button>`
         : '';
     host.innerHTML = `<div class="bn-block-card bn-card-${b.kind}${open ? '' : ' collapsed'}" data-block-line="${lineIdx}" title="${esc(t('cardEditHint'))}">` +
       `<button type="button" class="pill-del-btn" data-block-del="${lineIdx}" title="${delLabel}" aria-label="${delLabel}">×</button>` +
@@ -10920,6 +10922,7 @@
   let autoUpdateInProgress = false;
   let readyAndroidUpdate = null; // Verified APK pre-downloaded in background / locked screen
   let readyInstallTimer = null;
+  let updateFromReady = false; // the APK was downloaded before: only its install screen opens, so no moving bar
   const UPDATE_ASKED_KEY = 'bn_update_asked'; // Android: the version whose install screen was already shown
   const UPDATE_RETRY_WAITS = [5000, 15000, 30000];
 
@@ -10967,6 +10970,7 @@
     const ready = readyAndroidUpdate;
     readyAndroidUpdate = null;
     autoUpdateInProgress = true;
+    updateFromReady = true;
     await finalizeUpdateInstall(ready.version, ready.path, ready.fallbackUrl, false);
     return true;
   }
@@ -10983,7 +10987,8 @@
     }
     const txtEl = el.querySelector('#bnUpdText');
     const fillEl = el.querySelector('#bnUpdFill');
-    if (txtEl) txtEl.textContent = t('updateRunning');
+    if (txtEl) { txtEl.textContent = t(updateFromReady ? 'updateOpening' : 'updateRunning'); txtEl.style.marginBottom = updateFromReady ? '0' : '6px'; }
+    if (fillEl) fillEl.parentElement.style.display = updateFromReady ? 'none' : '';
     if (fillEl) {
       const p = typeof pct === 'number' && pct >= 0 ? Math.min(100, Math.max(0, pct)) : 100;
       fillEl.style.width = p + '%';
@@ -11215,6 +11220,12 @@
       return;
     }
 
+    updateFromReady = false;
+    if (global.BN_BRIDGE.isAndroid && !isReadyAndroidUpdateValid(latest)) {
+      // Downloaded before and its installation was cancelled: open the same file again
+      const path = global.BN_BRIDGE.findDownloadedAndroidUpdate(latest);
+      if (path) readyAndroidUpdate = { version: latest, path, fallbackUrl };
+    }
     if (global.BN_BRIDGE.isAndroid && isReadyAndroidUpdateValid(latest)) {
       if (!manual && isAndroidBackgrounded()) {
         autoUpdateInProgress = false;
@@ -11222,6 +11233,7 @@
       }
       const readyPath = readyAndroidUpdate.path;
       readyAndroidUpdate = null;
+      updateFromReady = true;
       await finalizeUpdateInstall(latest, readyPath, fallbackUrl, false);
       return;
     }

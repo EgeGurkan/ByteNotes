@@ -124,8 +124,8 @@
     if (global.BN_SCHED && global.BN_SCHED.parse(ln)) return global.BN_SCHED.summary(ln, n && n.id);
     const b = global.BN_EDITOR && global.BN_EDITOR.parseBlockLine ? global.BN_EDITOR.parseBlockLine(ln) : null;
     if (b) {
-      if (b.kind === 'spoiler') return '🙈 ' + (b.meta.t || t('spoilerShow'));
-      return b.kind === 'quote' ? b.text.split('\n').map((x) => '▎ ' + x).join('\n') : (b.meta.t ? '⌨ ' + b.meta.t + '\n' : '') + b.text;
+      if (b.kind === 'spoiler') return '🙈 ' + t('spoilerShow') + (b.meta.t ? ' • ' + b.meta.t : '');
+      return b.kind === 'quote' ? b.text.split('\n').map((x) => '▎ ' + x).join('\n') : (b.meta.t ? '⌨ ' + t('blockLabel_code') + ' • ' + b.meta.t + '\n' : '') + b.text;
     }
     let m = /^[ \t\u00A0]*\/(?:todo|yapilacak|yapılacak|liste)[ \t\u00A0]+(.+)$/i.exec(ln);
     if (m) {

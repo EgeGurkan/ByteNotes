@@ -66,6 +66,9 @@ def main():
         page.evaluate("() => { const c = document.querySelector('#blockTitleColor'); c.value = '#22c55e'; c.dispatchEvent(new Event('input', { bubbles: true })); }")
         page.click('[data-block-seg="sh"] [data-v="ps1"]')
         page.click('[data-block-seg="m"] [data-v="lines"]')
+        wheel = page.evaluate("""() => { const w = document.querySelector('#blockTitleWheel'), i = document.querySelector('#blockTitleColor'); let opened = 0; i.showPicker = () => { opened++; }; w.click();
+          return { opened, round: getComputedStyle(w.firstElementChild).borderRadius, bg: getComputedStyle(w.firstElementChild).backgroundImage.startsWith('conic-gradient'), hidden: getComputedStyle(i).opacity }; }""")
+        check(wheel == {"opened": 1, "round": "50%", "bg": True, "hidden": "0"}, f"code: the colour wheel of the format bar opens the picker {wheel}")
         shot(page, "popup_code")
         page.click("#btnBlockSave")
         page.wait_for_timeout(500)
@@ -74,6 +77,8 @@ def main():
         el = page.evaluate("""() => { const e = document.querySelector('[data-block-line="0"] .bn-block-title'); const s = getComputedStyle(e);
           return { text: e.textContent, kids: e.children.length, w: s.fontWeight, u: s.textDecorationLine, c: s.color, z: s.fontSize }; }""")
         check(el == {"text": 'My <b>"title"</b>', "kids": 0, "w": "750", "u": "underline", "c": "rgb(34, 197, 94)", "z": "16px"}, f"code: title is shown with its style {el}")
+        order = page.evaluate("() => [...document.querySelectorAll('[data-block-line=\"0\"] .bn-block-head-main > *')].map((e) => e.className.split(' ')[0])")
+        check(order == ["bn-block-tag", "bn-block-dot", "bn-block-title", "cmd-run-btn"], f"code: label, dot, title, run button {order}")
         gap = page.evaluate("""() => { const a = document.querySelector('[data-block-line="0"] .bn-block-title').getBoundingClientRect(), r = document.querySelector('[data-block-line="0"] .bn-block-run').getBoundingClientRect(); return [r.left - a.right, Math.abs((r.top + r.bottom) / 2 - (a.top + a.bottom) / 2)]; }""")
         check(0 < gap[0] < 20 and gap[1] < 3, f"code: run button stands beside the title {gap}")
         page.locator('[data-block-line="0"] .bn-block-run').click()
@@ -111,7 +116,7 @@ def main():
         shot(page, "popup_spoiler")
         page.click("#btnBlockSave")
         page.wait_for_timeout(500)
-        check("Gift list" in page.inner_text(head), "spoiler: the title is shown on its header")
+        check("Gift list" in page.inner_text(head) and "Spoiler" in page.inner_text(head) and page.locator(head + " .bn-block-dot").count() == 1, "spoiler: label, dot and title are shown on its header")
         page.click(head)
         page.wait_for_timeout(400)
         check(page.locator(".bn-block-spoiler-text").count() == 0 and "Gift list" in page.inner_text(head), "spoiler: closed, the title stays and the text is hidden")

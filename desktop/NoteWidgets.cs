@@ -2734,6 +2734,23 @@ internal sealed class WidgetBlockMeta
     public int HeaderHeight => Size == "xl" ? 28 : Size == "l" ? 24 : 20;
     public Font CreateTitleFont() => new(Style.HasFlag(FontStyle.Bold) ? "Segoe UI" : "Segoe UI Semibold", Size switch { "s" => 8.25f, "l" => 11.5f, "xl" => 14f, _ => 9.5f }, Style);
 
+    /// <summary>"Label • Title": the label keeps its own look, the title its style. Returns the right end of the text.</summary>
+    public int DrawHeader(Graphics g, string label, Font labelFont, Color labelColor, Color titleColor, Rectangle r)
+    {
+        const TextFormatFlags one = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+        const TextFormatFlags fit = one & ~TextFormatFlags.EndEllipsis; // with the ellipsis flag Windows measures only the dots
+        int lw = Math.Min(r.Width, TextRenderer.MeasureText(g, label, labelFont, System.Drawing.Size.Empty, fit).Width);
+        TextRenderer.DrawText(g, label, labelFont, new Rectangle(r.X, r.Y, lw, r.Height), labelColor, one);
+        int x = r.X + lw;
+        if (Title.Length == 0 || r.Right - x < 30) return x;
+        using (var dot = new SolidBrush(labelColor)) g.FillEllipse(dot, x - 1f, r.Y + r.Height / 2f - 2f, 5f, 5f);
+        x += 8;
+        using var tf = CreateTitleFont();
+        int tw = Math.Min(TextRenderer.MeasureText(g, Title, tf, System.Drawing.Size.Empty, fit).Width, r.Right - x);
+        TextRenderer.DrawText(g, Title, tf, new Rectangle(x, r.Y, tw, r.Height), TitleColor ?? titleColor, one);
+        return x + tw;
+    }
+
     public static WidgetBlockMeta Parse(string kind, string json)
     {
         if (string.IsNullOrEmpty(json) || kind == "quote") return None;
@@ -2892,16 +2909,14 @@ internal sealed class WidgetBlockCard : Control
                 int hh = Meta.HeaderHeight;
                 var one = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
                 var fit = one & ~TextFormatFlags.EndEllipsis; // with the ellipsis flag Windows measures only the dots
-                using var hf = Meta.CreateTitleFont();
+                using var hf = WidgetBlockMeta.None.CreateTitleFont();
                 using var rf = new Font("Consolas", 8f, FontStyle.Bold);
-                var title = Meta.Title.Length > 0 ? Meta.Title : "⌨ " + _theme.T("blockLabel_code", "Code");
                 var run = Meta.Shell.Length > 0 ? "▶ " + Meta.Shell : "";
                 int rw = run.Length > 0 ? TextRenderer.MeasureText(g, run, rf, Size.Empty, fit).Width + 8 : 0;
-                int tw = Math.Min(TextRenderer.MeasureText(g, title, hf, Size.Empty, fit).Width, Math.Max(10, inner.Width - rw - 6));
-                TextRenderer.DrawText(g, title, hf, new Rectangle(inner.X, 3, tw, hh), Meta.Title.Length > 0 ? Meta.TitleColor ?? _theme.Fore : _theme.Muted, one);
+                int end = Meta.DrawHeader(g, "⌨ " + _theme.T("blockLabel_code", "Code"), hf, _theme.Muted, _theme.Fore, new Rectangle(inner.X, 3, Math.Max(10, inner.Width - rw - 6), hh));
                 if (rw > 0)
                 {
-                    _runRect = new Rectangle(inner.X + tw + 4, 3 + (hh - 17) / 2, rw, 17);
+                    _runRect = new Rectangle(end + 4, 3 + (hh - 17) / 2, rw, 17);
                     using var rp = WidgetDrawUtil.RoundedRect(_runRect, 8f);
                     using var rb = new SolidBrush(Color.FromArgb(55, _theme.Accent));
                     using var rpen = new Pen(Color.FromArgb(150, _theme.Accent), 1f);
@@ -2921,10 +2936,10 @@ internal sealed class WidgetBlockCard : Control
         }
         else if (Kind == "spoiler")
         {
-            using var hf = Meta.CreateTitleFont();
+            using var hf = WidgetBlockMeta.None.CreateTitleFont();
             int hh = Meta.HeaderHeight;
-            var head = (Open ? "▾ " : "▸ ") + (Meta.Title.Length > 0 ? Meta.Title : Open ? _theme.T("spoilerHide", "Hide Spoiler") : _theme.T("spoilerShow", "Show Spoiler"));
-            TextRenderer.DrawText(g, head, hf, new Rectangle(inner.X, inner.Y - 2, inner.Width, hh), Meta.TitleColor ?? _theme.Accent, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            var head = (Open ? "▾ " : "▸ ") + (Open ? _theme.T("spoilerHide", "Hide Spoiler") : _theme.T("spoilerShow", "Show Spoiler"));
+            Meta.DrawHeader(g, head, hf, _theme.Accent, _theme.Accent, new Rectangle(inner.X, inner.Y - 2, inner.Width, hh));
             if (Open)
             {
                 using var bf = new Font("Segoe UI", 9.5f);

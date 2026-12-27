@@ -1014,6 +1014,8 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 .bn-block-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; font: 600 11px/1.2 var(--font-ui); color: var(--canvas-muted, #94a3b8); }
 .bn-block-head-main { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
 .bn-block-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.35; color: var(--canvas-text, inherit); }
+.bn-block-tag { flex: 0 0 auto; white-space: nowrap; }
+.bn-block-dot { flex: 0 0 auto; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0.75; }
 .bn-block-title.z-s { font-size: 11px; }
 .bn-block-title.z-l { font-size: 16px; }
 .bn-block-title.z-xl { font-size: 20px; }
@@ -1032,7 +1034,9 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 .bn-block-title-tools .bn-btn { width: 32px; height: 32px; padding: 0; justify-content: center; }
 .bn-block-title-tools .bn-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 .bn-block-title-tools .bn-select { width: auto; height: 32px; padding-top: 0; padding-bottom: 0; }
-.bn-block-title-tools input[type=color] { width: 32px; height: 32px; padding: 3px; border: 1px solid var(--input-border); border-radius: 8px; background: transparent; cursor: pointer; }
+.bn-title-color { position: relative; display: inline-flex; }
+.bn-title-color .rfb-wheel { display: block; width: 18px; height: 18px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid color-mix(in srgb, var(--modal-text) 35%, transparent); background: conic-gradient(#ef4444, #f97316, #eab308, #22c55e, #14b8a6, #3b82f6, #a855f7, #ec4899, #ef4444); }
+.bn-title-color input { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; border: 0; padding: 0; }
 .bn-sched-when { font-weight: 500; text-align: right; }
 .bn-sched-steps { font-size: 12.5px; line-height: 1.55; }
 .bn-sched-steps > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

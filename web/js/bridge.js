@@ -661,6 +661,10 @@
     if (!isAndroid || !apkPath || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.hasVerifiedUpdateApk !== 'function') return false;
     try { return !!global.ByteNotesAndroid.hasVerifiedUpdateApk(String(apkPath)); } catch (_) { return false; }
   }
+  function findDownloadedAndroidUpdate(version) {
+    if (!isAndroid || !version || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.findDownloadedUpdate !== 'function') return '';
+    try { return String(global.ByteNotesAndroid.findDownloadedUpdate(String(version)) || ''); } catch (_) { return ''; }
+  }
   function cleanupAndroidUpdateApks() {
     if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.cleanupUpdateApks === 'function') {
       try { global.ByteNotesAndroid.cleanupUpdateApks(); } catch (_) {}
@@ -853,7 +857,7 @@
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, sched, saveFileDialog, saveFileDialogBase64,
     requestLocation, pickContact, phoneAction, openGeo,
-    getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, isAndroidForeground, hasVerifiedAndroidUpdate, cleanupAndroidUpdateApks,
+    getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, isAndroidForeground, hasVerifiedAndroidUpdate, findDownloadedAndroidUpdate, cleanupAndroidUpdateApks,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, widgetPopupClosed,
