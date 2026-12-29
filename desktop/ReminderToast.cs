@@ -67,7 +67,7 @@ internal static class ReminderToast
     /// <summary>Compares the shown reminders with the Notification Center. live = per reminder the date that was seen and
     /// the date that was closed on any device. Closed elsewhere: removed here. Gone from here: reported as closed by the
     /// user. Not seen anywhere: put back without a sound or popup when Windows' three days are over.</summary>
-    internal static (List<(string Id, long At)> Closed, List<(string Id, long At)> Open) Sync(Dictionary<string, (long Seen, long Done)> live)
+    internal static (List<(string Id, long At)> Closed, List<(string Id, long At)> Open) Sync(Dictionary<string, (long Seen, long Done, long Rang)> live)
     {
         var closed = new List<(string, long)>(); var open = new List<(string, long)>();
         if (!_registered) return (closed, open);
@@ -83,7 +83,12 @@ internal static class ReminderToast
             if (here && !over) { keep.Add(o with { Noted = true }); open.Add((o.Id, o.At)); continue; }
             if (!over)
             {
-                if (o.Noted) closed.Add((o.Id, o.At));
+                if (o.Noted)
+                {
+                    closed.Add((o.Id, o.At));
+                    // Reported again until the page has it in its calendar (it could be reloading right now)
+                    if (known && st.Rang <= o.At) keep.Add(o);
+                }
                 else if (DateTime.UtcNow - o.ShownUtc < TimeSpan.FromMinutes(1)) keep.Add(o);
                 continue;
             }

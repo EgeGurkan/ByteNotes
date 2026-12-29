@@ -1813,11 +1813,11 @@ public sealed class MainForm : Form
                 }
                 case "reminderToasts":
                 {
-                    var live = new Dictionary<string, (long, long)>();
+                    var live = new Dictionary<string, (long, long, long)>();
                     if (payload.TryGetProperty("live", out var lv) && lv.ValueKind == JsonValueKind.Object)
                         foreach (var pr in lv.EnumerateObject())
-                            if (pr.Value.ValueKind == JsonValueKind.Array && pr.Value.GetArrayLength() == 2)
-                                live[pr.Name] = (pr.Value[0].GetInt64(), pr.Value[1].GetInt64());
+                            if (pr.Value.ValueKind == JsonValueKind.Array && pr.Value.GetArrayLength() == 3)
+                                live[pr.Name] = (pr.Value[0].GetInt64(), pr.Value[1].GetInt64(), pr.Value[2].GetInt64());
                     var (closed, open) = ReminderToast.Sync(live);
                     SendBridgeReply(id, true, new { closed = closed.Select(x => new { id = x.Id, at = x.At }), open = open.Select(x => new { id = x.Id, at = x.At }) });
                     break;

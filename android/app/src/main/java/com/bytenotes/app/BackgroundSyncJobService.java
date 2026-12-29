@@ -37,6 +37,7 @@ public class BackgroundSyncJobService extends JobService {
 
     static final int JOB_ID = 7301;
     private static final int JOB_SOON_ID = 7302;
+    private static final int JOB_CONFIRM_ID = 7303;
     private static final String PREFS = "bn_bg_sync";
     private static final String OAUTH_PREFS = "bn_oauth_private";
     private static final String CALENDAR_NOTE_ID = "bn_calendar";
@@ -84,14 +85,23 @@ public class BackgroundSyncJobService extends JobService {
 
     /** One run as soon as there is a connection: a reminder was removed or tapped here. */
     static void syncSoon(Context ctx) {
+        runOnce(ctx, JOB_SOON_ID, 1500); // several removed at once go up together
+    }
+
+    /** Looks a little later whether the marks are really in the cloud: an app writing its table at the same moment can wipe the added row. */
+    private static void confirmSoon(Context ctx) {
+        runOnce(ctx, JOB_CONFIRM_ID, 90_000);
+    }
+
+    private static void runOnce(Context ctx, int jobId, long delayMs) {
         try {
             Context appCtx = ctx.getApplicationContext();
             SharedPreferences sp = prefs(appCtx);
             if (sp.getString(KEY_SPREADSHEET_ID, "").isEmpty()) return;
             JobScheduler js = (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-            js.schedule(new JobInfo.Builder(JOB_SOON_ID, new ComponentName(appCtx, BackgroundSyncJobService.class))
+            js.schedule(new JobInfo.Builder(jobId, new ComponentName(appCtx, BackgroundSyncJobService.class))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setMinimumLatency(1500) // several removed at once go up together
+                    .setMinimumLatency(delayMs)
                     .setPersisted(true)
                     .build());
         } catch (Exception ignored) {
@@ -215,8 +225,10 @@ public class BackgroundSyncJobService extends JobService {
                 if (!appendCalendarRow(spreadsheetId, accessToken, row, marked)) return true;
                 calendarContent = marked;
                 remoteMod = ""; // read again next time
+                confirmSoon(appCtx); // the marks are only forgotten once a later look finds them in the cloud
+            } else {
+                ReminderReceiver.acksSynced(appCtx, acks);
             }
-            ReminderReceiver.acksSynced(appCtx, acks);
         }
 
         // 4. Parse calendar items and merge into ReminderReceiver (AlarmManager)
@@ -294,6 +306,44 @@ public class BackgroundSyncJobService extends JobService {
             if (conn != null) conn.disconnect();
         }
         return null;
+    }
+
+    /**
+     * Several calendar rows (phones add one each, see appendCalendarRow) as one, by the rules of mergeCalendarContent in
+     * storage.js: the newer edit of a reminder wins, a delete wins a tie, then the later ring; "seen" / "closed" always stay.
+     */
+    static String uniteCalendars(java.util.List<String> contents) {
+        java.util.LinkedHashMap<String, JSONObject> all = new java.util.LinkedHashMap<>();
+        for (String raw : contents) {
+            try {
+                JSONArray items = new JSONObject(raw).optJSONArray("items");
+                for (int i = 0; items != null && i < items.length(); i++) {
+                    JSONObject x = items.optJSONObject(i);
+                    String id = x == null ? "" : x.optString("id", "");
+                    if (id.isEmpty()) continue;
+                    JSONObject cur = all.get(id);
+                    if (cur == null) { all.put(id, x); continue; }
+                    long ux = parseIsoMillis(x.optString("u", "")), uc = parseIsoMillis(cur.optString("u", ""));
+                    boolean dx = x.optBoolean("del", false), dc = cur.optBoolean("del", false);
+                    boolean newer = ux != uc ? ux > uc : dx != dc ? dx
+                            : parseIsoMillis(x.optString("firedU", "")) > parseIsoMillis(cur.optString("firedU", ""));
+                    JSONObject win = new JSONObject((newer ? x : cur).toString());
+                    if (!win.optBoolean("del", false)) {
+                        for (String k : new String[]{"seen", "done"}) {
+                            long v = Math.max(parseIsoMillis(x.optString(k, "")), parseIsoMillis(cur.optString(k, "")));
+                            if (v > 0L) win.put(k, isoOf(v));
+                        }
+                    }
+                    all.put(id, win);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            return new JSONObject().put("v", 1).put("items", new JSONArray(all.values())).toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /** The calendar with "seen" and "closed" set for these reminders; null when it already says so. */
@@ -374,6 +424,7 @@ public class BackgroundSyncJobService extends JobService {
             long bestUpdated = Long.MIN_VALUE;
             boolean bestDeleted = false;
             JSONArray bestRow = null;
+            java.util.List<String> contents = new java.util.ArrayList<>();
 
             for (int i = 1; i < rows.length(); i++) {
                 JSONArray r = rows.optJSONArray(i);
@@ -383,6 +434,7 @@ public class BackgroundSyncJobService extends JobService {
                 String content = r.optString(2, "");
                 long updatedAt = parseIsoMillis(r.length() > 12 ? r.optString(12, "") : "");
                 boolean deleted = r.length() > 13 && "true".equalsIgnoreCase(r.optString(13, ""));
+                if (!deleted && content.trim().startsWith("{")) contents.add(content);
                 if (updatedAt > bestUpdated || (updatedAt == bestUpdated && deleted && !bestDeleted)) {
                     bestUpdated = updatedAt;
                     bestDeleted = deleted;
@@ -391,7 +443,7 @@ public class BackgroundSyncJobService extends JobService {
                 }
             }
             for (int i = 0; bestRow != null && i < bestRow.length(); i++) rowOut.put(bestRow.optString(i, ""));
-            return bestDeleted ? "" : bestContent;
+            return bestDeleted ? "" : contents.size() > 1 ? uniteCalendars(contents) : bestContent;
         } catch (Exception ignored) {
             return null;
         } finally {
@@ -411,6 +463,7 @@ public class BackgroundSyncJobService extends JobService {
 
             for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
+                if (it != null && it.optBoolean("del", false)) out.put(new JSONObject().put("id", it.optString("id", "")).put("del", true).put("u", parseIsoMillis(it.optString("u", ""))));
                 if (it == null || it.optBoolean("del", false)) continue;
                 String id = it.optString("id", "").trim();
                 if (id.isEmpty()) continue;
@@ -433,6 +486,7 @@ public class BackgroundSyncJobService extends JobService {
                 JSONObject rem = new JSONObject();
                 rem.put("id", id);
                 rem.put("kind", "cal");
+                rem.put("u", parseIsoMillis(it.optString("u", "")));
                 rem.put("key", "cal:" + id + ":" + nextMs);
                 rem.put("triggerAt", active ? nextMs : 0L);
                 rem.put("rangAt", rangAt);
@@ -446,6 +500,8 @@ public class BackgroundSyncJobService extends JobService {
                 rem.put("repeat", repeat);
                 rem.put("every", every);
                 if (days != null) rem.put("days", days);
+                rem.put("start", parseIsoMillis(it.optString("start", "")));
+                if (it.optBoolean("skipShort", false)) rem.put("skipShort", true);
                 if (!it.optString("until", "").isEmpty()) rem.put("until", it.optString("until"));
                 out.put(rem);
             }

@@ -527,6 +527,7 @@
       if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
       let n = editorTargetNote(null);
       if (!n) {
+        if (editorSwitchTimer) return;
         if (!e.target.value) return;
         n = materializeBlankNote({ title: e.target.value, content: '' });
         scheduleEditSync();
@@ -1630,12 +1631,16 @@
         save(sc);
         finish(clash && clash !== action ? t('scMoved', { key: prettyCombo(combo), action: t('sc_' + clash) }) : '');
       };
+      // Settings closed another way (Android's back button, another tab): the recording ends, the key is a normal key
+      const alive = () => body.isConnected && $('settingsModal').classList.contains('open');
       const onKey = (e) => {
+        if (!alive()) { finish(); return; }
         e.preventDefault(); e.stopPropagation();
         if (e.key === 'Escape') { finish(); return; }
         applyRecorded(comboFromEvent(e));
       };
       const onMouse = (e) => {
+        if (!alive()) { finish(); return; }
         const tgt = e.target;
         const hasMod = !!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey);
         // Bare left-click on modal close or reset cancels recording cleanly instead of trapping the user
@@ -1647,13 +1652,14 @@
         suppressMouseShortcutBtn = e.button; suppressMouseShortcutUntil = Date.now() + 400;
         applyRecorded(mouseComboFromEvent(e));
       };
-      const onBlockMouse = (e) => { e.preventDefault(); e.stopPropagation(); };
+      const onBlockMouse = (e) => { if (!alive()) return; e.preventDefault(); e.stopPropagation(); };
       const finish = (msg) => {
         window.removeEventListener('keydown', onKey, true);
         window.removeEventListener('mousedown', onMouse, true);
         window.removeEventListener('auxclick', onBlockMouse, true);
         window.removeEventListener('contextmenu', onBlockMouse, true);
         recordingShortcut = null;
+        if (!alive()) return;
         rerender();
         const m = $('scMsg'); if (m && msg) m.textContent = msg;
       };
@@ -2873,7 +2879,9 @@
     const note = global.BN_STORAGE.selectNote(id, true);
     if (!note) return;
     selectedGroupId = null;
-    const stillExists = await verifySingleLocalFile(note);
+    let stillExists = false;
+    selectingNote++;
+    try { stillExists = await verifySingleLocalFile(note); } finally { selectingNote--; }
     if (!stillExists) return;
     renderSidebar(); renderActiveWorkspace(true);
     if (isPhoneLayout() && !global.BN_STORAGE.getState().sidebarCollapsed) toggleSidebar();
@@ -3204,7 +3212,7 @@
       groupId: (opts && opts.groupId) || newNoteTargetGroup(),
       select: true
     }));
-    editorNoteId = note.id;
+    editorNoteId = editorShownId = note.id;
     renderSidebar(); updateCanvasChips(); updateCanvasDates();
     return note;
   }
@@ -4286,6 +4294,7 @@
     return m ? `${m[3]}.${m[2]}.${m[1]}` : String(iso || '').trim();
   }
   function updateTimelineLineInActiveNote(lineIdx, nextLineOrNull) {
+    if (editorSwitchTimer) return; // the line numbers belong to the note that is leaving
     const note = global.BN_STORAGE.getActiveNote();
     if (!note || note.protectEdit) return;
     const isRich = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive());
@@ -4718,6 +4727,11 @@
       const ta = $('noteContentInput');
       const want = ev && ev.detail && ev.detail.line;
       if (!ta || !want) return;
+      // another note was opened meanwhile: its text is none of this card's business
+      const noteId = (ev.detail && ev.detail.noteId) || editorShownId;
+      const same = () => !editorSwitchTimer && editorShownId === noteId;
+      if (!same()) return;
+      const later = (open) => setTimeout(() => { if (same()) open(idx); }, 60);
       const lines = String(ta.value || '').replace(/\r/g, '').split('\n');
       const caretLine = String(ta.value || '').slice(0, ta.selectionStart || 0).split('\n').length - 1;
       let idx = -1, best = Infinity;
@@ -4728,21 +4742,21 @@
       const pruned = pruneOrphanCardSizes();
       if ((forgetCardSizeAt(idx, want) || pruned) && !(ev.detail && ev.detail.again)) {
         if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
-        setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true } })), 120);
+        setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, noteId } })), 120);
         return;
       }
       const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"], .bn-block-card[data-block-line="${idx}"]`);
       if (!card || !card.offsetHeight) {
         // a brand-new note draws its first card a moment later: look again for up to ~1.5 s
         const tries = (ev.detail && ev.detail.tries) || 0;
-        if (tries < 10) setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, tries: tries + 1 } })), 150);
+        if (tries < 10) setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, tries: tries + 1, noteId } })), 150);
         return;
       }
       // a new /code, /quote, /spoiler, /todo or /timeline opens its editor right away (like /weather)
-      if (parseBlockLine(want)) setTimeout(() => openBlockEditModal(idx), 60);
-      else if (parsePollLine(want)) setTimeout(() => openPollModal(idx), 60);
-      else if (parseTodoLine(want)) setTimeout(() => openTodoEditModal(idx), 60);
-      else if (parseTimelines(want).length) setTimeout(() => openTimelineEditModal(idx), 60);
+      if (parseBlockLine(want)) later(openBlockEditModal);
+      else if (parsePollLine(want)) later(openPollModal);
+      else if (parseTodoLine(want)) later(openTodoEditModal);
+      else if (parseTimelines(want).length) later(openTimelineEditModal);
       const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
       fitCardBlankLines(idx, card.offsetHeight, lh);
     } catch (_) {}
@@ -6077,6 +6091,7 @@
   }
   // atLine: the line a desktop widget's caret was on when the command was picked (the card goes there)
   function insertCardLineInActiveNote(lineText, atLine) {
+    if (editorSwitchTimer) return;
     let note = global.BN_STORAGE.getActiveNote();
     // Nothing typed yet (empty page after start): the first location, contact, card … creates the note, like an attachment does
     if (!note && global.BN_STORAGE.isBlankCanvas && global.BN_STORAGE.isBlankCanvas()) note = materializeBlankNote({ title: '', content: '' });
@@ -7509,7 +7524,8 @@
   const noteScrollMemory = new Map();
   function loadActiveNoteIntoEditor(animate) {
     const note = global.BN_STORAGE.getActiveNote(), scroll = $('editorScroll');
-    const prevNoteId = editorNoteId;
+    if (editorSwitchTimer) { clearTimeout(editorSwitchTimer); editorSwitchTimer = 0; if (scroll) scroll.classList.remove('note-switching'); }
+    const prevNoteId = editorShownId;
     const switching = !!(note && prevNoteId !== note.id);
     if (prevNoteId && prevNoteId !== (note && note.id) && scroll) {
       const nowMs = Date.now();
@@ -7529,6 +7545,7 @@
       });
     };
     const apply = () => {
+      editorShownId = note ? note.id : null;
       markWeatherStale();
       if (lockShownNoteId && (!note || note.id !== lockShownNoteId)) { relockNote(lockShownNoteId); lockShownNoteId = null; }
       const locked = isNoteLocked(note);
@@ -7559,7 +7576,7 @@
     };
     if (animate && !document.body.classList.contains('anim-off')) {
       scroll.classList.add('note-switching');
-      setTimeout(() => { apply(); scroll.classList.remove('note-switching'); }, 110);
+      editorSwitchTimer = setTimeout(() => { editorSwitchTimer = 0; apply(); scroll.classList.remove('note-switching'); }, 110);
     } else apply();
   }
 
@@ -8251,6 +8268,9 @@
           noteId: it.noteId || '',
           repeat,
           every: it.every || 1,
+          u: Date.parse(it.u || '') || 0,
+          start: Date.parse(it.start || '') || 0,
+          skipShort: it.skipShort ? true : undefined,
           days: Array.isArray(it.days) ? it.days : undefined,
           until: it.until || undefined
         });
@@ -8338,13 +8358,13 @@
   }
 
   let androidRemSyncTimer = null;
-  function syncAndroidReminders() {
+  function syncAndroidReminders(force) {
     if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid || typeof global.BN_BRIDGE.syncAndroidReminders !== 'function') return;
     if (androidRemSyncTimer) { clearTimeout(androidRemSyncTimer); androidRemSyncTimer = null; }
     try {
       // before the phone's alarms are replaced: a date that rang elsewhere meanwhile is shown, not lost with its alarm
       if (global.BN_CALENDAR) global.BN_CALENDAR.checkRangElsewhere();
-      global.BN_BRIDGE.syncAndroidReminders(collectAndroidReminders());
+      global.BN_BRIDGE.syncAndroidReminders(collectAndroidReminders(), force === true);
       syncAndroidBackgroundConfig();
     } catch (_) {}
   }
@@ -8466,7 +8486,11 @@
     const when = at || (it ? Date.parse(it.firedU || it.next) : 0);
     if (note && !note.deleted) await handleSelectNote(noteId);
     else if (it) openCalendarView(global.BN_CALENDAR.dayKey(new Date(when)));
-    if (!it) return;
+    if (!it) {
+      // It came with the phone's background sync and the app has not synced yet: what the notification said
+      if (p && p.title) openConfirmDialog({ title: String(p.title), body: String(p.body || ''), buttons: [{ label: t('close'), variant: 'primary', onClick: () => {} }] });
+      return;
+    }
     const lang = global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US';
     const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(when));
     openConfirmDialog({
@@ -8491,7 +8515,7 @@
         } else {
           if (global.BN_CALENDAR && typeof global.BN_CALENDAR.tick === 'function') global.BN_CALENDAR.tick();
           runNoteReminderCheck();
-          syncAndroidReminders();
+          syncAndroidReminders(true); // the background sync may have changed the phone's alarms meanwhile
         }
       });
       global.addEventListener('pagehide', syncAndroidReminders);
@@ -8934,6 +8958,9 @@
   // selection moved underneath (a sync, another window), it is selected again or brought back with the same
   // id and what is on screen. It never falls through to "the first note in the list".
   let editorNoteId = null;
+  // The note whose text is on the screen. While the editor fades over to another note (110 ms) that is still the old
+  // one: whatever arrives in that moment (typing, a phone keyboard finishing its word, a card being fitted) is its text
+  let editorShownId = null, editorSwitchTimer = 0, selectingNote = 0; // selectingNote: chosen, but its file is still being read
 
   // The note's text can change underneath the open editor: a sync brings another device's text while the user is
   // typing, so the screen still shows the older text. Saving the screen as it is would wipe what just arrived.
@@ -9022,6 +9049,7 @@
 
   function editorTargetNote(seed) {
     const S = global.BN_STORAGE;
+    if (editorSwitchTimer || (selectingNote && editorShownId)) return editorShownId ? S.getNoteById(editorShownId) : null;
     const note = S.getActiveNote();
     if (!editorNoteId || (note && note.id === editorNoteId)) return note;
     const own = S.getNoteById(editorNoteId);
@@ -9031,7 +9059,7 @@
       id: own ? undefined : editorNoteId, title: titleEl ? titleEl.value : '',
       content: seed != null ? seed : (ta ? ta.value : ''), groupId: S.ROOT_GROUP_ID, select: true
     });
-    editorNoteId = back.id;
+    editorNoteId = editorShownId = back.id;
     renderSidebar(); updateCanvasChips();
     return back;
   }
@@ -9134,6 +9162,7 @@
     if (global.BN_GOOGLE_SYNC && typeof global.BN_GOOGLE_SYNC.markLocalDirty === 'function') global.BN_GOOGLE_SYNC.markLocalDirty();
     let note = editorTargetNote(newValue);
     if (!note) {
+      if (editorSwitchTimer) return;
       if (!newValue) return;
       note = materializeBlankNote({ title: '', content: newValue });
       renderNoteTimelines(newValue);

@@ -380,7 +380,7 @@
     acksBusy = true;
     try {
       const live = {};
-      S().getCalendarItems().forEach((it) => { live[it.id] = [Date.parse(it.seen || '') || 0, Date.parse(it.done || '') || 0]; });
+      S().getCalendarItems().forEach((it) => { live[it.id] = [Date.parse(it.seen || '') || 0, Date.parse(it.done || '') || 0, Date.parse(it.firedU || '') || 0]; });
       const r = await B.syncReminderToasts(live);
       mark((r.closed || []).map((x) => ({ id: x.id, at: x.at, state: 'done' })).concat(centerOpened ? (r.open || []).map((x) => ({ id: x.id, at: x.at, state: 'seen' })) : []));
     } catch (_) {} finally { acksBusy = false; }

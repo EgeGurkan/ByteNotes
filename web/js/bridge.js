@@ -501,11 +501,11 @@
     }
   }
 
-  function syncAndroidReminders(items) {
+  function syncAndroidReminders(items, force) {
     if (!isAndroid || !global.ByteNotesAndroid || typeof global.ByteNotesAndroid.syncReminders !== 'function') return false;
     try {
       const json = JSON.stringify(Array.isArray(items) ? items : []);
-      if (json === lastSyncedRemindersJson) return true;
+      if (!force && json === lastSyncedRemindersJson) return true;
       global.ByteNotesAndroid.syncReminders(json);
       lastSyncedRemindersJson = json;
       return true;
@@ -547,7 +547,7 @@
     return ok;
   }
 
-  // Windows: the reminder notifications that are still open. live = { id: [seen, closed] } of all reminders.
+  // Windows: the reminder notifications that are still open. live = { id: [seen, closed, last ring] } of all reminders.
   // Closes / renews them as needed and returns { closed: [{id, at}], open: [{id, at}] }
   function syncReminderToasts(live) { return isDesktop ? invokeDesktop('reminderToasts', { live: live || {} }, 8000) : Promise.resolve({ closed: [], open: [] }); }
   // Android: notifications the user removed or tapped, { id: date }

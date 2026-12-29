@@ -489,7 +489,7 @@
       setTimeout(releaseTypedLink, 0);
       textarea.classList.remove('custom-caret-active');
       caretEl.classList.remove('visible');
-      setTimeout(() => { if (!slashInteracting) closeSlashMenu(); }, 160);
+      setTimeout(() => { if (!slashInteracting && slashHost !== 'rich') closeSlashMenu(); }, 160); // (a formatted note opened meanwhile has its own menu)
     });
 
     // Paste images directly onto canvas
@@ -2170,7 +2170,8 @@
   function notifyCardInserted(insertion) {
     const first = String(insertion || '').replace(/^\n+/, '').split('\n')[0];
     if (!first) return;
-    setTimeout(() => { try { document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: first } })); } catch (_) {} }, 220);
+    const noteId = loadedNoteId; // (null: the first text of an empty page)
+    setTimeout(() => { try { if (loadedNoteId === noteId) document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: first, noteId } })); } catch (_) {} }, 220);
   }
 
   function closeSlashMenu() { slashOpen = false; slashMenu.classList.remove('visible'); if (slashHost === 'rich') { slashHost = 'ta'; slashRich = null; } }

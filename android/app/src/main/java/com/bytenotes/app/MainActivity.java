@@ -1125,7 +1125,8 @@ public class MainActivity extends AppCompatActivity {
             if (intent.hasExtra(ReminderReceiver.EXTRA_OPEN_REMINDER)) {
                 // a tapped reminder notification
                 JSONObject r = new JSONObject(String.valueOf(intent.getStringExtra(ReminderReceiver.EXTRA_OPEN_REMINDER)));
-                action = new JSONObject().put("type", "reminder").put("id", r.optString("id")).put("noteId", r.optString("noteId")).put("at", r.optLong("at"));
+                action = new JSONObject().put("type", "reminder").put("id", r.optString("id")).put("noteId", r.optString("noteId")).put("at", r.optLong("at"))
+                        .put("title", r.optString("title")).put("body", r.optString("body"));
                 intent.removeExtra(ReminderReceiver.EXTRA_OPEN_REMINDER);
                 ReminderReceiver.acknowledge(this, r.optString("id"), r.optLong("at"));
             } else if (intent.hasExtra(NoteWidgetProvider.EXTRA_PHONE)) {

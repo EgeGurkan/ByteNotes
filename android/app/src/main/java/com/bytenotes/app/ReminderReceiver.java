@@ -57,6 +57,8 @@ public class ReminderReceiver extends BroadcastReceiver {
     private static final String KEY_SINCE = "seen_since";
     private static final String KEY_OPEN = "open_json"; // notifications in the tray: id -> what they show
     private static final String KEY_ACKS = "acks_json"; // removed or tapped here: id -> date; waits for the sync
+    private static final String GROUP = "bytenotes_reminders";
+    private static final int GROUP_ID = 199999;
     static final String ACTION_REMINDER_REMOVED = "com.bytenotes.app.ACTION_REMINDER_REMOVED";
     static final String EXTRA_OPEN_REMINDER = "bn_open_reminder";
 
@@ -146,7 +148,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 if ("once".equals(repeat) || "timeline".equals(kind)) {
                     continue;
                 }
-                long next = advanceToFuture(triggerAt, now, repeat, every, days, until);
+                long next = advanceToFuture(triggerAt, now, repeat, every, days, until, raw);
                 if (next <= now) continue;
                 triggerAt = next;
             }
@@ -154,7 +156,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             String key = buildKey(kind, id, triggerAt, raw.optString("key", ""));
             if (isAlreadyFired(appCtx, key)) {
                 if (!"once".equals(repeat) && !"timeline".equals(kind)) {
-                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days, until);
+                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days, until, raw);
                     if (next > now) {
                         triggerAt = next;
                         key = buildKey(kind, id, triggerAt, "");
@@ -180,6 +182,9 @@ public class ReminderReceiver extends BroadcastReceiver {
                 item.put("every", every);
                 if (days != null) item.put("days", days);
                 if (until > 0) item.put("until", until);
+                item.put("u", raw.optLong("u", 0L));
+                if (raw.optLong("start", 0L) > 0L) item.put("start", raw.optLong("start", 0L));
+                if (raw.optBoolean("skipShort", false)) item.put("skipShort", true);
 
                 stored.put(item);
                 int rc = requestCodeForId(id);
@@ -219,11 +224,20 @@ public class ReminderReceiver extends BroadcastReceiver {
         JSONArray reqCodes = new JSONArray();
         Set<String> seenIds = new HashSet<>();
 
-        // Keep existing non-calendar items (note reminders & timeline milestones)
+        java.util.HashMap<String, JSONObject> remote = new java.util.HashMap<>();
+        for (int i = 0; remoteCalItems != null && i < remoteCalItems.length(); i++) {
+            JSONObject r = remoteCalItems.optJSONObject(i);
+            if (r != null) remote.put(r.optString("id", "").trim(), r);
+        }
+        // Keep existing non-calendar items (note reminders & timeline milestones), and calendar reminders made or changed
+        // on this phone that are not in the cloud yet: their alarm must not go with an older cloud copy
         for (int i = 0; i < existing.length(); i++) {
             JSONObject item = existing.optJSONObject(i);
             if (item == null) continue;
-            if ("cal".equals(item.optString("kind", "cal"))) continue;
+            if ("cal".equals(item.optString("kind", "cal"))) {
+                JSONObject r = remote.get(item.optString("id", "").trim());
+                if (r != null && r.optLong("u", 0L) >= item.optLong("u", 0L)) continue;
+            }
             String id = item.optString("id", "").trim();
             long triggerAt = item.optLong("triggerAt", 0L);
             if (id.isEmpty() || triggerAt <= now || !seenIds.add(id)) continue;
@@ -237,7 +251,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         if (remoteCalItems != null) {
             for (int i = 0; i < remoteCalItems.length(); i++) {
                 JSONObject raw = remoteCalItems.optJSONObject(i);
-                if (raw == null) continue;
+                if (raw == null || raw.optBoolean("del", false)) continue;
                 String id = raw.optString("id", "").trim();
                 if (id.isEmpty() || !seenIds.add(id)) continue;
 
@@ -273,7 +287,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                         );
                     }
                     if ("once".equals(repeat)) continue;
-                    long next = advanceToFuture(triggerAt, now, repeat, every, days, until);
+                    long next = advanceToFuture(triggerAt, now, repeat, every, days, until, raw);
                     if (next <= now) continue;
                     triggerAt = next;
                     key = buildKey("cal", id, triggerAt, "");
@@ -281,7 +295,7 @@ public class ReminderReceiver extends BroadcastReceiver {
 
                 if (isAlreadyFired(appCtx, key)) {
                     if ("once".equals(repeat)) continue;
-                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days, until);
+                    long next = advanceToFuture(triggerAt, triggerAt + 1000L, repeat, every, days, until, raw);
                     if (next <= now) continue;
                     triggerAt = next;
                     key = buildKey("cal", id, triggerAt, "");
@@ -301,6 +315,9 @@ public class ReminderReceiver extends BroadcastReceiver {
                     item.put("every", every);
                     if (days != null) item.put("days", days);
                 if (until > 0) item.put("until", until);
+                    item.put("u", raw.optLong("u", 0L));
+                if (raw.optLong("start", 0L) > 0L) item.put("start", raw.optLong("start", 0L));
+                if (raw.optBoolean("skipShort", false)) item.put("skipShort", true);
 
                     stored.put(item);
                     int rc = requestCodeForId(id);
@@ -367,7 +384,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                     );
                 }
                 if (!"once".equals(repeat) && !"timeline".equals(kind)) {
-                    long next = advanceToFuture(triggerAt, now, repeat, every, days, until);
+                    long next = advanceToFuture(triggerAt, now, repeat, every, days, until, item);
                     if (next > now) {
                         try {
                             item.put("triggerAt", next);
@@ -416,9 +433,16 @@ public class ReminderReceiver extends BroadcastReceiver {
         if (id == null || id.isEmpty() || at <= 0L) return;
         Context appCtx = context.getApplicationContext();
         JSONObject open = loadMap(appCtx, KEY_OPEN), acks = loadMap(appCtx, KEY_ACKS);
-        open.remove(id);
+        JSONObject shown = open.optJSONObject(id);
+        if (shown != null && shown.optLong("at") <= at) { // never a newer date of the same reminder
+            open.remove(id);
+            // tapped through its bundle, the notification itself is still there
+            NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(notificationId(id));
+        }
         try { acks.put(id, Math.max(at, acks.optLong(id, 0L))); } catch (Exception ignored) {}
         prefs(appCtx).edit().putString(KEY_OPEN, open.toString()).putString(KEY_ACKS, acks.toString()).apply();
+        updateBundle(appCtx);
         BackgroundSyncJobService.syncSoon(appCtx);
     }
 
@@ -452,6 +476,51 @@ public class ReminderReceiver extends BroadcastReceiver {
         prefs(appCtx).edit().putString(KEY_OPEN, open.toString()).apply();
         NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(notificationId(id));
+        updateBundle(appCtx);
+    }
+
+    /**
+     * Our own bundle for the reminders. Android bundles several notifications of an app by itself, but a tap on its bundle
+     * only opens the app and drops all of them. A tap on ours opens the newest reminder, the others stay.
+     */
+    private static void updateBundle(Context appCtx) {
+        try {
+            NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            JSONObject open = loadMap(appCtx, KEY_OPEN);
+            String newest = null;
+            NotificationCompat.InboxStyle lines = new NotificationCompat.InboxStyle();
+            for (Iterator<String> it = open.keys(); it.hasNext(); ) {
+                String k = it.next();
+                JSONObject o = open.optJSONObject(k);
+                if (o == null) continue;
+                lines.addLine(o.optString("title"));
+                if (newest == null || o.optLong("at") >= open.optJSONObject(newest).optLong("at")) newest = k;
+            }
+            // (removed only when it is empty: removing it would take the reminders in it along)
+            if (newest == null) { nm.cancel(GROUP_ID); return; }
+            String lang = appCtx.getSharedPreferences("bn_ui_prefs", Context.MODE_PRIVATE).getString("appLang", "");
+            boolean tr = "tr".equalsIgnoreCase(lang.isEmpty() ? java.util.Locale.getDefault().getLanguage() : lang);
+            String text = open.length() + (tr ? " hatırlatıcı" : open.length() == 1 ? " reminder" : " reminders");
+            JSONObject o = open.optJSONObject(newest);
+            Intent tap = new Intent(appCtx, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(EXTRA_OPEN_REMINDER, new JSONObject().put("id", newest).put("noteId", o.optString("noteId")).put("at", o.optLong("at"))
+                            .put("title", o.optString("title")).put("body", o.optString("body")).toString());
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            nm.notify(GROUP_ID, new NotificationCompat.Builder(appCtx, CHANNEL_REMINDERS)
+                    .setSmallIcon(R.drawable.ic_stat_bytenotes)
+                    .setColor(0xFF2563EB)
+                    .setContentTitle("Byte Notes")
+                    .setContentText(text)
+                    .setStyle(lines.setSummaryText(text))
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setGroup(GROUP).setGroupSummary(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                    .setSilent(true)
+                    .setContentIntent(PendingIntent.getActivity(appCtx, GROUP_ID, tap, piFlags))
+                    .build());
+        } catch (Exception ignored) {
+        }
     }
 
     /** Android empties the tray when the phone restarts: reminders nobody removed are put back, without a sound. */
@@ -467,6 +536,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 if (o == null || there.contains(notificationId(id)) || System.currentTimeMillis() - o.optLong("at") > MISSED_FIRE_WINDOW_MS) continue;
                 post(appCtx, o.optString("title"), o.optString("body"), false, o.optString("noteId"), id, o.optLong("at"), true);
             }
+            updateBundle(appCtx);
         } catch (Exception ignored) {
         }
     }
@@ -522,7 +592,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 long baseMs = firedTriggerAt > 0L ? firedTriggerAt : item.optLong("triggerAt", now);
 
                 if (!"once".equals(repeat) && !"timeline".equals(kind)) {
-                    long next = advanceToFuture(baseMs, Math.max(now, baseMs + 1000L), repeat, every, days, until);
+                    long next = advanceToFuture(baseMs, Math.max(now, baseMs + 1000L), repeat, every, days, until, item);
                     if (next > now) {
                         try {
                             item.put("triggerAt", next);
@@ -660,6 +730,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             prefs(appCtx).edit().putString(KEY_OPEN, open.toString()).apply();
         } catch (Exception ignored) {
         }
+        updateBundle(appCtx);
     }
 
     private static void post(Context ctx, String title, String body, boolean alarm, String noteId, String id, long at, boolean silent) {
@@ -677,7 +748,8 @@ public class ReminderReceiver extends BroadcastReceiver {
             tapIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             if ((noteId != null && !noteId.isEmpty()) || (id != null && !id.isEmpty())) {
                 tapIntent.putExtra(EXTRA_OPEN_REMINDER, new JSONObject()
-                        .put("id", id == null ? "" : id).put("noteId", noteId == null ? "" : noteId).put("at", at).toString());
+                        .put("id", id == null ? "" : id).put("noteId", noteId == null ? "" : noteId).put("at", at)
+                        .put("title", title == null ? "" : title).put("body", body == null ? "" : body).toString());
             }
 
             int notifId = (id != null && !id.isEmpty())
@@ -702,12 +774,13 @@ public class ReminderReceiver extends BroadcastReceiver {
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setDefaults(alarm ? NotificationCompat.DEFAULT_VIBRATE : NotificationCompat.DEFAULT_ALL)
                     .setContentIntent(pi)
-                    .setSilent(silent)
                     .setAutoCancel(true);
             if (id != null && !id.isEmpty() && at > 0L) {
                 Intent gone = new Intent(ctx, ReminderReceiver.class).setAction(ACTION_REMINDER_REMOVED).putExtra(EXTRA_ID, id).putExtra(EXTRA_TRIGGER_AT, at);
                 b.setDeleteIntent(PendingIntent.getBroadcast(ctx, notifId, gone, piFlags));
+                b.setGroup(GROUP).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN);
             }
+            if (silent) b.setSilent(true);
 
             nm.notify(notifId, b.build());
         } catch (Exception ignored) {
@@ -772,19 +845,28 @@ public class ReminderReceiver extends BroadcastReceiver {
         return -1L;
     }
 
-    private static long advanceToFuture(long baseMs, long afterMs, String repeat, int every, JSONArray days, long until) {
+    private static long advanceToFuture(long baseMs, long afterMs, String repeat, int every, JSONArray days, long until, JSONObject src) {
         if (repeat == null || "once".equals(repeat)) return -1L;
         Calendar cal = Calendar.getInstance();
         cal.setTimeInMillis(baseMs);
+        // The day and time it was set for: a reminder on the 31st comes back to the 31st after a short month
+        Calendar anchor = Calendar.getInstance();
+        long start = src != null ? src.optLong("start", 0L) : 0L;
+        anchor.setTimeInMillis(start > 0L ? start : baseMs);
+        boolean skipShort = src != null && src.optBoolean("skipShort", false);
         int guard = 0;
         while (cal.getTimeInMillis() <= afterMs && guard++ < 5000) {
-            if (!stepCalendar(cal, repeat, every, days)) return -1L;
+            if (!stepCalendar(cal, repeat, every, days, anchor, skipShort)) return -1L;
+            cal.set(Calendar.HOUR_OF_DAY, anchor.get(Calendar.HOUR_OF_DAY));
+            cal.set(Calendar.MINUTE, anchor.get(Calendar.MINUTE));
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
         }
         if (until > 0 && cal.getTimeInMillis() > until) return -1L;
         return cal.getTimeInMillis() > afterMs ? cal.getTimeInMillis() : -1L;
     }
 
-    private static boolean stepCalendar(Calendar cal, String repeat, int every, JSONArray days) {
+    private static boolean stepCalendar(Calendar cal, String repeat, int every, JSONArray days, Calendar anchor, boolean skipShort) {
         if ("weekdays".equals(repeat) || "weekend".equals(repeat) || "days".equals(repeat)) {
             Set<Integer> allowed = new HashSet<>();
             if ("weekdays".equals(repeat)) {
@@ -834,13 +916,18 @@ public class ReminderReceiver extends BroadcastReceiver {
             cal.add(Calendar.DAY_OF_MONTH, 7 * step);
             return true;
         }
-        if ("monthly".equals(repeat)) {
-            cal.add(Calendar.MONTH, step);
-            return true;
-        }
-        if ("yearly".equals(repeat)) {
-            cal.add(Calendar.YEAR, step);
-            return true;
+        if ("monthly".equals(repeat) || "yearly".equals(repeat)) {
+            boolean monthly = "monthly".equals(repeat);
+            int want = anchor.get(Calendar.DAY_OF_MONTH);
+            cal.set(Calendar.DAY_OF_MONTH, 1);
+            for (int tries = 0; tries < 48; tries++) {
+                cal.add(Calendar.MONTH, monthly ? step : 12 * step);
+                int max = cal.getActualMaximum(Calendar.DAY_OF_MONTH);
+                if (skipShort && monthly && want > max) continue; // "skip short months"
+                cal.set(Calendar.DAY_OF_MONTH, Math.min(want, max));
+                return true;
+            }
+            return false;
         }
         return false;
     }
