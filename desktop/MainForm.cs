@@ -23,6 +23,20 @@ using Microsoft.Win32;
 
 namespace ByteNotes;
 
+/// <summary>When a window of this app (the desktop widgets; the main page is a browser with its own input) was last
+/// clicked, scrolled or typed in. An update waits for a pause.</summary>
+internal sealed class NativeUseFilter : IMessageFilter
+{
+    public static long LastTick;
+    public NativeUseFilter() { LastTick = Environment.TickCount64; }
+    public bool PreFilterMessage(ref Message m)
+    {
+        // key down, mouse buttons down (client and title bar), wheel
+        if (m.Msg is 0x0100 or 0x0104 or 0x0201 or 0x0204 or 0x0207 or 0x00A1 or 0x00A4 or 0x020A) LastTick = Environment.TickCount64;
+        return false;
+    }
+}
+
 public sealed class MainForm : Form
 {
     private const int HOTKEY_ID = 0xB7E1;
@@ -169,6 +183,7 @@ public sealed class MainForm : Form
         SizeChanged += (_, _) => TrackAndScheduleWindowStateSave();
         ResizeEnd += (_, _) => SaveWindowState();
         FormClosing += OnFormClosing;
+        Application.AddMessageFilter(new NativeUseFilter());
         // Formatted text copied in apps that only offer RTF (Windows Notepad, WordPad…): the web view cannot read
         // RTF, so the app is told about it when the clipboard changes
         HandleCreated += (_, _) => { try { NativeMethods.AddClipboardFormatListener(Handle); } catch { } };
@@ -1693,6 +1708,11 @@ public sealed class MainForm : Form
                     var selfContained = IsSelfContainedBuild(exePath);
                     var assetName = selfContained ? "ByteNotes-Dotnet.exe" : "ByteNotes.exe";
                     SendBridgeReply(id, true, new { isSelfContained = selfContained, assetName, exePath });
+                    break;
+                }
+                case "getIdleMs":
+                {
+                    SendBridgeReply(id, true, new { ms = Environment.TickCount64 - NativeUseFilter.LastTick });
                     break;
                 }
                 case "downloadDesktopUpdate":

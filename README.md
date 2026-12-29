@@ -24,9 +24,6 @@
 Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, icons and fonts) is bundled into one `index.html`. The same file runs in the browser, inside a WebView2 window on Windows and inside a WebView on Android. Your notes stay on your device. If you want sync, they go only to **your own Google Drive**. There is no Byte Notes server.
 
 <!-- Screenshots -->
-<img width="1078" height="718" alt="1" src="https://github.com/user-attachments/assets/36e57416-e408-41c3-aaa1-461a9f95f1a4" />
-<img width="1078" height="718" alt="2" src="https://github.com/user-attachments/assets/0b3b4357-7876-4108-b200-8c6c9b6a7159" />
-<img width="1078" height="718" alt="3" src="https://github.com/user-attachments/assets/3d7f016f-0f45-403c-8be0-2f21b38fb357" />
 
 ## Contents
 
@@ -57,7 +54,7 @@ Byte Notes is a single-file note app. The whole web app (HTML, CSS, JavaScript, 
 
 ## Downloads
 
-All builds are attached to the [**latest release**](https://github.com/EgeGurkan/ByteNotes/releases/latest), tagged with the app version (for example `v3.8.11`). Only the newest release is kept. The Windows and Android apps check for updates on their own and show a popup with a download button when a newer version is out; the web app offers a reload. The **Check For Updates** button in Settings always asks GitHub directly, skipping any cache, and clicking the **New: vX** label opens the download popup.
+All builds are attached to the [**latest release**](https://github.com/EgeGurkan/ByteNotes/releases/latest), tagged with the app version (for example `v3.8.11`). Only the newest release is kept. The Windows and Android apps check for updates on their own and show a small **New Version** card with an **Update** button when a newer version is out. Without a click they update by themselves once the app has not been used for 30 seconds (notes are saved and synced first); the web app offers a reload. The **Check For Updates** button in Settings always asks GitHub directly, skipping any cache, and clicking the **New: vX** label updates right away.
 
 | Platform | File | Notes |
 |---|---|---|
@@ -394,7 +391,7 @@ Google, Google Drive, Google Sheets, Google Keep, Microsoft, OneNote, Outlook, A
 - **Kilit:** not metni parolayla şifrelenir (AES-GCM). İkinci açılıştan itibaren "Bu oturumda tekrar sorma" seçilebilir.
 - **Koruma:** sağ tık › *Silinmeye Karşı Koru* (not silinemez, düzenlenebilir) ve *Düzenlemeye Karşı Koru* (not salt okunur olur, silinebilir).
 - **Oturum:** Windows ve Android uygulaması Google erişim anahtarını süresi dolmadan sessizce yeniler; 1 saat sonra 401 hatasıyla oturum düşmez, paylaşılan notlar da bağlı kalır. Google Cloud'da uygulamanın yayın durumu **In production** olmalı (Testing'de Google 7 günde bir yeniden giriş ister).
-- **Güncelleme:** uygulama yeni sürümü kendisi kontrol eder; yeni sürüm varsa indirme düğmeli bir bildirim açılır. Ayarlardaki **Güncellemeleri Kontrol Et** butonu önbelleği atlayıp doğrudan GitHub'a sorar, **Yeni: vX** yazısına tıklamak indirme penceresini açar.
+- **Güncelleme:** uygulama yeni sürümü kendisi kontrol eder; yeni sürüm varsa köşede **Güncelle** butonlu bir **Yeni Sürüm** kartı açılır. Butona basılmazsa uygulama 30 saniye kullanılmadığında kendisi güncellenir (önce notlar kaydedilip eşitlenir). Ayarlardaki **Güncellemeleri Kontrol Et** butonu önbelleği atlayıp doğrudan GitHub'a sorar, **Yeni: vX** yazısına tıklamak güncellemeyi hemen başlatır.
 - **Düzen:** iç içe gruplar, sabitleme, renkler, etiket, arşiv, çöp kutusu, kart görünümü, sekme görünümü, arama ve takvim. Sürükleyerek verilen sıra diğer cihazlara da eşitlenir.
 - **Office:** `.docx`, `.odt`, `.doc`, `.xlsx`, `.xls`, `.csv`, `.tsv` ve `.pptx` (salt okunur) açma; ayrıca `.ini`, `.inf`, `.log`, `.rtf`, `.css`, `.ics`, `.htm`, `.html`, `.js`, `.mjs`, `.php`. Çok sayfalı tablo (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`). `.docx`, `.xlsx` ve `.csv` olarak dışa aktarma.
 - **Karşılaştır:** not, dosya ve klasör karşılaştırma (SHA-256). Düzenlenen satırlar yan yana gelir, yalnızca değişen kelime işaretlenir, tek tarafta olan satırın karşısında tıklanamayan boşluk görünür. Aynı satırlar farklı sıradaysa yalnızca sırayı değiştiren yeniden sıralama önerilir. Hücrelerde doğrudan yazılır; Ctrl+Z / Ctrl+Y karşılaştırmanın kendi geçmişinde çalışır.

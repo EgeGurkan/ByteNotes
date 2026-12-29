@@ -6264,12 +6264,12 @@
       }
       try {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+          stream = updateMic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
         } catch (first) {
           // Some phones reject the audio processing options or need a second try right after the permission prompt
           if (first && (first.name === 'NotAllowedError' || first.name === 'PermissionDeniedError')) throw first;
           await new Promise((r) => setTimeout(r, 250));
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          stream = updateMic = await navigator.mediaDevices.getUserMedia({ audio: true });
         }
         if (closed) { cleanupMedia(); return; }
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -10862,7 +10862,6 @@
   }
   let updateCheckAt = 0;
   // Returns the newer version (prompt shown), '' when this is the newest, null when the check failed
-  let startupPromptDone = false;
   // Newest release, looked up at most once a minute and one request at a time. GitHub allows only 60 API
   // calls an hour without sign-in, so repeated clicks reuse the last answer; when the API refuses (limit hit)
   // the public release feed is read instead, and as a last resort the last known answer is used.
@@ -10920,21 +10919,20 @@
   }
   const UPDATE_RESTORE_KEY = 'bn_update_restore_v1';
   let autoUpdateInProgress = false;
-  let readyAndroidUpdate = null; // Verified APK pre-downloaded in background / locked screen
-  let readyInstallTimer = null;
-  let updateFromReady = false; // the APK was downloaded before: only its install screen opens, so no moving bar
+  const UPDATE_IDLE_MS = 30000; // an update restarts the app: never within half a minute of its last use
+  const UPDATE_RETRY_LATER_MS = 5 * 60000;
   const UPDATE_ASKED_KEY = 'bn_update_asked'; // Android: the version whose install screen was already shown
   const UPDATE_RETRY_WAITS = [5000, 15000, 30000];
-
-  // Keeps the downloaded APK and installs it as soon as the app is in front with no window open
-  function holdReadyAndroidUpdate(update) {
-    readyAndroidUpdate = update;
-    if (readyInstallTimer) return;
-    readyInstallTimer = setInterval(() => {
-      if (!readyAndroidUpdate) { clearInterval(readyInstallTimer); readyInstallTimer = null; return; }
-      continueReadyAndroidUpdate();
-    }, 5000);
-  }
+  // The newer version found: { v, url, fallbackUrl, path, loading, auto, asked, nextTry }
+  //   auto  = may start by itself; asked = the user pressed Update, so it goes on without waiting
+  let updateOffer = null;
+  let updateByUser = false; // the running update was started with the button
+  let updateDismissed = ''; // the card of this version was closed (until the app starts again)
+  let updateFromReady = false; // the APK was downloaded before and only its install screen opens, so no moving bar
+  let updateMic = null; // voice note being recorded
+  let updateInstallTimer = 0;
+  let lastUseAt = Date.now();
+  const noteAppUse = () => { lastUseAt = Date.now(); };
 
   function isAndroidBackgrounded() {
     if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid) return false;
@@ -10945,34 +10943,126 @@
     return false;
   }
 
-  function isReadyAndroidUpdateValid(expectedVersion) {
-    if (!readyAndroidUpdate || !readyAndroidUpdate.path) return false;
-    if (expectedVersion && readyAndroidUpdate.version !== expectedVersion) return false;
-    if (!isNewerVersion(readyAndroidUpdate.version, APP_VERSION)) {
-      readyAndroidUpdate = null;
+  // Would a restart disturb? Used in the last half a minute, a window is open, or sound / a task is running
+  function appInUse() {
+    if (Date.now() - lastUseAt < UPDATE_IDLE_MS) return true;
+    if (!document.hidden && document.querySelector('.modal-backdrop.open')) return true;
+    if (updateMic && updateMic.getTracks().some((x) => x.readyState === 'live')) return true;
+    if (document.querySelector('.bn-sched-card.is-running')) return true;
+    return Array.from(document.querySelectorAll('audio, video')).some((m) => !m.paused && !m.ended);
+  }
+  const updateMustWait = () => isAndroidBackgrounded() || (!updateByUser && appInUse());
+
+  // Small card in the corner: New Version / vX / Update / close
+  function showUpdateCard() {
+    const o = updateOffer;
+    if (!o || autoUpdateInProgress || updateDismissed === o.v) return;
+    let el = document.getElementById('bnUpdateCard');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'bnUpdateCard'; el.className = 'bn-update-card'; el.setAttribute('role', 'status');
+      el.innerHTML = '<div class="buc-text"><b></b><span></span></div><button type="button" class="buc-go"></button><button type="button" class="buc-x">✕</button>';
+      el.querySelector('.buc-go').addEventListener('click', () => { if (updateOffer) runUpdate(updateOffer, true); });
+      el.querySelector('.buc-x').addEventListener('click', () => { if (updateOffer) updateDismissed = updateOffer.v; hideUpdateCard(); });
+      document.body.appendChild(el);
+    }
+    el.querySelector('b').textContent = t('updateCardTitle');
+    el.querySelector('span').textContent = 'v' + o.v;
+    el.querySelector('.buc-go').textContent = t('updateCardButton');
+    const x = el.querySelector('.buc-x'); x.title = t('updateLater'); x.setAttribute('aria-label', t('updateLater'));
+  }
+  function hideUpdateCard() { const el = document.getElementById('bnUpdateCard'); if (el) el.remove(); }
+
+  // Nothing is installed now: the card stays and the idle watch tries again
+  function pauseUpdate() {
+    hideUpdateProgressBar();
+    autoUpdateInProgress = false;
+    showUpdateCard();
+  }
+
+  // The new version as a verified file on the disk (downloaded once, also when button and idle watch both ask)
+  function loadUpdateFile(o) {
+    if (o.loading) return o.loading;
+    const B = global.BN_BRIDGE;
+    o.loading = (async () => {
+      if (B.isAndroid) {
+        if (o.path && !B.hasVerifiedAndroidUpdate(o.path)) o.path = '';
+        // Downloaded before and its installation was cancelled: the same file again
+        if (!o.path) o.path = B.findDownloadedAndroidUpdate(o.v) || '';
+      }
+      if (o.path) return o.path;
+      const get = () => (B.isDesktop ? B.downloadDesktopUpdate(o.url) : B.downloadAndroidUpdate(o.url, o.v));
+      let r = await get();
+      // A dropped connection: a few quick retries while the app stays in front
+      for (let i = 0; B.isAndroid && !o.asked && i < UPDATE_RETRY_WAITS.length && r && !r.ok && r.network && !isAndroidBackgrounded(); i++) {
+        await new Promise((res) => setTimeout(res, UPDATE_RETRY_WAITS[i]));
+        r = await get();
+      }
+      if (!r || !r.ok || !r.path) throw new Error((r && r.error) || 'Download failed');
+      o.path = r.path;
+      return o.path;
+    })();
+    const done = () => { o.loading = null; };
+    o.loading.then(done, done);
+    return o.loading;
+  }
+
+  // Download (when needed), sync, install. byUser = the button: starts at once and says what went wrong
+  async function runUpdate(o, byUser) {
+    if (autoUpdateInProgress) return false;
+    autoUpdateInProgress = true;
+    updateByUser = byUser;
+    if (byUser) o.asked = true;
+    hideUpdateCard();
+    const B = global.BN_BRIDGE;
+    try {
+      if (B.isAndroid && !o.path) o.path = B.findDownloadedAndroidUpdate(o.v) || '';
+      updateFromReady = !!(B.isAndroid && o.path && !B.androidUpdatesQuietly());
+      showUpdateProgressBar(o.path ? 100 : 0);
+      await loadUpdateFile(o);
+    } catch (err) {
+      updateFailed(o, err);
       return false;
     }
-    if (global.BN_BRIDGE && typeof global.BN_BRIDGE.hasVerifiedAndroidUpdate === 'function') {
-      if (!global.BN_BRIDGE.hasVerifiedAndroidUpdate(readyAndroidUpdate.path)) {
-        readyAndroidUpdate = null;
-        return false;
-      }
-    }
+    if (updateMustWait()) { pauseUpdate(); return false; }
+    await finalizeUpdateInstall(o, false);
     return true;
   }
 
+  function updateFailed(o, err) {
+    o.path = ''; o.asked = false;
+    o.nextTry = Date.now() + UPDATE_RETRY_LATER_MS;
+    pauseUpdate();
+    if (!updateByUser || isAndroidBackgrounded()) return; // by itself: quietly again later
+    openConfirmDialog({
+      title: t('updateAutoFailedTitle'),
+      body: t('updateAutoFailedBody', { v: o.v, err: (err && err.message) ? err.message : String(err || '') }),
+      buttons: [
+        { label: t('updateLater') },
+        { label: t('updateDownload'), variant: 'primary', onClick: () => openLinkExternal(o.fallbackUrl) }
+      ]
+    });
+  }
+
+  // Back in the app after the user pressed Update and left meanwhile: goes on right away
   async function continueReadyAndroidUpdate() {
-    if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid) return false;
-    if (autoUpdateInProgress) return false;
-    if (isAndroidBackgrounded()) return false;
-    if (document.querySelector('.modal-backdrop.open')) return false;
-    if (!isReadyAndroidUpdateValid()) return false;
-    const ready = readyAndroidUpdate;
-    readyAndroidUpdate = null;
-    autoUpdateInProgress = true;
-    updateFromReady = true;
-    await finalizeUpdateInstall(ready.version, ready.path, ready.fallbackUrl, false);
-    return true;
+    noteAppUse();
+    if (!updateOffer || !updateOffer.asked || autoUpdateInProgress || isAndroidBackgrounded()) return false;
+    return runUpdate(updateOffer, true);
+  }
+
+  let updateTickBusy = false;
+  async function updateIdleTick() {
+    const o = updateOffer;
+    if (!o || !o.auto || autoUpdateInProgress || updateTickBusy || Date.now() < (o.nextTry || 0)) return;
+    if (isAndroidBackgrounded() || appInUse()) return;
+    updateTickBusy = true;
+    try {
+      // Desktop widgets are used outside this page: Windows knows when that was
+      const ms = await global.BN_BRIDGE.nativeIdleMs();
+      if (ms < UPDATE_IDLE_MS) { lastUseAt = Math.max(lastUseAt, Date.now() - ms); return; }
+    } catch (_) {} finally { updateTickBusy = false; }
+    if (!appInUse()) runUpdate(o, false);
   }
 
   // One short text for the whole update (download, silent sync, install); only the bar moves
@@ -11120,183 +11210,91 @@
     }
   }
 
-  async function finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, skipSync) {
+  async function finalizeUpdateInstall(o, skipSync) {
+    const B = global.BN_BRIDGE;
     try {
-      if (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded()) {
-        holdReadyAndroidUpdate({ version: latest, path: downloadedPath, fallbackUrl });
-        hideUpdateProgressBar();
-        autoUpdateInProgress = false;
-        return;
-      }
       if (!skipSync) {
         showUpdateProgressBar(100);
         try {
           await syncBeforeUpdate();
         } catch (syncErr) {
-          hideUpdateProgressBar();
-          autoUpdateInProgress = false;
-          const errMsg = (syncErr && syncErr.message) ? syncErr.message : String(syncErr || '');
-          if (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded()) {
-            holdReadyAndroidUpdate({ version: latest, path: downloadedPath, fallbackUrl });
-            return;
-          }
-          if (global.BN_BRIDGE.isDesktop && document.hidden) {
-            try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
-            return;
-          }
+          o.nextTry = Date.now() + UPDATE_RETRY_LATER_MS;
+          pauseUpdate();
+          if (!updateByUser || isAndroidBackgrounded()) return; // by itself: quietly again later
+          o.asked = false;
+          const again = (skip) => () => { if (autoUpdateInProgress) return; hideUpdateCard(); autoUpdateInProgress = true; updateByUser = true; o.asked = true; finalizeUpdateInstall(o, skip); };
           openConfirmDialog({
             title: t('updateSyncFailedTitle'),
-            body: t('updateSyncFailedBody', { err: errMsg }),
+            body: t('updateSyncFailedBody', { err: (syncErr && syncErr.message) ? syncErr.message : String(syncErr || '') }),
             buttons: [
               { label: t('updateLater') },
-              { label: t('updateInstallAnyway'), onClick: () => { autoUpdateInProgress = true; finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, true); } },
-              { label: t('updateRetrySync'), variant: 'primary', onClick: () => { autoUpdateInProgress = true; finalizeUpdateInstall(latest, downloadedPath, fallbackUrl, false); } }
+              { label: t('updateInstallAnyway'), onClick: again(true) },
+              { label: t('updateRetrySync'), variant: 'primary', onClick: again(false) }
             ]
           });
           return;
         }
       }
+      // Somebody came back to the app while it synced, or it went to the background: later
+      if (updateMustWait()) { pauseUpdate(); return; }
 
-      if (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded()) {
-        holdReadyAndroidUpdate({ version: latest, path: downloadedPath, fallbackUrl });
-        hideUpdateProgressBar();
-        autoUpdateInProgress = false;
-        return;
-      }
-
-      saveUpdateRestoreSnapshot(latest);
+      saveUpdateRestoreSnapshot(o.v);
       await flushOpenEdits();
+      if (updateMustWait()) { pauseUpdate(); return; }
 
-      if (global.BN_BRIDGE.isDesktop) {
-        showUpdateProgressBar(100);
-        await global.BN_BRIDGE.applyDesktopUpdate(downloadedPath);
-      } else if (global.BN_BRIDGE.isAndroid) {
-        showUpdateProgressBar(100);
-        const inst = await global.BN_BRIDGE.installAndroidUpdate(downloadedPath);
-        hideUpdateProgressBar();
-        autoUpdateInProgress = false;
-        if (inst && inst.deferred) {
-          holdReadyAndroidUpdate({ version: latest, path: downloadedPath, fallbackUrl });
+      showUpdateProgressBar(100);
+      if (B.isDesktop) {
+        await B.applyDesktopUpdate(o.path);
+      } else if (B.isAndroid) {
+        const inst = await B.installAndroidUpdate(o.path);
+        if (inst && inst.deferred) { pauseUpdate(); return; }
+        if (!inst || !inst.ok) throw new Error((inst && inst.error) || 'Install launch failed');
+        // From here Android decides; after a refusal only the button asks again
+        o.auto = false; o.asked = false;
+        try { global.localStorage.setItem(UPDATE_ASKED_KEY, String(o.v)); } catch (_) {}
+        if (inst.quiet) {
+          // Android checks and installs without a question, then ends this app
+          clearTimeout(updateInstallTimer);
+          updateInstallTimer = setTimeout(pauseUpdate, 2 * 60000);
           return;
         }
-        if (!inst || !inst.ok) {
-          // The install screen never opened: this version may be offered again
-          try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
-          throw new Error((inst && inst.error) || 'Install launch failed');
-        }
-        // The user decides on the install screen; after a refusal only the update button asks again
-        try { global.localStorage.setItem(UPDATE_ASKED_KEY, String(latest)); } catch (_) {}
-        if (inst.needsPermission) {
-          showMiniPopup(t('updateAvailableTitle'), t('updateAndroidPermToast'), 'info');
-        }
+        pauseUpdate();
+        if (inst.needsPermission) showMiniPopup(t('updateAvailableTitle'), t('updateAndroidPermToast'), 'info');
       }
     } catch (err) {
-      hideUpdateProgressBar();
-      autoUpdateInProgress = false;
-      const errMsg = (err && err.message) ? err.message : String(err || '');
-      if ((global.BN_BRIDGE.isDesktop && document.hidden) || (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded())) {
-        updateCheckAt = 0;
-        try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
-        return;
-      }
-      openConfirmDialog({
-        title: t('updateAutoFailedTitle'),
-        body: t('updateAutoFailedBody', { v: latest, err: errMsg }),
-        buttons: [
-          { label: t('updateLater') },
-          { label: t('updateDownload'), variant: 'primary', onClick: () => openLinkExternal(fallbackUrl) }
-        ]
-      });
+      updateFailed(o, err);
     }
   }
 
+  // A newer version: its card appears and the file is fetched quietly. The button installs right away;
+  // by itself it installs once nobody used the app for half a minute (updateIdleTick)
   async function startAutoUpdate(latest, rel, manual) {
     if (autoUpdateInProgress) return;
-    autoUpdateInProgress = true;
-    const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
-    let want = '';
-    if (global.BN_BRIDGE.isAndroid) {
-      want = 'ByteNotes.apk';
-    } else if (global.BN_BRIDGE.isDesktop) {
-      try {
-        const info = await global.BN_BRIDGE.getDesktopUpdateInfo();
-        want = (info && info.assetName) || (info && info.isSelfContained ? 'ByteNotes-Dotnet.exe' : 'ByteNotes.exe');
-      } catch (_) {
+    const B = global.BN_BRIDGE;
+    let o = updateOffer && updateOffer.v === latest ? updateOffer : null;
+    if (!o) {
+      let want = 'ByteNotes.apk';
+      if (B.isDesktop) {
         want = 'ByteNotes.exe';
+        try {
+          const info = await B.getDesktopUpdateInfo();
+          want = (info && info.assetName) || (info && info.isSelfContained ? 'ByteNotes-Dotnet.exe' : want);
+        } catch (_) {}
       }
+      const asset = (Array.isArray(rel && rel.assets) ? rel.assets : []).find((a) => a && a.name === want);
+      let asked = '';
+      try { asked = global.localStorage.getItem(UPDATE_ASKED_KEY) || ''; } catch (_) {}
+      o = {
+        v: latest,
+        url: (asset && asset.browser_download_url) || ('https://github.com/' + UPDATE_REPO + '/releases/latest/download/' + want),
+        fallbackUrl: (rel && rel.html_url) || ('https://github.com/' + UPDATE_REPO + '/releases/latest'),
+        path: '', loading: null, auto: !(B.isAndroid && asked === latest), asked: false, nextTry: 0
+      };
+      updateOffer = o;
     }
-    const asset = want ? assets.find((a) => a && a.name === want) : null;
-    const downloadUrl = (asset && asset.browser_download_url) || (want ? ('https://github.com/' + UPDATE_REPO + '/releases/latest/download/' + want) : '');
-    const fallbackUrl = (rel && rel.html_url) || ('https://github.com/' + UPDATE_REPO + '/releases/latest');
-    if (!downloadUrl) {
-      autoUpdateInProgress = false;
-      openLinkExternal(fallbackUrl);
-      return;
-    }
-
-    updateFromReady = false;
-    if (global.BN_BRIDGE.isAndroid && !isReadyAndroidUpdateValid(latest)) {
-      // Downloaded before and its installation was cancelled: open the same file again
-      const path = global.BN_BRIDGE.findDownloadedAndroidUpdate(latest);
-      if (path) readyAndroidUpdate = { version: latest, path, fallbackUrl };
-    }
-    if (global.BN_BRIDGE.isAndroid && isReadyAndroidUpdateValid(latest)) {
-      if (!manual && isAndroidBackgrounded()) {
-        autoUpdateInProgress = false;
-        return;
-      }
-      const readyPath = readyAndroidUpdate.path;
-      readyAndroidUpdate = null;
-      updateFromReady = true;
-      await finalizeUpdateInstall(latest, readyPath, fallbackUrl, false);
-      return;
-    }
-
-    try {
-      if (!global.BN_BRIDGE.isAndroid || !isAndroidBackgrounded()) {
-        showUpdateProgressBar(0);
-      }
-      let dlRes;
-      if (global.BN_BRIDGE.isDesktop) {
-        dlRes = await global.BN_BRIDGE.downloadDesktopUpdate(downloadUrl);
-      } else if (global.BN_BRIDGE.isAndroid) {
-        dlRes = await global.BN_BRIDGE.downloadAndroidUpdate(downloadUrl, latest);
-        // A dropped connection: a few quick retries while the app stays in front
-        for (let i = 0; !manual && i < UPDATE_RETRY_WAITS.length && dlRes && !dlRes.ok && dlRes.network && !isAndroidBackgrounded(); i++) {
-          await new Promise((r) => setTimeout(r, UPDATE_RETRY_WAITS[i]));
-          if (isAndroidBackgrounded()) break;
-          dlRes = await global.BN_BRIDGE.downloadAndroidUpdate(downloadUrl, latest);
-        }
-      }
-      if (!dlRes || !dlRes.ok || !dlRes.path) {
-        throw new Error((dlRes && dlRes.error) || 'Download failed');
-      }
-      if (global.BN_BRIDGE.isAndroid && !manual && (isAndroidBackgrounded() || document.querySelector('.modal-backdrop.open'))) {
-        holdReadyAndroidUpdate({ version: latest, url: downloadUrl, path: dlRes.path, fallbackUrl });
-        hideUpdateProgressBar();
-        autoUpdateInProgress = false;
-        return;
-      }
-      readyAndroidUpdate = null;
-      await finalizeUpdateInstall(latest, dlRes.path, fallbackUrl, false);
-    } catch (err) {
-      hideUpdateProgressBar();
-      autoUpdateInProgress = false;
-      const errMsg = (err && err.message) ? err.message : String(err || '');
-      if ((global.BN_BRIDGE.isDesktop && document.hidden) || (global.BN_BRIDGE.isAndroid && isAndroidBackgrounded())) {
-        updateCheckAt = 0;
-        try { global.localStorage.removeItem(UPDATE_SEEN_KEY); } catch (_) {}
-        return;
-      }
-      openConfirmDialog({
-        title: t('updateAutoFailedTitle'),
-        body: t('updateAutoFailedBody', { v: latest, err: errMsg }),
-        buttons: [
-          { label: t('updateLater') },
-          { label: t('updateDownload'), variant: 'primary', onClick: () => openLinkExternal(fallbackUrl) }
-        ]
-      });
-    }
+    if (manual) { await runUpdate(o, true); return; }
+    showUpdateCard();
+    if (o.auto) loadUpdateFile(o).catch(() => { o.nextTry = Math.max(o.nextTry, Date.now() + UPDATE_RETRY_LATER_MS); });
   }
 
   const UPDATE_PERIODIC_MS = 30 * 60000;
@@ -11347,15 +11345,6 @@
     if (!manual && document.hidden && !allowBg) return null;
     if (!manual && !document.hidden && !isAndroidBackgrounded() && document.querySelector('.modal-backdrop.open')) return null;
 
-    if (!manual && isAndr && isReadyAndroidUpdateValid()) {
-      if (!isAndroidBackgrounded()) {
-        const v = readyAndroidUpdate.version;
-        await continueReadyAndroidUpdate();
-        return v;
-      }
-      return readyAndroidUpdate.version;
-    }
-
     const now = Date.now();
     if (!manual) {
       // Mobile returning to foreground uses a short 2-min anti-spam cooldown so updates are never missed;
@@ -11375,19 +11364,12 @@
       const rel = { tag_name: relInfo.tag, html_url: relInfo.html, assets: (relInfo.assets || []).map((a) => ({ name: a.name, browser_download_url: a.url })) };
       if (!isNewerVersion(rel.tag_name, APP_VERSION)) return '';
       const latest = String(rel.tag_name).replace(/^v/i, '');
-      if (!manual && isAndr) {
-        let asked = '';
-        try { asked = global.localStorage.getItem(UPDATE_ASKED_KEY) || ''; } catch (_) {}
-        if (asked === latest) return latest;
+      if (!isDesk && !isAndr) {
+        let seen = {};
+        try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
+        if (!manual && seen.v === latest && Date.now() - (Number(seen.at) || 0) < UPDATE_SEEN_RETRY_MS) return latest;
+        try { global.localStorage.setItem(UPDATE_SEEN_KEY, JSON.stringify({ v: latest, at: Date.now() })); } catch (_) {}
       }
-      let seen = {};
-      try { seen = JSON.parse(global.localStorage.getItem(UPDATE_SEEN_KEY) || '{}') || {}; } catch (_) {}
-      // Desktop & Android auto-update on startup, on background timer, and on foreground resume (Android)
-      const firstCheck = (isDesk || isAndr) && !startupPromptDone;
-      startupPromptDone = true;
-      const retryMs = (reason === 'resume' && isAndr) ? UPDATE_RESUME_COOLDOWN_MS : UPDATE_SEEN_RETRY_MS;
-      if (!manual && !firstCheck && seen.v === latest && Date.now() - (Number(seen.at) || 0) < retryMs) return latest;
-      try { global.localStorage.setItem(UPDATE_SEEN_KEY, JSON.stringify({ v: latest, at: Date.now() })); } catch (_) {}
       if (!isDesk && !isAndr) {
         // Web: the page itself is the newest version after a reload
         openConfirmDialog({
@@ -11396,7 +11378,7 @@
         });
         return latest;
       }
-      // Desktop & Android: automatically download, sync notes, save state, and install
+      // Desktop & Android: a card with the Update button; by itself once the app is not in use
       startAutoUpdate(latest, rel, !!manual);
       return latest;
     } finally {
@@ -11419,6 +11401,19 @@
         }
       }
     };
+    if (isDesk || isAndr) {
+      ['pointerdown', 'keydown', 'wheel', 'touchmove', 'input'].forEach((ev) => document.addEventListener(ev, noteAppUse, { capture: true, passive: true }));
+      global.BN_BRIDGE.onHostEvent('androidUpdateInstallEnded', () => { clearTimeout(updateInstallTimer); pauseUpdate(); });
+      setInterval(updateIdleTick, 2000);
+      // Phone keyboard open: the card would cover the text being written
+      let tallest = { w: 0, h: 0 };
+      const fit = () => {
+        if (tallest.w !== window.innerWidth) tallest = { w: window.innerWidth, h: 0 };
+        tallest.h = Math.max(tallest.h, window.innerHeight);
+        document.body.classList.toggle('bn-kb-open', isAndr && window.innerHeight < tallest.h - 140);
+      };
+      fit(); window.addEventListener('resize', fit);
+    }
     setTimeout(() => run('startup'), isDesk ? 3000 : (isAndr ? 4000 : 8000));
     setInterval(() => run('periodic'), UPDATE_PERIODIC_MS);
     document.addEventListener('visibilitychange', () => {

@@ -24,6 +24,7 @@ public class ReminderBootReceiver extends BroadcastReceiver {
             BackgroundSyncJobService.ensureScheduled(context);
             if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
                 MainActivity.cleanupDownloadedApks(context);
+                UpdateInstaller.onReplaced(context);
             }
         }
     }

@@ -650,6 +650,16 @@
   function downloadDesktopUpdate(url) { return isDesktop ? invokeDesktop('downloadDesktopUpdate', { url: String(url || '') }, 600000) : Promise.reject(new Error('Desktop only')); }
   function applyDesktopUpdate(path) { return isDesktop ? invokeDesktop('applyDesktopUpdate', { path: String(path || '') }, 30000) : Promise.reject(new Error('Desktop only')); }
   function downloadAndroidUpdate(url, version) { return isAndroid ? invokeAndroidNative('downloadAndroidUpdate', 600000, String(url || ''), String(version || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
+  // Milliseconds since a desktop widget was last clicked, scrolled or typed in (Infinity elsewhere)
+  async function nativeIdleMs() {
+    if (!isDesktop) return Infinity;
+    const r = await invokeDesktop('getIdleMs', {}, 5000);
+    return r && Number.isFinite(Number(r.ms)) ? Number(r.ms) : Infinity;
+  }
+  // Android installs our update without its question screen (Android 12+, not on every maker's phone)
+  function androidUpdatesQuietly() {
+    try { return !!(isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.updatesQuietly === 'function' && global.ByteNotesAndroid.updatesQuietly()); } catch (_) { return false; }
+  }
   function installAndroidUpdate(apkPath) { return isAndroid ? invokeAndroidNative('installAndroidUpdate', 30000, String(apkPath || '')) : Promise.resolve({ ok: false, error: 'unsupported' }); }
   function isAndroidForeground() {
     if (!isAndroid) return !document.hidden;
@@ -858,7 +868,7 @@
     setGlobalHotkey, getDefaultEditorStatus, registerDefaultEditor, unregisterDefaultEditor,
     openDefaultAppsSettings, fileExistsAndRead, decodeImageToPng, saveLocalFile, saveLocalFileBase64, localFileDone, runLocalScript, runCommand, sched, saveFileDialog, saveFileDialogBase64,
     requestLocation, pickContact, phoneAction, openGeo,
-    getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, isAndroidForeground, hasVerifiedAndroidUpdate, findDownloadedAndroidUpdate, cleanupAndroidUpdateApks,
+    getDesktopUpdateInfo, downloadDesktopUpdate, applyDesktopUpdate, downloadAndroidUpdate, installAndroidUpdate, nativeIdleMs, androidUpdatesQuietly, isAndroidForeground, hasVerifiedAndroidUpdate, findDownloadedAndroidUpdate, cleanupAndroidUpdateApks,
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, flushWidgetEdits, widgetPopupClosed,

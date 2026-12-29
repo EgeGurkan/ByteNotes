@@ -750,6 +750,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        current = new java.lang.ref.WeakReference<>(this);
         synchronized (resumeLock) {
             activityResumed = true;
             resumeLock.notifyAll();
@@ -931,6 +932,14 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private static java.lang.ref.WeakReference<MainActivity> current = new java.lang.ref.WeakReference<>(null);
+
+    /** Android refused or failed the quiet installation: the page takes its progress bar away. */
+    static void updateInstallEnded() {
+        MainActivity a = current.get();
+        if (a != null && a.webAppReady) a.dispatchToWeb("androidUpdateInstallEnded", new JSONObject());
     }
 
     private void launchApkInstaller(File apkFile) {
@@ -2393,9 +2402,21 @@ public class MainActivity extends AppCompatActivity {
                         res.put("needsPermission", true);
                     } else {
                         pendingInstallApkPath = null;
-                        launchApkInstaller(apkFile);
                         res.put("ok", true);
                         res.put("needsPermission", false);
+                        if (UpdateInstaller.quiet()) {
+                            res.put("quiet", true);
+                            dispatchToWeb("androidUpdateInstallResult", res);
+                            new Thread(() -> {
+                                try { UpdateInstaller.install(getApplicationContext(), apkFile); }
+                                catch (Exception e) {
+                                    runOnUiThread(() -> { try { launchApkInstaller(apkFile); } catch (Exception ignored) {} });
+                                    updateInstallEnded();
+                                }
+                            }).start();
+                            return;
+                        }
+                        launchApkInstaller(apkFile);
                     }
                 } catch (Exception e) {
                     try {
@@ -2405,6 +2426,11 @@ public class MainActivity extends AppCompatActivity {
                 }
                 dispatchToWeb("androidUpdateInstallResult", res);
             });
+        }
+
+        @JavascriptInterface
+        public boolean updatesQuietly() {
+            return UpdateInstaller.quiet() && getPackageManager().canRequestPackageInstalls();
         }
 
         @JavascriptInterface
