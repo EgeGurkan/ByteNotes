@@ -444,6 +444,7 @@ body.anim-subtle .newline-soft-glow { display: none; }
   touch-action: manipulation; user-select: none; -webkit-user-select: none;
 }
 .rich-format-bar.open { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.rich-format-bar.open.away { opacity: 0; pointer-events: none; }
 .rich-format-bar button {
   min-width: 30px; height: 30px; padding: 0 7px; border: none; border-radius: 7px; background: transparent;
   color: #f1f5f9; font: 600 14px/1 var(--font-ui, system-ui), sans-serif; cursor: pointer;
@@ -462,6 +463,7 @@ body.anim-subtle .newline-soft-glow { display: none; }
   border-radius: 10px; background: rgba(24, 28, 36, 0.98); border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42); z-index: 3510;
 }
+.rich-format-bar .rfb-size-pop.up { top: auto; bottom: calc(100% + 6px); }
 .rich-format-bar .rfb-size-pop.open { display: flex; }
 .rich-format-bar .rfb-size-manual { display: flex; align-items: center; gap: 4px; }
 .rich-format-bar .rfb-size-input {

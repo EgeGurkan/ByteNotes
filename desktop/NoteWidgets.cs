@@ -3503,6 +3503,7 @@ internal sealed class NoteWidgetForm : Form
             _miTop, _miClose
         });
         _menu.Opening += (_, _) => PrepareContextMenu();
+        _menu.Closed += (_, _) => { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(UpdateFormatBar)); };
         ModernTrayMenu.Apply(_menu, true);
         ContextMenuStrip = _menu;
         UpdateMenuTexts();
@@ -5257,7 +5258,7 @@ internal sealed class NoteWidgetForm : Form
 
     private void UpdateFormatBar()
     {
-        if (_readOnly || _missing || !_editor.Focused || _editor.SelectionLength <= 0 || !Visible || (Control.MouseButtons & MouseButtons.Left) != 0)
+        if (_readOnly || _missing || !_editor.Focused || _editor.SelectionLength <= 0 || !Visible || _menu.Visible || (Control.MouseButtons & MouseButtons.Left) != 0)
         {
             HideFormatBar();
             return;
@@ -5272,6 +5273,12 @@ internal sealed class NoteWidgetForm : Form
             int midX = (p0.X + p1.X) / 2;
             var screenTop = _editor.PointToScreen(new Point(midX, Math.Min(p0.Y, p1.Y)));
             var screenBot = _editor.PointToScreen(new Point(midX, Math.Max(p0.Y, p1.Y) + lineH));
+            // Only the part of the selection inside the widget counts: text scrolled out of it must not pull the
+            // bar to a far place on the screen
+            var seen = _view.RectangleToScreen(_view.ClientRectangle);
+            if (screenBot.Y <= seen.Top || screenTop.Y >= seen.Bottom) { HideFormatBar(); return; }
+            screenTop.Y = Math.Max(screenTop.Y, seen.Top);
+            screenBot.Y = Math.Min(screenBot.Y, seen.Bottom);
             var curFont = _editor.SelectionFont ?? _editor.Font;
             var curStyle = curFont?.Style ?? FontStyle.Regular;
             float basePt = Math.Max(4f, _editor.Font.SizeInPoints);

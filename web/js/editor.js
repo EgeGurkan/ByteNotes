@@ -2615,7 +2615,7 @@
     if (!textarea) return null;
     const a = measureCaretCoords(textarea.selectionStart || 0), b = measureCaretCoords(textarea.selectionEnd || 0);
     const tr = textarea.getBoundingClientRect();
-    return { top: tr.top + a.y, bottom: tr.top + b.y + b.lh, left: tr.left + Math.min(a.x, b.x), right: tr.left + Math.max(a.x, b.x) + (a.y === b.y ? 0 : 40) };
+    return { top: tr.top + a.y, bottom: tr.top + b.y + b.lh, left: tr.left + Math.min(a.x, b.x), right: tr.left + Math.max(a.x, b.x) + (a.y === b.y ? 0 : 40), first: a.lh, last: b.lh };
   }
   function isCodeMode() { return !!activeCodeLang; }
 

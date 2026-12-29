@@ -299,7 +299,7 @@
   // Controller
   // ------------------------------------------------------------------------
   let el = null, stage = null, bodyWrap = null, textarea = null, bar = null, cb = {};
-  let active = false, savedRange = null, savedTaSel = null, barHideTimer = 0, barInteractingUntil = 0, lastEmitHtml = '';
+  let active = false, savedRange = null, savedTaSel = null, barHideTimer = 0, barInteractingUntil = 0, textMenuAt = 0, lastEmitHtml = '';
   // The two colour swatches: red and black at start, then the last two colours used.
   // Kept in memory only, so every new session starts with red and black again.
   let recentColors = ['#ef4444', '#000000'];
@@ -355,7 +355,23 @@
     document.addEventListener('pointerup', () => setTimeout(onSelectionChange, 15));
     buildBar();
     document.addEventListener('selectionchange', onSelectionChange);
-    window.addEventListener('resize', () => hideBar());
+    // Keyboard opened / closed, window resized: the bar follows the selection
+    let resizeTimer = 0;
+    window.addEventListener('resize', () => {
+      if (!bar.classList.contains('open')) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { if (bar.classList.contains('open')) positionBar(); }, 60);
+    });
+    // Right-click menu of the text (computers): the bar steps aside until that menu is closed
+    const onTextMenu = (e) => {
+      if (e.pointerType === 'touch' || global.ByteNotesAndroid) return;
+      textMenuAt = Date.now(); hideBar(true);
+    };
+    el.addEventListener('contextmenu', onTextMenu);
+    if (textarea) textarea.addEventListener('contextmenu', onTextMenu);
+    document.addEventListener('pointerdown', () => { textMenuAt = 0; }, true);
+    document.addEventListener('keydown', () => { textMenuAt = 0; }, true);
+    document.addEventListener('mousemove', () => { if (textMenuAt && Date.now() - textMenuAt > 250) { textMenuAt = 0; onSelectionChange(); } }, { passive: true });
     const sc = document.getElementById('editorScroll');
     if (sc) sc.addEventListener('scroll', () => { if (bar.classList.contains('open')) positionBar(); }, { passive: true });
   }
@@ -1137,6 +1153,7 @@
         sizeInput.value = String(curPx);
         sizePop.querySelectorAll('[data-rfb-sz]').forEach((x) => x.classList.toggle('on', Number(x.getAttribute('data-rfb-sz')) === curPx));
         sizePop.classList.add('open');
+        positionBar();
         setTimeout(() => { sizeInput.focus(); sizeInput.select(); }, 10);
         return;
       }
@@ -1178,34 +1195,108 @@
     if (sizeIn) sizeIn.setAttribute('aria-label', global.BN_I18N.t('a11yFontSize'));
   }
 
+  function rangeRect(r) {
+    const rects = r.getClientRects();
+    if (!rects.length) { const q = r.getBoundingClientRect(); return { top: q.top, bottom: q.bottom, left: q.left, right: q.right, first: q.height, last: q.height }; }
+    const a = rects[0], z = rects[rects.length - 1];
+    return { top: a.top, bottom: z.bottom, left: Math.min(a.left, z.left), right: Math.max(a.right, z.right), first: a.height, last: z.height };
+  }
   function currentSelectionRect() {
     if (active) {
       const r = selectionInRich(); if (!r || r.collapsed) return null;
-      const rects = r.getClientRects();
-      if (!rects.length) return r.getBoundingClientRect();
-      const a = rects[0], z = rects[rects.length - 1];
-      return { top: a.top, bottom: z.bottom, left: Math.min(a.left, z.left), right: Math.max(a.right, z.right) };
+      return rangeRect(r);
     }
     if (!textarea || document.activeElement !== textarea || textarea.selectionStart === textarea.selectionEnd) return null;
     return (global.BN_EDITOR && global.BN_EDITOR.getTextareaSelectionRect) ? global.BN_EDITOR.getTextareaSelectionRect() : null;
   }
 
+  const sizeTyping = () => !!(sizePop && sizePop.classList.contains('open') && document.activeElement && sizePop.contains(document.activeElement));
+
+  // Part of the screen where the bar can be tapped: under the status bar and the note's top bar, above the
+  // keyboard / navigation bar
+  let safeProbe = null;
+  function barZone() {
+    if (!safeProbe) {
+      safeProbe = document.createElement('div');
+      safeProbe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;width:0;left:0;top:0;height:0;box-sizing:content-box;padding:var(--safe-top,0px) 0 var(--safe-bottom,0px) 0;';
+      document.body.appendChild(safeProbe);
+    }
+    const cs = getComputedStyle(safeProbe), vv = window.visualViewport;
+    const vTop = vv ? (vv.offsetTop || 0) : 0, vBottom = vTop + (vv ? vv.height : window.innerHeight);
+    const top = Math.max(vTop, parseFloat(cs.paddingTop) || 0) + 8;
+    const bottom = Math.min(vBottom, window.innerHeight - (parseFloat(cs.paddingBottom) || 0)) - 8;
+    const tb = document.querySelector('.canvas-topbar'), tr = tb && tb.getBoundingClientRect();
+    const sc = document.getElementById('editorScroll'), sr = sc && sc.getBoundingClientRect();
+    const textTop = Math.max(top - 8, tr && tr.height ? tr.bottom : 0, sr ? sr.top : 0);
+    return { top, bottom, textTop, textBottom: Math.min(vBottom, sr && sr.height ? sr.bottom : vBottom) };
+  }
+
+  // Height the phone's own Cut / Copy / Paste menu needs above the point it is attached to (its margins included)
+  const PHONE_MENU_H = 76;
+  // Tells Android where its Cut / Copy / Paste menu belongs (it opens right above y); null = Android decides,
+  // 'hide' = the selected text is scrolled out of view, so no menu
+  let lastMenuAt = '';
+  function placePhoneMenu(y, left, right) {
+    const host = global.ByteNotesAndroid;
+    if (!host || typeof host.setTextMenuAnchor !== 'function') return;
+    const k = window.devicePixelRatio || 1;
+    const v = y == null ? [-1, -1, -1] : y === 'hide' ? [-2, -2, -2] : [Math.max(0, Math.round(left * k)), Math.round(y * k), Math.round(right * k)];
+    if (v.join() === lastMenuAt) return;
+    lastMenuAt = v.join();
+    try { host.setTextMenuAnchor(v[0], v[1], v[2]); } catch (_) {}
+  }
+
+  // Touch screens show their own copy / paste menu too. Both get their place here, so they never cover each other,
+  // the top bar or the end of the selection. Returns { bar, menu }: top of the bar, and the line the menu sits on.
+  function touchPlaces(rect, bh, z) {
+    const M = PHONE_MENU_H, HANDLE = 30;
+    const startSeen = rect.top >= z.textTop, endSeen = rect.bottom <= z.textBottom;
+    const lineA = Math.min(rect.first || 24, 60), lineZ = Math.min(rect.last || 24, 60);
+    const zt = Math.max(z.top, z.textTop), under = rect.bottom + HANDLE;
+    const menuAbove = startSeen && rect.top - M >= zt, barBelow = endSeen && under + bh <= z.bottom;
+    if (menuAbove && barBelow) return { bar: under, menu: rect.top };
+    if (startSeen && rect.top - 10 - bh - M >= zt) return { bar: rect.top - 10 - bh, menu: rect.top - 10 - bh };
+    if (endSeen && under + bh + M <= z.bottom) return { bar: under, menu: under + bh + M };
+    // Little room: over the selected text, beside the end of the selection that is on the screen
+    if (barBelow && rect.bottom - lineZ - M >= zt) return { bar: under, menu: rect.bottom - lineZ };
+    const underStart = rect.top + lineA + HANDLE;
+    if (menuAbove && underStart + bh <= Math.min(z.bottom, endSeen ? rect.bottom - lineZ : z.bottom)) return { bar: underStart, menu: rect.top };
+    const pair = M + bh;
+    let top = endSeen ? rect.bottom - lineZ - 10 - pair : startSeen ? underStart : (zt + z.bottom - pair) / 2;
+    top = Math.max(zt, Math.min(z.bottom - pair, top));
+    return { bar: Math.min(top + M, z.bottom - bh), menu: top + M };
+  }
+
   function positionBar() {
-    const rect = currentSelectionRect();
-    if (!rect) { hideBar(); return; }
+    let rect = currentSelectionRect();
+    if (!rect && sizeTyping()) rect = sizeRange && sizeRange.startContainer.isConnected ? rangeRect(sizeRange) : null;
+    if (!rect) { if (!sizeTyping()) hideBar(); return; }
     const bw = bar.offsetWidth || 300, bh = bar.offsetHeight || 40;
     const touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || document.body.classList.contains('compact-ui');
-    const vv = window.visualViewport;
-    const vh = vv ? vv.height : window.innerHeight;
-    const vTop = vv ? (vv.offsetTop || 0) : 0;
-    // Touch screens show their own copy/paste menu above the selection, so the bar goes below it there.
-    let top = touch ? rect.bottom + 30 : rect.top - bh - 10;
-    if (!touch && top < vTop + 8) top = rect.bottom + 10;
-    if (touch && top + bh > vTop + vh - 8) top = Math.max(vTop + 8, rect.top - bh - 54);
+    const z = barZone();
+    // Selection scrolled out of view: the bar waits invisibly and comes back with the text
+    const away = !sizeTyping() && (rect.bottom <= z.textTop || rect.top >= z.textBottom);
+    bar.classList.toggle('away', away);
+    if (away) { placePhoneMenu('hide'); return; }
+    let top;
+    if (touch) {
+      const p = touchPlaces(rect, bh, z);
+      top = p.bar;
+      placePhoneMenu(sizeTyping() ? null : p.menu, rect.left, rect.right);
+    } else {
+      top = rect.top - bh - 10;
+      if (top < z.top) top = rect.bottom + 10;
+      if (top + bh > z.bottom) top = z.textTop + 8; // the selection fills the window: over the text, at its top
+    }
     let left = (rect.left + rect.right) / 2 - bw / 2;
     left = Math.max(8, Math.min(window.innerWidth - bw - 8, left));
     bar.style.left = Math.round(left) + 'px';
-    bar.style.top = Math.round(Math.max(vTop + 8, top)) + 'px';
+    top = Math.round(Math.max(z.top, Math.min(z.bottom - bh, top)));
+    bar.style.top = top + 'px';
+    if (sizePop) {
+      const ph = sizePop.offsetHeight || 150;
+      sizePop.classList.toggle('up', top + bh + 6 + ph > z.bottom && top - 6 - ph >= z.top);
+    }
   }
 
   function refreshBarState() {
@@ -1230,15 +1321,16 @@
   function hideBar(now) {
     if (!bar) return;
     if (barHideTimer) clearTimeout(barHideTimer);
-    if (now) { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; savedTaSel = null; return; }
-    barHideTimer = setTimeout(() => { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; savedTaSel = null; }, 120);
+    const done = () => { closeSizePop(); bar.classList.remove('open'); barHideTimer = 0; savedTaSel = null; placePhoneMenu(null); };
+    if (now) { done(); return; }
+    barHideTimer = setTimeout(done, 120);
   }
 
   function onSelectionChange() {
     if (!bar) return;
     // Keep the bar open while typing a manual font size in its numeric input or tapping a toolbar button
     if (sizePop && sizePop.classList.contains('open') && document.activeElement && sizePop.contains(document.activeElement)) return;
-    if (Date.now() < barInteractingUntil) return;
+    if (Date.now() < barInteractingUntil || textMenuAt) return;
     if (typeof cb.canFormat === 'function' && !cb.canFormat()) { hideBar(); return; }
     if (active) {
       const r = selectionInRich();

@@ -377,7 +377,7 @@ public class MainActivity extends AppCompatActivity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(initialBg);
-        webView = new WebView(this);
+        webView = new NoteWebView(this);
         webView.setBackgroundColor(initialBg);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1547,7 +1547,51 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    // Place of the phone's own Cut / Copy / Paste menu (px in the web view): it opens right above menuAnchorTop.
+    // -1 = where Android puts it itself, -2 = not shown (selected text scrolled out of view). The page sets it while its formatting bar is open, so the two never overlap.
+    private int menuAnchorLeft = -1, menuAnchorTop = -1, menuAnchorRight = -1;
+    private android.view.ActionMode textMenu;
+
+    private class NoteWebView extends WebView {
+        NoteWebView(Context context) { super(context); }
+
+        @Override
+        public android.view.ActionMode startActionMode(android.view.ActionMode.Callback callback, int type) {
+            if (type != android.view.ActionMode.TYPE_FLOATING || callback == null) return super.startActionMode(callback, type);
+            final android.view.ActionMode mode = super.startActionMode(new TextMenuCallback(callback), type);
+            textMenu = mode;
+            return mode;
+        }
+    }
+
+    // Everything goes to the web view's own callback; only the place of the menu can be ours
+    private class TextMenuCallback extends android.view.ActionMode.Callback2 {
+        private final android.view.ActionMode.Callback inner;
+        TextMenuCallback(android.view.ActionMode.Callback inner) { this.inner = inner; }
+        @Override public boolean onCreateActionMode(android.view.ActionMode m, android.view.Menu menu) { return inner.onCreateActionMode(m, menu); }
+        @Override public boolean onPrepareActionMode(android.view.ActionMode m, android.view.Menu menu) { return inner.onPrepareActionMode(m, menu); }
+        @Override public boolean onActionItemClicked(android.view.ActionMode m, android.view.MenuItem item) { return inner.onActionItemClicked(m, item); }
+        @Override public void onDestroyActionMode(android.view.ActionMode m) {
+            if (textMenu == m) textMenu = null;
+            inner.onDestroyActionMode(m);
+        }
+        @Override public void onGetContentRect(android.view.ActionMode m, View view, android.graphics.Rect out) {
+            if (menuAnchorTop >= 0) out.set(menuAnchorLeft, menuAnchorTop, Math.max(menuAnchorLeft + 1, menuAnchorRight), menuAnchorTop + 1);
+            else if (menuAnchorTop == -2) out.set(0, -9999, 1, -9998); // outside the view: Android hides the menu
+            else if (inner instanceof android.view.ActionMode.Callback2) ((android.view.ActionMode.Callback2) inner).onGetContentRect(m, view, out);
+            else super.onGetContentRect(m, view, out);
+        }
+    }
+
     private class AndroidBridge {
+        @JavascriptInterface
+        public void setTextMenuAnchor(int left, int top, int right) {
+            runOnUiThread(() -> {
+                menuAnchorLeft = left; menuAnchorTop = top; menuAnchorRight = right;
+                if (textMenu != null) { try { textMenu.invalidateContentRect(); } catch (Exception ignored) {} }
+            });
+        }
+
         // Attachment menu > Location: the answer comes back as an "androidLocation" event with this request id
         @JavascriptInterface
         public void requestLocation(String reqId) {
