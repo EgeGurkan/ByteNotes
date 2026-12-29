@@ -250,6 +250,7 @@
           if (tag === 'I') f |= 2;
           if (tag === 'U') f |= 4;
           if (tag === 'S') f |= 8;
+          if (ch.style && /overline/.test(ch.style.textDecorationLine || ch.style.textDecoration || '')) f |= 16;
           if (HEAD_EM[tag]) em = em * HEAD_EM[tag];
           const ownEm = ch.style && ch.style.fontSize ? parseFontSizeEm(ch.style.fontSize) : 0;
           if (ownEm) em = em * ownEm;
@@ -1395,6 +1396,7 @@
       if (flags & 1) seg = `<b>${seg}</b>`;
       const styleParts = [];
       if (color) styleParts.push(`color:${color}`);
+      if (flags & 16) styleParts.push('text-decoration-line:overline');
       if (Math.abs(em - 1) > 0.01) styleParts.push(`font-size:${Math.round(Math.max(0.6, Math.min(3, em)) * 100) / 100}em`);
       if (styleParts.length) seg = `<span${color ? ` data-bn-c="${color}"` : ''} style="${styleParts.join(';')}">${seg}</span>`;
       html += seg;

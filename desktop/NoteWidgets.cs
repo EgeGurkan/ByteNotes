@@ -313,6 +313,7 @@ internal sealed class WidgetEditor : RichTextBox
     public Func<bool>? CopyWithoutSelection;
     public string LineRuleStyle = "none"; // "none" | "line" | "dots"
     public Color RuleColor = Color.FromArgb(64, 154, 164, 178);
+    public IReadOnlyList<bool>? OverlineMask;
 
     public WidgetEditor()
     {
@@ -330,30 +331,81 @@ internal sealed class WidgetEditor : RichTextBox
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
-        if (m.Msg == WM_PAINT && (LineRuleStyle == "line" || LineRuleStyle == "dots") && Visible && Width > 8 && Height > 8)
+        if (m.Msg == WM_PAINT && Visible && Width > 8 && Height > 8)
         {
+            bool drawRules = LineRuleStyle == "line" || LineRuleStyle == "dots";
+            bool drawOverline = OverlineMask != null && OverlineMask.Count > 0;
+            if (!drawRules && !drawOverline) return;
             try
             {
                 using var g = CreateGraphics();
-                int lineH = Math.Max(12, Font.Height);
-                int startY = 0;
-                try { startY = GetPositionFromCharIndex(0).Y; } catch { }
-                int y = startY + lineH - 1;
-                if (LineRuleStyle == "line")
+                if (drawRules)
                 {
-                    using var pen = new Pen(RuleColor, 1f);
-                    for (; y < ClientSize.Height; y += lineH)
-                        g.DrawLine(pen, 0, y, ClientSize.Width, y);
+                    int lineH = Math.Max(12, Font.Height);
+                    int startY = 0;
+                    try { startY = GetPositionFromCharIndex(0).Y; } catch { }
+                    int y = startY + lineH - 1;
+                    if (LineRuleStyle == "line")
+                    {
+                        using var pen = new Pen(RuleColor, 1f);
+                        for (; y < ClientSize.Height; y += lineH)
+                            g.DrawLine(pen, 0, y, ClientSize.Width, y);
+                    }
+                    else
+                    {
+                        using var brush = new SolidBrush(RuleColor);
+                        for (; y < ClientSize.Height; y += lineH)
+                            for (int x = 2; x < ClientSize.Width; x += 6)
+                                g.FillRectangle(brush, x, y, 1, 1);
+                    }
                 }
-                else
-                {
-                    using var brush = new SolidBrush(RuleColor);
-                    for (; y < ClientSize.Height; y += lineH)
-                        for (int x = 2; x < ClientSize.Width; x += 6)
-                            g.FillRectangle(brush, x, y, 1, 1);
-                }
+                if (drawOverline)
+                    PaintOverlines(g, 0, 0, ClientSize.Width, ClientSize.Height);
             }
             catch { }
+        }
+    }
+
+    internal void PaintOverlines(Graphics g, int offX, int offY, int maxW, int maxH)
+    {
+        var mask = OverlineMask;
+        if (mask == null || mask.Count == 0) return;
+        string txt = Text ?? "";
+        int limit = Math.Min(txt.Length, mask.Count);
+        if (limit <= 0) return;
+        int firstVis = Math.Max(0, Math.Min(limit - 1, GetCharIndexFromPosition(new Point(0, 0))));
+        int lastVis = Math.Max(firstVis, Math.Min(limit - 1, GetCharIndexFromPosition(new Point(Math.Max(1, ClientSize.Width), Math.Max(1, ClientSize.Height))) + 2));
+        if (lastVis >= limit) lastVis = limit - 1;
+        using var pen = new Pen(ForeColor, 1f);
+        int i = firstVis;
+        while (i <= lastVis)
+        {
+            if (!mask[i] || txt[i] == '\n' || txt[i] == '\r') { i++; continue; }
+            var p0 = GetPositionFromCharIndex(i);
+            int yLine = p0.Y;
+            int j = i;
+            while (j + 1 <= lastVis && mask[j + 1] && txt[j + 1] != '\n' && txt[j + 1] != '\r')
+            {
+                var pn = GetPositionFromCharIndex(j + 1);
+                if (pn.Y != yLine) break;
+                j++;
+            }
+            int x1 = p0.X;
+            int x2;
+            if (j + 1 < txt.Length && txt[j + 1] != '\n' && txt[j + 1] != '\r' && GetPositionFromCharIndex(j + 1).Y == yLine)
+            {
+                x2 = GetPositionFromCharIndex(j + 1).X;
+            }
+            else
+            {
+                var pe = GetPositionFromCharIndex(j);
+                int cw = TextRenderer.MeasureText(txt.Substring(j, 1), Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+                x2 = pe.X + Math.Max(4, cw);
+            }
+            int drawY = offY + yLine + 1;
+            if (x2 > x1 && drawY >= offY && drawY <= offY + maxH)
+                g.DrawLine(pen, Math.Max(offX, offX + x1), drawY, Math.Min(offX + maxW, offX + x2), drawY);
+            i = j + 1;
         }
     }
 
@@ -917,6 +969,7 @@ internal sealed class WidgetFormatBar : Form
     private int _hoverIdx = -1;
 
     public event Action<FontStyle>? StyleClicked;
+    public event Action? OverlineClicked;
     public event Action<int>? SizeStepClicked;
     public event Action<float>? ExactSizeSelected;
     public event Action<Color>? ColorClicked;
@@ -966,6 +1019,7 @@ internal sealed class WidgetFormatBar : Form
         Add("bold", "B", 26, FontStyle.Bold);
         Add("italic", "I", 24, FontStyle.Italic);
         Add("underline", "U", 26, FontStyle.Underline);
+        Add("overline", "O", 26, FontStyle.Regular);
         Add("strike", "S", 26, FontStyle.Strikeout);
         x += 5;
         Add("fontsize", "15", 30);
@@ -993,7 +1047,7 @@ internal sealed class WidgetFormatBar : Form
         ModernTrayMenu.Apply(_sizeMenu, _dark);
     }
 
-    public void UpdateState(bool dark, FontStyle activeStyle, float currentFontPx)
+    public void UpdateState(bool dark, FontStyle activeStyle, float currentFontPx, bool activeOverline = false)
     {
         bool themeChanged = _dark != dark;
         _dark = dark;
@@ -1007,6 +1061,7 @@ internal sealed class WidgetFormatBar : Form
                 "bold" => activeStyle.HasFlag(FontStyle.Bold),
                 "italic" => activeStyle.HasFlag(FontStyle.Italic),
                 "underline" => activeStyle.HasFlag(FontStyle.Underline),
+                "overline" => activeOverline,
                 "strike" => activeStyle.HasFlag(FontStyle.Strikeout),
                 _ => false
             };
@@ -1093,6 +1148,7 @@ internal sealed class WidgetFormatBar : Form
             case "bold": StyleClicked?.Invoke(FontStyle.Bold); break;
             case "italic": StyleClicked?.Invoke(FontStyle.Italic); break;
             case "underline": StyleClicked?.Invoke(FontStyle.Underline); break;
+            case "overline": OverlineClicked?.Invoke(); break;
             case "strike": StyleClicked?.Invoke(FontStyle.Strikeout); break;
             case "fontsize":
                 ModernTrayMenu.SetTheme(_sizeMenu, _dark);
@@ -1125,7 +1181,7 @@ internal sealed class WidgetFormatBar : Form
 
         // Draw subtle separators between button groups
         using var sepPen = new Pen(sepCol, 1f);
-        foreach (int afterIdx in new[] { 3, 6, 12 })
+        foreach (int afterIdx in new[] { 4, 7, 13 })
         {
             if (afterIdx < _btns.Count)
             {
@@ -1158,9 +1214,15 @@ internal sealed class WidgetFormatBar : Form
             }
             else
             {
+                var tc = b.Active ? activeFg : fg;
                 using var f = new Font("Segoe UI", 9f, b.Style, GraphicsUnit.Point);
-                TextRenderer.DrawText(g, b.Text, f, b.Rect, b.Active ? activeFg : fg,
+                TextRenderer.DrawText(g, b.Text, f, b.Rect, tc,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                if (b.Id == "overline")
+                {
+                    using var op = new Pen(tc, 1f);
+                    g.DrawLine(op, b.Rect.X + 8, b.Rect.Y + 5, b.Rect.Right - 9, b.Rect.Y + 5);
+                }
             }
         }
     }
@@ -3509,6 +3571,7 @@ internal sealed class NoteWidgetForm : Form
         UpdateMenuTexts();
 
         _formatBar.StyleClicked += st => { ToggleSelectionStyle(st); UpdateFormatBar(); };
+        _formatBar.OverlineClicked += () => { ToggleSelectionOverline(); UpdateFormatBar(); };
         _formatBar.SizeStepClicked += delta => { StepSelectionFontSize(delta); UpdateFormatBar(); };
         _formatBar.ExactSizeSelected += px => { SetSelectionFontSizePx(px); UpdateFormatBar(); };
         _formatBar.ColorClicked += c => { ApplySelectionColor(c); UpdateFormatBar(); };
@@ -5283,7 +5346,22 @@ internal sealed class NoteWidgetForm : Form
             var curStyle = curFont?.Style ?? FontStyle.Regular;
             float basePt = Math.Max(4f, _editor.Font.SizeInPoints);
             float curPx = curFont != null ? (_fontPx * (curFont.SizeInPoints / basePt)) : _fontPx;
-            _formatBar.UpdateState(_theme.Dark, curStyle, curPx);
+            SyncOverlineMaskWithEditor();
+            bool activeOverline = false;
+            if (_overlineMask.Count > 0)
+            {
+                string curTxt = (_editor.Text ?? "").Replace("\r\n", "\n");
+                int end = Math.Min(s1, Math.Min(curTxt.Length, _overlineMask.Count));
+                bool anyChar = false, allOn = true;
+                for (int k = Math.Max(0, s0); k < end; k++)
+                {
+                    if (curTxt[k] == '\n' || curTxt[k] == '\r') continue;
+                    anyChar = true;
+                    if (!_overlineMask[k]) { allOn = false; break; }
+                }
+                activeOverline = anyChar && allOn;
+            }
+            _formatBar.UpdateState(_theme.Dark, curStyle, curPx, activeOverline);
             _formatBar.ShowAtScreenPoint(screenTop, screenBot);
         }
         catch { HideFormatBar(); }
@@ -5371,6 +5449,69 @@ internal sealed class NoteWidgetForm : Form
         _view.Invalidate();
     }
 
+    private List<bool> _overlineMask = new();
+    private string _overlineText = "";
+
+    private void SyncOverlineMaskWithEditor()
+    {
+        string cur = (_editor.Text ?? "").Replace("\r\n", "\n");
+        if (cur == _overlineText && _overlineMask.Count == cur.Length) return;
+        string prev = _overlineText;
+        int oldLen = prev.Length, newLen = cur.Length;
+        if (_overlineMask.Count != oldLen)
+        {
+            _overlineMask = new List<bool>(new bool[newLen]);
+            _overlineText = cur;
+            _editor.OverlineMask = _overlineMask;
+            return;
+        }
+        int p = 0;
+        int minLen = Math.Min(oldLen, newLen);
+        while (p < minLen && prev[p] == cur[p]) p++;
+        int s = 0;
+        while (s < minLen - p && prev[oldLen - 1 - s] == cur[newLen - 1 - s]) s++;
+        int insLen = newLen - p - s;
+        int delLen = oldLen - p - s;
+        bool inherit = insLen > 0 && delLen < oldLen && p > 0 && p - 1 < _overlineMask.Count && _overlineMask[p - 1];
+        var next = new List<bool>(newLen);
+        for (int i = 0; i < p; i++) next.Add(_overlineMask[i]);
+        for (int i = 0; i < insLen; i++)
+        {
+            char ch = cur[p + i];
+            next.Add(inherit && ch != '\n' && ch != '\r');
+        }
+        for (int i = oldLen - s; i < oldLen; i++) next.Add(_overlineMask[i]);
+        _overlineMask = next;
+        _overlineText = cur;
+        _editor.OverlineMask = _overlineMask;
+    }
+
+    private void ToggleSelectionOverline()
+    {
+        if (_readOnly || _missing) return;
+        SyncOverlineMaskWithEditor();
+        if (_editor.SelectionLength == 0 && _editor.TextLength > 0) _editor.SelectAll();
+        string cur = (_editor.Text ?? "").Replace("\r\n", "\n");
+        int s = Math.Max(0, _editor.SelectionStart);
+        int end = Math.Min(s + _editor.SelectionLength, Math.Min(cur.Length, _overlineMask.Count));
+        if (end <= s) return;
+        bool anyChar = false, allOn = true;
+        for (int i = s; i < end; i++)
+        {
+            if (cur[i] == '\n' || cur[i] == '\r') continue;
+            anyChar = true;
+            if (!_overlineMask[i]) { allOn = false; break; }
+        }
+        if (!anyChar) return;
+        bool turnOn = !allOn;
+        for (int i = s; i < end; i++)
+            _overlineMask[i] = turnOn && cur[i] != '\n' && cur[i] != '\r';
+        _editor.OverlineMask = _overlineMask;
+        _editor.Invalidate();
+        _view.Invalidate();
+        MarkFormatDirty();
+    }
+
     private void ToggleSelectionStyle(FontStyle style)
     {
         if (_readOnly || _missing) return;
@@ -5397,9 +5538,16 @@ internal sealed class NoteWidgetForm : Form
     private void ClearSelectionFormatting()
     {
         if (_readOnly || _missing) return;
+        SyncOverlineMaskWithEditor();
         if (_editor.SelectionLength == 0 && _editor.TextLength > 0) _editor.SelectAll();
+        int s = Math.Max(0, _editor.SelectionStart);
+        int end = Math.Min(s + _editor.SelectionLength, _overlineMask.Count);
+        for (int i = s; i < end; i++) _overlineMask[i] = false;
+        _editor.OverlineMask = _overlineMask;
         _editor.SelectionFont = _editor.Font;
         _editor.SelectionColor = _theme.Fore;
+        _editor.Invalidate();
+        _view.Invalidate();
         MarkFormatDirty();
     }
 
@@ -5455,6 +5603,8 @@ internal sealed class NoteWidgetForm : Form
 
             int defArgb = _theme.Fore.ToArgb();
             float basePt = Math.Max(4f, _editor.Font.SizeInPoints);
+            SyncOverlineMaskWithEditor();
+            bool anyOverline = _overlineMask.Any(x => x);
 
             // Fast path: uniform unformatted text (no colors, no styles, default size).
             // Only when RichEdit itself says bold / italic / underline / strike / size / colour are the SAME on
@@ -5463,7 +5613,7 @@ internal sealed class NoteWidgetForm : Form
             // note lost every format the widget had.
             _scanBox.SelectAll();
             var allFont = _scanBox.SelectionFont;
-            if (allFont != null && SelectionIsUniform(_scanBox) && _scanBox.SelectionColor.ToArgb() == defArgb)
+            if (!anyOverline && allFont != null && SelectionIsUniform(_scanBox) && _scanBox.SelectionColor.ToArgb() == defArgb)
             {
                 int allFlags = (allFont.Bold ? 1 : 0) | (allFont.Italic ? 2 : 0) | (allFont.Underline ? 4 : 0) | (allFont.Strikeout ? 8 : 0);
                 float allEm = MathF.Round(Math.Clamp(allFont.SizeInPoints / basePt, 0.6f, 3f) * 100f) / 100f;
@@ -5485,7 +5635,7 @@ internal sealed class NoteWidgetForm : Form
                     curCStart = string.IsNullOrEmpty(hex) ? -1 : i;
                 }
                 var f = _scanBox.SelectionFont ?? _editor.Font;
-                int fl = (f.Bold ? 1 : 0) | (f.Italic ? 2 : 0) | (f.Underline ? 4 : 0) | (f.Strikeout ? 8 : 0);
+                int fl = (f.Bold ? 1 : 0) | (f.Italic ? 2 : 0) | (f.Underline ? 4 : 0) | (f.Strikeout ? 8 : 0) | ((i < _overlineMask.Count && _overlineMask[i]) ? 16 : 0);
                 // Both Pixel and Point fonts convert cleanly to SizeInPoints at the current screen DPI,
                 // preventing the Pixel-vs-Point mismatch that previously shrank text to ~0.75em on every edit.
                 // Synthetic 1pt compacting font used on hidden command lines (so they never wrap in narrow widgets) is ignored.
@@ -5683,6 +5833,8 @@ internal sealed class NoteWidgetForm : Form
         _formatted = any;
         int selStart = _editor.SelectionStart, selLen = _editor.SelectionLength;
         int total = _editor.TextLength;
+        string curTxt = (_editor.Text ?? "").Replace("\r\n", "\n");
+        var nextOverline = new List<bool>(new bool[curTxt.Length]);
         if (any || had)
         {
             _editor.SelectAll();
@@ -5693,13 +5845,20 @@ internal sealed class NoteWidgetForm : Form
                 foreach (var r in fmt!.Styles)
                 {
                     if (r.start < 0 || r.len <= 0 || r.start >= total) continue;
+                    int segLen = Math.Min(r.len, total - r.start);
+                    if ((r.flags & 16) != 0)
+                    {
+                        int endO = Math.Min(r.start + segLen, nextOverline.Count);
+                        for (int k = r.start; k < endO; k++)
+                            if (curTxt[k] != '\n' && curTxt[k] != '\r') nextOverline[k] = true;
+                    }
                     var style = FontStyle.Regular;
                     if ((r.flags & 1) != 0) style |= FontStyle.Bold;
                     if ((r.flags & 2) != 0) style |= FontStyle.Italic;
                     if ((r.flags & 4) != 0) style |= FontStyle.Underline;
                     if ((r.flags & 8) != 0) style |= FontStyle.Strikeout;
                     float size = Math.Clamp(_fontPx * (r.em > 0 ? Math.Clamp(r.em, 0.6f, 3f) : 1f), 6f, 160f);
-                    _editor.Select(r.start, Math.Min(r.len, total - r.start));
+                    _editor.Select(r.start, segLen);
                     try { using var f = new Font(_fontFamily, size, style, GraphicsUnit.Pixel); _editor.SelectionFont = f; } catch { }
                 }
                 foreach (var r in fmt.Colors)
@@ -5712,6 +5871,9 @@ internal sealed class NoteWidgetForm : Form
                 }
             }
         }
+        _overlineMask = nextOverline;
+        _overlineText = curTxt;
+        _editor.OverlineMask = _overlineMask;
         CompactHiddenCmdLines();
         int keepStart = Math.Min(selStart, total);
         int keepLen = Math.Min(selLen, Math.Max(0, total - keepStart));
@@ -5767,6 +5929,10 @@ internal sealed class NoteWidgetForm : Form
             };
             SendMessage(_editor.Handle, EM_FORMATRANGE, (IntPtr)1, ref fr);
             SendMessageZero(_editor.Handle, EM_FORMATRANGE, IntPtr.Zero, IntPtr.Zero);
+            g.ReleaseHdc(hdc);
+            hdc = IntPtr.Zero;
+            if (_overlineMask.Any(x => x))
+                _editor.PaintOverlines(g, r.Left, r.Top, r.Width, r.Height);
             return true;
         }
         catch { return false; }
@@ -6037,6 +6203,7 @@ internal sealed class NoteWidgetForm : Form
     private void OnEditorTextChanged()
     {
         if (_settingText || _readOnly) return;
+        SyncOverlineMaskWithEditor();
         if (_theme.ShowLineNumbers) _view.Invalidate();
         var prevTlCount = _timelines.Count;
         var nextTl = ParseWidgetTimelines();

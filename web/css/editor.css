@@ -1046,6 +1046,7 @@ body.bn-grid-resizing-row, body.bn-grid-resizing-row * { cursor: row-resize !imp
 .bn-sched-card.is-waiting .bn-sched-state, .bn-sched-card.is-running .bn-sched-state { color: var(--accent); }
 .bn-sched-card.is-failed .bn-sched-state, .bn-sched-card.is-inactive .bn-sched-state { color: var(--danger, #e5484d); }
 .bn-sched-edit { display: flex; flex-direction: column; gap: 8px; }
+.bn-sched-edit > * { flex-shrink: 0; }
 .bn-sched-step { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--input-border); border-radius: 10px; }
 .bn-sched-step .bn-input { width: 100%; box-sizing: border-box; font-size: 13px; }
 .bn-sched-step textarea.bn-input { height: auto; min-height: 84px; resize: vertical; }

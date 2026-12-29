@@ -2087,6 +2087,7 @@
         }
         rich.dispatchEvent(new Event('input', { bubbles: true }));
         scheduleCommandButtons();
+        if (cmd.action === 'draw' || cmd.action === 'voicenote') notifyCardInserted(text, true);
       });
     }
     scheduleCommandButtons();
@@ -2118,6 +2119,7 @@
           textarea.focus();
           textarea.setSelectionRange(p + text.length, p + text.length);
           handleInput();
+          if (cmd.action === 'draw' || cmd.action === 'voicenote') notifyCardInserted(text, true);
         });
       }
       return;
@@ -2167,11 +2169,11 @@
     if (cmd.id === 'grid' && typeof onCreateGrid === 'function') onCreateGrid();
     else if (cmd.block) notifyCardInserted(insertion);
   }
-  function notifyCardInserted(insertion) {
+  function notifyCardInserted(insertion, noOpen) {
     const first = String(insertion || '').replace(/^\n+/, '').split('\n')[0];
     if (!first) return;
     const noteId = loadedNoteId; // (null: the first text of an empty page)
-    setTimeout(() => { try { if (loadedNoteId === noteId) document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: first, noteId } })); } catch (_) {} }, 220);
+    setTimeout(() => { try { if (loadedNoteId === noteId) document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: first, noteId, noOpen: !!noOpen } })); } catch (_) {} }, 220);
   }
 
   function closeSlashMenu() { slashOpen = false; slashMenu.classList.remove('visible'); if (slashHost === 'rich') { slashHost = 'ta'; slashRich = null; } }

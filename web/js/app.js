@@ -4649,12 +4649,15 @@
     const n = global.BN_STORAGE.getActiveNote();
     if (n) pendingCardRefit.add(n.id + ':' + lineIdx);
   }
+  function cardSelectorAt(lineIdx) {
+    return `.bn-todo-card[data-todo-card-line="${lineIdx}"], .bn-timeline-card[data-tl-card-line="${lineIdx}"], .bn-block-card[data-block-line="${lineIdx}"], .bn-draw-card[data-draw-line="${lineIdx}"], .bn-voice-card[data-voice-line="${lineIdx}"]`;
+  }
   function refitCardIfPending(lineIdx, card, lineHeightPx) {
     const n = global.BN_STORAGE.getActiveNote();
     const key = n ? n.id + ':' + lineIdx : '';
     if (!key || !pendingCardRefit.has(key)) return;
     pendingCardRefit.delete(key);
-    const sel = card.classList.contains('bn-todo-card') ? `.bn-todo-card[data-todo-card-line="${lineIdx}"]` : `.bn-timeline-card[data-tl-card-line="${lineIdx}"]`;
+    const sel = cardSelectorAt(lineIdx);
     // Right after this draw (the layer adds the card to the page in the same task); one frame later as a backup
     const run = () => {
       // the layer may have been drawn again meanwhile: measure the card that is on screen now
@@ -4681,13 +4684,26 @@
       const needed = cardLinesNeeded(lineIdx, cardH, lineHeightPx);
       const blanks = countBlanksAfter(lines, lineIdx);
       const isLast = lineIdx + 1 + blanks >= lines.length;
-      if (needed > blanks) {
-        if (isLast) return; // nothing below the card: no text to protect
-        ed.spliceBlankLines(lineIdx + 1 + blanks, 0, needed - blanks);
-      } else if (needed < blanks) {
-        // At the end of the note keep one empty line for the caret under the card
-        const keep = isLast ? needed + 1 : needed;
-        if (keep < blanks) ed.spliceBlankLines(lineIdx + 1 + keep, blanks - keep, 0);
+      // At the end of the note keep one extra empty line so the next typed line / card starts cleanly below it
+      const want = isLast ? needed + 1 : needed;
+      if (want > blanks) {
+        const richOn = !!(global.BN_RICH && global.BN_RICH.isActive && global.BN_RICH.isActive() && global.BN_RICH.element);
+        const editorFocused = richOn ? (document.activeElement === global.BN_RICH.element) : (document.activeElement === ta);
+        let moveCaretToEnd = false;
+        if (editorFocused && isLast) {
+          const caretPos = (richOn && global.BN_RICH.caretTextOffset) ? global.BN_RICH.caretTextOffset() : (ta.selectionStart || 0);
+          let lineStartOff = 0;
+          for (let k = 0; k < lineIdx; k++) lineStartOff += lines[k].length + 1;
+          if (caretPos >= lineStartOff) moveCaretToEnd = true;
+        }
+        ed.spliceBlankLines(lineIdx + 1 + blanks, 0, want - blanks);
+        if (moveCaretToEnd) {
+          const end = String(ta.value || '').replace(/\r/g, '').length;
+          if (richOn && global.BN_RICH.placeCaretAtTextOffset) global.BN_RICH.placeCaretAtTextOffset(end);
+          else if (!richOn) ta.setSelectionRange(end, end);
+        }
+      } else if (want < blanks) {
+        ed.spliceBlankLines(lineIdx + 1 + want, blanks - want, 0);
       }
     } catch (_) {}
   }
@@ -4701,7 +4717,7 @@
     // measure the card that is on screen now for this line
     let cardH = cardEl ? (cardEl.offsetHeight || 0) : 0;
     if (!cardH || (cardEl && cardEl.nodeType === 1 && !cardEl.isConnected)) {
-      const live = document.querySelector(`.bn-todo-card[data-todo-card-line="${fromIdx}"], .bn-timeline-card[data-tl-card-line="${fromIdx}"]`);
+      const live = document.querySelector(cardSelectorAt(fromIdx));
       if (live && live.offsetHeight) cardH = live.offsetHeight;
     }
     let lines = String(ta.value || '').replace(/\r/g, '').split('\n');
@@ -4729,6 +4745,7 @@
       if (!ta || !want) return;
       // another note was opened meanwhile: its text is none of this card's business
       const noteId = (ev.detail && ev.detail.noteId) || editorShownId;
+      const noOpen = !!(ev.detail && ev.detail.noOpen);
       const same = () => !editorSwitchTimer && editorShownId === noteId;
       if (!same()) return;
       const later = (open) => setTimeout(() => { if (same()) open(idx); }, 60);
@@ -4742,23 +4759,40 @@
       const pruned = pruneOrphanCardSizes();
       if ((forgetCardSizeAt(idx, want) || pruned) && !(ev.detail && ev.detail.again)) {
         if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
-        setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, noteId } })), 120);
+        setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, noteId, noOpen } })), 120);
         return;
       }
-      const card = document.querySelector(`.bn-todo-card[data-todo-card-line="${idx}"], .bn-timeline-card[data-tl-card-line="${idx}"], .bn-block-card[data-block-line="${idx}"]`);
+      const card = document.querySelector(cardSelectorAt(idx));
       if (!card || !card.offsetHeight) {
         // a brand-new note draws its first card a moment later: look again for up to ~1.5 s
         const tries = (ev.detail && ev.detail.tries) || 0;
-        if (tries < 10) setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, tries: tries + 1, noteId } })), 150);
+        if (tries < 10) setTimeout(() => document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: want, again: true, tries: tries + 1, noteId, noOpen } })), 150);
         return;
       }
-      // a new /code, /quote, /spoiler, /todo or /timeline opens its editor right away (like /weather)
-      if (parseBlockLine(want)) later(openBlockEditModal);
-      else if (parsePollLine(want)) later(openPollModal);
-      else if (parseTodoLine(want)) later(openTodoEditModal);
-      else if (parseTimelines(want).length) later(openTimelineEditModal);
       const lh = parseFloat(getComputedStyle(ta).lineHeight) || 25.5;
-      fitCardBlankLines(idx, card.offsetHeight, lh);
+      const cardH = card.offsetHeight; // measured now: fitting the card above redraws this one
+      // If a card right above was saved with too few blank lines (e.g. an older note), fit it first so this card never overlaps it
+      let prevIdx = idx - 1;
+      while (prevIdx >= 0 && lines[prevIdx] === '') prevIdx--;
+      if (prevIdx >= 0) {
+        const prevCard = document.querySelector(cardSelectorAt(prevIdx));
+        if (prevCard && prevCard.offsetHeight) {
+          const prevNeed = cardLinesNeeded(prevIdx, prevCard.offsetHeight, lh);
+          const prevBlanks = countBlanksAfter(lines, prevIdx);
+          if (prevNeed > prevBlanks) {
+            fitCardBlankLines(prevIdx, prevCard.offsetHeight, lh);
+            idx += (prevNeed - prevBlanks);
+          }
+        }
+      }
+      // a new /code, /quote, /spoiler, /todo or /timeline opens its editor right away (like /weather)
+      if (!noOpen) {
+        if (parseBlockLine(want)) later(openBlockEditModal);
+        else if (parsePollLine(want)) later(openPollModal);
+        else if (parseTodoLine(want)) later(openTodoEditModal);
+        else if (parseTimelines(want).length) later(openTimelineEditModal);
+      }
+      fitCardBlankLines(idx, cardH, lh);
     } catch (_) {}
   });
 
@@ -6119,6 +6153,11 @@
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     }
     if (global.BN_EDITOR && global.BN_EDITOR.refreshCommandButtons) global.BN_EDITOR.refreshCommandButtons();
+    const firstLine = String(lineText || '').replace(/^\r?\n+/, '').split(/\r?\n/)[0];
+    if (firstLine && /^\/(?:todo|yapilacak|yapılacak|liste|timeline|zamançizelgesi|zamancizelgesi|code|quote|spoiler|poll|anket|oylama|draw|çiz|ciz|çizim|cizim|voicenote|seslinot)\b/i.test(firstLine)) {
+      const nid = note.id;
+      setTimeout(() => { try { document.dispatchEvent(new CustomEvent('bn-card-inserted', { detail: { line: firstLine, noteId: nid, noOpen: true } })); } catch (_) {} }, 220);
+    }
   }
   function formatVoiceTime(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -10797,11 +10836,13 @@
       }, SWIPE_MS + 10);
     };
 
+    // A window or a small picker is open: a sideways move belongs to it, not to the sidebar
+    const SWIPE_BLOCKED = '.modal-backdrop.open, #emojiPickerPopover.open, #iconPickerPopover.open, #noteStylePopover.open, #noteIoMenu.open, #contextMenu.open';
     document.addEventListener('touchstart', (e) => {
       if (!isPhoneLayout()) return;
       if (!e.touches || e.touches.length !== 1) return;
       if (touchDragActive) return;
-      if (document.querySelector('.modal-backdrop.open')) return;
+      if (document.querySelector(SWIPE_BLOCKED)) return;
       if (e.target && e.target.closest && e.target.closest(SWIPE_EXCLUDE)) return;
       const st = global.BN_STORAGE.getState();
       wasCollapsed = !!st.sidebarCollapsed;
@@ -10887,7 +10928,7 @@
       if (settleTimer || Date.now() - lastSwipeDoneAt < 900) return false;
       // the page saw this gesture and decided it was not a sidebar swipe (scrolling, selecting text)
       if (Date.now() - lastRejectedAt < 1500 && lastRejectedAt >= startT) return false;
-      if (document.querySelector('.modal-backdrop.open')) return false;
+      if (document.querySelector(SWIPE_BLOCKED)) return false;
       const el = document.elementFromPoint(Number(x) || 0, Number(y) || 0);
       if (el && el.closest && el.closest(SWIPE_EXCLUDE)) return false;
       if (selectionBlocks()) return false;
