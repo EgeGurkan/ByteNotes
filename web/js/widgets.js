@@ -539,6 +539,7 @@
       global.BN_BRIDGE.onHostEvent('widgetPhoneAction', phoneSheet);
       try {
         const pending = JSON.parse(global.ByteNotesAndroid.takePendingWidgetAction() || 'null');
+        if (pending && pending.type === 'reminder') setTimeout(() => global.BN_BRIDGE_DISPATCH('openReminder', pending), 400);
         if (pending && pending.type === 'phone') setTimeout(() => phoneSheet(pending), 400);
         if (pending && pending.type === 'open' && pending.noteId) setTimeout(() => ctx.openNote(pending.noteId), 250);
         if (pending && pending.type === 'pick' && pending.widgetId != null) setTimeout(() => ctx.openPicker((noteId) => assignWidget(pending.widgetId, noteId)), 400);

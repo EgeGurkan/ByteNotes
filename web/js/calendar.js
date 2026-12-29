@@ -333,31 +333,74 @@
       try { gone = S().expireDoneCalendarItems(); } catch (_) {}
       if (gone) { if (isVisible()) render(); if (cb.onChanged) cb.onChanged(); }
     }
+    syncAcks(false);
+    checkRangElsewhere();
     let due = [];
     try { due = S().takeDueCalendarItems(Date.now()); } catch (_) { due = []; }
     if (!due.length) return;
-    const firedMap = (global.BN_BRIDGE && typeof global.BN_BRIDGE.getFiredAndroidReminders === 'function')
-      ? global.BN_BRIDGE.getFiredAndroidReminders() : {};
-    const now = Date.now();
-    due.forEach((it) => {
-      const title = '📅 ' + (it.title || t('calendarSection'));
-      const msg = it.msg || repeatLabel(it);
-      const dueMs = Date.parse(it.next);
-      const key = 'cal:' + it.id + ':' + dueMs;
-      const firedAt = Number(firedMap[key] || 0);
-      if (!firedAt) {
-        try { global.BN_BRIDGE.showNotification(title, msg); } catch (_) {}
-        if (cb.popup) cb.popup(title, msg, !!it.alarm);
-      } else if (now - firedAt < 30000) {
-        // Fired natively seconds ago while app is open: show in-app popup/alarm without duplicating system notification
-        if (cb.popup) cb.popup(title, msg, !!it.alarm);
-      }
-    });
+    due.forEach((it) => ring(it, it.rangAt || Date.parse(it.next), false));
     if (isVisible()) render();
     if (cb.onChanged) cb.onChanged();
     if (typeof global.BN_SYNC_ANDROID_REMINDERS === 'function') {
       try { global.BN_SYNC_ANDROID_REMINDERS(); } catch (_) {}
     }
+  }
+
+  const whenLabel = (ms) => new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+  // Text under the title: the reminder's own message; without one the date, the repeat and the note it is set on
+  function describe(it, at) {
+    if (it.msg) return Date.now() - at > 5 * 60000 ? `${whenLabel(at)} · ${it.msg}` : it.msg;
+    const note = it.noteId && cb.noteTitle ? cb.noteTitle(it.noteId) : '';
+    return [whenLabel(at), repeatLabel(it), note && note !== it.title ? note : ''].filter(Boolean).join(' · ');
+  }
+  // One date of a reminder on this device: notification + in-app popup, once
+  function ring(it, at, late) {
+    const key = 'cal:' + it.id + ':' + at;
+    const title = '📅 ' + (it.title || t('calendarSection')), msg = describe(it, at);
+    if ((Date.parse(it.seen || '') || 0) >= at) return; // seen on another device: not brought again
+    let show = false;
+    try { show = global.BN_BRIDGE.claimReminder(key, at, late); } catch (_) {}
+    if (show) {
+      try { global.BN_BRIDGE.showNotification(title, msg, { id: it.id, noteId: it.noteId, at }); } catch (_) {}
+      if (cb.popup) cb.popup(title, msg, !!it.alarm);
+    } else if (!late) {
+      // Android's own alarm showed it seconds ago while the app is open: only the in-app popup / alarm sound
+      const fired = Number((global.BN_BRIDGE.getFiredAndroidReminders ? global.BN_BRIDGE.getFiredAndroidReminders() : {})[key] || 0);
+      if (fired && Date.now() - fired < 30000 && cb.popup) cb.popup(title, msg, !!it.alarm);
+    }
+  }
+  // What happened to the notifications of this device goes into the calendar (and so to the other devices), and the
+  // other way round: closed elsewhere = closed here. centerOpened: the user looks at Windows' Notification Center.
+  let acksBusy = false;
+  async function syncAcks(centerOpened) {
+    const B = global.BN_BRIDGE;
+    const mark = (list) => { if (list.length && S().markReminders(list) && cb.onChanged) cb.onChanged(); };
+    if (B.isAndroid) { const a = B.getAndroidReminderAcks(); mark(Object.keys(a).map((id) => ({ id, at: a[id], state: 'done' }))); return; }
+    if (!B.isDesktop || (acksBusy && !centerOpened)) return;
+    acksBusy = true;
+    try {
+      const live = {};
+      S().getCalendarItems().forEach((it) => { live[it.id] = [Date.parse(it.seen || '') || 0, Date.parse(it.done || '') || 0]; });
+      const r = await B.syncReminderToasts(live);
+      mark((r.closed || []).map((x) => ({ id: x.id, at: x.at, state: 'done' })).concat(centerOpened ? (r.open || []).map((x) => ({ id: x.id, at: x.at, state: 'seen' })) : []));
+    } catch (_) {} finally { acksBusy = false; }
+  }
+  // Another device rang first and moved the reminder on to its next date: that date is still shown here
+  const checkedStamps = new Set();
+  function checkRangElsewhere() {
+    let items = [];
+    try { items = S().getCalendarItems(); } catch (_) {}
+    items.forEach((it) => {
+      const done = Date.parse(it.done || '');
+      if (done && !checkedStamps.has('d' + it.id + ':' + done)) { // clicked / removed elsewhere: it leaves this phone too
+        checkedStamps.add('d' + it.id + ':' + done);
+        global.BN_BRIDGE.closeAndroidReminder(it.id, done);
+      }
+      const at = Date.parse(it.firedU || '');
+      if (!at || checkedStamps.has(it.id + ':' + at)) return;
+      checkedStamps.add(it.id + ':' + at);
+      ring(it, at, true);
+    });
   }
 
   function isVisible() {
@@ -367,8 +410,10 @@
 
   function init(callbacks) {
     cb = callbacks || {};
+    try { global.BN_BRIDGE.claimReminder('', 0, true); } catch (_) {} // the list of shown dates starts now, not at the first reminder
     if (timer) clearInterval(timer);
     timer = setInterval(tick, 15000);
+    if (global.BN_BRIDGE.isDesktop) global.BN_BRIDGE.onHostEvent('reminderCenterOpened', () => { syncAcks(true); });
     setTimeout(tick, 2000);
   }
 
@@ -376,5 +421,5 @@
     if (k) { selectedDay = k; const [y, m] = k.split('-').map(Number); viewYear = y; viewMonth = m - 1; }
   }
 
-  global.BN_CALENDAR = { init, render, openEditor, upcoming, repeatLabel, showDay, dayKey, isVisible, tick };
+  global.BN_CALENDAR = { init, render, openEditor, upcoming, repeatLabel, showDay, dayKey, isVisible, tick, describe, checkRangElsewhere, syncAcks };
 })(window);

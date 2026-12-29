@@ -8246,7 +8246,7 @@
           key: 'cal:' + it.id + ':' + at,
           triggerAt: at,
           title: '📅 ' + (it.title || t('calendarSection')),
-          body: it.msg || (global.BN_CALENDAR ? global.BN_CALENDAR.repeatLabel(it) : ''),
+          body: it.msg || (global.BN_CALENDAR ? global.BN_CALENDAR.describe(it, at) : ''),
           alarm: !!it.alarm,
           noteId: it.noteId || '',
           repeat,
@@ -8342,6 +8342,8 @@
     if (!global.BN_BRIDGE || !global.BN_BRIDGE.isAndroid || typeof global.BN_BRIDGE.syncAndroidReminders !== 'function') return;
     if (androidRemSyncTimer) { clearTimeout(androidRemSyncTimer); androidRemSyncTimer = null; }
     try {
+      // before the phone's alarms are replaced: a date that rang elsewhere meanwhile is shown, not lost with its alarm
+      if (global.BN_CALENDAR) global.BN_CALENDAR.checkRangElsewhere();
       global.BN_BRIDGE.syncAndroidReminders(collectAndroidReminders());
       syncAndroidBackgroundConfig();
     } catch (_) {}
@@ -8387,7 +8389,7 @@
             const msg = t('tlMilestone' + q, { label: it.label });
             const firedAt = Number(firedMap['tl:' + note.id + ':' + key + ':' + q] || 0);
             if (!firedAt) {
-              global.BN_BRIDGE.showNotification(title, msg);
+              global.BN_BRIDGE.showNotification(title, msg, { noteId: note.id, at: nowMs });
               showMiniPopup(title, msg, 'info');
             } else if (nowMs - firedAt < 30000) {
               showMiniPopup(title, msg, 'info');
@@ -8418,7 +8420,7 @@
           const nid = 'nrem_' + note.id + '_' + rem.id;
           const firedAt = Number(firedMap['note:' + nid + ':' + due] || 0);
           if (!firedAt) {
-            global.BN_BRIDGE.showNotification(title, msg);
+            global.BN_BRIDGE.showNotification(title, msg, { noteId: note.id, at: due });
             showMiniPopup(title, msg, 'info');
             if (rem.alarm) startAlarm(title, msg);
           } else if (now - firedAt < 30000) {
@@ -8451,7 +8453,33 @@
     checkTimelineMilestones();
   }
 
+  // A tapped reminder notification: its note (or its day in the calendar) with the whole reminder on top
+  async function openReminderNotice(p) {
+    const st = global.BN_STORAGE, id = String((p && p.id) || ''), at = Number(p && p.at) || 0;
+    if (id && at && st.markReminders([{ id, at, state: 'done' }])) scheduleEditSync();
+    const it = id ? st.getCalendarItems().find((x) => x.id === id) : null;
+    const noteId = (it && it.noteId) || String((p && p.noteId) || '');
+    const note = noteId ? st.getNoteById(noteId) : null;
+    // never over an open window (it could hold unsaved input)
+    if (document.querySelector('.modal-backdrop.open')) { if (it) showMiniPopup('📅 ' + (it.title || t('calendarSection')), global.BN_CALENDAR.describe(it, at || Date.parse(it.next)), 'info'); return; }
+    stopAlarm();
+    const when = at || (it ? Date.parse(it.firedU || it.next) : 0);
+    if (note && !note.deleted) await handleSelectNote(noteId);
+    else if (it) openCalendarView(global.BN_CALENDAR.dayKey(new Date(when)));
+    if (!it) return;
+    const lang = global.BN_I18N.getLanguage() === 'tr' ? 'tr-TR' : 'en-US';
+    const date = new Intl.DateTimeFormat(lang, { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(when));
+    openConfirmDialog({
+      title: '📅 ' + (it.title || t('calendarSection')),
+      body: date + ' · ' + global.BN_CALENDAR.repeatLabel(it) + (it.msg ? '\n\n' + it.msg : ''),
+      buttons: [{ label: t('calEditReminder'), onClick: () => global.BN_CALENDAR.openEditor(it) }, { label: t('close'), variant: 'primary', onClick: () => {} }]
+    });
+    const txt = document.querySelector('#confirmModal .modal-body p');
+    if (txt) { txt.style.whiteSpace = 'pre-line'; txt.style.overflowWrap = 'anywhere'; }
+  }
+
   function startReminderScheduler() {
+    global.BN_BRIDGE.onHostEvent('openReminder', (p) => { openReminderNotice(p).catch(() => {}); });
     setInterval(runNoteReminderCheck, 15000);
     setTimeout(() => { checkTimelineMilestones(); syncAndroidReminders(); }, 3000);
     setInterval(nudgeUpcomingReminderNotes, 30000);

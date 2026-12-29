@@ -525,6 +525,39 @@
     }
   }
 
+  // Every device shows each date of a reminder once, whichever device rang first. This device remembers what it has
+  // shown: true = show it now (and it is remembered). late = another device already moved the reminder on; only
+  // dates of the last week count, and none from before this device kept this list.
+  const REM_SEEN_KEY = 'bn_rem_seen', REM_LATE_MS = 7 * 86400000;
+  let remSeen = null;
+  function claimReminder(key, at, late) {
+    if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.claimReminder === 'function') {
+      try { return !!global.ByteNotesAndroid.claimReminder(String(key), String(Math.round(at) || 0), !!late); } catch (_) { return false; }
+    }
+    const now = Date.now();
+    if (!remSeen) { try { remSeen = JSON.parse(global.localStorage.getItem(REM_SEEN_KEY) || 'null'); } catch (_) {} }
+    let fresh = false;
+    if (!remSeen || typeof remSeen.k !== 'object' || !remSeen.k) { remSeen = { since: now, k: {} }; fresh = true; }
+    const ok = !!key && !remSeen.k[key] && !(late && (at <= remSeen.since || now - at > REM_LATE_MS));
+    if (ok) {
+      remSeen.k[key] = now;
+      Object.keys(remSeen.k).forEach((x) => { if (now - remSeen.k[x] > 40 * 86400000) delete remSeen.k[x]; });
+    }
+    if (ok || fresh) { try { global.localStorage.setItem(REM_SEEN_KEY, JSON.stringify(remSeen)); } catch (_) {} }
+    return ok;
+  }
+
+  // Windows: the reminder notifications that are still open. live = { id: [seen, closed] } of all reminders.
+  // Closes / renews them as needed and returns { closed: [{id, at}], open: [{id, at}] }
+  function syncReminderToasts(live) { return isDesktop ? invokeDesktop('reminderToasts', { live: live || {} }, 8000) : Promise.resolve({ closed: [], open: [] }); }
+  // Android: notifications the user removed or tapped, { id: date }
+  function getAndroidReminderAcks() {
+    try { return JSON.parse((isAndroid && typeof global.ByteNotesAndroid.getReminderAcks === 'function' && global.ByteNotesAndroid.getReminderAcks()) || '{}') || {}; } catch (_) { return {}; }
+  }
+  function closeAndroidReminder(id, at) {
+    try { if (isAndroid && typeof global.ByteNotesAndroid.closeReminder === 'function') global.ByteNotesAndroid.closeReminder(String(id), String(Math.round(at) || 0)); } catch (_) {}
+  }
+
   function requestNotificationPermission() {
     if (isAndroid && global.ByteNotesAndroid && typeof global.ByteNotesAndroid.requestNotificationPermission === 'function') {
       try { global.ByteNotesAndroid.requestNotificationPermission(); return true; } catch (_) {}
@@ -535,21 +568,30 @@
     return false;
   }
 
-  async function showNotification(title, body) {
+  // meta = { id, noteId, at }: the reminder a tap on the notification opens
+  async function showNotification(title, body, meta) {
+    const m = { id: String((meta && meta.id) || ''), noteId: String((meta && meta.noteId) || ''), at: Math.round(Number(meta && meta.at) || 0) };
     const t = String(title || 'Byte Notes');
     const b = String(body || '');
     if (isDesktop) {
-      try { await invokeDesktop('showNotification', { title: t, body: b }); return true; } catch (_) {}
+      try { await invokeDesktop('showNotification', { title: t, body: b, id: m.id, noteId: m.noteId, at: m.at }); return true; } catch (_) {}
+    }
+    if (isAndroid && (m.id || m.noteId) && typeof global.ByteNotesAndroid.showReminder === 'function') {
+      try { global.ByteNotesAndroid.showReminder(t, b, JSON.stringify(m)); return true; } catch (_) {}
     }
     if (isAndroid && typeof global.ByteNotesAndroid.showNotification === 'function') {
       try { global.ByteNotesAndroid.showNotification(t, b); return true; } catch (_) {}
     }
     if (typeof global.Notification === 'function') {
+      const show = () => {
+        const n = new global.Notification(t, { body: b });
+        n.onclick = () => { try { global.focus(); n.close(); } catch (_) {} if (m.id || m.noteId) emitHostEvent('openReminder', m); };
+      };
       try {
-        if (global.Notification.permission === 'granted') { new global.Notification(t, { body: b }); return true; }
+        if (global.Notification.permission === 'granted') { show(); return true; }
         if (global.Notification.permission !== 'denied') {
           const perm = await global.Notification.requestPermission();
-          if (perm === 'granted') { new global.Notification(t, { body: b }); return true; }
+          if (perm === 'granted') { show(); return true; }
         }
       } catch (_) {}
     }
@@ -872,7 +914,7 @@
     openExternalUrl, prepareEmailSend, printCurrentDocument, getClipboardRich, addClipboardRtf, readClipboardText, writeClipboardText,
     scanFolderWithSha256, copyFileBridge, readTextFileBridge, resolveDroppedFiles,
     widgetHello, widgetSync, widgetAdd, widgetRemove, widgetSetNote, widgetUnlockResult, widgetSyncUnlock, widgetSyncRelock, flushWidgetEdits, widgetPopupClosed,
-    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch, isPublicHttpUrl,
+    notifyWebReady, notifyExitFlushDone, shareNoteAndroid, showNotification, syncAndroidReminders, getFiredAndroidReminders, claimReminder, syncReminderToasts, getAndroidReminderAcks, closeAndroidReminder, requestNotificationPermission, configureAndroidBackgroundSync, pickFolder, readFolderFiles, writeTextFile, httpFetch, isPublicHttpUrl,
     startGoogleOAuthDesktop, startGoogleOAuthAndroid, refreshGoogleToken, canRefreshGoogleToken, clearGoogleRefresh, getBuiltinGoogleClientId
   };
 })(window);

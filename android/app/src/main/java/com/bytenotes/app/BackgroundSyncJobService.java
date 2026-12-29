@@ -36,6 +36,7 @@ import java.util.concurrent.Executors;
 public class BackgroundSyncJobService extends JobService {
 
     static final int JOB_ID = 7301;
+    private static final int JOB_SOON_ID = 7302;
     private static final String PREFS = "bn_bg_sync";
     private static final String OAUTH_PREFS = "bn_oauth_private";
     private static final String CALENDAR_NOTE_ID = "bn_calendar";
@@ -79,6 +80,22 @@ public class BackgroundSyncJobService extends JobService {
     /** Called after device boot / package replace to ensure the periodic job is registered. */
     public static synchronized void ensureScheduled(Context ctx) {
         applySchedule(ctx.getApplicationContext(), true);
+    }
+
+    /** One run as soon as there is a connection: a reminder was removed or tapped here. */
+    static void syncSoon(Context ctx) {
+        try {
+            Context appCtx = ctx.getApplicationContext();
+            SharedPreferences sp = prefs(appCtx);
+            if (sp.getString(KEY_SPREADSHEET_ID, "").isEmpty()) return;
+            JobScheduler js = (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            js.schedule(new JobInfo.Builder(JOB_SOON_ID, new ComponentName(appCtx, BackgroundSyncJobService.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setMinimumLatency(1500) // several removed at once go up together
+                    .setPersisted(true)
+                    .build());
+        } catch (Exception ignored) {
+        }
     }
 
     private static int sanitizeHours(int h) {
@@ -159,7 +176,8 @@ public class BackgroundSyncJobService extends JobService {
 
     private boolean performSync(Context appCtx) {
         SharedPreferences sp = prefs(appCtx);
-        if (!sp.getBoolean(KEY_ENABLED, false)) return false;
+        JSONObject acks = ReminderReceiver.getAcks(appCtx);
+        if (!sp.getBoolean(KEY_ENABLED, false) && acks.length() == 0) return false;
         String spreadsheetId = sp.getString(KEY_SPREADSHEET_ID, "").trim();
         if (spreadsheetId.isEmpty()) return false;
 
@@ -180,16 +198,26 @@ public class BackgroundSyncJobService extends JobService {
         // 2. Lightweight metadata check: skip sheet download if Drive file has not changed
         String remoteMod = fetchModifiedTime(spreadsheetId, accessToken);
         String lastMod = sp.getString(KEY_LAST_MODIFIED, "");
-        if (remoteMod != null && !remoteMod.isEmpty() && remoteMod.equals(lastMod)) {
+        if (acks.length() == 0 && remoteMod != null && !remoteMod.isEmpty() && remoteMod.equals(lastMod)) {
             sp.edit().putLong(KEY_LAST_SYNC_AT, System.currentTimeMillis()).apply();
             return false;
         }
         if (cancelled) return true;
 
         // 3. Fetch Notes!A1:N from Google Sheets to locate the bn_calendar row
-        String calendarContent = fetchCalendarNoteContent(spreadsheetId, accessToken);
-        if (calendarContent == null) return false;
+        JSONArray row = new JSONArray();
+        String calendarContent = fetchCalendarNoteContent(spreadsheetId, accessToken, row);
+        if (calendarContent == null) return acks.length() > 0;
         if (cancelled) return true;
+        if (acks.length() > 0) {
+            String marked = markDone(calendarContent, acks);
+            if (marked != null && row.length() > 12) {
+                if (!appendCalendarRow(spreadsheetId, accessToken, row, marked)) return true;
+                calendarContent = marked;
+                remoteMod = ""; // read again next time
+            }
+            ReminderReceiver.acksSynced(appCtx, acks);
+        }
 
         // 4. Parse calendar items and merge into ReminderReceiver (AlarmManager)
         String lang = sp.getString(KEY_LANG, "en");
@@ -268,12 +296,68 @@ public class BackgroundSyncJobService extends JobService {
         return null;
     }
 
-    private String fetchCalendarNoteContent(String spreadsheetId, String accessToken) {
+    /** The calendar with "seen" and "closed" set for these reminders; null when it already says so. */
+    static String markDone(String raw, JSONObject acks) {
+        try {
+            JSONObject root = new JSONObject(raw);
+            JSONArray items = root.optJSONArray("items");
+            boolean changed = false;
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null || it.optBoolean("del", false)) continue;
+                long at = acks.optLong(it.optString("id"), 0L);
+                if (at <= 0L || at < parseIsoMillis(it.optString("firedU", "")) || at <= parseIsoMillis(it.optString("done", ""))) continue;
+                it.put("seen", isoOf(at)).put("done", isoOf(at));
+                changed = true;
+            }
+            return changed ? root.toString() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String isoOf(long ms) {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return f.format(new Date(ms));
+    }
+
+    /**
+     * Adds the changed calendar as one more row instead of overwriting the old one, so a change another device writes
+     * at the same moment is not lost: the apps merge both rows into one with their next sync.
+     */
+    private boolean appendCalendarRow(String spreadsheetId, String accessToken, JSONArray row, String content) {
+        HttpURLConnection conn = null;
+        try {
+            JSONArray out = new JSONArray(row.toString());
+            out.put(2, content);
+            out.put(12, isoOf(Math.max(System.currentTimeMillis(), parseIsoMillis(row.optString(12, "")) + 1)));
+            byte[] body = new JSONObject().put("majorDimension", "ROWS").put("values", new JSONArray().put(out)).toString().getBytes(StandardCharsets.UTF_8);
+            conn = (HttpURLConnection) new URL("https://sheets.googleapis.com/v4/spreadsheets/" + URLEncoder.encode(spreadsheetId, "UTF-8")
+                    + "/values/Notes!A1:X:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(25000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + accessToken);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream os = conn.getOutputStream()) { os.write(body); }
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** rowOut receives the whole row the content came from. */
+    private String fetchCalendarNoteContent(String spreadsheetId, String accessToken, JSONArray rowOut) {
         HttpURLConnection conn = null;
         try {
             String url = "https://sheets.googleapis.com/v4/spreadsheets/"
                     + URLEncoder.encode(spreadsheetId, "UTF-8")
-                    + "/values/Notes!A1:N";
+                    + "/values/Notes!A1:X";
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(15000);
@@ -289,6 +373,7 @@ public class BackgroundSyncJobService extends JobService {
             String bestContent = "";
             long bestUpdated = Long.MIN_VALUE;
             boolean bestDeleted = false;
+            JSONArray bestRow = null;
 
             for (int i = 1; i < rows.length(); i++) {
                 JSONArray r = rows.optJSONArray(i);
@@ -302,8 +387,10 @@ public class BackgroundSyncJobService extends JobService {
                     bestUpdated = updatedAt;
                     bestDeleted = deleted;
                     bestContent = content;
+                    bestRow = r;
                 }
             }
+            for (int i = 0; bestRow != null && i < bestRow.length(); i++) rowOut.put(bestRow.optString(i, ""));
             return bestDeleted ? "" : bestContent;
         } catch (Exception ignored) {
             return null;
@@ -325,9 +412,12 @@ public class BackgroundSyncJobService extends JobService {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it == null || it.optBoolean("del", false)) continue;
-                if (!it.optBoolean("active", true)) continue;
                 String id = it.optString("id", "").trim();
                 if (id.isEmpty()) continue;
+
+                boolean active = it.optBoolean("active", true);
+                long rangAt = parseIsoMillis(it.optString("firedU", "")); // the date that rang last, on any device
+                if (!active && rangAt <= 0L) continue;
 
                 long nextMs = parseIsoMillis(it.optString("next", ""));
                 if (nextMs <= 0L) nextMs = parseIsoMillis(it.optString("start", ""));
@@ -344,19 +434,41 @@ public class BackgroundSyncJobService extends JobService {
                 rem.put("id", id);
                 rem.put("kind", "cal");
                 rem.put("key", "cal:" + id + ":" + nextMs);
-                rem.put("triggerAt", nextMs);
+                rem.put("triggerAt", active ? nextMs : 0L);
+                rem.put("rangAt", rangAt);
+                rem.put("seenAt", parseIsoMillis(it.optString("seen", "")));
+                rem.put("doneAt", parseIsoMillis(it.optString("done", "")));
+                rem.put("rangBody", describe(msg, rangAt, repeat, every, isTr));
                 rem.put("title", "\uD83D\uDCC5 " + title);
-                rem.put("body", msg);
+                rem.put("body", msg.isEmpty() ? describe(msg, nextMs, repeat, every, isTr) : msg);
                 rem.put("alarm", it.optBoolean("alarm", false));
                 rem.put("noteId", it.optString("noteId", ""));
                 rem.put("repeat", repeat);
                 rem.put("every", every);
                 if (days != null) rem.put("days", days);
+                if (!it.optString("until", "").isEmpty()) rem.put("until", it.optString("until"));
                 out.put(rem);
             }
         } catch (Exception ignored) {
         }
         return out;
+    }
+
+    /** Text under the title: the reminder's own message; without one its date and how it repeats. */
+    private static String describe(String msg, long at, String repeat, int every, boolean tr) {
+        String when = new SimpleDateFormat("d MMM HH:mm", tr ? new Locale("tr", "TR") : Locale.US).format(new Date(at));
+        if (!msg.isEmpty()) return when + " \u00B7 " + msg;
+        String r = "";
+        if (every <= 1 || "monthnth".equals(repeat)) {
+            switch (repeat) {
+                case "daily": r = tr ? "Her G\u00FCn" : "Daily"; break;
+                case "weekly": r = tr ? "Her Hafta" : "Weekly"; break;
+                case "monthly": case "monthnth": r = tr ? "Her Ay" : "Monthly"; break;
+                case "yearly": r = tr ? "Her Y\u0131l" : "Yearly"; break;
+                default: break;
+            }
+        }
+        return r.isEmpty() ? when : when + " \u00B7 " + r;
     }
 
     private static long parseIsoMillis(String iso) {

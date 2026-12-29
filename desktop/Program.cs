@@ -22,7 +22,7 @@ internal static class Program
         try { var v = Environment.GetEnvironmentVariable("BYTENOTES_DATA_DIR"); return string.IsNullOrWhiteSpace(v) ? null : Path.GetFullPath(v.Trim()); }
         catch { return null; }
     }
-    private static string IsolationSuffix => IsIsolated ? "_" + Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(DataDirOverride!.ToLowerInvariant())), 0, 6) : "";
+    internal static string IsolationSuffix => IsIsolated ? "_" + Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(DataDirOverride!.ToLowerInvariant())), 0, 6) : "";
     internal static readonly string PipeName = "ByteNotes_SingleInstance_V2" + IsolationSuffix;
     private static readonly string MutexName = "Global\\ByteNotes_SingleInstance_Mutex_V2" + IsolationSuffix;
     // Added to the arguments of a main window started by a waiting editor process (see Main)
@@ -33,6 +33,8 @@ internal static class Program
     // Short-lived helper that starts the main window and exits at once (see Main)
     private const string SpawnFlag = "--spawn-primary";
     // Auto-update restart flags: wait for old process to exit, then delete its renamed .old binary
+    // A clicked notification: "--link bytenotes://reminder?…" (written into the registry by ReminderToast)
+    internal const string LinkFlag = "--link";
     internal const string WaitExitPrefix = "--wait-exit=";
     internal const string CleanupOldPrefix = "--cleanup-old=";
 
@@ -40,6 +42,9 @@ internal static class Program
     private static void Main(string[] args)
     {
         args = HandlePostUpdateCleanup(args);
+        // Any web page can open such a link: only a well-formed reminder link counts, everything after it is dropped
+        if (args.Length > 0 && args[0] == LinkFlag)
+            args = args.Length == 2 && ReminderToast.ParseLink(args[1]) is { } link ? new[] { link } : Array.Empty<string>();
 
         // Opened by an archiver (7-Zip, WinRAR, …) on a file it extracted to the Temp folder: the archiver waits for
         // THIS process to exit and only then asks whether to update the archive. So this process does not become the

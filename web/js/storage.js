@@ -590,6 +590,12 @@
     const next = isNaN(Date.parse(x.next)) ? start : new Date(x.next).toISOString();
     const out = { id: x.id, title: String(x.title || '').slice(0, 300), msg: String(x.msg || '').slice(0, 2000), start, next, repeat, every, active: x.active !== false, u: String(x.u || '') };
     if (x.firedU && !isNaN(Date.parse(x.firedU))) out.firedU = new Date(x.firedU).toISOString();
+    // seen / done = the date whose notification was seen / closed (clicked, removed) on some device. Only kept while it
+    // is about the date that rang last.
+    ['seen', 'done'].forEach((k) => {
+      const at = Date.parse(x[k] || '');
+      if (at && at >= (Date.parse(out.firedU || '') || 0)) out[k] = new Date(at).toISOString();
+    });
     if (x.alarm) out.alarm = true;
     if (x.skipShort && repeat === 'monthly') out.skipShort = true;
     if (typeof x.noteId === 'string' && x.noteId) out.noteId = x.noteId.slice(0, 120); // reminder set on a note
@@ -622,6 +628,16 @@
   function mergeCalendarContent(aRaw, bRaw) {
     const out = new Map();
     const pick = (x) => {
+      const old = out.get(x.id);
+      choose(x);
+      const win = out.get(x.id);
+      if (!old || win.del) return;
+      // "Seen" / "closed" from either copy stays, whichever copy wins
+      const add = {};
+      ['seen', 'done'].forEach((k) => { const v = Math.max(Date.parse(x[k] || '') || 0, Date.parse(old[k] || '') || 0); if (v) add[k] = new Date(v).toISOString(); });
+      if (Object.keys(add).length) out.set(x.id, Object.assign({}, win, add));
+    };
+    const choose = (x) => {
       const cur = out.get(x.id);
       if (!cur) { out.set(x.id, x); return; }
       const tx = Date.parse(x.u) || 0, tc = Date.parse(cur.u) || 0;
@@ -930,6 +946,8 @@
       it.next = prev.next;
       it.active = (item && typeof item.active === 'boolean' && prev.active !== false) ? item.active : prev.active;
       if (prev.firedU) it.firedU = prev.firedU;
+      if (prev.seen) it.seen = prev.seen;
+      if (prev.done) it.done = prev.done;
     } else {
       // A changed start date/time or repeat resets the next due time to the first occurrence after now
       const startDate = new Date(it.start);
@@ -1031,19 +1049,39 @@
       if (x.del || x.active === false || (x.noteId && isNoteInTrash(x.noteId))) return;
       const at = Date.parse(x.next);
       if (isNaN(at) || at > now) return;
-      due.push(Object.assign({}, x));
+      const copy = Object.assign({}, x);
+      due.push(copy);
       const startDate = new Date(x.start || at);
       const anchorDay = startDate.getDate();
       const anchorH = startDate.getHours();
       const anchorM = startDate.getMinutes();
-      let d = new Date(at), guard = 0;
-      while (d && d.getTime() <= now && guard++ < 5000) d = stepCal(d, x.repeat, x.every, x.days, anchorDay, anchorH, anchorM, !!x.skipShort, x.until);
+      let d = new Date(at), last = at, guard = 0;
+      while (d && d.getTime() <= now && guard++ < 5000) { last = d.getTime(); d = stepCal(d, x.repeat, x.every, x.days, anchorDay, anchorH, anchorM, !!x.skipShort, x.until); }
       if (d) x.next = d.toISOString(); else x.active = false;
-      // Deterministic fire stamp separate from user edit/delete `u` so auto-firing never resurrects a deleted item
-      x.firedU = new Date(Math.max((Date.parse(x.firedU || 0) || 0) + 1, at)).toISOString();
+      // Fire stamp = the date that rang last. Separate from user edit/delete `u`, so auto-firing never resurrects a
+      // deleted item; the other devices see from it that a date rang, also when `next` has already moved on.
+      x.firedU = new Date(Math.max((Date.parse(x.firedU || 0) || 0) + 1, last)).toISOString();
+      copy.firedU = x.firedU; copy.rangAt = last;
     });
     if (due.length) saveCalendarItems(items);
     return due;
+  }
+  // A reminder's notification of the date `at` was seen ('seen') or clicked / removed ('done') here. Synced, so the
+  // other devices do not bring it again. list = [{ id, at, state }]; returns how many reminders changed.
+  function markReminders(list) {
+    const items = getCalendarItems(true);
+    let n = 0;
+    (list || []).forEach((m) => {
+      const it = items.find((x) => x.id === m.id), at = Number(m.at) || 0;
+      if (!it || it.del || !at) return;
+      let changed = false;
+      (m.state === 'done' ? ['seen', 'done'] : ['seen']).forEach((k) => {
+        if (at > (Date.parse(it[k] || '') || 0) && at >= (Date.parse(it.firedU || '') || 0)) { it[k] = new Date(at).toISOString(); changed = true; }
+      });
+      if (changed) n++;
+    });
+    if (n) saveCalendarItems(items);
+    return n;
   }
   function openCalendar() {
     commitNoteSessions(null);
@@ -2007,6 +2045,6 @@ moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compare
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
     CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, mergeNoteText, calendarOccurrences,
-    getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, getTrashCalendarItems, restoreCalendarItem, purgeCalendarTrash, restoreNoteReminders, expireDoneCalendarItems, CAL_DONE_KEEP_MS, ownTypeFields, takeTypeFields, takeDueCalendarItems, openCalendar
+    getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, getTrashCalendarItems, restoreCalendarItem, purgeCalendarTrash, restoreNoteReminders, expireDoneCalendarItems, markReminders, CAL_DONE_KEEP_MS, ownTypeFields, takeTypeFields, takeDueCalendarItems, openCalendar
   };
 })(window);

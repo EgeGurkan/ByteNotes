@@ -48,6 +48,8 @@ def main():
             pg.add_init_script(base.HOST + upd.SETUP + HOST + ("window.__newVersion='0.0.1';" if n == "newest" else "") + f"window.__state={json.dumps(base.STATE)};window.__evilRows=[];")
             pg.goto(url)
             pages[n] = pg
+        for pg in pages.values():
+            pg.wait_for_function("() => window.BN_STORAGE && window.BN_CALENDAR && BN_STORAGE.getState() && document.getElementById('richFormatBar')", timeout=60000)
         pages["idle"].wait_for_timeout(4500)  # startup check: 3 s
         for pg in pages.values():
             pg.evaluate("() => { " + upd.NOTE + " window.__n = n.id; }")

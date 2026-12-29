@@ -53,7 +53,12 @@ public class ReminderReceiver extends BroadcastReceiver {
     private static final String EXTRA_TRIGGER_AT = "bn_rem_trigger_at";
 
     private static final long FIRED_RETENTION_MS = 30L * 86400L * 1000L;
-    private static final long MISSED_FIRE_WINDOW_MS = 24L * 3600L * 1000L;
+    private static final long MISSED_FIRE_WINDOW_MS = 7L * 86400L * 1000L;
+    private static final String KEY_SINCE = "seen_since";
+    private static final String KEY_OPEN = "open_json"; // notifications in the tray: id -> what they show
+    private static final String KEY_ACKS = "acks_json"; // removed or tapped here: id -> date; waits for the sync
+    static final String ACTION_REMINDER_REMOVED = "com.bytenotes.app.ACTION_REMINDER_REMOVED";
+    static final String EXTRA_OPEN_REMINDER = "bn_open_reminder";
 
     private static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -66,7 +71,12 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !ACTION_REMINDER_FIRE.equals(intent.getAction())) return;
+        if (intent == null) return;
+        if (ACTION_REMINDER_REMOVED.equals(intent.getAction())) {
+            acknowledge(context, intent.getStringExtra(EXTRA_ID), intent.getLongExtra(EXTRA_TRIGGER_AT, 0L));
+            return;
+        }
+        if (!ACTION_REMINDER_FIRE.equals(intent.getAction())) return;
         Context appCtx = context.getApplicationContext();
         String id = intent.getStringExtra(EXTRA_ID);
         String key = intent.getStringExtra(EXTRA_KEY);
@@ -78,13 +88,14 @@ public class ReminderReceiver extends BroadcastReceiver {
 
         synchronized (ReminderReceiver.class) {
             if (key != null && !key.isEmpty() && isAlreadyFired(appCtx, key)) {
+                advanceOrRemoveStoredItem(appCtx, id, triggerAt); // shown already: only its next date is planned
                 return;
             }
             if (key != null && !key.isEmpty()) {
                 markFired(appCtx, key, System.currentTimeMillis());
             }
 
-            postNotification(appCtx, title, body, alarm, noteId, id);
+            postNotification(appCtx, title, body, alarm, noteId, id, triggerAt);
 
             // Advance recurring item or remove one-shot item from native store
             if (id != null && !id.isEmpty()) {
@@ -230,6 +241,15 @@ public class ReminderReceiver extends BroadcastReceiver {
                 String id = raw.optString("id", "").trim();
                 if (id.isEmpty() || !seenIds.add(id)) continue;
 
+                // Another device rang first and moved the reminder on: that date is still shown on this phone
+                long rangAt = raw.optLong("rangAt", 0L);
+                long doneAt = raw.optLong("doneAt", 0L);
+                if (doneAt > 0L) closeNotification(appCtx, id, doneAt);
+                // not when it was already seen on another device
+                if (rangAt > 0L && raw.optLong("seenAt", 0L) < rangAt && claim(appCtx, "cal:" + id + ":" + rangAt, rangAt, true)) {
+                    postNotification(appCtx, raw.optString("title", "Byte Notes"), raw.optString("rangBody", raw.optString("body", "")),
+                            raw.optBoolean("alarm", false), raw.optString("noteId", ""), id, rangAt);
+                }
                 long triggerAt = raw.optLong("triggerAt", 0L);
                 if (triggerAt <= 0L) continue;
 
@@ -248,7 +268,8 @@ public class ReminderReceiver extends BroadcastReceiver {
                                 raw.optString("body", ""),
                                 raw.optBoolean("alarm", false),
                                 raw.optString("noteId", ""),
-                                id
+                                id,
+                                triggerAt
                         );
                     }
                     if ("once".equals(repeat)) continue;
@@ -301,6 +322,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         Context appCtx = context.getApplicationContext();
         AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
         SharedPreferences sp = prefs(appCtx);
+        since(appCtx);
+        restoreOpen(appCtx);
 
         JSONArray items;
         try {
@@ -339,7 +362,8 @@ public class ReminderReceiver extends BroadcastReceiver {
                             item.optString("body", ""),
                             item.optBoolean("alarm", false),
                             item.optString("noteId", ""),
-                            id
+                            id,
+                            triggerAt
                     );
                 }
                 if (!"once".equals(repeat) && !"timeline".equals(kind)) {
@@ -377,6 +401,98 @@ public class ReminderReceiver extends BroadcastReceiver {
         JSONObject map = pruneFiredMap(loadFiredMap(appCtx), System.currentTimeMillis());
         prefs(appCtx).edit().putString(KEY_FIRED, map.toString()).apply();
         return map.toString();
+    }
+
+    static int notificationId(String id) {
+        return 200000 + (id.hashCode() & 0x0FFFFFFF);
+    }
+
+    private static JSONObject loadMap(Context appCtx, String key) {
+        try { return new JSONObject(prefs(appCtx).getString(key, "{}")); } catch (Exception e) { return new JSONObject(); }
+    }
+
+    /** The user removed or tapped the notification: the other devices hear about it with the next sync, at once if possible. */
+    static synchronized void acknowledge(Context context, String id, long at) {
+        if (id == null || id.isEmpty() || at <= 0L) return;
+        Context appCtx = context.getApplicationContext();
+        JSONObject open = loadMap(appCtx, KEY_OPEN), acks = loadMap(appCtx, KEY_ACKS);
+        open.remove(id);
+        try { acks.put(id, Math.max(at, acks.optLong(id, 0L))); } catch (Exception ignored) {}
+        prefs(appCtx).edit().putString(KEY_OPEN, open.toString()).putString(KEY_ACKS, acks.toString()).apply();
+        BackgroundSyncJobService.syncSoon(appCtx);
+    }
+
+    static synchronized JSONObject getAcks(Context context) {
+        JSONObject acks = loadMap(context.getApplicationContext(), KEY_ACKS), out = new JSONObject();
+        long now = System.currentTimeMillis();
+        for (Iterator<String> it = acks.keys(); it.hasNext(); ) {
+            String k = it.next();
+            if (now - acks.optLong(k) < MISSED_FIRE_WINDOW_MS) try { out.put(k, acks.optLong(k)); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    /** These are in the cloud now. */
+    static synchronized void acksSynced(Context context, JSONObject sent) {
+        Context appCtx = context.getApplicationContext();
+        JSONObject acks = getAcks(appCtx);
+        for (Iterator<String> it = sent.keys(); it.hasNext(); ) {
+            String k = it.next();
+            if (acks.optLong(k) <= sent.optLong(k)) acks.remove(k);
+        }
+        prefs(appCtx).edit().putString(KEY_ACKS, acks.toString()).apply();
+    }
+
+    /** Clicked or removed on another device: it leaves this phone's tray too (never a newer date of the reminder). */
+    static synchronized void closeNotification(Context context, String id, long doneAt) {
+        Context appCtx = context.getApplicationContext();
+        JSONObject open = loadMap(appCtx, KEY_OPEN), o = open.optJSONObject(id);
+        if (o == null || o.optLong("at") > doneAt) return;
+        open.remove(id);
+        prefs(appCtx).edit().putString(KEY_OPEN, open.toString()).apply();
+        NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.cancel(notificationId(id));
+    }
+
+    /** Android empties the tray when the phone restarts: reminders nobody removed are put back, without a sound. */
+    private static void restoreOpen(Context appCtx) {
+        try {
+            NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            Set<Integer> there = new HashSet<>();
+            for (android.service.notification.StatusBarNotification n : nm.getActiveNotifications()) there.add(n.getId());
+            JSONObject open = loadMap(appCtx, KEY_OPEN);
+            for (Iterator<String> it = open.keys(); it.hasNext(); ) {
+                String id = it.next();
+                JSONObject o = open.optJSONObject(id);
+                if (o == null || there.contains(notificationId(id)) || System.currentTimeMillis() - o.optLong("at") > MISSED_FIRE_WINDOW_MS) continue;
+                post(appCtx, o.optString("title"), o.optString("body"), false, o.optString("noteId"), id, o.optLong("at"), true);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Dates that rang before this phone kept its list of shown ones are not brought up again. */
+    private static long since(Context appCtx) {
+        SharedPreferences sp = prefs(appCtx);
+        long s = sp.getLong(KEY_SINCE, 0L);
+        if (s <= 0L) {
+            s = System.currentTimeMillis();
+            sp.edit().putLong(KEY_SINCE, s).apply();
+        }
+        return s;
+    }
+
+    /**
+     * True when this date of a reminder has to be shown on this phone now; it then counts as shown.
+     * late = it already rang on another device (only dates of the last week, and none from before the list began).
+     */
+    public static synchronized boolean claim(Context context, String key, long at, boolean late) {
+        Context appCtx = context.getApplicationContext();
+        long now = System.currentTimeMillis(), since = since(appCtx);
+        if (key == null || key.isEmpty() || isAlreadyFired(appCtx, key)) return false;
+        if (late && (at <= since || now - at > MISSED_FIRE_WINDOW_MS)) return false;
+        markFired(appCtx, key, now);
+        return true;
     }
 
     private static void advanceOrRemoveStoredItem(Context appCtx, String targetId, long firedTriggerAt) {
@@ -533,7 +649,20 @@ public class ReminderReceiver extends BroadcastReceiver {
         nm.createNotificationChannel(alarmCh);
     }
 
-    public static void postNotification(Context ctx, String title, String body, boolean alarm, String noteId, String id) {
+    /** at = the date that rings; with id / noteId a tap opens that reminder. The notification stays until it is swiped away or tapped. */
+    public static synchronized void postNotification(Context ctx, String title, String body, boolean alarm, String noteId, String id, long at) {
+        post(ctx, title, body, alarm, noteId, id, at, false);
+        if (id == null || id.isEmpty() || at <= 0L) return;
+        Context appCtx = ctx.getApplicationContext();
+        JSONObject open = loadMap(appCtx, KEY_OPEN);
+        try {
+            open.put(id, new JSONObject().put("at", at).put("title", title).put("body", body).put("noteId", noteId == null ? "" : noteId));
+            prefs(appCtx).edit().putString(KEY_OPEN, open.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void post(Context ctx, String title, String body, boolean alarm, String noteId, String id, long at, boolean silent) {
         try {
             if (Build.VERSION.SDK_INT >= 33
                     && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -546,12 +675,13 @@ public class ReminderReceiver extends BroadcastReceiver {
             String chId = alarm ? CHANNEL_ALARMS : CHANNEL_REMINDERS;
             Intent tapIntent = new Intent(ctx, MainActivity.class);
             tapIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            if (noteId != null && !noteId.isEmpty()) {
-                tapIntent.putExtra(NoteWidgetProvider.EXTRA_OPEN_NOTE, noteId);
+            if ((noteId != null && !noteId.isEmpty()) || (id != null && !id.isEmpty())) {
+                tapIntent.putExtra(EXTRA_OPEN_REMINDER, new JSONObject()
+                        .put("id", id == null ? "" : id).put("noteId", noteId == null ? "" : noteId).put("at", at).toString());
             }
 
             int notifId = (id != null && !id.isEmpty())
-                    ? (200000 + (id.hashCode() & 0x0FFFFFFF))
+                    ? notificationId(id)
                     : (int) (System.currentTimeMillis() & 0x7fffffff);
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
                     | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
@@ -572,7 +702,12 @@ public class ReminderReceiver extends BroadcastReceiver {
                     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                     .setDefaults(alarm ? NotificationCompat.DEFAULT_VIBRATE : NotificationCompat.DEFAULT_ALL)
                     .setContentIntent(pi)
+                    .setSilent(silent)
                     .setAutoCancel(true);
+            if (id != null && !id.isEmpty() && at > 0L) {
+                Intent gone = new Intent(ctx, ReminderReceiver.class).setAction(ACTION_REMINDER_REMOVED).putExtra(EXTRA_ID, id).putExtra(EXTRA_TRIGGER_AT, at);
+                b.setDeleteIntent(PendingIntent.getBroadcast(ctx, notifId, gone, piFlags));
+            }
 
             nm.notify(notifId, b.build());
         } catch (Exception ignored) {

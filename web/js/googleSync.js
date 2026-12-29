@@ -1601,7 +1601,13 @@
         } else {
           const prevTs = Date.parse(existing.updatedAt || 0) || 0;
           const nextTs = Date.parse(parsed.updatedAt || 0) || 0;
-          if (nextTs > prevTs || (nextTs === prevTs && parsed.deleted && !existing.deleted)) {
+          // A phone adds a second calendar row when a notification is removed while the app is closed
+          if (parsed.id === global.BN_STORAGE.CALENDAR_NOTE_ID && !parsed.deleted && !existing.deleted) {
+            const both = global.BN_STORAGE.mergeCalendarContent(existing.content, parsed.content);
+            const win = nextTs > prevTs ? parsed : existing;
+            win.content = both;
+            remoteMap.set(parsed.id, win);
+          } else if (nextTs > prevTs || (nextTs === prevTs && parsed.deleted && !existing.deleted)) {
             remoteMap.set(parsed.id, parsed);
           }
         }

@@ -1079,6 +1079,7 @@ public class MainActivity extends AppCompatActivity {
     private static String widgetEventName(String type) {
         if ("open".equals(type)) return "widgetOpenNote";
         if ("phone".equals(type)) return "widgetPhoneAction";
+        if ("reminder".equals(type)) return "openReminder";
         return "widgetPickNote";
     }
 
@@ -1121,7 +1122,13 @@ public class MainActivity extends AppCompatActivity {
         }
         try {
             JSONObject action = null;
-            if (intent.hasExtra(NoteWidgetProvider.EXTRA_PHONE)) {
+            if (intent.hasExtra(ReminderReceiver.EXTRA_OPEN_REMINDER)) {
+                // a tapped reminder notification
+                JSONObject r = new JSONObject(String.valueOf(intent.getStringExtra(ReminderReceiver.EXTRA_OPEN_REMINDER)));
+                action = new JSONObject().put("type", "reminder").put("id", r.optString("id")).put("noteId", r.optString("noteId")).put("at", r.optLong("at"));
+                intent.removeExtra(ReminderReceiver.EXTRA_OPEN_REMINDER);
+                ReminderReceiver.acknowledge(this, r.optString("id"), r.optLong("at"));
+            } else if (intent.hasExtra(NoteWidgetProvider.EXTRA_PHONE)) {
                 // a contact number tapped in the widget: the app asks call / SMS / WhatsApp / Signal
                 String[] parts = String.valueOf(intent.getStringExtra(NoteWidgetProvider.EXTRA_PHONE)).split("\n", 2);
                 action = new JSONObject().put("type", "phone").put("phone", parts[0]).put("name", parts.length > 1 ? parts[1] : "");
@@ -2176,7 +2183,38 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void showNotification(String title, String body) {
-            runOnUiThread(() -> ReminderReceiver.postNotification(MainActivity.this, title, body, false, "", ""));
+            runOnUiThread(() -> ReminderReceiver.postNotification(MainActivity.this, title, body, false, "", "", 0L));
+        }
+
+        // meta: {"id","noteId","at"} of the reminder; a tap on the notification opens it
+        @JavascriptInterface
+        public void showReminder(String title, String body, String meta) {
+            runOnUiThread(() -> {
+                try {
+                    JSONObject m = new JSONObject(meta);
+                    ReminderReceiver.postNotification(MainActivity.this, title, body, false, m.optString("noteId"), m.optString("id"), m.optLong("at"));
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getReminderAcks() {
+            return ReminderReceiver.getAcks(getApplicationContext()).toString();
+        }
+
+        @JavascriptInterface
+        public void closeReminder(String id, String doneAt) {
+            try { ReminderReceiver.closeNotification(getApplicationContext(), id, Long.parseLong(doneAt)); } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public boolean claimReminder(String key, String at, boolean late) {
+            try {
+                return ReminderReceiver.claim(getApplicationContext(), key, Long.parseLong(at), late);
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         @JavascriptInterface

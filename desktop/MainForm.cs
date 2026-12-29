@@ -162,6 +162,7 @@ public sealed class MainForm : Form
                 {
                     WindowState = FormWindowState.Minimized;
                 }
+                else if (ReminderToast.ParseLink(arg) != null) _pendingReminderLink = arg;
                 else if (!string.IsNullOrWhiteSpace(arg) && File.Exists(arg))
                 {
                     _pendingStartupFiles.Add(Path.GetFullPath(arg));
@@ -173,6 +174,8 @@ public sealed class MainForm : Form
 
         Icon = LoadEmbeddedIcon();
         SetupTray();
+        ReminderToast.Register(_appDataRoot, Icon);
+        ReminderToast.WatchCenter(() => { if (_webReady) DispatchToWeb("reminderCenterOpened", new { }); });
 
         _webView.Dock = DockStyle.Fill;
         Controls.Add(_webView);
@@ -507,6 +510,23 @@ public sealed class MainForm : Form
         if (_webReady && _widgets != null) DispatchToWeb("widgetsRequestSync", new { noteIds = _widgets.NoteIds });
     }
 
+    private string? _pendingReminderLink;
+    // A clicked reminder notification: the page shows that reminder
+    private void OpenReminderLink(string link)
+    {
+        if (!_webReady) { _pendingReminderLink = link; return; }
+        _pendingReminderLink = null;
+        var q = new Dictionary<string, string>();
+        foreach (var part in link[(link.IndexOf('?') + 1)..].Split('&'))
+        {
+            int eq = part.IndexOf('=');
+            if (eq > 0) q[part[..eq]] = Uri.UnescapeDataString(part[(eq + 1)..]);
+        }
+        long.TryParse(q.GetValueOrDefault("at"), out var at);
+        var id = q.GetValueOrDefault("id") ?? ""; var noteId = q.GetValueOrDefault("note") ?? "";
+        if (id.Length > 0 || noteId.Length > 0) DispatchToWeb("openReminder", new { id, noteId, at });
+    }
+
     private void StartSingleInstancePipeServer()
     {
         Task.Run(async () =>
@@ -531,6 +551,7 @@ public sealed class MainForm : Form
                                 var k = Program.DecodeArchiveKey(line);
                                 if (k != null) { key = k; continue; }
                                 if (line.StartsWith("--")) continue;
+                                if (ReminderToast.ParseLink(line) != null) { OpenReminderLink(line); continue; }
                                 if (key != null) { try { _archiveKeys[Path.GetFullPath(line)] = key; } catch { } }
                                 key = null;
                                 OpenLocalFileInWeb(line);
@@ -1428,6 +1449,7 @@ public sealed class MainForm : Form
                     _webReady = true;
                     foreach (var f in _pendingStartupFiles.ToList()) OpenLocalFileInWeb(f);
                     _pendingStartupFiles.Clear();
+                    if (_pendingReminderLink != null) OpenReminderLink(_pendingReminderLink);
                     SendBridgeReply(id, true, new { ok = true });
                     break;
                 }
@@ -1789,14 +1811,29 @@ public sealed class MainForm : Form
                     SendBridgeReply(id, true, new { ok = true, filePath = outPath });
                     break;
                 }
+                case "reminderToasts":
+                {
+                    var live = new Dictionary<string, (long, long)>();
+                    if (payload.TryGetProperty("live", out var lv) && lv.ValueKind == JsonValueKind.Object)
+                        foreach (var pr in lv.EnumerateObject())
+                            if (pr.Value.ValueKind == JsonValueKind.Array && pr.Value.GetArrayLength() == 2)
+                                live[pr.Name] = (pr.Value[0].GetInt64(), pr.Value[1].GetInt64());
+                    var (closed, open) = ReminderToast.Sync(live);
+                    SendBridgeReply(id, true, new { closed = closed.Select(x => new { id = x.Id, at = x.At }), open = open.Select(x => new { id = x.Id, at = x.At }) });
+                    break;
+                }
                 case "showNotification":
                 {
                     var nTitle = payload.TryGetProperty("title", out var nt) ? nt.GetString() ?? "Byte Notes" : "Byte Notes";
                     var nBody = payload.TryGetProperty("body", out var nb) ? nb.GetString() ?? "" : "";
+                    var nId = payload.TryGetProperty("id", out var ni) ? ni.GetString() ?? "" : "";
+                    var nNote = payload.TryGetProperty("noteId", out var nnt) ? nnt.GetString() ?? "" : "";
+                    long nAt = payload.TryGetProperty("at", out var na) && na.TryGetInt64(out var nav) ? nav : 0;
                     BeginInvoke(() =>
                     {
                         try
                         {
+                            if (ReminderToast.Show(nTitle, nBody, nId, nNote, nAt)) return;
                             bool wasVis = _trayIcon.Visible;
                             if (!wasVis) _trayIcon.Visible = true;
                             _trayIcon.ShowBalloonTip(5000, nTitle, nBody, ToolTipIcon.Info);

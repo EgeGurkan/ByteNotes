@@ -619,6 +619,28 @@ function check(cond, msg) {
     check(all.every((d) => d.has(old)), 'a note restored from a backup that is not in the cloud is uploaded, not removed');
   }
 
+  {
+    console.log('3.8.69: a phone adds a second calendar row (reminder closed while the app is not running) -> merged into one');
+    const at = new Date(Date.now() - 60000).toISOString(), now = new Date().toISOString();
+    const n0 = web.S.getCalendarNote(true), its = web.S.parseCalendar(n0.content);
+    its.push({ id: 'ack1', title: 'Ack', msg: 'm', start: at, next: new Date(Date.now() + 864e5).toISOString(), repeat: 'daily', every: 1, active: true, u: at, firedU: at });
+    web.S.updateNote(n0.id, { content: web.S.serializeCalendar(its) });
+    await sleep(5); await syncAll([web, phone, desk]); await syncAll([web, phone, desk]);
+    const row = sheetRows.find((r) => r[0] === 'bn_calendar').slice(), o = JSON.parse(row[2]);
+    o.items.find((x) => x.id === 'ack1').seen = at; o.items.find((x) => x.id === 'ack1').done = at;
+    row[2] = JSON.stringify(o); row[12] = new Date(Date.now() + 5).toISOString();
+    // at the same moment the desktop adds a reminder of its own to the first row
+    desk.S.upsertCalendarItem({ title: 'Meanwhile', start: new Date(Date.now() + 9e8).toISOString(), repeat: 'once' });
+    await desk.sync(); sheetRows.push(row); modCounter++;
+    await sleep(8); await syncAll([web, phone, desk]); await syncAll([web, phone, desk]);
+    const cals = [web, phone, desk].map((d) => d.S.getCalendarItems());
+    check(cals.every((c) => c.find((x) => x.id === 'ack1').done === at), 'closed on every device');
+    check(cals.every((c) => c.some((x) => x.title === 'Meanwhile')), 'a reminder added at the same moment is kept');
+    check(sheetRows.filter((r) => r[0] === 'bn_calendar').length === 1, 'one calendar row again');
+    const calRow = () => JSON.stringify(sheetRows.filter((r) => r[0] === 'bn_calendar')), c0 = calRow(); await syncAll([web, phone, desk]); await syncAll([web, phone, desk]);
+    check(calRow() === c0, 'the calendar row stays as it is afterwards');
+  }
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 
