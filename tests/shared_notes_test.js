@@ -277,6 +277,21 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); passed++
   desk.G.detachSharedNote(invProt.note.id);
   check(desk.S.getNoteById(invProt.note.id).protectEdit === true, 'detached shared note keeps remaining protections');
 
+  console.log('6e. Shared note: stale older sheet row never resurrects deleted lines');
+  const staleSrc = desk.S.createNote({ title: 'StaleShared', content: 'A\nB\nC\nD', isLocalOnly: false });
+  const invStale = await desk.G.createSharedNote(staleSrc, 'friend@example.com');
+  await desk.sync();
+  const staleSnap = JSON.parse(JSON.stringify(files.get(invStale.sheetId).notes));
+  await sleep(5);
+  desk.S.updateNote(invStale.note.id, { content: 'A\nC' });
+  await desk.sync(); // n.share.seen/base now lacks B and D
+  await sleep(5);
+  desk.S.updateNote(invStale.note.id, { content: 'A' });
+  // Overwrite shared sheet with older staleSnap (which still had B, C, D)
+  files.get(invStale.sheetId).notes = staleSnap;
+  await desk.sync();
+  check(desk.S.getNoteById(invStale.note.id).content === 'A', 'stale older shared row does not resurrect deleted lines B / D');
+
   console.log('7. rich_json column: safe against shifted rows');
   const row = desk.G.serializeNoteToSheetRow({ id: 'n1', title: 't', content: 'a', tags: [], media: [], attachments: [], richHtml: '<b>a</b>', richFor: 'k' });
   check(desk.G.NOTES_HEADERS[20] === 'rich_json' && row.length === 24 && desk.G.NOTES_HEADERS[21] === 'meta_json' && desk.G.NOTES_HEADERS[22] === 'versions_json' && desk.G.NOTES_HEADERS[23] === 'custom_bg_json', 'row has 24 columns: rich_json, meta_json, versions_json, custom_bg_json');

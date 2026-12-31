@@ -1815,6 +1815,7 @@
     const syncedBases = (basesBox && basesBox.sheet === spreadsheetId && basesBox.ids && typeof basesBox.ids === 'object') ? basesBox.ids : {};
     const richBox = state.google.syncedNoteRich;
     const syncedRich = (richBox && richBox.sheet === spreadsheetId && richBox.ids && typeof richBox.ids === 'object') ? richBox.ids : null;
+    const adoptedOrMergedRemote = new Set();
     for (const [id, rNote] of remoteMap.entries()) {
       const lNote = localMap.get(id);
       // Everything that waits for the network comes first: the user can type meanwhile, and the decisions below
@@ -1835,10 +1836,14 @@
         await downloadMissingMedia(rNote);
       }
       // Both devices changed the text since their last common sync (e.g. one of them offline): merge the lines
-      // instead of letting the newer copy overwrite the other one's additions
+      // instead of letting the newer copy overwrite the other one's additions.
+      // Only merge when BOTH copies are strictly newer than the last synced base; an older stale remote row
+      // (e.g. written by a concurrent full-table PUT from another device) is an ancestor of the base, not a
+      // newer branch, so 3-way merging it against a newer base would resurrect lines that were deleted.
       let merged = null;
-      if (lNote && !isLocalNote(lNote) && id !== CAL_ID && syncedStamps[id] && typeof syncedBases[id] === 'string' &&
-        syncedStamps[id] !== (lNote.updatedAt || '') && syncedStamps[id] !== (rNote.updatedAt || '') &&
+      const baseTs = Date.parse(syncedStamps[id] || 0) || 0;
+      if (lNote && !isLocalNote(lNote) && id !== CAL_ID && baseTs > 0 && typeof syncedBases[id] === 'string' &&
+        tsOf(lNote) > baseTs && tsOf(rNote) > baseTs &&
         textMergeable(lNote) && textMergeable(rNote)) {
         merged = mergeCopies(syncedBases[id], syncedRich ? (syncedRich[id] || '') : undefined, lNote, rNote);
       }
@@ -1872,11 +1877,13 @@
         }
         state.notes.push(rNote);
         localMap.set(id, rNote);
+        adoptedOrMergedRemote.add(id);
         updatedNoteIds.push(id);
       } else if (!isLocalNote(lNote) && (
         (Date.parse(rNote.updatedAt || 0) || 0) > (Date.parse(lNote.updatedAt || 0) || 0) ||
         ((Date.parse(rNote.updatedAt || 0) || 0) === (Date.parse(lNote.updatedAt || 0) || 0) && rNote.deleted && !lNote.deleted) || tieRemote
       )) {
+        adoptedOrMergedRemote.add(id);
         const isExternal = !!(rNote.sourceProvider || lNote.sourceProvider);
         const wasSameText = sameText(lNote, rNote);
         updatedNoteIds.push(id);
@@ -1917,6 +1924,7 @@
         lNote.isDefaultWelcome = false;
         if (S_.mergeNoteVersions) S_.mergeNoteVersions(lNote, []); // locked elsewhere -> readable versions go
       } else if (!isLocalNote(lNote) && tsOf(rNote) === tsOf(lNote)) {
+        adoptedOrMergedRemote.add(id);
         // Equal timestamp: converge groupId and adopt any remote media/attachments missing locally
         // (heals notes uploaded by older versions that mutated media/attachments without bumping updatedAt).
         if (rNote.groupId && rNote.groupId !== lNote.groupId &&
@@ -1966,6 +1974,7 @@
         }
       }
       if (merged && lNote && !lNote.deleted) {
+        adoptedOrMergedRemote.add(id);
         applyMerged(lNote, merged, Math.max(Date.now(), tsOf(rNote) + 1, tsOf(lNote) + 1));
         if (!updatedNoteIds.includes(id)) updatedNoteIds.push(id);
       }
@@ -2161,9 +2170,21 @@
         const fresh = await apiRequest(`${sheetsHost()}/v4/spreadsheets/${spreadsheetId}/values/Notes!A1:X`);
         if (epoch !== syncEpoch) return { skipped: true, updatedNoteIds: [] };
         if (!sheetRowsEqual(fresh.values || [], remoteRawRows)) {
-          state.google.syncedNoteStamps = { sheet: spreadsheetId, ids: seenStamps };
-          state.google.syncedNoteBases = { sheet: spreadsheetId, ids: seenBases };
-          state.google.syncedNoteRich = { sheet: spreadsheetId, ids: seenRich };
+          // Only advance the 3-way merge base to Pass 1's remote rows for notes that actually adopted
+          // or merged Pass 1's remote row; otherwise keep their prior base so Pass 2 never merges
+          // against a remote snapshot that local never incorporated.
+          const retryStamps = Object.assign({}, syncedStamps);
+          const retryBases = Object.assign({}, syncedBases);
+          const retryRich = Object.assign({}, syncedRich || {});
+          adoptedOrMergedRemote.forEach((id) => {
+            if (id in seenStamps) retryStamps[id] = seenStamps[id];
+            if (id in seenBases) retryBases[id] = seenBases[id];
+            if (id in seenRich) retryRich[id] = seenRich[id];
+            else delete retryRich[id];
+          });
+          state.google.syncedNoteStamps = { sheet: spreadsheetId, ids: retryStamps };
+          state.google.syncedNoteBases = { sheet: spreadsheetId, ids: retryBases };
+          state.google.syncedNoteRich = { sheet: spreadsheetId, ids: retryRich };
           state.google.recentPushes = { sheet: spreadsheetId, ids: recent, groups: recentGroups };
           const seenGroups = gres ? parseGroupsPayload(groupsRaw) : null;
           if (seenGroups) state.google.groupsBase = { sheet: spreadsheetId, groups: seenGroups.groups };
@@ -2878,9 +2899,11 @@
           versionsChanged = JSON.stringify(S_.cleanVersions(remote.versions)) !== JSON.stringify(n.versions || []);
         }
         // Both accounts / devices changed the text since this device last saw the row: merge the lines
+        // (only when both sides are strictly newer than the last seen base, never against an older stale row)
         let merged = null;
-        if (remote && n.share.seen && typeof n.share.base === 'string' && n.share.seen !== (n.updatedAt || '') &&
-          n.share.seen !== (remote.updatedAt || '') && textMergeable(n) && textMergeable(remote)) {
+        const seenTs = Date.parse((n.share && n.share.seen) || 0) || 0;
+        if (remote && seenTs > 0 && typeof n.share.base === 'string' && lt > seenTs && rt > seenTs &&
+          textMergeable(n) && textMergeable(remote)) {
           merged = mergeCopies(n.share.base, n.share.baseHtml, n, remote);
         }
         if (remote && rt > lt) {

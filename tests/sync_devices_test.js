@@ -641,6 +641,80 @@ function check(cond, msg) {
     check(calRow() === c0, 'the calendar row stays as it is afterwards');
   }
 
+  {
+    console.log('3.8.72: stale older cloud row or _again retry never resurrects deleted lines');
+    const DL = desk.S.createNote({
+      title: 'Kişisel',
+      content: 'To Do\nAlmanca\nFaturayı İste\nNova Player\nGTA Kur\nTV adb',
+      tags: ['GoogleDrive'],
+      isLocalOnly: false,
+      select: false
+    }).id;
+    await sleep(5); await syncAll([desk, phone, web]);
+    // Save the old cloud row (v2: with Nova Player, GTA Kur, TV adb)
+    const staleRow = sheetRows.find((r) => r[0] === DL).slice();
+
+    // Step 1 on PC: delete Nova Player and TV adb -> sync (syncedNoteBases now lacks TV adb)
+    desk.edit(DL, 'To Do\nAlmanca\nFaturayı İste\nGTA Kur');
+    await sleep(5); await desk.sync();
+    // Step 2 on PC: delete GTA Kur too (all 3 deleted)
+    desk.edit(DL, 'To Do\nAlmanca\nFaturayı İste');
+    await sleep(5);
+    // Simulate a racing device overwriting the sheet with the older stale row before PC pushes Step 2
+    sheetRows = sheetRows.map((r) => (r[0] === DL ? staleRow.slice() : r));
+    modCounter++;
+    await desk.sync(); await sleep(5); await syncAll([phone, web, desk]);
+    const wantClean = 'To Do\nAlmanca\nFaturayı İste';
+    check(all.every((d) => d.note(DL).content === wantClean), 'stale older cloud row does not trigger backwards 3-way merge or resurrect TV adb / Nova Player');
+
+    // Step 3: _again retry when a device without syncedStamps races against two successive deletes on PC
+    // Before the fix, Pass 1 overwrote syncedNoteBases with Pass 1's remote row (DelA without DelB),
+    // causing Pass 2 to treat DelB as a new local addition and resurrect DelB even though PC deleted both!
+    const DR = desk.S.createNote({
+      title: 'RetryDel',
+      content: 'Header\nKeep\nDelA\nDelB',
+      tags: ['GoogleDrive'],
+      isLocalOnly: false,
+      select: false
+    }).id;
+    await sleep(5); await syncAll([desk, phone, web]);
+    // PC deletes DelB and syncs (Pass 1 remote for phone will see Header\nKeep\nDelA)
+    desk.edit(DR, 'Header\nKeep\nDelA');
+    await sleep(5); await desk.sync();
+    // Phone has no syncedStamps/syncedBases and a copy with DelB that is newer than Pass 1's remote
+    phone.S.getState().google.syncedNoteStamps = null;
+    phone.S.getState().google.syncedNoteBases = null;
+    phone.edit(DR, 'Header\nKeep\nDelA\nDelB');
+    await sleep(5);
+    // Pause phone after Step 1 GET (which saw Header\nKeep\nDelA), then PC deletes DelA too (newest!)
+    const goPhone = await phone.holdSync(/^GET .*Settings!A1:E200/);
+    desk.edit(DR, 'Header\nKeep');
+    await sleep(5); await desk.sync();
+    await goPhone();
+    await sleep(5); await syncAll([desk, phone, web]);
+    check(all.every((d) => d.note(DR).content === 'Header\nKeep'), '_again retry without prior base does not fabricate a fake base or resurrect DelB');
+
+    // Step 4: _again retry when phone DOES have a prior base and edits Header while PC deletes DelB then DelA
+    const DR2 = desk.S.createNote({
+      title: 'RetryDel2',
+      content: 'Header\nKeep\nDelA\nDelB',
+      tags: ['GoogleDrive'],
+      isLocalOnly: false,
+      select: false
+    }).id;
+    await sleep(5); await syncAll([desk, phone, web]);
+    desk.edit(DR2, 'Header\nKeep\nDelA');
+    await sleep(5); await desk.sync();
+    phone.edit(DR2, 'Header2\nKeep\nDelA\nDelB');
+    await sleep(5);
+    const resumePhone = await phone.holdSync(/^GET .*Settings!A1:E200/);
+    desk.edit(DR2, 'Header\nKeep');
+    await sleep(5); await desk.sync();
+    await resumePhone();
+    await sleep(5); await syncAll([desk, phone, web]);
+    check(all.every((d) => d.note(DR2).content === 'Header2\nKeep'), '_again retry keeps true common base and never resurrects DelB when DelA is also deleted');
+  }
+
   console.log(`[sync-devices] all ${passed} checks passed`);
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 
