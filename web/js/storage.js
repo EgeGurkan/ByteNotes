@@ -861,6 +861,21 @@
     const set = calDaySet(it.repeat, it.days);
     return set && !set.includes(d.getDay()) ? stepCal(d, it.repeat, it.every, it.days, d.getDate(), d.getHours(), d.getMinutes()) : d;
   }
+  // Display date for editing: the next upcoming occurrence of an active repeating reminder (or its start date if one-time/past).
+  function nextCalendarDate(item, nowMs) {
+    const it = cleanCalItem(item);
+    if (!it) return null;
+    if (it.active === false || it.repeat === 'once') return new Date(it.start);
+    const now = typeof nowMs === 'number' ? nowMs : Date.now();
+    const startDate = new Date(it.start);
+    let d = new Date(it.next);
+    if (isNaN(d.getTime())) d = new Date(it.start);
+    let guard = 0;
+    while (d && d.getTime() <= now && guard++ < 5000) {
+      d = stepCal(d, it.repeat, it.every, it.days, startDate.getDate(), startDate.getHours(), startDate.getMinutes(), !!it.skipShort, it.until);
+    }
+    return d || new Date(it.next || it.start);
+  }
   // Occurrences of an item between fromMs and toMs (for drawing the month grid)
   function calendarOccurrences(item, fromMs, toMs) {
     const it = cleanCalItem(item);
@@ -2044,7 +2059,7 @@ moveNoteToLocalGroup, moveNoteToGroup, reorderNote, compareNotesForList, compare
     toggleArchiveNote, moveNoteToTrash, restoreNote, undoLastAction, peekUndoAt,deleteNoteForever, emptyTrash, queueRemoteDriveDelete, countPreviousVersions, clearAllPreviousVersions, pruneSyncedVersionsBefore, onFileNoteReleased,
     createCompareJob, getActiveCompareJob, selectCompareJob, closeCompareJob, setCompareJobIcon, renameCompareJob, setCompareSectionIcon,
     getOriginLabel, getEffectiveStyle, upsertExternalNote, openOrCreateLocalFileNote, exportAll,
-    CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, mergeNoteText, calendarOccurrences,
+    CALENDAR_NOTE_ID, isCalendarNote, parseCalendar, serializeCalendar, mergeCalendarContent, mergeNoteText, calendarOccurrences, nextCalendarDate,
     getCalendarNote, getCalendarItems, upsertCalendarItem, deleteCalendarItem, getTrashCalendarItems, restoreCalendarItem, purgeCalendarTrash, restoreNoteReminders, expireDoneCalendarItems, markReminders, CAL_DONE_KEEP_MS, ownTypeFields, takeTypeFields, takeDueCalendarItems, openCalendar
   };
 })(window);

@@ -149,6 +149,88 @@ def main():
         g = C.evaluate(DLG)
         check(g["open"] and "Not here <b>yet</b>" in g["text"] and "Text of the notification" in g["text"], f"a reminder the app has not synced yet: shown from the notification {g['text']!r}")
         A.evaluate("(p) => window.__emit('openReminder', p)", {"id": o["id"], "noteId": "", "at": 1})
+
+        # Recurring reminders open in the editor with their next upcoming date, not the past start date
+        ed = A.evaluate("""() => {
+          const S = BN_STORAGE, C = BN_CALENDAR;
+          const pad = (n) => String(n).padStart(2, '0');
+          const dk = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+          const now = new Date();
+          const past = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0, 0);
+          past.setDate(past.getDate() - 1); // guaranteed in the past
+          const n = S.getCalendarNote(true);
+          const items = S.parseCalendar(n.content);
+          const add = (id, title, repeat, every, startDate, nextDate) => {
+            items.push({ id, title, msg: '', start: startDate.toISOString(), next: (nextDate || startDate).toISOString(), repeat, every, active: true, u: new Date(Date.now() - 9e8).toISOString() });
+          };
+          add('cal_6m', 'MTV 6M', 'monthly', 6, past);
+          add('cal_1y', 'Yearly 1Y', 'yearly', 1, past);
+          add('cal_1m', 'Monthly 1M', 'monthly', 1, past);
+          // 31st-of-month reminder currently scheduled on Feb 28 of a future non-leap year (2031)
+          const jan31 = new Date(2031, 0, 31, 10, 0, 0, 0);
+          const feb28 = new Date(2031, 1, 28, 10, 0, 0, 0);
+          add('cal_31', 'Day31', 'monthly', 1, jan31, feb28);
+          S.updateNote(n.id, { content: S.serializeCalendar(items) });
+
+          // Capture a stale snapshot of cal_6m before tick() advances it
+          const stale6m = S.getCalendarItems().find((x) => x.id === 'cal_6m');
+          C.tick();
+
+          const readEditor = (it) => {
+            C.openEditor(it);
+            const v = { date: document.getElementById('calFDate').value, time: document.getElementById('calFTime').value };
+            document.getElementById('calDlgClose').click();
+            return v;
+          };
+          const it6m = S.getCalendarItems().find((x) => x.id === 'cal_6m');
+          const it1y = S.getCalendarItems().find((x) => x.id === 'cal_1y');
+          const it1m = S.getCalendarItems().find((x) => x.id === 'cal_1m');
+          const it31 = S.getCalendarItems().find((x) => x.id === 'cal_31');
+
+          const ed6m = readEditor(it6m);
+          const edStale6m = readEditor(stale6m);
+          const ed1y = readEditor(it1y);
+          const ed1m = readEditor(it1m);
+
+          // Edit title only on 6m reminder: start (history) and next stay intact
+          C.openEditor(it6m);
+          document.getElementById('calFTitle').value = 'MTV 6M Edited';
+          document.getElementById('calDlgSave').click();
+          const afterTitleEdit = S.getCalendarItems().find((x) => x.id === 'cal_6m');
+
+          // Edit title only on 31st-of-month reminder while next is Feb 28: start stays Jan 31 so March is 31st
+          C.openEditor(it31);
+          const ed31Date = document.getElementById('calFDate').value;
+          document.getElementById('calFTitle').value = 'Day31 Edited';
+          document.getElementById('calDlgSave').click();
+          const after31Edit = S.getCalendarItems().find((x) => x.id === 'cal_31');
+          const occ31 = S.calendarOccurrences(after31Edit, new Date(2031, 2, 1).getTime(), new Date(2031, 2, 31, 23, 59).getTime()).map(dk);
+
+          // Change repeat to 'once' without changing the date input: uses the displayed future next date, stays active
+          C.openEditor(afterTitleEdit);
+          document.getElementById('calFRepeat').value = 'once';
+          document.getElementById('calFRepeat').dispatchEvent(new Event('change'));
+          document.getElementById('calDlgSave').click();
+          const afterOnceEdit = S.getCalendarItems().find((x) => x.id === 'cal_6m');
+
+          return {
+            pastDay: dk(past),
+            exp6m: dk(new Date(it6m.next)), ed6m: ed6m.date, edStale6m: edStale6m.date,
+            exp1y: dk(new Date(it1y.next)), ed1y: ed1y.date,
+            exp1m: dk(new Date(it1m.next)), ed1m: ed1m.date,
+            startPreserved: afterTitleEdit.start === it6m.start && afterTitleEdit.next === it6m.next && afterTitleEdit.title === 'MTV 6M Edited',
+            ed31Date,
+            anchor31Preserved: dk(new Date(after31Edit.start)) === '2031-01-31' && dk(new Date(after31Edit.next)) === '2031-02-28' && occ31[0] === '2031-03-31',
+            onceUsesDisplayedFutureDate: afterOnceEdit.repeat === 'once' && afterOnceEdit.active === true && dk(new Date(afterOnceEdit.next)) === dk(new Date(it6m.next)) && dk(new Date(afterOnceEdit.start)) === dk(new Date(it6m.next))
+          };
+        }""")
+        check(ed["ed6m"] == ed["exp6m"] and ed["ed6m"] != ed["pastDay"], f"6-month recurring editor shows next date {ed}")
+        check(ed["edStale6m"] == ed["exp6m"], f"stale snapshot still opens with next date {ed}")
+        check(ed["ed1y"] == ed["exp1y"] and ed["ed1m"] == ed["exp1m"], f"yearly and monthly editors show next date {ed}")
+        check(ed["startPreserved"], f"non-schedule edit preserves start history and next {ed}")
+        check(ed["ed31Date"] == "2031-02-28" and ed["anchor31Preserved"], f"31st-of-month anchor preserved on title edit {ed}")
+        check(ed["onceUsesDisplayedFutureDate"], f"changing repeat to once uses displayed future date {ed}")
+
         check(not errors, f"no page errors {errors[:3]}")
         b.close()
     srv.shutdown()

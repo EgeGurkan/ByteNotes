@@ -177,11 +177,17 @@
   function openEditor(item, day, link) {
     const modal = document.getElementById('confirmModal');
     if (!modal) return;
+    if (item && item.id) item = S().getCalendarItems().find((x) => x.id === item.id) || item;
     const noteId = item ? (item.noteId || '') : (link && link.noteId) || '';
     const noteName = noteId && cb.noteTitle ? cb.noteTitle(noteId) : '';
     const now = new Date();
     let date = day || dayKey(now), time = timeOf(new Date(now.getTime() + 10 * 60000));
-    if (item) { const d = new Date(item.start); date = dayKey(d); time = timeOf(d); }
+    let origDate = '', origTime = '';
+    if (item) {
+      const d = (typeof S().nextCalendarDate === 'function' ? S().nextCalendarDate(item) : null) || new Date(item.active !== false && item.repeat !== 'once' && item.next ? item.next : item.start);
+      date = origDate = dayKey(d);
+      time = origTime = timeOf(d);
+    }
     else if (day && day !== dayKey(now)) time = '09:00';
     let rep = item ? (item.repeat === 'daily' && item.every > 1 ? 'xdays' : item.repeat) : 'once';
     // Legacy "weekdays"/"weekend" items open as recurring "Specific days"
@@ -300,12 +306,18 @@
       if (repSel === 'monthnth') every = parseInt(modal.querySelector('#calFNth').value, 10) || 1;
       const days = repSel === 'monthnth' ? [parseInt(modal.querySelector('#calFWday').value, 10) || 0] : Array.from(modal.querySelectorAll('.cal-day-chip.on')).map((b) => parseInt(b.getAttribute('data-day'), 10));
       if (repeat === 'days' && !days.length) { if (cb.toast) cb.toast(t('calPickDays')); return; }
+      const normDays = (arr) => Array.from(new Set((Array.isArray(arr) ? arr : []).map((v) => parseInt(v, 10)).filter((v) => v >= 0 && v <= 6))).sort((a, b) => a - b);
+      const newSkipShort = repeat === 'monthly' && dd >= 29 ? !!skipShortMonths : false;
+      const scheduleUnchanged = !!(item && d === origDate && tm === origTime && item.repeat === repeat && item.every === every && !!item.skipShort === newSkipShort &&
+        JSON.stringify(normDays(item.days)) === JSON.stringify(repeat === 'days' || repeat === 'monthnth' ? normDays(days) : []) &&
+        (repeat !== 'days' || !!item.until === !recurOn));
       S().upsertCalendarItem(Object.assign(item ? { id: item.id } : {}, noteId ? { noteId } : {}, {
         title, msg: modal.querySelector('#calFMsg').value.trim(),
-        start: start.toISOString(), repeat, days: repeat === 'days' || repeat === 'monthnth' ? days : undefined,
+        start: scheduleUnchanged ? item.start : start.toISOString(),
+        repeat, days: repeat === 'days' || repeat === 'monthnth' ? days : undefined,
         every, active: true,
-        until: repeat === 'days' && !recurOn ? new Date(start.getTime() + 7 * 86400000 - 60000).toISOString() : undefined,
-        skipShort: repeat === 'monthly' && dd >= 29 ? !!skipShortMonths : false,
+        until: scheduleUnchanged ? item.until : (repeat === 'days' && !recurOn ? new Date(start.getTime() + 7 * 86400000 - 60000).toISOString() : undefined),
+        skipShort: scheduleUnchanged ? !!item.skipShort : newSkipShort,
         alarm: !!modal.querySelector('#calFAlarm').checked
       }));
       selectedDay = dayKey(start); viewYear = start.getFullYear(); viewMonth = start.getMonth();
