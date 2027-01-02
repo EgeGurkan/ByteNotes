@@ -45,6 +45,7 @@ public sealed class MainForm : Form
 
     private readonly WebView2 _webView = new();
     private readonly NotifyIcon _trayIcon = new();
+    private Icon? _trayIconHandle;
     private readonly ContextMenuStrip _trayMenu = new();
     private readonly ToolStripMenuItem _miShowHide = new("Byte Notes");
     private readonly ToolStripMenuItem _miNewNote = new("New Note");
@@ -339,6 +340,91 @@ public sealed class MainForm : Form
         return SystemIcons.Application;
     }
 
+    // Small tray frames of the pale cream icon antialias the thin pen strokes to light gray,
+    // which causes custom shells (e.g. Smooth) to misclassify it as a white monochrome glyph
+    // and invert it to black on light glass. Deepening the strokes at tray size keeps the icon
+    // crisp and preserves >5% dark pixels so light/dark theme inverters leave its colours intact.
+    private static Icon? CreateTrayIcon(Icon? fallback)
+    {
+        try
+        {
+            using var srcBmp = LoadLargestEmbeddedIconBitmap() ?? fallback?.ToBitmap();
+            if (srcBmp == null) return null;
+
+            int sz = Math.Max(32, SystemInformation.SmallIconSize.Width);
+            using var dst = new Bitmap(sz, sz, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(dst))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(srcBmp, 0, 0, sz, sz);
+            }
+
+            for (int y = 0; y < sz; y++)
+            {
+                for (int x = 0; x < sz; x++)
+                {
+                    var p = dst.GetPixel(x, y);
+                    double lum = 0.299 * p.R + 0.587 * p.G + 0.114 * p.B;
+                    if (lum < 222.0)
+                    {
+                        double t = Math.Clamp((lum - 140.0) / 82.0, 0.0, 1.0);
+                        double scale = 0.22 + 0.78 * (t * t * t);
+                        int r = Math.Clamp((int)Math.Round(p.R * scale), 0, 255);
+                        int gr = Math.Clamp((int)Math.Round(p.G * scale), 0, 255);
+                        int b = Math.Clamp((int)Math.Round(p.B * scale), 0, 255);
+                        dst.SetPixel(x, y, Color.FromArgb(p.A, r, gr, b));
+                    }
+                }
+            }
+
+            IntPtr hIcon = dst.GetHicon();
+            try
+            {
+                using var tmp = Icon.FromHandle(hIcon);
+                return (Icon)tmp.Clone();
+            }
+            finally
+            {
+                NativeMethods.DestroyIcon(hIcon);
+            }
+        }
+        catch { return null; }
+    }
+
+    private static Bitmap? LoadLargestEmbeddedIconBitmap()
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        using var stream = asm.GetManifestResourceStream("ByteNotes.Assets.ByteNotes.ico");
+        if (stream == null) return null;
+        using var ms = new MemoryStream();
+        stream.CopyTo(ms);
+        var buf = ms.ToArray();
+        if (buf.Length < 22) return null;
+
+        int count = BitConverter.ToUInt16(buf, 4);
+        int bestW = -1, bestOff = 0, bestLen = 0;
+        for (int i = 0; i < count && 6 + (i + 1) * 16 <= buf.Length; i++)
+        {
+            int e = 6 + i * 16;
+            int w = buf[e] == 0 ? 256 : buf[e];
+            int len = BitConverter.ToInt32(buf, e + 8);
+            int off = BitConverter.ToInt32(buf, e + 12);
+            if (w > bestW && off > 0 && len > 8 && off + len <= buf.Length
+                && buf[off] == 0x89 && buf[off + 1] == 0x50 && buf[off + 2] == 0x4E && buf[off + 3] == 0x47)
+            {
+                bestW = w;
+                bestOff = off;
+                bestLen = len;
+            }
+        }
+        if (bestLen == 0) return null;
+        using var pngMs = new MemoryStream(buf, bestOff, bestLen, writable: false);
+        using var img = new Bitmap(pngMs);
+        return new Bitmap(img);
+    }
+
     private void SetupTray()
     {
         _miShowHide.Click += (_, _) => ToggleWindowVisibility();
@@ -359,7 +445,8 @@ public sealed class MainForm : Form
         });
         ModernTrayMenu.Apply(_trayMenu, dark: true);
 
-        _trayIcon.Icon = Icon;
+        _trayIconHandle = CreateTrayIcon(Icon);
+        _trayIcon.Icon = _trayIconHandle ?? Icon;
         _trayIcon.Text = "Byte Notes";
         _trayIcon.ContextMenuStrip = _trayMenu;
         _trayIcon.Visible = _trayEnabled;
@@ -899,6 +986,8 @@ public sealed class MainForm : Form
         if (_hotkeyRegistered) NativeMethods.UnregisterHotKey(Handle, HOTKEY_ID);
         _trayIcon.Visible = false;
         _trayIcon.Dispose();
+        _trayIconHandle?.Dispose();
+        _trayIconHandle = null;
     }
 
     private void ClearSyncTempCache()
